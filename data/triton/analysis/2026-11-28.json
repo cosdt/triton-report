@@ -1,0 +1,98 @@
+{
+  "date": "2026-11-28",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-11-29T07:09:24.095369+08:00",
+  "daily_summary": "当日共有 4 个 commit，主要集中在三个方面：(1) 前端语义修复——static_range 循环的 else 子句从错误地在每次迭代中被 generic_visit，改为循环展开后正确执行一次，这是 triton-ascend 也会复用的 CodeGenerator 路径；(2) AMD 后端演进——buffer atomic RMW/CAS 支持 buffer descriptor 与 soffset、移除 MoveUpPrologueLoads pass 并清理 amd.pipeliner_part 属性、修复 Gluon scaled_downcast 在 CDNA4 上的验证与重复寄存器 scale 索引问题；(3) 测试与工具性改动，包括把 mxfp 测试辅助函数下沉到 _internal_testing。非 AMD 部分中，前端 CodeGenerator 的修复与 _internal_testing 的改动属于跨后端共享代码，需关注。",
+  "ascend_impact_summary": "当日变更中，仅第 1 个 commit（static_range else 子句修复）直接触及 python/triton/compiler/code_generator.py，而该文件被 triton-ascend 的 triton-ascend-3.6.0.patch 与 backend/__init__.py 的 monkey-patch 修改（CodeGenerator.__init__），因此需评估补丁冲突与语义变化；同时 python/test/unit/language/test_frontend.py 的测试若被 Ascend 复用也需同步。第 4 个 commit 中 _internal_testing.py 新增 create_mxfp_operand/create_mxfp_scale 为通用测试工具，Ascend 若有测试引用该模块也不受影响（仅新增导出）。其余两个 commit 均为 AMD 专属后端（third_party/amd、AMD 方言、Gluon AMD 前端、AMD lit 测试），属于 ascend 不使用的路径，不影响 triton-ascend。",
+  "commits": [
+    {
+      "sha": "514af0af6c44c8bc49c6ac555d716f22075c6036",
+      "comment": "修复 static_range 循环的 else 子句语义。原实现把 else 块的每个语句放在展开循环的每次迭代内用 ast.NodeVisitor.generic_visit 处理，导致 else 体执行 N 次且赋值语句不会绑定目标（后续使用报 NameError）。新实现改为循环展开完成后调用一次 visit_compound_statement(node.orelse)，符合 Python 无 break 时 else 必执行一次的语义。修复正确、改动极小（2 行），并新增 FileCheck 测试验证“循环体 3 次 + else 1 次 + 赋值生效”。风险在于：该路径位于 python/triton/compiler/code_generator.py 的 visit_For，属于所有后端共享的前端翻译逻辑，任何后端的 static_range 内核行为都会改变；但语义向 Python 靠拢，属正向修正。",
+      "tags": [
+        "bugfix",
+        "frontend",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "变更直接修改 python/triton/compiler/code_generator.py 的 visit_For 中 static_range 分支，该文件被 triton-ascend 的 triton-ascend-3.6.0.patch 与 backend/__init__.py 的 monkey-patch（修改 CodeGenerator.__init__）覆盖，因此 Ascend 前端同样受益于 else 子句的正确展开；若 Ascend 的 patch 在 visit_For 附近有上下文依赖，需确认补丁仍能干净应用。对用户的可见变化：含 tl.static_range(...) else: 的 Triton kernel 在 NPU 上将从“else 执行 N 次/赋值失败”变为“执行一次且赋值有效”。",
+        "testing": "上游新增 test_static_range_for_else（FileCheck）验证循环体 3 次调用后 else 恰好一次调用且含赋值；若 triton-ascend 复用 python/test/unit/language/test_frontend.py，该用例应随上游同步运行并应通过。",
+        "needs_test_update": true,
+        "suggested_test_areas": [
+          "python/test/unit/language/test_frontend.py",
+          "third_party/ascend/patch/triton-ascend-3.6.0.patch（确认 visit_For 上下文匹配）"
+        ]
+      },
+      "message": "[FRONTEND] Run the else clause of a static_range loop once, after the loop (#12920)\n\n`for ... in tl.static_range(n)` is unrolled by the code generator, and\nits `else:` block was handled inside the unrolled loop: on every\niteration it called `generic_visit` on each statement of the `else`\nblock. So the `else` body ran once per iteration, and since only the\nsub-expressions were visited, an assignment in it never bound its\ntarget.\n\n```python\n@triton.jit\ndef kernel(Y):\n    for i in tl.static_range(3):\n        tl.atomic_add(Y, 1)\n    else:\n        tl.atomic_add(Y + 1, 1)\n```\n\nPython and `TRITON_INTERPRET=1` leave `Y = [3, 1]`. The compiled kernel\nhas six `tt.atomic_rmw` ops, three of them from the `else` block, so\n`Y[1]` is incremented three times. With `x = ...` in the `else` block, a\nlater use of `x` fails with `NameError: x is not defined`.\n\nThe fix visits the `else` block once, after the unrolled loop, with\n`visit_compound_statement`. Triton has no `break`, so the `else` clause\nalways runs once, as in Python. `range`/`tl.range` loops with an `else`\nstill raise an error as before.\n\nTest: `test_static_range_for_else` in\n`python/test/unit/language/test_frontend.py` (FileCheck) checks for\nthree calls from the loop body followed by exactly one call from the\n`else` block, which also contains an assignment. It fails without the\nfix (`NameError`) and passes with it.\n`python/test/unit/language/test_frontend.py` and\n`python/test/gluon/test_frontend.py` pass.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)",
+      "architecture_impact": {
+        "affects_architecture": true,
+        "affected_interfaces": [
+          "python/triton/compiler/code_generator.py"
+        ],
+        "recommend_refresh": true
+      },
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "b5c80913c2b489f50fd1fac47ac9ae5eda61669d",
+      "comment": "扩展 AMD 的 amdg.buffer_atomic_rmw 与 amdg.buffer_atomic_cas，使 base 可接受 buffer descriptor（!amdg.buffer_desc）并新增可选 soffset 操作数，与 buffer load/store/atomic load/store 的对齐。实现要点：TableGen 中把 ptr 的约束由 TT_Ptr 改为 TTAMDG_BufferBase，新增 Optional<TTAMDG_ScalarOffset>:$soffset 与 AttrSizedOperandSegments（CAS 需要），assemblyFormat 增加 soffset；verifier 调用 verifyBufferScalarOffset；LLVM lowering 中 BufferEmitter::emitAtomicRMW/emitAtomicCAS 增加 soffsetBytes 参数，新增 getAtomicScalarOffsetBytes/getResourceDescriptor 以复用已有描述符（避免重复 make.buffer.rsrc），并对 descriptor 路径增加目标能力校验（supportsBufferAtomicRMW/Fadd/FMinMax）、soffset 的 lane uniform 检查、half 原子对齐/pair 检查，并把 post-atomic fence 的 loc 从 lastOp 改为 op loc。同时修正原有 vec 计算顺序（mask 影响 vec 后再判定 half）。风险中等：改动了 AMD 方言 op 定义（新增可选操作数改变 op 签名，旧 IR 需更新 assemblyFormat 中的 soffset 可选段）、lowering 行为与错误诊断，并涉及 python/src/gluon_ir.cc 中 create 调用的参数位（新增 soffset 占位）。",
+      "tags": [
+        "feature",
+        "amd",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更全部位于 AMD 专属路径：third_party/amd 方言定义、AMD TargetInfo、TritonAMDGPUToLLVM lowering、ConvertToBufferOps、python/src/gluon_ir.cc 中 amdg 专用 create 绑定，以及 test/Conversion/amd 测试。Ascend 不使用 amdg.buffer_atomic_rmw/cas、不使用 AMD TargetInfo 与 BufferEmitter。",
+        "testing": "无影响。新增/修改的 lit 测试位于 test/Conversion/amd/，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Accept buffer descriptors and soffset in buffer atomic RMW/CAS ops (#12964)\n\nExtend `amdg.buffer_atomic_rmw` and `amdg.buffer_atomic_cas` to accept a\nbuffer descriptor as their base, plus an optional `soffset`, matching\nwhat buffer loads, stores, and atomic loads/stores already support since\n#12345. Lowering uses the supplied descriptor and its bounds, so these\natomics can be driven by explicit descriptors instead of only by the\ncompiler-made default descriptor of a scalar pointer. Existing\npointer-based users, including ConvertToBufferOps and the CDNA3/CDNA4\nGluon buffer atomics, are unchanged.\n\nA follow-up PR exposes these ops through descriptor-based `atomic_*`\nAPIs in `amd.cdna5.buffer` (and all other supported archs)"
+    },
+    {
+      "sha": "430c09cf9295f32f4032b80fd086e36e4127b5b0",
+      "comment": "移除 AMD 的 TritonAMDGPUMoveUpPrologueLoads pass 及其配套机制。理由：AMD 后端 vmcnt 取决于 load 到 consumer 的 in-flight 历史，prologue 与 loop body 的 issue 顺序不同会迫使后端取最小 vmcnt 导致性能下降；pipeliner 已知消费顺序可按正确顺序发 load，因此该 pass 的收益被取代。改动包括删除 pass 实现（MoveUpPrologueLoads.cpp）与 Passes.td 定义、移除 CMakeLists 条目与 python 绑定（triton_amd.cc 的 add_move_up_prologue_loads）、从 HIPBackend.make_ttgir 移除调用、删除 Pipeliner/Pipeline.cpp 中设置 amd.pipeliner_part 属性的 annotateFn、删除 lit 测试 amd-move-up-prologue-loads.mlir 及 loop-pipeline.mlir 中对该属性的 FileCheck 断言。整体是纯删除式重构，风险低，主要影响 AMD pipeliner 产出的 IR 形态（不再有 amd.pipeliner_part 属性）。",
+      "tags": [
+        "refactor",
+        "amd",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更只涉及 third_party/amd 的 pass、HIPBackend.make_ttgir、AMD python 绑定与 test/TritonGPU/amd 测试。Ascend 的 AscendBackend.add_stages 不调用 AMD pass 流水线，也不消费 amd.pipeliner_part 属性。",
+        "testing": "无影响。被删除的测试文件位于 test/TritonGPU/amd/，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Remove MoveUpPrologueLoads pass (#12857)\n\nRemove the tritonamdgpu-move-up-prologue-loads pass and the\namd.pipeliner_part attribute that the AMD pipeliner set on prologue\nloads solely for this pass to consume.\n\nOn amdgpu, vmcnt for consumer of async/non-async load instr depends on\nissue history, which is how many loads instrs are in flight between load\nand its consumer. For pipelined kernel loop body, it may need to\nconsider at least two history, one from prologue and one from loop body.\nWhen different history differs, backend compiler needs to be\nconservative and use the min vmcnt from different histories, to make the\ncode correct no matter which predecessor leads to the consumer. And the\nconservative vmcnt can degrade performance.\n\n`MoveUpPrologueLoads` move non-async loads in prologue to as early as\npossible (e.g., just after def op of its pointer arguments). This could\nmake prologue issue loads in different order than loop body, therefore\ndegrade performance.\n\nThe optimal order of issuing loads should follow their consumption\norder, the pipeliner knows the consumption order from load distance and\norder of consumer instrs. Pipeliner could order loads in the correct\norder both in kernel loop body and prologue, thus making\n`MoveUpPrologueLoads` less useful."
+    },
+    {
+      "sha": "2b7c54326a9a5b5d0265449890cf520a10dbfaa3",
+      "comment": "修复 AMD Gluon scaled_downcast 在 CDNA4 上的验证与加速。三部分：(1) 验证按 target 分组——原先固定 8 值规则拒绝 CDNA4 合法的 2/4 值 scale block，现由 TargetFeatures::getScaledDowncastGroupSize(packFactor) 根据 supportsCvtPkScalePk2（CDNA4）或 supportsCvtPkScalePk8（CDNA5）返回 group size，Gluon 层删除 block-size 前置检查改为委托 verifier；并新增 tryFromModuleOp 与“module 无 CDNA4/CDNA5 target”错误。(2) 修复重复寄存器下的 scale 查找——Lowering 中 computeScaleRegisters 与 verifier 都在 toLinearLayout 结果上 removeZeroBasesAlongDim(kRegister)，使 scale 索引与“每线程唯一值”转换顺序一致，避免寄存器重复时选错 scale block；同时 groupSharesSingleScale 用 min(groupSize, 线程内寄存器数) 处理不足一组的零填充情况。(3) 移除 CDNA4 fp4 累加器冗余 i32_val(0) 初始化，改用 b.undef，因每个字节都会被转换写入。此外为 scaled_downcast_fp4/fp8 op 加入 addIllegalOp 确保 lowering 完整、更新 op 文档与错误文案，新增大量 lit 测试（partial group、one scale per byte、broadcast register、invalid 用例）与 runtime 测试（多 layout × scale_factor × dtype），并把 create_mxfp_operand/create_mxfp_scale 从 test_gluon_cdna5.py 上移到 python/triton/_internal_testing.py 供复用。风险：Gluon 前端约束放宽（CDNA4 允许 2 值 block、每个输出字节一个 scale）改变了 API 契约；lowering 的 undef 初始化依赖“每字节必被写”的正确性假设；但均限 AMD。",
+      "tags": [
+        "bugfix",
+        "feature",
+        "amd",
+        "gluon",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。核心改动位于 AMD 专属代码：amdg.scaled_downcast_fp4/fp8 op 的 dialect verifier、TargetFeatures、TritonAMDGPUDialectToLLVM/ScaledDowncastToLLVM 与 TritonGPUToLLVM（AMD 的 addIllegalOp）、Gluon AMD 前端（python/triton/experimental/gluon/language/amd/_ops.py）以及 AMD 测试。唯一涉及共享模块的是 python/triton/_internal_testing.py 新增 create_mxfp_operand/create_mxfp_scale 两个测试辅助函数，属于新增导出，不改变既有 API 行为，Ascend 不受影响。",
+        "testing": "无影响。新增测试位于 python/test/gluon/test_frontend.py、test/TritonGPU/amd/ 与 third_party/amd/python/test/，Ascend 不参与。_internal_testing.py 的新增函数仅为共享测试工具增量。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][Gluon] Fix scaled_downcast for CDNA4 verification and repeated registers (#12691)\n\n**Verify scale groups by target.** CDNA5's eight-value rule rejected\nvalid\nCDNA4 scale blocks of 2 or 4 values. The verifier now forms groups from\neach\nthread's unique values: two values on CDNA4, eight on CDNA5. Gluon\ndelegates\nblock-size checks to the verifier.\n\n**Fix scale lookup for repeated registers.** The lowering converted\nunique\nvalues but indexed scales by register, selecting another block's scale\nwhen\nregisters repeated. Removing zero register bases aligns scale lookup\nwith\nthe conversion order.\n\n**Remove redundant fp4 initialization.** Zero-initializing the CDNA4 fp4\naccumulator added a redundant `v_mov_b32` per packed dword. It now\nstarts from\n`undef`, since every extracted byte is written by a conversion before\nuse."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

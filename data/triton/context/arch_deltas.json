@@ -61,6 +61,18 @@
       "interface_changes": "运行时缓存并发编译合并：在 FileCacheManager 上新增 _lock_compile（基于 (cache_dir, filename) 的弱引用锁表 + 线程本地重入标记以避免嵌套编译死锁），compile() 改为 _compile() 包装并在 metadata 未命中且非 always_compile、非 override/dump、无 add_stages_inspection_hook 时进入该锁，锁内重查 group，命中即提前关闭 build_stack 返回；发布后再 build_stack.close()。新增三个并发/嵌套测试。这对 JIT 缓存命中路径是语义相关变更（重启后含 lock 获取），且 compiler.py 是 triton-ascend 3.6.0 patch 修改过的文件，patch 需重新对齐。风险中等。",
       "change_summary": "[Runtime] Coalesce concurrent compilation of the same file cache group (#12795)",
       "ascend_impact": true
+    },
+    "514af0af6c44c8bc49c6ac555d716f22075c6036": {
+      "date": "2026-11-28",
+      "affected_modules": [
+        "python/triton/compiler/code_generator.py"
+      ],
+      "affected_interfaces": [
+        "python/triton/compiler/code_generator.py"
+      ],
+      "interface_changes": "修复 static_range 循环的 else 子句语义。原实现把 else 块的每个语句放在展开循环的每次迭代内用 ast.NodeVisitor.generic_visit 处理，导致 else 体执行 N 次且赋值语句不会绑定目标（后续使用报 NameError）。新实现改为循环展开完成后调用一次 visit_compound_statement(node.orelse)，符合 Python 无 break 时 else 必执行一次的语义。修复正确、改动极小（2 行），并新增 FileCheck 测试验证“循环体 3 次 + else 1 次 + 赋值生效”。风险在于：该路径位于 python/triton/compiler/code_generator.py 的 visit_For，属于所有后端共享的前端翻译逻辑，任何后端的 static_range 内核行为都会改变；但语义向 Python 靠拢，属正向修正。",
+      "change_summary": "[FRONTEND] Run the else clause of a static_range loop once, after the loop (#12920)",
+      "ascend_impact": false
     }
   }
 }

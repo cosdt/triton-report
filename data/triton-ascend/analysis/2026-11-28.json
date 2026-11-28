@@ -1,0 +1,55 @@
+{
+  "date": "2026-11-28",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-11-29T07:10:28.448714+08:00",
+  "daily_summary": "当日两个 commit，方向差异明显。第一个（#3521）是 DynamicCVPipeline 的正确性修复：为 'hivm.load_buffer_pool' 增加 canEnableLoadBufferPool 门控，要求同一 Cube loop 内两个 Cube task 之间存在跨任务循环计数器检查，否则禁用 load buffer pool 以免独立 Cube task 的加载/计算乱序读取错误 buffer slot，并新增对应的 MLIR diff 测试。第二个（#3500）是一次规模很大的文档质量整改：统一 A2/A3 与 950 的产品命名、统一 fp8 dtype 表头与 'passed!' 打印、把测试里的 assert/自定义比较迁移为 torch.testing.assert_close、修正大量示例 kernel 的参数与索引错误（如 interleave/split/ravel/permute/swizzle2d/topk 等改为真正校验数值），并修正 _parse_source.py 的签名渲染（_SourceExpr 与 empty 哨兵）以解决文档扫描发现的 API 文档问题。整体上当日以文档/示例正确性与 DynamicCV 编译正确性为主，未触及后端核心 lowering 架构。",
+  "test_impact_summary": "当日变更对测试看护有两类影响。其一，#3521 引入了一条新的编译期约束（load buffer pool 依赖跨任务计数器守卫），已有 DynamicCVPipeline MLIR diff 测试无法覆盖该负向场景，必须新增正向/负向用例，否则该准确性修复缺乏回归防护。其二，#3500 虽以文档为主，但大量示例文件同时充当文档可执行示例与事实上的冒烟测试，本次把弱校验（仅 shape 判断、assert 相等、不校验数值）改为真实数值比对，并修正了原本会静默错算的 kernel（interleave/split/ravel/permute/trans/swizzle2d/topk/histogram/argmax/reduce 等），这些改动本身提升了测试有效性，但也意味着示例的正确性现在被更强的断言绑定，后续若语义变化会立即暴露；同时 _parse_source.py 的签名渲染改动会影响文档生成流程，需要文档构建侧看护。总体建议：DynamicCV 侧补 MLIR 用例，文档示例侧建立统一的示例执行回归（含 SIMT/SIMD 双路径）并纳入 CI。",
+  "commits": [
+    {
+      "sha": "b947861e8b33bcb9b624bc4dad76ae63e32e3651",
+      "comment": "针对 DynamicCVPipeline 的准确性修复。原实现在 canEnableDynamicPlan 通过后无条件设置 'hivm.load_buffer_pool'=true；但当同一 loop 内存在两个独立 Cube task、各自按不同顺序发起 GM load 与计算时，load buffer pool 可能导致读到错误的 pool slot。本 commit 在 Common/TcbPoolUtils 新增 canEnableLoadBufferPool：遍历 Cube scope 内带 kIf 属性且父 op 为 scf.for/scf.while 的 task，收集在所属 loop 内从 GM copy 的任务，按 block 分组；对恰好两个 task 的组，用 testsTaskCounter 检查一方条件是否为对另一方（其最后一个 result 为迭代计数器更新）的 sge 比较（支持 and/or 组合），要求两者中恰有一方检查另一方计数器（异或），否则禁用 load buffer pool。AddDynamicCVPipeline.cpp 改为条件设置。实现思路合理，testsTaskCounter 通过 getLoopCarriedUpdateOperand 与 producer.getResults().back() 对齐 scf.if 的 last result 约定，属于对 lowering 约定的隐式依赖，若上游 scf.if 结果顺序或 loop-carried 表达方式变化需同步调整。另外 tasks 按 Block* 分组，若同一 block 出现超过两个符合条件的 task（pair.size()!=2 且 !=1 时返回 false），会保守禁用，行为正确但可能损失部分优化机会。风险集中在 DynamicCV 流水线使能判定，属编译期功能开关，不影响已有非 DynamicCV 路径。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "DynamicCVPipeline",
+        "compiler-pass"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增了编译期判定逻辑与新的 negative 场景（无跨任务计数器守卫时不应设置 load_buffer_pool），并已附带 load_buffer_pool_no_cross_task_counter.mlir；但仅覆盖负向场景，正向（存在合法跨任务守卫时应启用 load_buffer_pool）以及多 task（>2）、非 Cube scope、非 scf.for/while 父 op 等边界缺少用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddDynamicCVPipeline/",
+          "third_party/ascend/lib/DynamicCVPipeline/Common/TcbPoolUtils.cpp",
+          "third_party/ascend/unittest/DynamicCVPipeline_ut/"
+        ]
+      },
+      "message": "[ssbuffer](fix) fix accuracy for unsupported compute block schedules (#3496) (#3521)\n\n* [ssbuffer](fix) preserve accuracy for unsupported compute block schedules\n\nIndependent Cube tasks can issue loads in a different order from their\ncomputations and read the wrong buffer pool slot. For dual-stream loops,\nrequire one task to check the iteration counter of the other before\nenabling the load buffer pool.\n\n* [ssbuffer](test) cover missing cross-task counter guards in Cube loops\n\nCheck that dynamic memory planning stays enabled and the load buffer pool attribute is omitted when neither Cube task checks the other task counter.\n\n---------\n\nCo-authored-by: wuzw_05 <48195036+wzw2019@users.noreply.github.com>\nCo-authored-by: wuzw_05 <wuzhiwei37@huawei.com>"
+    },
+    {
+      "sha": "030c7ccf4671ddd2348a1317da62cff581a92399",
+      "comment": "文档与示例的系统性整改（doc scan 驱动）。主要包含：(1) 术语统一：A2/A3 -> 'Atlas A2 products/Atlas A3 products'，950 -> 'Ascend 950PR&950DT products'，同步更新中英文 environment_variable_and_compiler_options_reference.md 表头与正文；(2) _ascend_constraints.py 大规模重排 fp8 列名（fp8e(e4m3)/fp8e5(e5m2) -> fp8e4m3/fp8e5m2）、补充 :type: 字段、修正多处文档措辞（如 bitonic_merge 参数 input->x、static_range 参数名 arg1/arg2、device_assert 生效条件、多个 libdevice 的 'supports'->'support' 语法），并删除 topk 的 descending 等过期参数说明；(3) 大量 _examples/*.py 由弱断言（assert torch.allclose/torch.equal、仅 shape 检查、assert_close 导入）迁移为 torch.testing.assert_close，并在末尾统一打印 '<test> passed!'；同时修正多处示例本身的错误，包括 interleave/split/ravel/permute/trans/reshape/view 由只校验 shape 改为构造 ref 并数值比对、swizzle2d 重写为真实矩阵语义校验、topk 去掉多余 M 参数、histogram 增加 dtype 对齐、argmax/reduce 按语义计算输出形状、rand/randint/randn/rand4x 改为可复现性校验（同 seed 再跑一次比对）、get_element 关闭 multibuffer、index_select 去除冗余中间变量、div_rn/div_rz 等多处修正 expected/ref 命名、以及 atomic_cas/atomic_add 等修正索引与语义（yindex 加 xoffset、去除非必要的 race 假设）。(4) _ops_stubs.py 统一 docstring 标点与 :type:（Block or scalar number -> Block or scalar）。(5) _parse_source.py 修复签名渲染：_annotation_to_str 对无注解返回 _inspect.Parameter.empty（避免渲染成 None），新增 _SourceExpr 包装默认值使 repr() 输出原始表达式而非带引号字符串。价值很高：这些示例既是文档也是事实上的冒烟测试，原实现中不少只校验 shape、不校验数值甚至因索引错误而静默错算（如 interleave 以 out 为第一参数、gt 用 odx 存储、swizzle2d 几乎无有效校验），整改后测试有效性显著提升。风险：示例改动量大（318 文件）、部分 kernel 参数/调用约定被修改，需确认与 current 语义一致；另外 _parse_source.py 的 signature 渲染变化会影响所有自动生成的 API 文档，需文档构建验证。",
+      "tags": [
+        "docs",
+        "test",
+        "refactor",
+        "low-risk",
+        "language-frontend",
+        "docs-tooling"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "示例即测试：大量示例从弱校验改为 torch.testing.assert_close 数值比对，并修复了原本会静默错算的 kernel；同时 _parse_source.py 的签名渲染逻辑变化影响文档生成。需要验证示例在 A2/A3 与 950（SIMD/SIMT）路径均可执行通过，并对 docs 构建产物做一次校验；现有 pytest 端到端用例未必覆盖这些 _examples 脚本。",
+        "suggested_test_areas": [
+          "docs/zh/python-api/_examples/",
+          "docs/zh/python-api/_parse_source.py",
+          "docs/zh/python-api/_ascend_constraints.py",
+          "docs/en/environment_variable_and_compiler_options_reference.md",
+          "docs/zh/environment_variable_and_compiler_options_reference.md"
+        ]
+      },
+      "message": "[Docs](fix) Fix Python API documentation issues found by doc scan (#3500)"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}
