@@ -1,0 +1,50 @@
+{
+  "date": "2026-11-29",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-11-30T07:32:36.399597+08:00",
+  "daily_summary": "当日两个 commit 均为针对 lowering 阶段正确性的 bugfix：一个修复 TritonGPU→LLVM reduce lowering 在仅 warp 持有被归约轴且 warp base 次序错乱时未重新编号 warp base 导致与 reducedRegLaneLayout 不一致、触发断言的问题（Reorder 无条件执行，并补充 funky layout 测试）；另一个修复 AMD 后端 mbarrier wait 循环中普通 load 被 LLVM 提升出循环导致 hang 的问题，改为走 TargetInfo::loadRelaxed 的 atomic monotonic load，并相应把 TargetInfo 传入 barrier lowering pattern。两者均未改变公共接口语义，属于编译器正确性修复。",
+  "ascend_impact_summary": "两个 commit 均不影响 triton-ascend：第一个修改 lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp 与 python/test/gluon/test_lowerings.py，前者属于 Ascend 明确不使用的 GPU→LLVM lowering 路径（Ascend 由 bishengir 完成最终 codegen，不经过 TritonGPU/LLVM lowering），后者为 Gluon 平台无关 lowering 测试，不涉及 Ascend 后端契约；第二个完全位于 third_party/amd 与 test/Conversion/amd，属纯 AMD 平台特定实现。二者均未触碰 BaseBackend/DriverBase/GPUTarget、后端发现机制、tt 方言定义或 code_generator 等 Ascend 必然影响的接口面，因此无需 triton-ascend 侧功能适配或测试更新。",
+  "commits": [
+    {
+      "sha": "8d26b1157254473b1672331565758c5db859090a",
+      "comment": "修复 TTIR/TTGIR→LLVM reduce lowering 中的布局一致性 bug。原逻辑在 reduceLaneIdMask == 0（即被归约轴坐标在 lane 间被广播、仅由若干 warp 持有该轴）时提前 return，跳过了 zeroBasesAlongDimAndReorder，导致返回的 layout 与 AllocationAnalysis 用来计算 scratch 大小的 reducedRegLaneLayout 不一致，从而在 lowering 时命中 regLl == reducedRegLaneLayout(...) 断言；典型触发场景如 num_warps=4 下对 2x2x32 张量执行 tl.sum(tl.reshape(tl.permute(x,(1,0,2)),(4,32)),0)。改动把 warpReduce 改为条件执行（mask 非零才做），但重编号无条件执行，使两条路径布局一致；同时把该布局（warp_bases 顺序为 [[0,2],[0,1]]、lane_bases 仅覆盖 dim0）加入 gluon 的 _funky_reduce_layouts 测试。风险较低：注释声称已成功编译的 kernel PTX 不变，说明仅修正此前报错/未定义行为路径；但该函数是 ReduceOpToLLVM 共享路径，涉及 NVIDIA/AMD 双后端，建议关注布局重排后的寄存器分配与 scratch 大小是否对其他 funky layout 产生副作用。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "TritonGPUToLLVM",
+        "Reduce",
+        "gluon"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[BACKEND] Fix reduce lowering when only warps hold the reduced axis (#12984)\n\nWhen the reduced-axis coordinate is broadcast across lanes but several\nwarps hold the axis, and their bases along it are out of order,\n`reduceWithinWarps` returned before renumbering those warp bases. The\nlayout then no longer matched `reducedRegLaneLayout`, which the\nallocation analysis uses to size the scratch buffer, and the lowering\nhit the `regLl == reducedRegLaneLayout(...)` assertion. This shows up\nfrom plain Triton, e.g. `tl.sum(tl.reshape(tl.permute(x, (1, 0, 2)), (4,\n32)), 0)` on a 2x2x32 tensor with `num_warps=4`.\n\nThis reorders the layout on both paths so the two agree, and adds such a\nlayout to `test_reduce_funky_layout`. Kernels that already compiled get\nidentical PTX.\n\n<!---\nThe core Triton is a small number of people, and we receive many PRs\n(thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the\nfollowing\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]`\nwith\n`[x]` to indicate you have done them.\n-->\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)"
+    },
+    {
+      "sha": "82cd7d7d35f7d0a13e24f0425dbe847f680ef5dc",
+      "comment": "修复 AMD 后端 mbarrier wait 循环的悬挂问题。wait 循环通过轮询共享内存中的 barrier state 等待其他 wave 改变 phase；在 #12715 引入静态分配 LDS 之后，LLVM 能证明该 plain load 的指针 dereferenceable 并将其提升出循环，循环因此永远读不到更新后的值而死循环。改动让 WaitBarrierOpConversion 持有 AMD::TargetInfo 引用，用 targetInfo.loadRelaxed(..., MemSyncScope::CTA) 生成 atomic monotonic（syncscope(\"workgroup\")）load，从而不被 hoist；为此同步修改 populateBarrierOpToLLVMPatterns 签名、PatternTritonGPUOpToLLVM.h 声明与 TritonGPUToLLVM.cpp 调用点，并更新 lit 测试期望为 atomic monotonic。实现方式与既有 TargetInfoBase::loadRelaxed 抽象约定一致，属平台特定 lowering 修正，风险低。潜在注意点：populateBarrierOpToLLVMPatterns 的签名变更会影响该头文件的所有 consumer（目前仅 AMD 内部与本调用点），若后续复用需同步更新。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "AMD",
+        "TritonAMDGPUToLLVM",
+        "mbarrier",
+        "atomic"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Load the mbarrier state atomically in the wait loop (#12838)\n\nThe wait loop spins until other waves change the barrier's phase. With\nstatically allocated LDS (#12715), LLVM can prove the plain load\ndereferenceable and hoist it out of the loop, after which the loop never\nobserves the change and the wave hangs. Load the state with\nTargetInfo::loadRelaxed, an atomic monotonic load, which is not hoisted."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

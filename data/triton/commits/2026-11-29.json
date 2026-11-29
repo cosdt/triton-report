@@ -1,0 +1,87 @@
+{
+  "date": "2026-11-29",
+  "repo": "triton-lang/triton",
+  "branch": "main",
+  "commits": [
+    {
+      "sha": "8d26b1157254473b1672331565758c5db859090a",
+      "author": {
+        "name": "Cheng-Chieh Liu",
+        "email": "jay87406@gmail.com"
+      },
+      "date": "2026-11-29T19:32:53+08:00",
+      "message": "[BACKEND] Fix reduce lowering when only warps hold the reduced axis (#12984)\n\nWhen the reduced-axis coordinate is broadcast across lanes but several\nwarps hold the axis, and their bases along it are out of order,\n`reduceWithinWarps` returned before renumbering those warp bases. The\nlayout then no longer matched `reducedRegLaneLayout`, which the\nallocation analysis uses to size the scratch buffer, and the lowering\nhit the `regLl == reducedRegLaneLayout(...)` assertion. This shows up\nfrom plain Triton, e.g. `tl.sum(tl.reshape(tl.permute(x, (1, 0, 2)), (4,\n32)), 0)` on a 2x2x32 tensor with `num_warps=4`.\n\nThis reorders the layout on both paths so the two agree, and adds such a\nlayout to `test_reduce_funky_layout`. Kernels that already compiled get\nidentical PTX.\n\n<!---\nThe core Triton is a small number of people, and we receive many PRs\n(thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the\nfollowing\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]`\nwith\n`[x]` to indicate you have done them.\n-->\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)",
+      "parents": [
+        "82cd7d7d35f7d0a13e24f0425dbe847f680ef5dc"
+      ],
+      "stats": {
+        "total_additions": 13,
+        "total_deletions": 5,
+        "files_changed": 2
+      },
+      "files": [
+        {
+          "filename": "lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp",
+          "status": "modified",
+          "additions": 5,
+          "deletions": 5,
+          "patch": "@@ -380,12 +380,12 @@ private:\n         broadcastLaneIdMask |= 1u << bit;\n       }\n     }\n-    if (reduceLaneIdMask == 0) {\n-      return {std::move(layout), std::move(accs)};\n-    }\n-\n-    warpReduce(op, reduceLaneIdMask, broadcastLaneIdMask, accs, rewriter);\n+    if (reduceLaneIdMask != 0)\n+      warpReduce(op, reduceLaneIdMask, broadcastLaneIdMask, accs, rewriter);\n \n+    // Reorder even when the reduction-axis coordinate is broadcast across\n+    // lanes, so the warp and block bases along it are renumbered as in\n+    // reducedRegLaneLayout.\n     layout = ReduceOpHelper::zeroBasesAlongDimAndReorder(layout, op.getAxis(),\n                                                          kLane);\n     return {std::move(layout), std::move(accs)};"
+        },
+        {
+          "filename": "python/test/gluon/test_lowerings.py",
+          "status": "modified",
+          "additions": 8,
+          "deletions": 0,
+          "patch": "@@ -978,6 +978,14 @@ def _funky_reduce_layouts():\n             block_bases=[],\n             shape=[64, 8],\n         ),\n+        # Only warps hold dim 1, with their bases out of order\n+        ttgl.DistributedLinearLayout(\n+            reg_bases=[],\n+            lane_bases=[[1, 0], [2, 0], [4, 0], [8, 0], [16, 0]] + ([[0, 0]] * (ilog2(THREADS_PER_WARP) - 5)),\n+            warp_bases=[[0, 2], [0, 1]],\n+            block_bases=[],\n+            shape=[32, 4],\n+        ),\n         # Funky layout where warp bases do *not* fit in the lane bases\n         ttgl.DistributedLinearLayout(\n             reg_bases=[[1, 0], [2, 0]],\n"
+        }
+      ]
+    },
+    {
+      "sha": "82cd7d7d35f7d0a13e24f0425dbe847f680ef5dc",
+      "author": {
+        "name": "Aaryaman Vasishta",
+        "email": "aaryaman.vasishta@amd.com"
+      },
+      "date": "2026-11-29T07:58:43+08:00",
+      "message": "[AMD] Load the mbarrier state atomically in the wait loop (#12838)\n\nThe wait loop spins until other waves change the barrier's phase. With\nstatically allocated LDS (#12715), LLVM can prove the plain load\ndereferenceable and hoist it out of the loop, after which the loop never\nobserves the change and the wave hangs. Load the state with\nTargetInfo::loadRelaxed, an atomic monotonic load, which is not hoisted.",
+      "parents": [
+        "514af0af6c44c8bc49c6ac555d716f22075c6036"
+      ],
+      "stats": {
+        "total_additions": 20,
+        "total_deletions": 7,
+        "files_changed": 4
+      },
+      "files": [
+        {
+          "filename": "test/Conversion/amd/mbarrier_ops_to_llvm_cdna5.mlir",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -25,7 +25,7 @@ module attributes {\"ttg.target\" = \"hip:gfx1250\", \"ttg.num-ctas\" = 1 : i32, \"ttg.\n   // GFX1250-LABEL: wait_barrier\n   tt.func @wait_barrier(%alloc: !ttg.memdesc<1xi64, #shared, #smem, mutable>, %phase: i32) {\n     // GFX1250: rocdl.s.sleep {{.*}}\n-    // GFX1250: llvm.load {{.*}} : !llvm.ptr<3> -> i64\n+    // GFX1250: llvm.load {{.*}} atomic syncscope(\"workgroup\") monotonic {{.*}} : !llvm.ptr<3> -> i64\n     // GFX1250: llvm.icmp \"ne\" {{%arg1, %.*|%.*, %arg1}} : i32\n     amdg.wait_barrier %alloc, %phase : !ttg.memdesc<1xi64, #shared, #smem, mutable>\n     tt.return"
+        },
+        {
+          "filename": "third_party/amd/lib/TritonAMDGPUToLLVM/BarrierOpToLLVM.cpp",
+          "status": "modified",
+          "additions": 16,
+          "deletions": 5,
+          "patch": "@@ -83,7 +83,11 @@ struct ArriveBarrierOpConversion\n \n struct WaitBarrierOpConversion\n     : public ConvertOpToLLVMPattern<triton::amdgpu::WaitBarrierOp> {\n-  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;\n+  WaitBarrierOpConversion(LLVMTypeConverter &typeConverter,\n+                          const AMD::TargetInfo &targetInfo,\n+                          PatternBenefit benefit)\n+      : ConvertOpToLLVMPattern(typeConverter, benefit), targetInfo(targetInfo) {\n+  }\n \n   LogicalResult\n   matchAndRewrite(triton::amdgpu::WaitBarrierOp op, OpAdaptor adaptor,\n@@ -105,7 +109,11 @@ struct WaitBarrierOpConversion\n     // Sleep for the minimum number of clocks. 64*SIMM16[6:0] = 64 * 1 = 64\n     // clocks.\n     ROCDL::SSleepOp::create(rewriter, loc, 1);\n-    Value curState = b.load(i64_ty, smemObj.getBase());\n+    // The barrier state is updated concurrently by arrivals, so the load must\n+    // be atomic.\n+    Value curState =\n+        targetInfo.loadRelaxed(rewriter, loc, smemObj.getBase(), i64_ty,\n+                               /*pred=*/Value(), MemSyncScope::CTA);\n     Value curPhase = b.and_(\n         i32_ty, b.i32_val(kBarrierPhaseMask),\n         b.trunc(i32_ty, b.lshr(curState, b.i64_val(kBarrierCountBitWidth))));\n@@ -114,6 +122,9 @@ struct WaitBarrierOpConversion\n     rewriter.eraseOp(op);\n     return success();\n   }\n+\n+private:\n+  const AMD::TargetInfo &targetInfo;\n };\n \n struct ClusterBarrierArriveOpConversion\n@@ -165,10 +176,10 @@ struct ClusterBarrierWaitOpConversion\n } // namespace\n \n void mlir::triton::AMD::populateBarrierOpToLLVMPatterns(\n-    LLVMTypeConverter &typeConverter, RewritePatternSet &patterns,\n-    PatternBenefit benefit) {\n+    LLVMTypeConverter &typeConverter, const TargetInfo &targetInfo,\n+    RewritePatternSet &patterns, PatternBenefit benefit) {\n   patterns.add<InitBarrierOpConversion>(typeConverter, benefit);\n-  patterns.add<WaitBarrierOpConversion>(typeConverter, benefit);\n+  patterns.add<WaitBarrierOpConversion>(typeConverter, targetInfo, benefit);\n   patterns.add<ArriveBarrierOpConversion>(typeConverter, benefit);\n   patterns.add<ClusterBarrierArriveOpConversion>(typeConverter, benefit);\n   patterns.add<ClusterBarrierWaitOpConversion>(typeConverter, benefit);"
+        },
+        {
+          "filename": "third_party/amd/lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -68,6 +68,7 @@ void populateHistogramOpToLLVMPatterns(LLVMTypeConverter &typeConverter,\n                                        PatternBenefit benefit);\n \n void populateBarrierOpToLLVMPatterns(LLVMTypeConverter &typeConverter,\n+                                     const TargetInfo &targetInfo,\n                                      RewritePatternSet &patterns,\n                                      PatternBenefit benefit);\n void populateWarpIdOpToLLVMPattern(LLVMTypeConverter &typeConverter,"
+        },
+        {
+          "filename": "third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -164,7 +164,8 @@ struct ConvertTritonAMDGPUToLLVM\n     AMD::populateLoadStoreOpToLLVMPatterns(typeConverter, targetInfo, patterns,\n                                            axisInfoAnalysis, AMDBenefit);\n     AMD::populateMaskedOpsToLLVMPatterns(patterns, targetInfo);\n-    AMD::populateBarrierOpToLLVMPatterns(typeConverter, patterns, AMDBenefit);\n+    AMD::populateBarrierOpToLLVMPatterns(typeConverter, targetInfo, patterns,\n+                                         AMDBenefit);\n     AMD::populateTensorPtrOpsToLLVMPatterns(typeConverter, patterns,\n                                             AMDBenefit);\n \n"
+        }
+      ]
+    }
+  ]
+}
