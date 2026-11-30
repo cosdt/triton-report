@@ -160,8 +160,8 @@ def test_inherit_ids_by_overlap():
            semantic.FeatureDraft("C", "dc", "refactor", 0.6, [d, e, f], set(), ["y"])]
     report = incremental.inherit_ids(old, new)
     assert new[0].id == "f-1"            # Jaccard 3/4 with old A
-    assert new[1].id is None             # only shares 'd' (Jaccard 1/3 with old B) -> below threshold
-    assert report == {"inherited": 1, "new": 1, "deprecated": 1}
+    assert new[1].id == "f-2"            # old B is fully absorbed (containment >= 0.8) -> keeps its id
+    assert report == {"inherited": 2, "new": 0, "deprecated": 0}
 
 
 def test_daily_validate_requires_full_coverage():
@@ -170,10 +170,15 @@ def test_daily_validate_requires_full_coverage():
     good = {"assignments": [{"sha": r["sha"][:12], "to": "new", "role": "core"} for r in recs],
             "new_features": [{"name": "N", "definition": "d", "kind": "new_feature",
                               "shas": [r["sha"][:12] for r in recs]}]}
-    assert incremental._validate(good, recs, {"f-1"}) is None
+    feats = [{"id": "f-1"}, {"id": "f-triton-v3.9.0..HEAD-P016"}]
+    assert incremental._validate(good, recs, {"f-1", feats[1]["id"]}, feats) is None
     partial = {"assignments": [{"sha": recs[0]["sha"][:12], "to": "other", "role": "related"}],
                "new_features": []}
-    assert "exactly once" in incremental._validate(partial, recs, {"f-1"})
+    assert "exactly once" in incremental._validate(partial, recs, {"f-1"}, feats)
     bad_to = {"assignments": [{"sha": r["sha"][:12], "to": "f-9", "role": "core"} for r in recs],
               "new_features": []}
-    assert "unknown feature id" in incremental._validate(bad_to, recs, {"f-1"})
+    assert "unknown feature id" in incremental._validate(bad_to, recs, {"f-1"}, feats)
+    # handles and shorthands resolve to the full id
+    assert incremental._resolve_id("#1", feats) == feats[1]["id"]
+    assert incremental._resolve_id("P016", feats) == feats[1]["id"]
+    assert incremental._resolve_id("f-1", feats) == "f-1"

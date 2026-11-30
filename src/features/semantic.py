@@ -712,8 +712,12 @@ def merge_same_name(drafts: list[FeatureDraft], recs: dict[str, dict]) -> list[F
     out: list[FeatureDraft] = []
     for d in drafts:
         key = " ".join(sorted(_name_tokens(d.name))) or d.name.lower()
-        if key in groups:
-            g = groups[key]
+        twin = groups.get(key)
+        if twin is None:   # near-identical names ("NVIDIA Rubin and Blackwell support" vs "NVIDIA Blackwell/Rubin Hardware Support")
+            twin = next((g for g in out if name_similarity(g.name, d.name) >= 0.8), None)
+            key = next((k for k, v in groups.items() if v is twin), key) if twin else key
+        if twin is not None:
+            g = twin
             g.shas = sorted(set(g.shas) | set(d.shas), key=lambda s: (recs[s].get("committed_at", ""), s))
             g.core |= d.core
             g.cluster_ids = list(dict.fromkeys(g.cluster_ids + d.cluster_ids))

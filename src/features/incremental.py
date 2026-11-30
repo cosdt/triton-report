@@ -31,13 +31,30 @@ class DayResult:
 
 def _catalog_block(features: list[dict], recs: dict[str, dict]) -> str:
     lines = []
-    for f in features:
+    for k, f in enumerate(features):
         commits = f.get("commits", [])
         examples = [(recs.get(c["sha"], {}).get("phase1") or {}).get("intent") or c.get("title", "")
                     for c in commits[:3]]
-        lines.append(f"- {f['id']}  名称：{f['name']}  定义：{f.get('summary') or ''}  "
-                     f"（{len(commits)} 个 commit）示例：{' | '.join(e[:80] for e in examples if e)}")
+        paths = ", ".join(f.get("paths", [])[:3])
+        lines.append(f"- #{k}  {f['id']}  名称：{f['name']}  定义：{(f.get('summary') or '')[:160]}  "
+                     f"路径：{paths}  （{len(commits)} 个 commit）示例：{' | '.join(e[:80] for e in examples if e)}")
     return "\n".join(lines) or "（目录为空）"
+
+
+def _resolve_id(to: str, features: list[dict]) -> str:
+    """Accept '#k', 'k', a shorthand like 'P016' / '0012', or the full id."""
+    to = str(to).strip()
+    known = [f["id"] for f in features]
+    if to in known:
+        return to
+    if to.startswith("#") and to[1:].isdigit() and int(to[1:]) < len(known):
+        return known[int(to[1:])]
+    if to.isdigit() and int(to) < len(known):
+        return known[int(to)]
+    suffix_matches = [k for k in known if k.endswith("-" + to) or k.split("-")[-1] == to]
+    if len(suffix_matches) == 1:
+        return suffix_matches[0]
+    return to
 
 
 def _cards(records: list[dict]) -> str:
@@ -59,10 +76,10 @@ def _prompt(date: str, catalog: str, cards: str) -> str:
 {cards}
 
 任务：对上面每个 commit 做三选一——
-- 归入已有特性：to 填该特性的 id；
+- 归入已有特性：to 填该特性的句柄（如 #3）或 id（如 f-triton-v3.9.0..HEAD-0003）；
 - 新建特性：to 填 "new"，并在 new_features 里给出名称（英文，沿用上游术语）、一句话定义（中文）、kind 和包含的 commit；
 - 其他：to 填 "other"（零散小修、测试、文档，不成主题）。
-约束：每个 commit 必须且只能出现一次；只有当 commit 明确开启了一个目录里没有的新主题时才新建，同一天内属于同一新主题的 commit 合并为一个新特性。
+约束：每个 commit 必须且只能出现一次。绝大多数 commit 都应该能归入已有特性（同一个主题的后续修正、配套测试、文档都算归入已有）；只有当 commit 明确开启了一个目录里没有的新主题时才新建，同一天内属于同一新主题的 commit 合并为一个新特性，一天新建通常不超过 1~2 个。
 kind 取值：{" | ".join(semantic.KINDS)}。
 
 输出 JSON：
@@ -72,7 +89,7 @@ kind 取值：{" | ".join(semantic.KINDS)}。
 
 # --------------------------------------------------------------------------- assignment
 
-def _validate(data: dict, records: list[dict], known_ids: set[str]) -> str | None:
+def _validate(data: dict, records: list[dict], known_ids: set[str], features: list[dict]) -> str | None:
     sha12 = {r["sha"][:12] for r in records}
     seen: list[str] = []
     assignments = data.get("assignments") or []
@@ -81,7 +98,8 @@ def _validate(data: dict, records: list[dict], known_ids: set[str]) -> str | Non
         if s not in sha12:
             return f"unknown sha {s}"
         seen.append(s)
-        to = str(a.get("to", ""))
+        to = _resolve_id(a.get("to", ""), features)
+        a["to"] = to
         if to not in ("new", "other") and to not in known_ids:
             return f"unknown feature id {to}"
         if a.get("role") not in ("core", "related"):
@@ -105,12 +123,16 @@ def assign_day(cfg: ProjectConfig, features: list[dict], records: list[dict]) ->
                 {"role": "user", "content": _prompt(records[0]["date"], _catalog_block(features, recs),
                                                     _cards(records))}]
     data, res = chat_json(messages, model=MODEL_PRO, max_tokens=6000)
-    err = _validate(data, records, known_ids)  # type: ignore[arg-type]
+    err = _validate(data, records, known_ids, features)  # type: ignore[arg-type]
+    n_new = sum(1 for a in (data.get("assignments") or []) if a.get("to") == "new")  # type: ignore[union-attr]
+    if err is None and len(features) >= 5 and n_new >= 3:
+        err = (f"这一天新建了 {n_new} 个 commit 的特性，过多。请先逐条对照目录，把与已有主题相关的 commit 归入已有特性；"
+               "只有明确开启目录中不存在的新主题时才新建。")
     if err is not None:
         fix = messages + [{"role": "assistant", "content": res.content},
-                          {"role": "user", "content": f"输出未通过校验：{err}。请修正并重新输出完整 JSON。"}]
+                          {"role": "user", "content": f"输出未通过校验或约束：{err}。请修正并重新输出完整 JSON。"}]
         data, _ = chat_json(fix, model=MODEL_PRO, max_tokens=6000)
-        err = _validate(data, records, known_ids)  # type: ignore[arg-type]
+        err = _validate(data, records, known_ids, features)  # type: ignore[arg-type]
         if err is not None:
             raise LLMError(f"daily assignment invalid after retry: {err}")
     out = DayResult(date=records[0]["date"])
@@ -188,7 +210,10 @@ def inherit_ids(old: list[semantic.FeatureDraft], new: list[semantic.FeatureDraf
     """Give new drafts the IDs of overlapping old features (docs/design/01 §7).
 
     A new draft inherits an old feature's id when their commit sets overlap
-    with Jaccard >= 0.5, or they share >= 60% of the smaller core set."""
+    with Jaccard >= 0.5, when they share >= 60% of the smaller core set, or when
+    the old feature is almost entirely absorbed (>= 80% of its commits are inside
+    the new one) — the consolidation-merge case, where the biggest absorbed
+    feature keeps its id."""
     used: set[str] = set()
     report = {"inherited": 0, "new": 0, "deprecated": 0}
     for d in new:
@@ -197,10 +222,13 @@ def inherit_ids(old: list[semantic.FeatureDraft], new: list[semantic.FeatureDraf
             if o.id in used or not o.id:
                 continue
             os_ = set(o.shas)
-            jac = len(ds & os_) / len(ds | os_) if (ds | os_) else 0.0
+            inter = len(ds & os_)
+            jac = inter / len(ds | os_) if (ds | os_) else 0.0
             cores = [len(d.core), len(o.core)]
             core_overlap = len(d.core & o.core) / max(1, min(cores)) if cores else 0.0
-            score = max(jac, core_overlap if core_overlap >= 0.6 else 0.0)
+            absorbed = inter / len(os_) if os_ else 0.0
+            score = max(jac, core_overlap if core_overlap >= 0.6 else 0.0,
+                        absorbed if absorbed >= 0.8 else 0.0)
             if score >= 0.5 and score > best_score:
                 best, best_score = o, score
         if best is not None:
@@ -239,6 +267,7 @@ def replay(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str, records: 
     other: dict[str, str] = {}
     stats = {"days": 0, "commits": 0, "to_existing": 0, "to_new": 0, "to_other": 0,
              "provisional_created": 0, "per_day": []}
+    processed: list[dict] = []
     for date in sorted(by_date):
         day_recs = sorted(by_date[date], key=lambda r: r["committed_at"])
         known = {f["id"] for f in features}
@@ -261,8 +290,9 @@ def replay(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str, records: 
                                  "new": len(features) - before, "features": len(features)})
         print(f"  {date} {len(day_recs):>2} commits -> existing {stats['per_day'][-1]['existing']:>2} "
               f"new {len(features) - before} (features so far {len(features)})", flush=True)
+        processed.extend(day_recs)
         result = semantic.ClusterResult(features=drafts_from_features(features), other=other, stats={})
-        semantic.materialize(cfg, label, from_sha, to_sha, result, records, frozen=False)
+        semantic.materialize(cfg, label, from_sha, to_sha, result, processed, frozen=False)
     if consolidate:
         stats["consolidation"] = consolidate_range(cfg, label, from_sha, to_sha, records, features,
                                                    selfcheck_rounds)
