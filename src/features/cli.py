@@ -108,6 +108,26 @@ def cmd_analyze(args) -> None:
     print(f"[llm usage] {llm.TOTAL.summary()}")
 
 
+def cmd_publish(args) -> None:
+    from . import publish
+    cfg = get_project(args.project)
+    out = publish.publish_range(cfg, args.range)
+    _print(out)
+
+
+def cmd_replay(args) -> None:
+    """Replay an open range day by day (incremental mode validation)."""
+    from . import incremental, llm
+    cfg = get_project(args.project)
+    label, from_sha, to_sha, records = _range_records(cfg, args.range)
+    print(f"[replay] {cfg.name} {label}: {len(records)} commits, "
+          f"{len({r['date'] for r in records})} days", flush=True)
+    stats = incremental.replay(cfg, label, from_sha, to_sha, records,
+                               consolidate=not args.no_consolidate)
+    _print({k: v for k, v in stats.items() if k != "per_day"})
+    print(f"[llm usage] {llm.TOTAL.summary()}")
+
+
 def _parse_params(items: list[str]) -> dict:
     out: dict = {}
     for it in items or []:
@@ -166,6 +186,17 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("reparse-titles", help="re-derive title fields of existing records")
     p.add_argument("--project", default="triton")
     p.set_defaults(func=cmd_reparse_titles)
+
+    p = sub.add_parser("publish", help="build dashboard view for a range")
+    p.add_argument("--project", default="triton")
+    p.add_argument("--range", required=True, help="range label, e.g. v3.8.0..v3.9.0")
+    p.set_defaults(func=cmd_publish)
+
+    p = sub.add_parser("replay", help="replay an open range day by day (incremental mode)")
+    p.add_argument("--project", default="triton")
+    p.add_argument("--range", required=True, help="e.g. v3.9.0..HEAD")
+    p.add_argument("--no-consolidate", action="store_true")
+    p.set_defaults(func=cmd_replay)
 
     args = parser.parse_args(argv)
     args.func(args)

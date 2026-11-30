@@ -33,6 +33,8 @@ class FeatureDraft:
     shas: list[str] = field(default_factory=list)       # full shas
     core: set[str] = field(default_factory=set)         # sha12 that are core
     cluster_ids: list[str] = field(default_factory=list)
+    id: str | None = None                                # pre-assigned (inherited / provisional)
+    provisional: bool = False
 
 
 @dataclass
@@ -370,7 +372,7 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
     features_out: list[dict] = []
     assignments: dict[str, str] = {}
     for n, d in enumerate(result.features, 1):
-        fid = f"f-{cfg.name}-{label}-{n:04d}"
+        fid = d.id or f"f-{cfg.name}-{label}-{n:04d}"
         commits = []
         for s in d.shas:
             r = recs[s]
@@ -397,6 +399,7 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
             "confidence": round(d.confidence, 2),
             "impact": None, "adaptation": None,
             "continues": None,
+            "provisional": d.provisional,
             "provenance": {"clustered_at": now, "model": MODEL_PRO, "clusters": d.cluster_ids},
         }
         write_json(rdir / f"{fid}.json", rec)

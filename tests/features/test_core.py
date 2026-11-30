@@ -145,3 +145,33 @@ def test_apply_ops_merge_rename_split():
 def test_target_range():
     assert semantic.target_range(700) == (10, 28)
     assert semantic.target_range(30) == (5, 8)
+
+
+# --------------------------------------------------------------------------- incremental (pure parts)
+
+def test_inherit_ids_by_overlap():
+    from src.features import incremental
+    a, b, c, d, e, f = "aaaa0000", "bbbb1111", "cccc2222", "dddd3333", "eeee4444", "ffff5555"
+    old = [semantic.FeatureDraft("A", "da", "new_feature", 0.8, [a, b, c], {a[:12]}, ["c"], id="f-1"),
+           semantic.FeatureDraft("B", "db", "perf", 0.7, [d], {d[:12]}, ["c"], id="f-2")]
+    new = [semantic.FeatureDraft("A2", "da2", "new_feature", 0.9, [a, b, c, e], {a[:12], b[:12]}, ["x"]),
+           semantic.FeatureDraft("C", "dc", "refactor", 0.6, [d, e, f], set(), ["y"])]
+    report = incremental.inherit_ids(old, new)
+    assert new[0].id == "f-1"            # Jaccard 3/4 with old A
+    assert new[1].id is None             # only shares 'd' (Jaccard 1/3 with old B) -> below threshold
+    assert report == {"inherited": 1, "new": 1, "deprecated": 1}
+
+
+def test_daily_validate_requires_full_coverage():
+    from src.features import incremental
+    recs = [_rec(f"{i:08x}", ["x"]) for i in range(3)]
+    good = {"assignments": [{"sha": r["sha"][:12], "to": "new", "role": "core"} for r in recs],
+            "new_features": [{"name": "N", "definition": "d", "kind": "new_feature",
+                              "shas": [r["sha"][:12] for r in recs]}]}
+    assert incremental._validate(good, recs, {"f-1"}) is None
+    partial = {"assignments": [{"sha": recs[0]["sha"][:12], "to": "other", "role": "related"}],
+               "new_features": []}
+    assert "exactly once" in incremental._validate(partial, recs, {"f-1"})
+    bad_to = {"assignments": [{"sha": r["sha"][:12], "to": "f-9", "role": "core"} for r in recs],
+              "new_features": []}
+    assert "unknown feature id" in incremental._validate(bad_to, recs, {"f-1"})
