@@ -71,6 +71,8 @@ def _prompt(label: str, n_commits: int, rendered: list[str], lo: int, hi: int,
 
 约束：
 - 目标特性数：{lo}~{hi} 个。超过 {MAX_FEATURE_COMMITS} 个 commit 的特性必须拆开。
+- 不要创建 "miscellaneous"、"small fixes"、"各种杂项" 之类的兜底特性。
+- 与某个主题相关的零散 commit（配套测试、文档、小修、同一系列的后续修正）应作为该特性的 related 成员归入特性，而不是放 other；other 只留给真正无法归属任何主题的 commit，目标不超过总数的 30%。
 - 每个簇只能出现在一个位置（某个特性的 clusters 列表，或 other_clusters）；每个 commit 必须且只能属于一个特性或 other。
 - kind 取值：{" | ".join(KINDS)}。
 - 如果某个簇的大部分 commit 属于特性 A、少数属于特性 B：把簇放在 A 的 clusters 里，再用 moves 把少数 commit 移到 B（to 为目标特性在 features 数组中的下标，-1 表示移到 other）。绝不要把同一个簇同时列在两个特性下。
@@ -119,9 +121,9 @@ def _selfcheck_prompt(items: list[str], candidates: list[tuple[int, int, str]] |
 原则：宁可保留两个小特性，也不要把它们合并成一个大杂烩。合并不相关的特性是最严重的错误。合并后超过 60 个 commit 的要格外谨慎，通常应该改用 split。
 只输出需要执行的修改；没有问题就输出 {"ops": []}。
 {cand}
-- merge：把 features 列表中的多个下标合并为一个，并给合并后的名称与定义（定义用中文）。
-- split：把 feature 中的一个子集 commit 拆成新特性，commits 用 sha 前 12 位（定义用中文）。
-- rename：重命名并重写定义（中文）。
+- merge：把 features 列表中的多个下标合并为一个，并给合并后的名称与定义。名称用英文（沿用上游术语），定义用中文。
+- split：把 feature 中的一个子集 commit 拆成新特性，commits 用 sha 前 12 位。名称英文，定义中文。
+- rename：重命名并重写定义。名称必须是英文（沿用上游术语，如 "TMA cache policy"），定义中文；不要把英文名称改成中文。
 
 输出 JSON：
 {"ops": [{"op": "merge", "features": [0, 2], "name": "...", "definition": "..."},
@@ -274,7 +276,16 @@ def _repair_grouping(data: dict, cluster_ids: set[str], sha12: dict[str, str] | 
             continue
         remap[i] = len(kept)
         kept.append(f)
-    other = [str(c) for c in (data.get("other_clusters") or []) if str(c) in cluster_ids]
+    other = []
+    for c in (data.get("other_clusters") or []):
+        c = str(c)
+        if c not in cluster_ids:
+            continue
+        if c in seen:            # claimed by a feature as well -> feature wins
+            notes.append(f"other_clusters: {c} already in a feature -> removed from other")
+            continue
+        if c not in other:
+            other.append(c)
     missing = sorted(cluster_ids - seen - set(other))
     if missing:
         notes.append(f"{len(missing)} unassigned clusters -> other")
@@ -319,6 +330,12 @@ def _count_problem(data: dict, count_range: tuple[int, int] | None,
     if big:
         return ("以下特性过粗（超过 %d 个 commit），一个特性应该是一个连贯的主题而不是一个模块的全部变更，"
                 "请把它们拆成更具体的子主题：%s" % (MAX_FEATURE_COMMITS_SOFT, "; ".join(big)))
+    if clusters:
+        total = sum(len(c.shas) for c in clusters.values())
+        n_other = sum(len(clusters[c].shas) for c in data.get("other_clusters") or [] if c in clusters)
+        if total and n_other / total > 0.35:
+            return (f"other 占了 {n_other}/{total}（{n_other / total:.0%}），过高。与某个特性相关的零散 commit"
+                    "（配套测试、文档、小修）应作为 related 成员归入该特性；other 只留给真正无法归属的 commit，目标不超过 30%。")
     return None
 
 
@@ -489,6 +506,20 @@ def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
             break
         drafts, other = _apply_ops(ops, drafts, other, recs, sha12)
 
+    # 3b. same name -> same feature (deterministic; the model sometimes leaves twins)
+    drafts = merge_same_name(drafts, recs)
+    # 3c. focused dedup: ask only "merge or keep" for the most similar pairs
+    for _ in range(2):
+        pairs = top_similar_pairs(drafts, recs)
+        if not pairs:
+            break
+        merged = dedup_pass(cfg, drafts, recs, pairs)
+        usage["calls"] += 1
+        stats.setdefault("dedup_merges", []).append(merged)
+        if merged == 0:
+            break
+        drafts = merge_same_name(drafts, recs)
+
     # 4. dedicated split for features that are still too big
     final: list[FeatureDraft] = []
     for d in drafts:
@@ -506,6 +537,20 @@ def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
     drafts.sort(key=lambda d: (recs[d.shas[0]].get("committed_at", ""), d.shas[0]))
     stats.update({"features": len(drafts), "other_commits": len(other), **usage})
     return ClusterResult(features=drafts, other=other, stats=stats)
+
+
+def _common_areas(recs: dict[str, dict], frac: float = 0.12) -> set[str]:
+    """[Area] tags carried by a large share of commits (AMD, NVIDIA, BACKEND ...):
+    sharing them is not evidence of the same theme."""
+    n = len(recs)
+    if n < 50:
+        return set()
+    df: dict[str, int] = {}
+    for r in recs.values():
+        a = r.get("area")
+        if a:
+            df[a] = df.get(a, 0) + 1
+    return {a for a, c in df.items() if c >= frac * n}
 
 
 def _common_dirs(recs: dict[str, dict], frac: float = 0.2) -> set[str]:
@@ -564,8 +609,20 @@ def candidate_duplicates(drafts: list[FeatureDraft], recs: dict[str, dict]) -> l
             union = sigs[i] | sigs[j]
             jac = len(inter) / len(union) if union else 0.0
             nsim = name_similarity(drafts[i].name, drafts[j].name)
-            if (inter and jac >= 0.35) or len(inter) >= 3 or nsim >= 0.5:
-                why = f"名称相似 {nsim:.2f}" if nsim >= 0.5 else "共同目录 " + ", ".join(sorted(inter)[:4])
+            areas_i = {recs.get(s, {}).get("area") for s in drafts[i].shas} - {None}
+            areas_j = {recs.get(s, {}).get("area") for s in drafts[j].shas} - {None}
+            any_i = {clustering._dir_key(f["path"]) for s in drafts[i].shas for f in recs.get(s, {}).get("files", [])}
+            any_j = {clustering._dir_key(f["path"]) for s in drafts[j].shas for f in recs.get(s, {}).get("files", [])}
+            specific_areas = (areas_i & areas_j) - _common_areas(recs)
+            same_area_dirs = bool(specific_areas) and bool(any_i & any_j)
+            if (inter and jac >= 0.35) or len(inter) >= 3 or nsim >= 0.5 or same_area_dirs:
+                if nsim >= 0.5:
+                    why = f"名称相似 {nsim:.2f}"
+                elif same_area_dirs:
+                    why = (f"同 area {','.join(sorted(specific_areas)[:2])}，共同目录 "
+                           f"{', '.join(sorted(any_i & any_j)[:3])}")
+                else:
+                    why = "共同目录 " + ", ".join(sorted(inter)[:4])
                 out.append((i, j, why))
     return out
 
@@ -599,7 +656,8 @@ def _apply_ops(ops: list[dict], drafts: list[FeatureDraft], other: dict[str, str
             coherent = []
             for t, k in zip(targets[1:], idxs[1:]):
                 pair = (min(idxs[0], k), max(idxs[0], k))
-                if pair in allowed_pairs or _related(base, t, recs, common) or \
+                same_area = bool((_areas_of(base, recs) & _areas_of(t, recs)) - _common_areas(recs))
+                if pair in allowed_pairs or _related(base, t, recs, common) or same_area or \
                         name_similarity(base.name, t.name) >= 0.5:
                     coherent.append(t)
                 else:
@@ -646,6 +704,83 @@ def _apply_ops(ops: list[dict], drafts: list[FeatureDraft], other: dict[str, str
     return drafts, other
 
 
+def merge_same_name(drafts: list[FeatureDraft], recs: dict[str, dict]) -> list[FeatureDraft]:
+    """Merge drafts whose names are (near-)identical.  From a reader's point of view
+    two features with the same name are one feature; the self-check does not always
+    do it, so do it deterministically."""
+    groups: dict[str, FeatureDraft] = {}
+    out: list[FeatureDraft] = []
+    for d in drafts:
+        key = " ".join(sorted(_name_tokens(d.name))) or d.name.lower()
+        if key in groups:
+            g = groups[key]
+            g.shas = sorted(set(g.shas) | set(d.shas), key=lambda s: (recs[s].get("committed_at", ""), s))
+            g.core |= d.core
+            g.cluster_ids = list(dict.fromkeys(g.cluster_ids + d.cluster_ids))
+            g.confidence = min(g.confidence, d.confidence)
+            if len(d.definition) > len(g.definition):
+                g.definition = d.definition
+            print(f"  [same-name] merged {d.name!r} into {g.name!r}", flush=True)
+        else:
+            groups[key] = d
+            out.append(d)
+    return out
+
+
+def top_similar_pairs(drafts: list[FeatureDraft], recs: dict[str, dict], max_pairs: int = 40
+                      ) -> list[tuple[int, int, float, str]]:
+    """Most similar feature pairs by a combined score (name tokens, specific dirs, areas)."""
+    common_d = _common_dirs(recs)
+    common_a = _common_areas(recs)
+    sigs = [_dir_sig(d, recs, common_d) for d in drafts]
+    areas = [{recs.get(s, {}).get("area") for s in d.shas} - {None} - common_a for d in drafts]
+    out = []
+    for i in range(len(drafts)):
+        for j in range(i + 1, len(drafts)):
+            nsim = name_similarity(drafts[i].name, drafts[j].name)
+            inter, union = sigs[i] & sigs[j], sigs[i] | sigs[j]
+            dj = len(inter) / len(union) if union else 0.0
+            aj = len(areas[i] & areas[j]) / len(areas[i] | areas[j]) if (areas[i] | areas[j]) else 0.0
+            score = 2.0 * nsim + dj + 0.5 * aj
+            if score >= 0.5 and (nsim > 0 or inter or (areas[i] & areas[j])):
+                out.append((i, j, score, f"名称相似 {nsim:.2f}；共同目录 {', '.join(sorted(inter)[:3]) or '-'}；"
+                                        f"共同 area {', '.join(sorted(areas[i] & areas[j])[:2]) or '-'}"))
+    out.sort(key=lambda t: -t[2])
+    return out[:max_pairs]
+
+
+def dedup_pass(cfg: ProjectConfig, drafts: list[FeatureDraft], recs: dict[str, dict],
+               pairs: list[tuple[int, int, float, str]]) -> int:
+    """One call: for each candidate pair decide merge / keep.  Returns merges applied."""
+    items = [f"({i}, {j}) 证据：{why}\n    A: {_render_draft(drafts[i], recs)}\n    B: {_render_draft(drafts[j], recs)}"
+             for i, j, _, why in pairs]
+    prompt = ("下面是若干对疑似重复的特性。逐对判断：两者是否描述同一个主题（同一能力或同一改造）？"
+              "只有当它们明显是同一件事时才合并；主题相近但可以独立存在的（例如同一模块的两个不同改造）保持分开。\n\n"
+              '输出 JSON：{"decisions": [{"pair": [i, j], "merge": true|false}]}\n\n' + "\n\n".join(items))
+    data, res = chat_json([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt}],
+                          model=MODEL_PRO, max_tokens=4000)
+    LAST_RAW.append(res.content)
+    decisions = (data or {}).get("decisions") or []  # type: ignore[union-attr]
+    to_merge: list[tuple[int, int]] = []
+    for dcn in decisions:
+        pr = dcn.get("pair") if isinstance(dcn, dict) else None
+        if dcn.get("merge") and isinstance(pr, list) and len(pr) == 2 and all(isinstance(x, int) for x in pr):
+            to_merge.append((pr[0], pr[1]))
+    # apply by object reference, largest index first
+    applied = 0
+    for i, j in sorted(to_merge, key=lambda t: -max(t)):
+        if 0 <= i < len(drafts) and 0 <= j < len(drafts) and i != j:
+            a, b = drafts[i], drafts[j]
+            a.shas = sorted(set(a.shas) | set(b.shas), key=lambda s: (recs[s].get("committed_at", ""), s))
+            a.core |= b.core
+            a.cluster_ids = list(dict.fromkeys(a.cluster_ids + b.cluster_ids))
+            a.confidence = min(a.confidence, b.confidence)
+            print(f"  [dedup] merged {b.name!r} into {a.name!r}", flush=True)
+            drafts.remove(b)
+            applied += 1
+    return applied
+
+
 # --------------------------------------------------------------------------- oversized drafts
 
 def _split_prompt(d: FeatureDraft, recs: dict[str, dict], lo: int, hi: int, max_each: int) -> str:
@@ -681,10 +816,13 @@ commit 列表：
 def _fallback_split(d: FeatureDraft, recs: dict[str, dict], max_each: int) -> list[FeatureDraft]:
     """Deterministic split when the model will not cooperate: group commits by
     their most specific directory and pack groups into chunks <= max_each."""
+    common = _common_dirs(recs) | {"CMakeLists.txt", "cmake", ".github", "Makefile", "bin"}
     groups: dict[str, list[str]] = {}
     for s in d.shas:
         fs = [f["path"] for f in recs[s].get("files", [])]
-        key = clustering._dir_key(fs[0], 3) if fs else "(none)"
+        keys = [clustering._dir_key(f, 3) for f in fs]
+        specific = [k for k in keys if k.split("/")[0] not in common and k not in common]
+        key = specific[0] if specific else (keys[0] if keys else "(none)")
         groups.setdefault(key, []).append(s)
     chunks: list[list[str]] = []
     for key in sorted(groups, key=lambda k: -len(groups[k])):
@@ -695,9 +833,11 @@ def _fallback_split(d: FeatureDraft, recs: dict[str, dict], max_each: int) -> li
     out = []
     for k, chunk in enumerate(chunks, 1):
         shas = sorted(chunk, key=lambda s: (recs[s].get("committed_at", ""), s))
-        dirs = sorted({clustering._dir_key(recs[s]["files"][0]["path"]) for s in shas
-                       if recs[s].get("files")})
-        name = f"{d.name} ({'/'.join(dirs[:2]) or f'part {k}'})"
+        areas = sorted({recs[s].get("area") for s in shas if recs[s].get("area")})
+        dirs = sorted({clustering._dir_key(f["path"], 3) for s in shas for f in recs[s].get("files", [])
+                       if clustering._dir_key(f["path"], 3).split("/")[0] not in common})
+        label = "/".join(areas[:2]) if areas else (dirs[0] if dirs else f"part {k}")
+        name = f"{d.name} ({label})"
         out.append(FeatureDraft(name=name, definition=d.definition, kind=d.kind,
                                 confidence=round(max(0.0, d.confidence - 0.15), 2),
                                 shas=shas, core={s[:12] for s in shas}, cluster_ids=list(d.cluster_ids)))
@@ -746,7 +886,8 @@ def split_big(cfg: ProjectConfig, d: FeatureDraft, recs: dict[str, dict]
             biggest = max(parts, key=lambda p: len(p.shas))
             biggest.shas = sorted(biggest.shas + leftover,
                                   key=lambda x: (recs[x].get("committed_at", ""), x))
-        if len(parts) >= 2 and all(len(p.shas) <= max_each for p in parts):
+        limit = max(60, int(max_each * 1.5))
+        if len(parts) >= 2 and all(len(p.shas) <= limit for p in parts):
             return parts, usage, "model"
         messages = messages + [
             {"role": "assistant", "content": res.content},
