@@ -31,18 +31,29 @@ def _is_patch_tag(tag: str) -> bool:
 
 
 def _resolve_tag_sha(cfg: ProjectConfig, tag: str) -> str | None:
-    sha = gitutil.rev_parse(cfg.clone, tag)
-    if sha:
-        return sha
+    """Resolve a release tag to a commit sha.
+
+    The GitHub API is authoritative: local clones often carry tags from several
+    remotes with clashing names (triton and triton-ascend both tag vX.Y.Z), so the
+    local ``v3.9.0`` may belong to the other repository.  The commit is fetched
+    into the clone when missing so that merge-base / rev-list work on it."""
+    sha: str | None = None
     try:
         ref = githubapi.get_json(f"/repos/{cfg.repo}/git/ref/tags/{tag}")
         assert isinstance(ref, dict)
         obj = ref["object"]
         if obj.get("type") == "tag":  # annotated tag -> deref
             obj = githubapi.get_json(f"/repos/{cfg.repo}/git/tags/{obj['sha']}")  # type: ignore[assignment]
-        return obj["sha"]  # type: ignore[index]
+        sha = obj.get("sha")  # type: ignore[union-attr]
     except Exception:
-        return None
+        sha = None
+    if not sha:
+        return gitutil.rev_parse(cfg.clone, tag)
+    if not gitutil.rev_parse(cfg.clone, sha):
+        gitutil.run_git(cfg.clone, "fetch", "--quiet", cfg.remote, sha, check=False)
+        if not gitutil.rev_parse(cfg.clone, sha):
+            return None
+    return sha
 
 
 def compute_anchor(cfg: ProjectConfig, tag_sha: str, published_at: str) -> dict:
@@ -114,6 +125,11 @@ def resolve_range(cfg: ProjectConfig, spec: str) -> tuple[str, str, str]:
         tok = tok.strip()
         if tok in ("HEAD", "open", ""):
             return gitutil.main_tip(cfg.clone, cfg.main_ref)
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", tok):
+            sha = gitutil.last_commit_before(cfg.clone, cfg.main_ref, f"{tok}T23:59:59")
+            if not sha:
+                raise SystemExit(f"no commit on {cfg.main_ref} before {tok}")
+            return sha
         if tok in by_tag and by_tag[tok].get("anchor_sha"):
             return by_tag[tok]["anchor_sha"]
         sha = gitutil.rev_parse(cfg.clone, tok)

@@ -135,6 +135,14 @@ def cmd_replay(args) -> None:
     print(f"[llm usage] {llm.TOTAL.summary()}")
 
 
+def cmd_summarize(args) -> None:
+    from . import llm, summary
+    cfg = get_project(args.project)
+    stats = summary.run_summaries(cfg, args.range, force=args.force)
+    _print(stats)
+    print(f"[llm usage] {llm.TOTAL.summary()}")
+
+
 def cmd_report(args) -> None:
     from . import report
     cfg = get_project(args.project)
@@ -210,6 +218,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--range", required=True, help="e.g. v3.9.0..HEAD")
     p.add_argument("--no-consolidate", action="store_true")
     p.set_defaults(func=cmd_replay)
+
+    p = sub.add_parser("summarize", help="write a paragraph summary per feature (triton-ascend)")
+    p.add_argument("--project", default="triton-ascend")
+    p.add_argument("--range", required=True)
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_summarize)
 
     p = sub.add_parser("report", help="markdown evaluation report for a range")
     p.add_argument("--project", default="triton")
