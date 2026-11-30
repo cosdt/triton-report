@@ -65,8 +65,15 @@ def cmd_cluster(args) -> None:
     label, from_sha, to_sha, records = _range_records(cfg, args.range)
     params = clustering.Params(**_parse_params(args.param))
     print(f"[cluster] {cfg.name} {label}: {len(records)} commits", flush=True)
-    result = semantic.cluster_records(cfg, label, records, params,
-                                      selfcheck_rounds=0 if args.no_selfcheck else 2)
+    try:
+        result = semantic.cluster_records(cfg, label, records, params,
+                                          selfcheck_rounds=0 if args.no_selfcheck else 2)
+    except Exception as exc:
+        dbg = cfg.features_dir / "_debug"
+        dbg.mkdir(parents=True, exist_ok=True)
+        for i, raw in enumerate(semantic.LAST_RAW, 1):
+            (dbg / f"{label}_group_attempt{i}.txt").write_text(raw, encoding="utf-8")
+        raise
     stats = {k: v for k, v in result.stats.items()}
     _print(stats)
     out = semantic.materialize(cfg, label, from_sha, to_sha, result, records, frozen=args.frozen)
@@ -126,6 +133,12 @@ def cmd_replay(args) -> None:
                                consolidate=not args.no_consolidate)
     _print({k: v for k, v in stats.items() if k != "per_day"})
     print(f"[llm usage] {llm.TOTAL.summary()}")
+
+
+def cmd_report(args) -> None:
+    from . import report
+    cfg = get_project(args.project)
+    print(report.build_report(cfg, args.range, full=args.full))
 
 
 def _parse_params(items: list[str]) -> dict:
@@ -197,6 +210,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--range", required=True, help="e.g. v3.9.0..HEAD")
     p.add_argument("--no-consolidate", action="store_true")
     p.set_defaults(func=cmd_replay)
+
+    p = sub.add_parser("report", help="markdown evaluation report for a range")
+    p.add_argument("--project", default="triton")
+    p.add_argument("--range", required=True)
+    p.add_argument("--full", action="store_true", help="list all commits per feature")
+    p.set_defaults(func=cmd_report)
 
     args = parser.parse_args(argv)
     args.func(args)

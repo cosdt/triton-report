@@ -74,7 +74,7 @@ def test_build_edges_and_precluster():
 
 def test_precluster_splits_oversized_community():
     recs = [_rec(f"{i:08x}", ["lib/Dialect/Gluon/f.cc"], "AMD", "2026-09-01") for i in range(30)]
-    clusters, stats = clustering.precluster(recs, clustering.Params(max_cluster=10))
+    clusters, stats = clustering.precluster(recs, clustering.Params(max_cluster=10, hub_df_max=100))
     assert all(len(c.shas) <= 10 for c in clusters)
     assert sum(len(c.shas) for c in clusters) == 30 and stats["split_communities"] == 1
 
@@ -123,7 +123,9 @@ def test_to_drafts_applies_moves_and_other():
 
 
 def test_apply_ops_merge_rename_split():
-    recs = [_rec(f"{i:08x}", ["x"], day=f"2026-09-0{i+1}") for i in range(6)]
+    shared = ["lib/Dialect/Gluon/a.cc", "third_party/amd/x.cc"]
+    recs = [_rec(f"{i:08x}", shared if i < 5 else ["python/triton/c.py"], day=f"2026-09-0{i+1}")
+            for i in range(6)]
     rmap = {r["sha"]: r for r in recs}
     sha12 = semantic._sha12_map(recs)
     d0 = semantic.FeatureDraft("A", "da", "new_feature", 0.8, [r["sha"] for r in recs[:3]],
