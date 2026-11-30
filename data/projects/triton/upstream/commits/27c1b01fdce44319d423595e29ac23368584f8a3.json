@@ -1,0 +1,61 @@
+{
+ "sha": "27c1b01fdce44319d423595e29ac23368584f8a3",
+ "title": "fix(autotuner): keep at least one config when a fractional top_k rounds to zero (#10689)",
+ "desc": "fix(autotuner): keep at least one config when a fractional top_k rounds to zero",
+ "area": "python/test",
+ "areas": [],
+ "type": null,
+ "pr": 10689,
+ "backport_pr": null,
+ "author": {
+  "name": "Yufeng He",
+  "email": "40085740+he-yufeng@users.noreply.github.com"
+ },
+ "committed_at": "2026-06-23T22:38:35-04:00",
+ "date": "2026-06-23",
+ "files": [
+  {
+   "path": "python/test/unit/runtime/test_autotuner.py",
+   "status": "M",
+   "additions": 26,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/runtime/autotuner.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 31,
+  "deletions": 1
+ },
+ "body_excerpt": "## Summary\n\n`Autotuner.prune_configs` treats a float `top_k <= 1.0` as a fraction of\nthe configs:\n\n```python\nif isinstance(top_k, float) and top_k <= 1.0:\n    top_k = int(len(self.configs) * top_k)\n```\n\nFor a small config set a small fraction rounds down to zero — e.g.\n`int(2 * 0.3) == 0`. The perf-model branch then slices\n`sorted(est_timing.keys(), ...)[:0]` and returns an **empty** config\nlist. Back in `run()` the benchmark path builds an empty `timings` dict\nand `min(timings, key=timings.get)` raises `ValueError: min() arg is an\nempty sequence`.\n\n`top_k` (including the fractional form, type-checked at the same spot)\nis a documented `prune_configs_by` field, and `early_config_prune`\nalready guarantees \"at least one config\" — but the fractional `top_k`\npath doesn't.\n\n## Fix\n\n`max(1, int(len(self.configs) * top_k))` — always keep at least the\nsingle best config, matching the `early_config_prune` guarantee. Normal\nfractions and integer `top_k` are unaffected (`int(5 * 0.5) == 2`; an\ninteger `top_k` skips this branch). When it resolves to a single config,\nthe existing single-pruned-config fast path (#10413) takes over and\nskips benchmarking.\n\n## Test\n\nAdded `test_prune_configs_fracti",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\n`Autotuner.prune_configs` treats a float `top_k <= 1.0` as a fraction of the configs:\n\n```python\nif isinstance(top_k, float) and top_k <= 1.0:\n    top_k = int(len(self.configs) * top_k)\n```\n\nFor a small config set a small fraction rounds down to zero — e.g. `int(2 * 0.3) == 0`. The perf-model branch then slices `sorted(est_timing.keys(), ...)[:0]` and returns an **empty** config list. Back in `run()` the benchmark path builds an empty `timings` dict and `min(timings, key=timings.get)` raises `ValueError: min() arg is an empty sequence`.\n\n`top_k` (including the fractional form, type-checked at the same spot) is a documented `prune_configs_by` field, and `early_config_prune` already guarantees \"at least one config\" — but the fractional `top_k` path doesn't.\n\n## Fix\n\n`max(1, int(len(self.configs) * top_k))` — always keep at least the single best config, matching the `early_config_prune` guarantee. Normal fractions and integer `top_k` are unaffected (`int(5 * 0.5) == 2`; an integer `top_k` skips this branch). When it resolves to a single config, the existing single-pruned-config fast path (#10413) takes over and skips benchmarking.\n\n## Test\n\nAdded `test_prune_configs_fractional_top_k_keeps_one`, mirroring `test_prune_configs`: two configs + a perf model + `top_k=0.3` (which truncates to 0). Before the fix the autotuned launch raises the empty-`min()` `ValueError`; after it the best config is kept and the kernel runs.\n\n## Verification\n\nI verified the truncation logic a",
+  "linked_issues": [
+   10413
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Ensures Autotuner.prune_configs never returns an empty config list when a fractional top_k rounds to zero by keeping at least one config.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton/runtime",
+   "python/test"
+  ],
+  "touched_interfaces": [
+   "Autotuner.prune_configs"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0001",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:25:27Z"
+}

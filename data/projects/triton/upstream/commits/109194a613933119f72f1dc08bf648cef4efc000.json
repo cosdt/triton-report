@@ -1,0 +1,99 @@
+{
+ "sha": "109194a613933119f72f1dc08bf648cef4efc000",
+ "title": "[KERNELS] Fuse forward FP4 layout conversion (#11495)",
+ "desc": "Fuse forward FP4 layout conversion",
+ "area": "KERNELS",
+ "areas": [
+  "KERNELS"
+ ],
+ "type": null,
+ "pr": 11495,
+ "backport_pr": null,
+ "author": {
+  "name": "Roman Novak",
+  "email": "170452805+roman-openai@users.noreply.github.com"
+ },
+ "committed_at": "2026-08-28T14:45:46+00:00",
+ "date": "2026-08-28",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_tensor.py",
+   "status": "M",
+   "additions": 58,
+   "deletions": 14
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor_details/test_layout_blackwell.py",
+   "status": "M",
+   "additions": 27,
+   "deletions": 7
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor_details/test_layout_hopper.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 5
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/base.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_value.py",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_value_shuffled.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/hopper_value.py",
+   "status": "M",
+   "additions": 70,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/strided.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 191,
+  "deletions": 27
+ },
+ "body_excerpt": "Strided-to-device FP4 layout conversion currently allocates canonical\nstorage before producing the final encoding. This adds a full-sized\nbuffer and extra copies.\n\nAdd destination dispatch for direct conversion from strided FP4 storage.\nHopper combines repacking, padding, permutation and bit encoding in one\nkernel. Blackwell writes the final allocation through the existing\nrepacking/shuffle code. Other conversions keep their existing paths;\nCPU/meta tensors and unsupported forward packing use the reference\nimplementation.\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and\nlogical shape `(16, 4096, 4096)`; the output is 128 MiB. Packing is the\n`StridedLayout` major dimension; Hopper uses `mma_version=3`, and\nshuffled Blackwell uses `block_k=128, block_n=256`. Build the source on\nCPU, then copy only that storage to CUDA.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup |\nPeak MiB, base → PR |\n|---|---:|---:|---:|---:|---:|---:|\n| H100 / Hopper | -1 | -1 | 0.830 | 0.132 | 6.29× | 256.0 → 128.0 |\n| H100 / Hopper | -1 | -2 | 3.350 | 0.164 | 20.45× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -1 | 2.338 | 0.166 | 14.06× | 256.0 → 128.0 |\n|",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Strided-to-device FP4 layout conversion currently allocates canonical storage before producing the final encoding. This adds a full-sized buffer and extra copies.\n\nAdd destination dispatch for direct conversion from strided FP4 storage. Hopper combines repacking, padding, permutation and bit encoding in one kernel. Blackwell writes the final allocation through the existing repacking/shuffle code. Other conversions keep their existing paths; CPU/meta tensors and unsupported forward packing use the reference implementation.\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and logical shape `(16, 4096, 4096)`; the output is 128 MiB. Packing is the `StridedLayout` major dimension; Hopper uses `mma_version=3`, and shuffled Blackwell uses `block_k=128, block_n=256`. Build the source on CPU, then copy only that storage to CUDA.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup | Peak MiB, base → PR |\n|---|---:|---:|---:|---:|---:|---:|\n| H100 / Hopper | -1 | -1 | 0.830 | 0.132 | 6.29× | 256.0 → 128.0 |\n| H100 / Hopper | -1 | -2 | 3.350 | 0.164 | 20.45× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -1 | 2.338 | 0.166 | 14.06× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -2 | 4.862 | 0.135 | 36.07× | 256.0 → 128.0 |\n| GB300 / Blackwell | — | -1 | 1.564 | 1.545 | 1.01× | 256.0 → 128.0 |\n| GB300 / Blackwell | — | -2 | 3.006 | 0.073 | 41.37× | 256.0 → 128.0 |\n| GB300 / Blackwell shuffled | — | -1 | 0.132 | 0.102 | 1.30× | 256.0 → 128.0 |\n| GB300 /",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds destination dispatch so strided FP4 tensors convert directly into Hopper/Blackwell layout encodings, avoiding intermediate canonical buffers and copies.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton_kernels"
+  ],
+  "touched_interfaces": [
+   "strided",
+   "hopper_value",
+   "blackwell_value",
+   "LayoutDetails"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:15Z"
+}

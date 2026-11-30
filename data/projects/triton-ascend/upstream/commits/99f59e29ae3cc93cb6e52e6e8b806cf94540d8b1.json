@@ -1,0 +1,71 @@
+{
+ "sha": "99f59e29ae3cc93cb6e52e6e8b806cf94540d8b1",
+ "title": "[Launcher](fix) size workspace by 64-bit program count (#2875)",
+ "desc": "size workspace by 64-bit program count",
+ "area": "Launcher",
+ "areas": [
+  "Launcher"
+ ],
+ "type": "fix",
+ "pr": 2875,
+ "backport_pr": null,
+ "author": {
+  "name": "zhoudequan",
+  "email": "48673368+Return1456@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-05T20:13:46+08:00",
+ "date": "2026-11-05",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/launcher_src/launcher_args.h",
+   "status": "M",
+   "additions": 10,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/backend/launcher_src/launcher_runtime.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_launcher_workspace_overflow.py",
+   "status": "A",
+   "additions": 119,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 130,
+  "deletions": 6
+ },
+ "body_excerpt": "* [Launcher](fix) workspace 按 64 位逻辑块数计算，不再受 block_dim 限制\n\nissue #2797 报告 workspace 申请时按 32 位乘法导致溢出。main-dev 的 launcher 已重构为 C++ 共享运行时，但 prepareGrid 仍把逻辑块总数压进 uint32_t，超过上限即抛 overflow_error，即使 AUTO_MAP 已把实际下发块数压到物理核数。\n\n改为拆分两个语义：logicalBlocks 提升为 uint64_t，workspace = workspace_size * logicalBlocks 全程 64 位；physicalBlocks 保持 uint32_t，只对真正下发给 CANN 的 block_dim 做 32 位校验。同时把 GRID_WARNING 打印格式改为 %llu。\n\n新增 launcher_workspace_probe.cpp 与 test_workspace_overflow_2797.py：issue 原始 shape (256,64,1) 下 workspace == 2^32 且不截断；AUTO_MAP 下 logical=2^32、physical=40、workspace 按 64 位计算；未开 AUTO_MAP 时仍明确报错。\n\n* [Launcher](fix) 按 clang-format/yapf 规范化新增测试文件格式\n\nCI pre-commit 的 clang-format(v19.1.6) 与 yapf(0.43.0) 要求调整 launcher_workspace_probe.cpp 的注释折行与三元表达式排版，以及 test_workspace_overflow_2797.py 的参数列表折行。改动仅为格式，无逻辑变化。\n\n* test(launcher) 按仓库规范调整 workspace 测试的命名与位置\n\n1. 测试文件改名为 test_launcher_workspace_overflow.py，与 test_launcher_empty_signature.py、test_launcher_export_api.py 保持一致；\n\n2. 独立 C++ probe 从 pytest_ut 移到 unittest/launcher_ut/，避免把 C++ 用例混在 python 用例目录；\n\n3. 去掉文件头与注释里的 issue 编号信息。\n\n* Update bisheng-version.txt\n\n* Revert \"Update bisheng-version.txt\"\n\n本 PR 只处理 #2797 的 workspace 32 位溢出，bisheng 依赖包版本的变更不属于该修复范围，\n因",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## 背景\n\n修复 issue #2797：launcher 申请 workspace 时乘法按 32 位计算导致溢出，workspace 申请失败，kernel 无法启动。\n\n`main-dev` 上 launcher 已重构为 C++ 共享运行时（`third_party/ascend/backend/launcher_src/`），旧 `driver.py` 生成路径中真正的溢出点已随重构消失，但 `prepareGrid` 引入了一个新的等价缺陷。\n\n## 问题\n\n`LaunchGrid` 把「全部逻辑 program 数」和「下发给 CANN 的 block_dim」压在同一个 `uint32_t` 上：\n\n```cpp\nstruct LaunchGrid {\n  std::array<int32_t, 3> grid;\n  uint32_t logicalBlocks, physicalBlocks;   // 两者共用 32 位\n};\n...\nuint64_t blocks = checkedMultiply(checkedMultiply(grid[0], grid[1]), grid[2]);\nif (blocks > std::numeric_limits<uint32_t>::max())\n  throw std::overflow_error(\"launch grid exceeds uint32 block count\");\nresult.logicalBlocks = blocks;\n```\n\n带来两个问题：\n\n1. grid 乘积超过 2^32-1 时**直接抛异常**。即使开启 AUTO_MAP、实际只下发物理核数（例如 40）个 block，kernel 依然无法启动。\n2. workspace 本应按**全部逻辑 program** 计算（`workspace_size * logicalBlocks`），却被迫继承 block_dim 的 32 位上限。\n\n## AUTO_MAP 场景说明\n\n`TRITON_NPU_AUTO_MAP`（`launcher_abi.h` 中 `1 << 3`）对应编译期元数据 `metadata.auto_blockify_enabled`，即昇腾的 auto-blockify 机制：**编译期把 grid 当作逻辑网格，启动期折叠到物理核**。\n\n- **判定**：`compiler.py` 在 pure-SIMT，或非 auto-blockify 黑名单算子且未被 PTSM 接管时置 `auto_blockify_enabled`；`launcher.py` 据此设置 `AUTO_MAP` flag。两侧共享同一份 gating 元数据，保证不会出现「按一种模式编译、按另一种模式启动」。\n- **编译期**：`SIMTAutoBlockify` pass 把 kernel 体包进一层 `scf.for`，每个物理块循环处理多个逻辑块 id（`logicalBlockNum - 核号` 为上界）。\n- **运行期**：`physicalBlocks = min(logicalBlocks, spec.physical_blocks)`，其中 `spec.physical_blocks` 取 AI Core 数（`mix_mode == \"aiv\"` 时取 Vector Core 数），通常几十到几百。\n\n所以 AUTO_MAP 下 `logicalBlocks` 超过 2^3",
+  "linked_issues": [
+   2797
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes workspace sizing to use 64-bit logical program counts, preventing overflow that prevented kernel launch on large grids.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend/backend/launcher_src"
+  ],
+  "touched_interfaces": [
+   "LaunchGrid"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0009",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:29Z"
+}

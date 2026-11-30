@@ -1,0 +1,100 @@
+{
+ "sha": "b580312a0f9b8a1b972f7dca69634e4b8b372583",
+ "title": "[Membar] Enhance multi-buffered buffer-index disjointness analysis  (#10087)",
+ "desc": "Enhance multi-buffered buffer-index disjointness analysis",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 10087,
+ "backport_pr": null,
+ "author": {
+  "name": "Jungwook Park",
+  "email": "jungwook.park@amd.com"
+ },
+ "committed_at": "2026-08-08T09:17:56-07:00",
+ "date": "2026-08-08",
+ "files": [
+  {
+   "path": "include/triton/Analysis/BufferIndexAnalysis.h",
+   "status": "A",
+   "additions": 92,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Analysis/Function.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 1
+  },
+  {
+   "path": "include/triton/Analysis/Membar.h",
+   "status": "M",
+   "additions": 27,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Analysis/BufferIndexAnalysis.cpp",
+   "status": "A",
+   "additions": 340,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Analysis/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Analysis/Membar.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 1
+  },
+  {
+   "path": "test/Analysis/test-membar.mlir",
+   "status": "M",
+   "additions": 357,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/amd/amdgpu_membar.mlir",
+   "status": "M",
+   "additions": 172,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 1021,
+  "deletions": 6
+ },
+ "body_excerpt": "## Summary\n\nExtend the membar analysis so it can skip barriers between accesses to\ndifferent slots of a multi-buffered shared-memory allocation when the\ndynamic slot indices are provably different within one iteration of the\nenclosing region. Today the analysis conservatively assumes any two\naccesses to the same `ttg.local_alloc` alias, which inserts unnecessary\n`ttg.barrier local` ops between, e.g., a pipelined write at `(phase + 1)\n% N` and a read at `phase % N`.\n\n## What the analysis does\n\n- `AllocationSlice` now carries the `Value` produced as the operand of\n`ttg.memdesc_index`, plus an `isLoopCarried` bit.\n- `intersects()` short-circuits to \"disjoint\" when both slices have a\nbuffer-index value and those values are provably different under the\nSSA-identity invariant.\n- A new translation unit `lib/Analysis/BufferIndexAnalysis.cpp`\nimplements the decomposition. Its single public entry point is `bool\nareIndicesProvablyDifferent(Value, Value)`; `Membar.h` exposes only that\nsignature.\n- Decomposition recognizes:\n  - compile-time constants,\n  - `arith.addi` with a constant on either side,\n  - `arith.remsi x, N` with a positive constant modulus,\n- the pipeliner's `select(cmpi sge/slt ",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\r\n\r\nExtend the membar analysis so it can skip barriers between accesses to different slots of a multi-buffered shared-memory allocation when the dynamic slot indices are provably different within one iteration of the enclosing region. Today the analysis conservatively assumes any two accesses to the same `ttg.local_alloc` alias, which inserts unnecessary `ttg.barrier local` ops between, e.g., a pipelined write at `(phase + 1) % N` and a read at `phase % N`.\r\n\r\n## What the analysis does\r\n\r\n- `AllocationSlice` now carries the `Value` produced as the operand of `ttg.memdesc_index`, plus an `isLoopCarried` bit.\r\n- `intersects()` short-circuits to \"disjoint\" when both slices have a buffer-index value and those values are provably different under the SSA-identity invariant.\r\n- A new translation unit `lib/Analysis/BufferIndexAnalysis.cpp` implements the decomposition. Its single public entry point is `bool areIndicesProvablyDifferent(Value, Value)`; `Membar.h` exposes only that signature.\r\n- Decomposition recognizes:\r\n  - compile-time constants,\r\n  - `arith.addi` with a constant on either side,\r\n  - `arith.remsi x, N` with a positive constant modulus,\r\n  - the pipeliner's `select(cmpi sge/slt (addi(base, 1), N), 0, addi(base, 1))` idiom, only when `C == 1` and `base` is provably in `[-1, N)` (constant-in-range, `remsi`-wrapped, or an `scf.for` iter_arg whose init is in range and whose yield-back is the same select). Other forms are left opaque.\r\n- Loop backedges are detect",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Extend membar analysis with a buffer-index analysis so barriers between provably disjoint slots of multi-buffered shared-memory allocations can be elided.",
+  "category": "perf",
+  "touched_modules": [
+   "lib/Analysis",
+   "include/triton/Analysis",
+   "test/Analysis",
+   "test/Conversion"
+  ],
+  "touched_interfaces": [
+   "BufferIndexAnalysis",
+   "Membar"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0020",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:32Z"
+}

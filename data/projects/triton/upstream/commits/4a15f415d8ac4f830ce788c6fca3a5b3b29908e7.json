@@ -1,0 +1,63 @@
+{
+ "sha": "4a15f415d8ac4f830ce788c6fca3a5b3b29908e7",
+ "title": "[triton_kernels] Avoid Torch imports in numerics and target_info (#11670)",
+ "desc": "Avoid Torch imports in numerics and target_info",
+ "area": "triton_kernels",
+ "areas": [
+  "triton_kernels"
+ ],
+ "type": null,
+ "pr": 11670,
+ "backport_pr": null,
+ "author": {
+  "name": "Joey Yu",
+  "email": "lyu@openai.com"
+ },
+ "committed_at": "2026-09-10T03:41:58+00:00",
+ "date": "2026-09-10",
+ "files": [
+  {
+   "path": "python/triton_kernels/triton_kernels/numerics.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/target_info.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 7,
+  "deletions": 3
+ },
+ "body_excerpt": "## Summary\n\nImport `triton_kernels.numerics` and `triton_kernels.target_info`\nwithout loading PyTorch. Defer numerics type annotations and use\nTriton's native device-property query in `num_sms()`, preserving its\ndevice-0 behavior.\n\nFresh-process import medians versus main (`691a6deec4`):\n\n| Module | Before | After |\n| --- | ---: | ---: |\n| `numerics` | 708 ms | 7 ms |\n| `target_info` | 944 ms | 272 ms |\n\nMeasured on macOS arm64 with Python 3.12.9 and PyTorch 2.11.0: five\nalternating samples per version after warmup. Each import starts with\nTorch unloaded; savings are not additive.\n\n## Validation\n\nOn four NVIDIA GB300 GPUs, the native query returned **152\nmultiprocessors** per GPU, matching PyTorch. It passed with Torch\nimports blocked and `TRITON_DEFAULT_BACKEND=nvidia`. Automatic discovery\nalso passed with #11666 applied; backend discovery on unmodified main\nstill imports Torch independently of this helper. No AMD GPU was tested.\n\nPassed on CPU (macOS arm64). This checks both module imports and default\nnumerics metadata while rejecting every Torch import attempt:\n\n```bash\nPYTHONPATH=python/triton_kernels python - <<'PY'\nimport builtins\nimport sys\n\noriginal_import = builtins.__impo",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\nImport `triton_kernels.numerics` and `triton_kernels.target_info` without loading PyTorch. Defer numerics type annotations and use Triton's native device-property query in `num_sms()`, preserving its device-0 behavior.\n\nFresh-process import medians versus main (`691a6deec4`):\n\n| Module | Before | After |\n| --- | ---: | ---: |\n| `numerics` | 708 ms | 7 ms |\n| `target_info` | 944 ms | 272 ms |\n\nMeasured on macOS arm64 with Python 3.12.9 and PyTorch 2.11.0: five alternating samples per version after warmup. Each import starts with Torch unloaded; savings are not additive.\n\n## Validation\n\nOn four NVIDIA GB300 GPUs, the native query returned **152 multiprocessors** per GPU, matching PyTorch. It passed with Torch imports blocked and `TRITON_DEFAULT_BACKEND=nvidia`. Automatic discovery also passed with #11666 applied; backend discovery on unmodified main still imports Torch independently of this helper. No AMD GPU was tested.\n\nPassed on CPU (macOS arm64). This checks both module imports and default numerics metadata while rejecting every Torch import attempt:\n\n```bash\nPYTHONPATH=python/triton_kernels python - <<'PY'\nimport builtins\nimport sys\n\noriginal_import = builtins.__import__\n\ndef forbid_torch(name, *args, **kwargs):\n    assert name != \"torch\" and not name.startswith(\"torch.\"), name\n    return original_import(name, *args, **kwargs)\n\nbuiltins.__import__ = forbid_torch\n\nfrom triton_kernels import numerics, target_info\n\nvalue = object()\nassert numerics.InFlexData().vie",
+  "linked_issues": [
+   11666
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Makes triton_kernels.numerics and target_info importable without loading PyTorch, cutting import latency.",
+  "category": "perf",
+  "touched_modules": [
+   "python/triton_kernels"
+  ],
+  "touched_interfaces": [
+   "triton_kernels.numerics",
+   "triton_kernels.target_info.num_sms"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:01Z"
+}

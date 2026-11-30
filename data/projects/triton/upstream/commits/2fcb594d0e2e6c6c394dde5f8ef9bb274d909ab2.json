@@ -1,0 +1,59 @@
+{
+ "sha": "2fcb594d0e2e6c6c394dde5f8ef9bb274d909ab2",
+ "title": "Fix register allocation for padded warp groups (#11287)",
+ "desc": "Fix register allocation for padded warp groups",
+ "area": "lib/Conversion",
+ "areas": [],
+ "type": null,
+ "pr": 11287,
+ "backport_pr": null,
+ "author": {
+  "name": "Bastian Hagedorn",
+  "email": "bhagedorn@nvidia.com"
+ },
+ "committed_at": "2026-09-18T18:10:31+01:00",
+ "date": "2026-09-18",
+ "files": [
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/AllocateWarpGroups.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "test/Conversion/allocate_warp_groups_then_lower.mlir",
+   "status": "A",
+   "additions": 46,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 50,
+  "deletions": 4
+ },
+ "body_excerpt": "## Summary\n\n- Clamp per-partition register allocations to NVVM's minimum of 24\nregisters.\n- Reuse the same minimum for the default warp group.\n- Add an end-to-end regression test from warp-group allocation through\nNVIDIA lowering.\n\n## Problem\n\n`AllocateWarpGroups::padToMaxWarpGroups` pads smaller\n`ttg.warp_specialize` operations to the largest worker footprint in the\nmodule. Those synthetic no-op partitions request 16 registers. The\nallocator could copy that value into `actualRegisters`, so\n`ConvertWarpSpecializeToLLVM` generated `nvvm.setmaxregister ... 16`.\nNVVM only accepts register targets from 24 through 256.\n\nA valid source-level kernel with sequential handoffs using different\nworker-warp counts can therefore fail during compilation.\n\n## Fix\n\nClamp each partition estimate to 24 before computing warp-group budgets.\nThis both keeps the lowered `nvvm.setmaxregister` legal and accounts for\nthe padding warp group's real register consumption when distributing the\nremaining budget to the default warp group.\n\n## Validation\n\n- New allocation-only regression check.\n- New allocation-to-NVVM lowering regression check.\n- Existing `allocate_warp_groups.mlir` checks in normal and instrument",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\n- Clamp per-partition register allocations to NVVM's minimum of 24 registers.\n- Reuse the same minimum for the default warp group.\n- Add an end-to-end regression test from warp-group allocation through NVIDIA lowering.\n\n## Problem\n\n`AllocateWarpGroups::padToMaxWarpGroups` pads smaller `ttg.warp_specialize` operations to the largest worker footprint in the module. Those synthetic no-op partitions request 16 registers. The allocator could copy that value into `actualRegisters`, so `ConvertWarpSpecializeToLLVM` generated `nvvm.setmaxregister ... 16`. NVVM only accepts register targets from 24 through 256.\n\nA valid source-level kernel with sequential handoffs using different worker-warp counts can therefore fail during compilation.\n\n## Fix\n\nClamp each partition estimate to 24 before computing warp-group budgets. This both keeps the lowered `nvvm.setmaxregister` legal and accounts for the padding warp group's real register consumption when distributing the remaining budget to the default warp group.\n\n## Validation\n\n- New allocation-only regression check.\n- New allocation-to-NVVM lowering regression check.\n- Existing `allocate_warp_groups.mlir` checks in normal and instrumented modes.\n- Existing NVIDIA `warp_specialize_to_llvm.mlir` checks.\n- Source-level Gluon reproducer compiled to PTX and cubin and launched on B200.\n- `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n## New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo i",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Clamp per-partition register allocations to NVVM's 24-register minimum when padding warp groups, avoiding invalid allocations.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "lib/Conversion/TritonGPUToLLVM"
+  ],
+  "touched_interfaces": [
+   "AllocateWarpGroups",
+   "padToMaxWarpGroups"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0019",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:33Z"
+}

@@ -1,0 +1,63 @@
+{
+ "sha": "4a18983590bf26cf1f79e81d9b1ed471986ce9ef",
+ "title": "[Runtime] Account for CUDA reservations in max_occupancy (#12326)",
+ "desc": "Account for CUDA reservations in max_occupancy",
+ "area": "Runtime",
+ "areas": [
+  "Runtime"
+ ],
+ "type": null,
+ "pr": 12326,
+ "backport_pr": null,
+ "author": {
+  "name": "peterbell10",
+  "email": "peterbell10@openai.com"
+ },
+ "committed_at": "2026-10-16T10:38:30-07:00",
+ "date": "2026-10-16",
+ "files": [
+  {
+   "path": "python/test/unit/runtime/test_launch.py",
+   "status": "M",
+   "additions": 10,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/nvidia/backend/driver.c",
+   "status": "M",
+   "additions": 7,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/nvidia/backend/driver.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 22,
+  "deletions": 11
+ },
+ "body_excerpt": "The current shared-memory reservation can reduce occupancy below\n`max_occupancy` because CUDA also charges a per-CTA driver reservation\nand rounds allocations up. For example, on GB300 a low-register kernel\nwith `max_occupancy=15` is limited to 14 resident CTAs.\n\nExpose `reserved_shared_mem_per_block` in the CUDA device properties and\ncalculate the launch reservation as:\n\n```python\nshared_per_cta = max_shared_mem_per_multiprocessor // max_occupancy\nmin_shared = shared_per_cta // 128 * 128 - reserved_shared_mem_per_block\n```\n\nRounding the total budget down to the 128-byte allocation granularity\nbefore subtracting the driver reservation lets the requested number of\nCTAs fit. Required kernel shared memory still takes precedence, and the\ncalculation remains at launch time so compilation stays independent of\nthe active device. This reserves the largest aligned per-CTA budget that\nfits the requested occupancy, so low occupancy caps can reserve more\nshared memory than before.\n\nExtend the existing launch test to check exact CUDA-reported occupancy\nfor targets 1–32, subject to the kernel's other resource limits, using\none- and four-warp CTAs. Also cover a target above the hardware limit,\ncl",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "The current shared-memory reservation can reduce occupancy below `max_occupancy` because CUDA also charges a per-CTA driver reservation and rounds allocations up. For example, on GB300 a low-register kernel with `max_occupancy=15` is limited to 14 resident CTAs.\n\nExpose `reserved_shared_mem_per_block` in the CUDA device properties and calculate the launch reservation as:\n\n```python\nshared_per_cta = max_shared_mem_per_multiprocessor // max_occupancy\nmin_shared = shared_per_cta // 128 * 128 - reserved_shared_mem_per_block\n```\n\nRounding the total budget down to the 128-byte allocation granularity before subtracting the driver reservation lets the requested number of CTAs fit. Required kernel shared memory still takes precedence, and the calculation remains at launch time so compilation stays independent of the active device. This reserves the largest aligned per-CTA budget that fits the requested occupancy, so low occupancy caps can reserve more shared memory than before.\n\nExtend the existing launch test to check exact CUDA-reported occupancy for targets 1–32, subject to the kernel's other resource limits, using one- and four-warp CTAs. Also cover a target above the hardware limit, clustered launches, and graph capture/replay.\n\nValidation on GB300:\n- Built Triton and ran `make`.\n- 153 targeted pytest cases passed: occupancy launches, preserving required shared memory, compile-only/invalid options, and GSan occupancy/graph replay.\n- The eight compile-only/invalid-option cases als",
+  "linked_issues": [
+   12306
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Account for CUDA reservations in max_occupancy",
+  "category": "infra_docs_tests",
+  "touched_modules": [],
+  "touched_interfaces": [],
+  "skip_reason": "non_code_paths",
+  "ascend_relevance": "none"
+ },
+ "feature_id": "other-Runtime",
+ "first_seen_range": "v3.9.0..HEAD"
+}

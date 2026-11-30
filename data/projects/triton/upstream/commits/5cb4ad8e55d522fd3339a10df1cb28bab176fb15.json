@@ -1,0 +1,101 @@
+{
+ "sha": "5cb4ad8e55d522fd3339a10df1cb28bab176fb15",
+ "title": "[Gluon] Improve auto layout propagation (#11685)",
+ "desc": "Improve auto layout propagation",
+ "area": "Gluon",
+ "areas": [
+  "Gluon"
+ ],
+ "type": null,
+ "pr": 11685,
+ "backport_pr": null,
+ "author": {
+  "name": "peterbell10",
+  "email": "peterbell10@openai.com"
+ },
+ "committed_at": "2026-09-10T14:41:44+00:00",
+ "date": "2026-09-10",
+ "files": [
+  {
+   "path": "include/triton/Dialect/Triton/IR/Traits.h",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/Triton/IR/TritonInterfaces.td",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/Triton/IR/TritonOps.td",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/Gluon/Transforms/InferLayoutUtils.cpp",
+   "status": "M",
+   "additions": 56,
+   "deletions": 15
+  },
+  {
+   "path": "lib/Dialect/Triton/IR/Traits.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 0
+  },
+  {
+   "path": "test/Gluon/auto_encoding.mlir",
+   "status": "M",
+   "additions": 166,
+   "deletions": 0
+  },
+  {
+   "path": "test/Gluon/invalid_auto_encoding.mlir",
+   "status": "M",
+   "additions": 33,
+   "deletions": 0
+  },
+  {
+   "path": "test/Triton/invalid.mlir",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 287,
+  "deletions": 15
+ },
+ "body_excerpt": "Closes #11674\n\nThis identifies and fixes all the root causes of the issues in\n@lezcano's PR, but with a slightly different approach.\n\n\n## `preserve_join_layout`\n```mlir\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [4, 1, 1], instrShape = [1, 16, 8]}>\n#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\n#auto = #gluon.auto_encoding\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32, ttg.target = \"cuda:103\", \"ttg.threads-per-warp\" = 32 : i32} {\n  tt.func public @preserve_join_layout(%arg: bf16) -> tensor<4x128x16xbf16, #dot> {\n    %input = tt.splat %arg : bf16 -> tensor<4x8x128xbf16, #auto>\n    %padding = arith.constant dense<0.0> : tensor<4x8x128xbf16, #auto>\n    %joined = tt.join %input, %padding : tensor<4x8x128xbf16, #auto> -> tensor<4x8x128x2xbf16, #auto>\n    %transposed = tt.trans %joined {order = array<i32: 0, 3, 1, 2>} : tensor<4x8x128x2xbf16, #auto> -> tensor<4x2x8x128xbf16, #auto>\n    %reshaped = tt.reshape %transposed : tensor<4x2x8x128xbf16, #auto> -> tensor<4x16x128xbf16, #auto>\n    %lhs = tt.trans %reshaped {order = array<i32: 0, 2, 1>} : tensor<4x16x128xbf16, #auto> -> tensor<4x128x16xbf16, #auto>\n    %result = glu",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Closes #11674\r\n\r\nThis identifies and fixes all the root causes of the issues in @lezcano's PR, but with a slightly different approach. \r\n\r\n\r\n## `preserve_join_layout`\r\n```mlir\r\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [4, 1, 1], instrShape = [1, 16, 8]}>\r\n#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\r\n#auto = #gluon.auto_encoding\r\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32, ttg.target = \"cuda:103\", \"ttg.threads-per-warp\" = 32 : i32} {\r\n  tt.func public @preserve_join_layout(%arg: bf16) -> tensor<4x128x16xbf16, #dot> {\r\n    %input = tt.splat %arg : bf16 -> tensor<4x8x128xbf16, #auto>\r\n    %padding = arith.constant dense<0.0> : tensor<4x8x128xbf16, #auto>\r\n    %joined = tt.join %input, %padding : tensor<4x8x128xbf16, #auto> -> tensor<4x8x128x2xbf16, #auto>\r\n    %transposed = tt.trans %joined {order = array<i32: 0, 3, 1, 2>} : tensor<4x8x128x2xbf16, #auto> -> tensor<4x2x8x128xbf16, #auto>\r\n    %reshaped = tt.reshape %transposed : tensor<4x2x8x128xbf16, #auto> -> tensor<4x16x128xbf16, #auto>\r\n    %lhs = tt.trans %reshaped {order = array<i32: 0, 2, 1>} : tensor<4x16x128xbf16, #auto> -> tensor<4x128x16xbf16, #auto>\r\n    %result = gluon.set_auto_layout %lhs : tensor<4x128x16xbf16, #auto> -> tensor<4x128x16xbf16, #dot>\r\n    tt.return %result : tensor<4x128x16xbf16, #dot>\r\n  }\r\n}\r\n```\r\n\r\nIn this example we first propagate the layouts backward with `mayVary = true`, and then once we get to the splat it tries to p",
+  "linked_issues": [
+   11674
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Improves Gluon auto layout propagation by fixing root causes around join layout preservation and dot operand inference.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/Gluon",
+   "include/triton/Dialect/Triton",
+   "lib/Dialect/Triton"
+  ],
+  "touched_interfaces": [
+   "AutoEncodingInferLayout",
+   "Triton IR traits/interfaces"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0022",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:01Z"
+}

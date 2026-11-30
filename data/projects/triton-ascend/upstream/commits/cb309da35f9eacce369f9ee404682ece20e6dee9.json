@@ -1,0 +1,172 @@
+{
+ "sha": "cb309da35f9eacce369f9ee404682ece20e6dee9",
+ "title": "[TritonToGraph](fix) restore radix rewrites pending backend fix (#2986)",
+ "desc": "restore radix rewrites pending backend fix",
+ "area": "TritonToGraph",
+ "areas": [
+  "TritonToGraph"
+ ],
+ "type": "fix",
+ "pr": 2986,
+ "backport_pr": null,
+ "author": {
+  "name": "Misaka19280hw",
+  "email": "xuzhanxiang1@huawei.com"
+ },
+ "committed_at": "2026-11-12T22:06:24+08:00",
+ "date": "2026-11-12",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/GraphOptimization.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/Passes.td",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/GraphOptimizationPass.cpp",
+   "status": "M",
+   "additions": 53,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/FoldHistogramParking.h",
+   "status": "A",
+   "additions": 125,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/NarrowUnsignedTensor.h",
+   "status": "A",
+   "additions": 156,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/Utils/Utils.cpp",
+   "status": "M",
+   "additions": 17,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/triton_ascend.cc",
+   "status": "M",
+   "additions": 4,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/CMakeLists.txt",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/graph-optimize-narrow-shared-producer.mlir",
+   "status": "A",
+   "additions": 183,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/graph-optimize-radix-topk-threshold.mlir",
+   "status": "A",
+   "additions": 63,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/disabled_line_info.mlir",
+   "status": "A",
+   "additions": 30,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/recover_line_info.mlir",
+   "status": "A",
+   "additions": 47,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Utils/CMakeLists.txt",
+   "status": "A",
+   "additions": 17,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Utils/ForwardTraversalTest.cpp",
+   "status": "A",
+   "additions": 131,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_compiler_layout_memory_contract.py",
+   "status": "M",
+   "additions": 23,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_histogram_parking.py",
+   "status": "A",
+   "additions": 58,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_unsigned_tensor_narrowing.py",
+   "status": "A",
+   "additions": 37,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 19,
+  "additions": 970,
+  "deletions": 10
+ },
+ "body_excerpt": "(cherry picked from commit 97f81c947287fe69154264cc60dbd35238a77f44)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "**合入前置条件：等待 [NPU-IR !4734](https://gitcode.com/Ascend/AscendNPU-IR/merge_requests/4734) 或等效修复进入实际使用的工具链，并完成 argsort、整数边界和 TopK 回归。本 PR 先提交供评审，暂不合入。**\n\n本 PR 恢复 #2914 中的整数缩窄、直方图优化及 TopK 回归修复。#2914 合入后因 argsort 索引错误被 #2946 回退；后续定位到 NPU-IR 的 `hfusion-simplify-ops` 错误消除了必要的整数截断链。此次基于最新 `main-dev` 恢复原补丁，没有引入另一个优化分支中的高低位拆分算法。\n\n### 整数缩窄与共享计算修复\n\n`NarrowUnsignedTensor.h` 在能够证明结果高 32 位为零时，将部分 i64 张量运算改为 i32。需要保持 i64 结果类型的地方用 `extui` 零扩展回去；相等比较直接输出布尔结果。\n\n- `select` 的两个分支都必须处于无符号 32 位范围；`OR/XOR` 要求两个输入都满足该范围。`AND` 也可以通过不超过 `0xffffffff` 的常量掩码证明结果范围。\n- 右移要求输入已证明处于无符号 32 位范围，且移位量为小于 32 的非负常量。任意 i64 的有符号右移不会直接缩窄。\n- 与 i64 标量阈值比较时，除了比较低 32 位，还检查阈值按无符号解释不超过 `0xffffffff`。这样 `255` 和 `0x1000000ff` 不会因为低位相同而被判为相等，负阈值也不会被误匹配。\n\n`lowBits()` 复用已有 i32、消去相邻整数扩展，并沿广播、AND、OR、XOR 传播低位计算，递归上限仍为 8。遇到共享的中间结果时，使用原结果再截断，不再为低位使用者复制一套计算。`rootToReplace` 允许当前被替换的根操作继续展开，避免新结果依赖旧结果而形成替换环。\n\n这些改写依据的是范围证明和低位恒等式，不依赖 `nsw`。原 i64 运算带有 `nsw/nuw`，并不能证明缩窄后的 i32 运算也不溢出，因此本实现不会把这些标志复制到新 i32 运算上。`lowBits()` 遇到加、减、乘等算术运算时保留原结果及其标志，再做普通截断；本 PR 不增加算术缩窄规则。\n\n### 直方图优化\n\n`FoldHistogramParking.h` 匹配“把无效元素放入第 0 桶，再从第 0 桶扣除无效元素个数”的完整计算：\n\n```text\nhistogram(select(mask, indices, 0))\n  - select(bin_id == 0, sum(!mask), 0)\n```\n\n将其改为 `histogram(select(mask, indices, -1))`，利用对应后端直方图实现忽略越界索引的行为，省去无效元素计数和扣除操作。匹配会核对掩码、归约、桶编号及类型；直方图结果被其他操作使用时不改写。保留直方图属性，只清理替换后已无使用者、且可安全删除的旧计算。\n\n### 编译流程与源码位置恢复\n\n- 将平台开关从 Python 配置传到 C++ 图优化 pass，沿用 `compile_on_910_95` 控制上述两类改写。当前该开关覆盖寄存器化平台，包括 GEN5/GEN6，不能理解为只覆盖 A5；A6 设备验证仍待补充。\n- 图优化前的 greedy 改写只处理筛选出的候选操作及其新建操作，避免全模",
+  "linked_issues": [
+   2914,
+   2946
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Restores integer narrowing, histogram optimization and TopK/argsort fixes in TritonToGraph pending an upstream NPU-IR toolchain fix.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend/lib/TritonToGraph",
+   "third_party/ascend/include/TritonToGraph",
+   "third_party/ascend/backend"
+  ],
+  "touched_interfaces": [
+   "NarrowUnsignedTensor",
+   "FoldHistogramParking",
+   "GraphOptimization"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:46Z"
+}

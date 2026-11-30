@@ -1,0 +1,113 @@
+{
+ "sha": "dd04fadcac3fddc14384166822fdc86f40fe33c7",
+ "title": "[Blackwell] Add pass to combine TMEM load followed by row reduction for sm103+ (#10551)",
+ "desc": "Add pass to combine TMEM load followed by row reduction for sm103+",
+ "area": "Blackwell",
+ "areas": [
+  "Blackwell"
+ ],
+ "type": null,
+ "pr": 10551,
+ "backport_pr": null,
+ "author": {
+  "name": "Sjoerd Meijer",
+  "email": "smeijer@nvidia.com"
+ },
+ "committed_at": "2026-07-07T22:21:48+09:00",
+ "date": "2026-07-07",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonNvidiaGPU/IR/TargetFeatures.h",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/TritonNvidiaGPU/IR/TensorMemoryUtils.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/TritonNvidiaGPU/Transforms/Passes.td",
+   "status": "M",
+   "additions": 13,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/IR/Ops.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 22
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/IR/TensorMemoryUtils.cpp",
+   "status": "M",
+   "additions": 46,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/FuseTMemLoadReduce.cpp",
+   "status": "A",
+   "additions": 180,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonNvidiaGPU/fuse_tmem_load_reduce.mlir",
+   "status": "A",
+   "additions": 232,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/backend/compiler.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/triton_nvidia.cc",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 10,
+  "additions": 495,
+  "deletions": 22
+ },
+ "body_excerpt": "This targets PTX instruction tcgen05.ld.red on Blackwell sm103+ and\ntriggers for example in `tutorials/06-fused-attention.py`. A grep in the\ntmp directory shows two occurances in function `attn_fwd` in the\ngenerated PTX files:\n\n$ find . -name \"*.ptx\" | xargs grep -in \"tcgen05.ld.red\"\n_attn_fwd.ptx:389: tcgen05.ld.red.sync.aligned.32x32b.x32.max.f32 ...,\n[%r608 + 0];\n_attn_fwd.ptx:392: tcgen05.ld.red.sync.aligned.32x32b.x32.max.f32 ...,\n[%r608 + 32];\n\nRegarding performance, I don't see any regressions in\n`06-fused-attention.py`, and small improvements, for example:\n\n\n`fused-attention-batch4-head32-d64-fwd-causal=True-warp_specialize=False`\n\n| N_CTX   | Triton FP16 % | Triton FP8 % | Flash-2 % |\n| ---:    | ---:  | ---:  | ---:  |\n| 1024.0  | +0.5% | +0.9% | 0.0%  |\n| 2048.0  | -0.1% | +0.1% | +0.1% |\n| 4096.0  | +0.8% | +0.1% | 0.0%  |\n| 8192.0  | +6.2% | +2.3% | 0.0%  |\n| 16384.0 | +6.5% | +4.8% | 0.0%  |\n\nand\n\n\n`fused-attention-batch4-head32-d64-fwd-causal=False-warp_specialize=False`\n\n| N_CTX   | Triton FP16 %  | Triton FP8 % | Flash-2 % |\n| ---:    | ---:   | ---:  | ---: |\n| 1024.0  | 0.0%   | -0.3% | 0.0% |\n| 2048.0  | 0.0%   | 0.0%  | 0.0% |\n| 4096.0  | +10.5% | +0.1% | 0.0% ",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "This targets PTX instruction tcgen05.ld.red on Blackwell sm103+ and triggers for example in `tutorials/06-fused-attention.py`. A grep in the tmp directory shows two occurances in function `attn_fwd` in the generated PTX files:\r\n\r\n$ find . -name \"*.ptx\" | xargs grep -in \"tcgen05.ld.red\"\r\n_attn_fwd.ptx:389:       tcgen05.ld.red.sync.aligned.32x32b.x32.max.f32 ..., [%r608 + 0];\r\n_attn_fwd.ptx:392:       tcgen05.ld.red.sync.aligned.32x32b.x32.max.f32 ..., [%r608 + 32];\r\n\r\nRegarding performance, I don't see any regressions in `06-fused-attention.py`, and small improvements, for example:\r\n\r\n`fused-attention-batch4-head32-d64-fwd-causal=True-warp_specialize=False`\r\n\r\n| N_CTX   | Triton FP16 % | Triton FP8 % | Flash-2 % |\r\n| ---:    | ---:  | ---:  | ---:  |\r\n| 1024.0  | +0.5% | +0.9% | 0.0%  |\r\n| 2048.0  | -0.1% | +0.1% | +0.1% |\r\n| 4096.0  | +0.8% | +0.1% | 0.0%  |\r\n| 8192.0  | +6.2% | +2.3% | 0.0%  |\r\n| 16384.0 | +6.5% | +4.8% | 0.0%  |\r\n\r\nand\r\n\r\n`fused-attention-batch4-head32-d64-fwd-causal=False-warp_specialize=False`\r\n\r\n| N_CTX   | Triton FP16 %  | Triton FP8 % | Flash-2 % |\r\n| ---:    | ---:   | ---:  | ---: |\r\n| 1024.0  | 0.0%   | -0.3% | 0.0% |\r\n| 2048.0  | 0.0%   | 0.0%  | 0.0% |\r\n| 4096.0  | +10.5% | +0.1% | 0.0% |\r\n| 8192.0  | +10.7% | +4.8% | 0.0% |\r\n| 16384.0 | +10.1% | +5.3% | 0.0% |\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs me",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds an NVIDIA-specific pass that fuses a shared-memory TMEM load followed by a row reduction into a single tcgen05.ld.red instruction for Blackwell sm103+ GPUs.",
+  "category": "new_feature",
+  "touched_modules": [
+   "include/triton/Dialect/TritonNvidiaGPU",
+   "lib/Dialect/TritonNvidiaGPU",
+   "third_party/nvidia"
+  ],
+  "touched_interfaces": [
+   "TritonNvidiaGPU passes (FuseTMemLoadReduce)",
+   "TargetFeatures.h",
+   "TensorMemoryUtils",
+   "TritonNvidiaGPU Ops"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0017",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:17Z"
+}

@@ -1,0 +1,54 @@
+{
+ "sha": "a3218d403217f0abc806a1214dd3d32faae5cb06",
+ "title": "[PIPELINER] Check the op's cluster against clusters.end(), not Cluster{} (#12801)",
+ "desc": "Check the op's cluster against clusters.end(), not Cluster{}",
+ "area": "PIPELINER",
+ "areas": [
+  "PIPELINER"
+ ],
+ "type": null,
+ "pr": 12801,
+ "backport_pr": null,
+ "author": {
+  "name": "kazhang2",
+  "email": "Kai.Zhang22@amd.com"
+ },
+ "committed_at": "2026-11-17T09:22:42-08:00",
+ "date": "2026-11-17",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/Schedule.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 1,
+  "deletions": 1
+ },
+ "body_excerpt": "`CoarseSchedule::getOpsInOrder`([Schedule.cpp#L168](https://github.com/triton-lang/triton/blob/459a62be445a746099aad7bd4b76f18f64916e59/lib/Dialect/TritonGPU/Transforms/Pipeliner/Schedule.cpp#L168))\nasserts\n```cpp\nassert(cluster != Cluster{} && \"Op with invalid cluster!\");\n```\n\n`Cluster` is a `std::list<int>::iterator`\n([Schedule.h#L94](https://github.com/triton-lang/triton/blob/459a62be445a746099aad7bd4b76f18f64916e59/include/triton/Dialect/TritonGPU/Transforms/Schedule.h#L94)),\nso this compares an iterator into `clusters` with a value-initialized\niterator that belongs to no list. The standard only defines comparing\nvalue-initialized\niterators with each other, so this comparison is undefined. libstdc++\nand libc++ in their default modes happen to accept it, but checked STL\niterators reject the comparison itself:\n\n- MSVC Debug (`_ITERATOR_DEBUG_LEVEL=2`): \"list iterators incompatible\".\n- libstdc++ `_GLIBCXX_DEBUG` (enabled by\n`LLVM_ENABLE_EXPENSIVE_CHECKS`):\n\"attempt to compare a dereferenceable (start-of-sequence) iterator to a\n  singular (value-initialized) iterator\".\n\nBecause the comparison is rejected regardless of the iterator's value,\nthe assert fires for every scheduled op, e",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`CoarseSchedule::getOpsInOrder`([Schedule.cpp#L168](https://github.com/triton-lang/triton/blob/459a62be445a746099aad7bd4b76f18f64916e59/lib/Dialect/TritonGPU/Transforms/Pipeliner/Schedule.cpp#L168)) asserts\n```cpp\nassert(cluster != Cluster{} && \"Op with invalid cluster!\");\n```\n\n`Cluster` is a `std::list<int>::iterator` ([Schedule.h#L94](https://github.com/triton-lang/triton/blob/459a62be445a746099aad7bd4b76f18f64916e59/include/triton/Dialect/TritonGPU/Transforms/Schedule.h#L94)),\nso this compares an iterator into `clusters` with a value-initialized iterator that belongs to no list. The standard only defines comparing value-initialized\niterators with each other, so this comparison is undefined. libstdc++ and libc++ in their default modes happen to accept it, but checked STL iterators reject the comparison itself:\n\n- MSVC Debug (`_ITERATOR_DEBUG_LEVEL=2`): \"list iterators incompatible\".\n- libstdc++ `_GLIBCXX_DEBUG` (enabled by `LLVM_ENABLE_EXPENSIVE_CHECKS`):\n  \"attempt to compare a dereferenceable (start-of-sequence) iterator to a\n  singular (value-initialized) iterator\".\n\nBecause the comparison is rejected regardless of the iterator's value, the assert fires for every scheduled op, even on a valid schedule. `serialize()`\n([Schedule.cpp#L256](https://github.com/triton-lang/triton/blob/459a62be445a746099aad7bd4b76f18f64916e59/lib/Dialect/TritonGPU/Transforms/Pipeliner/Schedule.cpp#L256))\ncalls `getOpsInOrder()`, so any software-pipelined loop aborts on such builds. We hit it co",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes an incorrect assertion in CoarseSchedule::getOpsInOrder by comparing the cluster against clusters.end() instead of a default-constructed iterator.",
+  "category": "refactor",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU/Transforms/Pipeliner"
+  ],
+  "touched_interfaces": [
+   "CoarseSchedule::getOpsInOrder"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "other-PIPELINER",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T06:18:05Z"
+}

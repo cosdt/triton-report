@@ -1,0 +1,71 @@
+{
+ "sha": "b0e20645a52ce50388b32674a416ef28763dde80",
+ "title": "[TritonToLinalg](fix) preserve indirect memory access order (#2172)",
+ "desc": "preserve indirect memory access order",
+ "area": "TritonToLinalg",
+ "areas": [
+  "TritonToLinalg"
+ ],
+ "type": "fix",
+ "pr": 2172,
+ "backport_pr": null,
+ "author": {
+  "name": "Misaka19280hw",
+  "email": "xuzhanxiang1@huawei.com"
+ },
+ "committed_at": "2026-10-31T19:24:44+08:00",
+ "date": "2026-10-31",
+ "files": [
+  {
+   "path": "third_party/ascend/lib/TritonToLinalg/BlockPtrAnalysis.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/indirect_memory_access_order.mlir",
+   "status": "A",
+   "additions": 93,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_indirect_memory_access_order.py",
+   "status": "A",
+   "additions": 69,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 171,
+  "deletions": 5
+ },
+ "body_excerpt": "Place scalar loops at the original load or store instead of the addptr.\nHoisting an indirect store can put it before its value or mask definitions,\nwhile hoisting an indirect load can move it before a preceding store.\n\nAnchor insertion after the memory operation because the loop body builder\nmoves that operation before the outer loop is inserted. Add compiler and\nNPU regressions for operand dominance, conditional stores and load order.\n\nSigned-off-by: yangkaixin <yangkaixin1@huawei.com>\nSigned-off-by: Misaka19280hw <xuzhanxiang1@huawei.com>\nCo-authored-by: yangkaixin <yangkaixin1@huawei.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "An indirect store can fail compilation with `operand #0 does not dominate this use` when its value or mask is computed after the address. The community test `python/test/unit/language/test_pipeliner.py::test_conditional_store_pipeline` exposes this: its three `num_stages` variants fail in TTAdapter before the kernel launches.\n\n`rewriteAddPtrToUnstrucMemAcc` currently creates scalar loops at `tt.addptr` and moves the consuming load or store into them. This moves the memory access away from its original position. Besides breaking operand dominance and conditional execution, it can move a load ahead of a preceding store: the added same-address regression reads the old value `3` instead of the newly stored `42`.\n\nCreate the loop at the original memory access instead. Use the following operation as the insertion point because the loop body builder moves the original load or store before inserting the outer loop. Rename `loadOp` to `memoryOp` to reflect that this path handles both operations.\n\nThe added regressions cover values and masks computed after the address, conditional and masked stores, and a load that must observe a preceding store.\n\n### Validation after updating to main-dev\n\nUpdated to `main-dev@5281dde9` on 2026-10-08. Built the current TA compiler from source, then rebuilt this PR against those fresh objects and checked the loaded Python/native-library paths.\n\n- Relevant IR suites, including this PR's regressions: **50 test files passed**.\n- Added A3 SIMD device regres",
+  "linked_issues": [
+   0
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes indirect memory accesses failing dominance when their value or mask is computed after the address by preserving access order.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "rewriteAddPtrToUnstrucMemAcc"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0004",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:21Z"
+}

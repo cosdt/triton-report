@@ -1,0 +1,128 @@
+{
+ "sha": "51c948c83669f77a7fd7814428c0ff0ff6bdc6e0",
+ "title": "[ControlFlowOpt](fix) stabilize mixed uniform scalar carriers (#2265)",
+ "desc": "stabilize mixed uniform scalar carriers",
+ "area": "ControlFlowOpt",
+ "areas": [
+  "ControlFlowOpt"
+ ],
+ "type": "fix",
+ "pr": 2265,
+ "backport_pr": null,
+ "author": {
+  "name": "elstainniles",
+  "email": "86865808+elstainniles@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-20T20:47:10+08:00",
+ "date": "2026-09-20",
+ "files": [
+  {
+   "path": "third_party/ascend/include/TritonControlFlowOpt/ControlFlowRewrite.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToLinalg/BlockPtrAnalysis.h",
+   "status": "M",
+   "additions": 0,
+   "deletions": 7
+  },
+  {
+   "path": "third_party/ascend/include/TritonToLinalg/TritonOpConverter.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/lib/TritonControlFlowOpt/ControlFlowRewrite.cpp",
+   "status": "M",
+   "additions": 16,
+   "deletions": 12
+  },
+  {
+   "path": "third_party/ascend/lib/TritonControlFlowOpt/TensorPtrDecompose.cpp",
+   "status": "M",
+   "additions": 258,
+   "deletions": 34
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToLinalg/BlockPtrAnalysis.cpp",
+   "status": "M",
+   "additions": 0,
+   "deletions": 50
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 9
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp",
+   "status": "M",
+   "additions": 70,
+   "deletions": 94
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonControlFlowOpt/d007_per_axis_structured_opaque_e2e.mlir",
+   "status": "M",
+   "additions": 41,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonControlFlowOpt/tensor_pointer_mixed_broadcast.mlir",
+   "status": "A",
+   "additions": 97,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonControlFlowOpt/tensor_pointer_mixed_residual.mlir",
+   "status": "A",
+   "additions": 133,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/tensor_pointer_descriptor_loop.mlir",
+   "status": "M",
+   "additions": 98,
+   "deletions": 41
+  }
+ ],
+ "diff_stat": {
+  "files": 12,
+  "additions": 730,
+  "deletions": 252
+ },
+ "body_excerpt": "* [ControlFlowOpt](fix) stabilize mixed uniform scalar carriers\n\nApply the mixed-axis loop normalization fix on top of the latest main-dev without reintroducing the temporary PR1958 changes.\n\n* fix(cfo): preserve mixed pointer broadcast residuals\n\nPreserve structured axes and broadcast the opaque residual when a\nscalar-base pointer descriptor is broadcast. Reuse an existing i64 mixed\nresidual for shape-only range updates instead of rebuilding (R + C) - C.\nKeep the fallback for narrow descriptors and arithmetic offsets to\npreserve integer overflow and sign-extension semantics.\n\nAdd regression coverage for mixed broadcasts, conditional residuals,\nscalar loop carriers, range updates, and narrow-offset fallbacks.\n\nValidation: pre-commit passed. The unchanged compiler source passed\n203 MLIR tests, 14 A5 forward/backward configurations, and 99 host\ninteger-semantics configurations in isolated remote environments.\n\n(cherry picked from commit 1e14032861bcbf49f8c71d03f031e4033032f589)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## 问题与修改目标\n\n对于“行偏移不规则、列方向连续”的混合轴指针，编译器需要同时保留规则轴的 stride、统一偏移（uniform offset）以及不规则偏移张量（opaque residual）。例如先计算 `base + row_offsets[:, None]`，再广播并加上 `columns[None, :]`：行偏移虽然不规则，列方向仍然可以连续访问。\n\n此前存在两处信息丢失或冗余计算：\n\n- 指针广播仅传播纯 structured、residual 为零的描述符。带非零 opaque residual 的指针会进入完整指针回退路径，丢失原本可以保留的连续轴信息，影响后续块访存选择。\n- 即使广播后的 mixed-axis 描述符得以保留，追加规则列偏移时仍可能先构造完整偏移，再通过 `(R + C) - C` 重新提取已有 residual `R`，产生不必要的张量地址运算。\n\n本 PR 保留广播前后的混合轴描述信息，并在能够证明等价的范围内直接复用 residual。对于循环中仅统一推进指针的场景，继续让循环传递 uniform 标量，保持不变的 residual tensor 作为循环不变量使用。\n\n## 与 #2014 的关系\n\n目标分支为 `main-dev`。由于 #2014 尚未合并，当前 PR 包含它的前置修复及本次新增修改，共两个提交：\n\n- `3dcc55ef9`：#2014 的混合轴循环标量载体修复，以及相应的 T2U/T2L 衔接调整。\n- `3d1d9533f`：本次 mixed pointer broadcast 信息传播、受限 residual 复用及回归测试。\n\n以下说明覆盖相对 `main-dev` 的完整改动。\n\n## 具体改动\n\n### 1. 为循环边界保留独立的标量载体规范化路径\n\n在 `ControlFlowRewrite.h/.cpp` 中增加 `normalizeLoopCarriedValue` 策略接口，并在 `scf.for` / `scf.while` 的初始化、循环参数绑定、回边及结果重建处调用，使规范化策略能够知道哪些描述符分量实际跨迭代传递。默认实现继续调用通用控制流规范化，现有其他策略保持原行为。\n\n`TensorPtrDecompose.cpp` 据此处理 mixed-axis 描述符的纯 uniform 更新：当变化的分量只有 uniform offset，且 opaque residual 的标识保持不变时，仅选择该标量作为循环载体。在 scalar base、轴分类一致等条件成立时，循环边界不再把标量偏移折回完整 residual tensor，避免每轮重新构造并传递大张量。\n\n该特殊规范化限定在循环边界。`if` 和 `scope` 仍使用通用控制流规范化；tensor base 也保留原有规范化路径，不因无法使用标量快路径而被拒绝。\n\n### 2. 让指针广播正确传播 mixed-axis 描述符\n\n在 `TensorPtrDecompose.cpp` 的分析阶段和实际 IR 构造阶段同步扩展 `tt.broadcast` 处理：\n\n- 对已知 scalar base 的有效描述符，允许传播同时包含 structured / opaque 轴以及非零 residual 的情况。\n- 源维度为 1、广播后扩大的轴表示重复同一地址，将该轴 stride 置零，并更新轴分类，避免沿用原先单元素维度上的非零符号 stride。\n- residual 为零时创建目标",
+  "linked_issues": [
+   2014
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Preserve mixed uniform/opaque tensor pointer descriptors across broadcast and avoid redundant residual recomputation.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonControlFlowOpt",
+   "third_party/ascend/lib/TritonToUnstructure"
+  ],
+  "touched_interfaces": [
+   "BlockPtrAnalysis",
+   "ControlFlowRewrite"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0004",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:39Z"
+}

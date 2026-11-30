@@ -1,0 +1,72 @@
+{
+ "sha": "de54d2bc51b5e0417015f13fb87f5310eaa699c7",
+ "title": "[ascend](fix) do not rewrite unchanged block batching cache entries (#3425)",
+ "desc": "do not rewrite unchanged block batching cache entries",
+ "area": "ascend",
+ "areas": [
+  "ascend"
+ ],
+ "type": "fix",
+ "pr": 3425,
+ "backport_pr": null,
+ "author": {
+  "name": "Popeyesxs",
+  "email": "65565461+Popeyesxs@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-26T21:00:45+08:00",
+ "date": "2026-11-26",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/block_batching.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/backend/block_batching_worker.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/block_batching_test_utils.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_block_batching_worker.py",
+   "status": "M",
+   "additions": 81,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 106,
+  "deletions": 4
+ },
+ "body_excerpt": "Three block batching publishers rewrote cache entries that had not\nchanged. FileCacheManager.put() swaps a freshly written temp file into\nplace with os.replace() without comparing content, so each publication\nminted a new inode and mtime for an identical file. Strict AOT cache\ninventories compare (size, mtime_ns), read those entries as modified\nartifacts, report the cache as dirty, and force a recompile even though\nno kernel or cache content changed.\n\nBatchKernel.publish_manifest() stores block_batching.bundle.json under a\ndigest of the manifest, and runs on cache hits rather than only after a\ncompile, so every cached-kernel initialization restamped the sidecar.\n_freeze_source() stores block_batching.original.ttir under a fingerprint\nthat digests the snapshot itself, and restamped it on every freeze.\nReplaying a pointwise kernel in a second process reproduced the latter.\nBoth keys digest the bytes being written, so an entry already present is\nbyte-identical; skip the write when the key already holds one.\n\n_remember_decline() is reached from _compile_selected() on the cached\nselection path, so replaying a selection re-reported identical declines.\nIts key does not digest the payload,",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "Three block batching publishers rewrote cache entries that had not changed. FileCacheManager.put() swaps a freshly written temp file into place with os.replace() without comparing content, so each publication minted a new inode and mtime for an identical file. Strict AOT cache inventories compare (size, mtime_ns), read those entries as modified artifacts, report the cache as dirty, and force a recompile even though no kernel or cache content changed.\n\nBatchKernel.publish_manifest() stores block_batching.bundle.json under a digest of the manifest, and runs on cache hits rather than only after a compile, so every cached-kernel initialization restamped the sidecar. _freeze_source() stores block_batching.original.ttir under a fingerprint that digests the snapshot itself, and restamped it on every freeze. Replaying a pointwise kernel in a second process reproduced the latter. Both keys digest the bytes being written, so an entry already present is byte-identical; skip the write when the key already holds one.\n\n_remember_decline() is reached from _compile_selected() on the cached selection path, so replaying a selection re-reported identical declines. Its key does not digest the payload, so this one compares the stored record through the existing _cached_decline() reader and writes only when the record is absent or genuinely different.\n\nThis matches the _get_or_build_npu_artifact() convention already used for NPU artifacts. publish_manifest() uses get_file() from the CacheManager c",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Avoids rewriting unchanged block batching cache entries so AOT cache inventories are not seen as dirty.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null
+ },
+ "feature_id": "other-ascend",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:30:12Z"
+}

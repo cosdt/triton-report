@@ -1,0 +1,87 @@
+{
+ "sha": "fd13dfeea4b2f0881000eb90a5662cc6dc134785",
+ "title": "[TritonToUnstructure](fix) prevent stale offset-cache hits (#2078)",
+ "desc": "prevent stale offset-cache hits",
+ "area": "TritonToUnstructure",
+ "areas": [
+  "TritonToUnstructure"
+ ],
+ "type": "fix",
+ "pr": 2078,
+ "backport_pr": null,
+ "author": {
+  "name": "lichangdongtw",
+  "email": "68023558+lichangdongtw@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-15T22:12:52+08:00",
+ "date": "2026-09-15",
+ "files": [
+  {
+   "path": ".github/workflows/integration-tests-ascend.yml",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToUnstructure/ReplaceArguments.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/CMakeLists.txt",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/nested_pointer_retirement.mlir",
+   "status": "A",
+   "additions": 49,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/offset_analysis_ut/CMakeLists.txt",
+   "status": "A",
+   "additions": 30,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/offset_analysis_ut/OffsetCacheLifetimeTest.cpp",
+   "status": "A",
+   "additions": 119,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 215,
+  "deletions": 3
+ },
+ "body_excerpt": "* [TritonToUnstructure](fix) clear offset cache before erasing IR\n\nreplacePtrArguments deletes the old region while retaining offsetMap entries\nkeyed by its Values. Subsequent pointer reconstruction can reuse those Value\naddresses and consume stale offset information, causing intermittent rank\nassertions in TritonToUnstructure.\n\nClear the map before erasing the old operation so replacement IR is analyzed\non demand.\n\nSigned-off-by: lichangdongtw <68023558+lichangdongtw@users.noreply.github.com>\n\n* [TritonToUnstructure] Preserve offset-cache lifetime and add regressions\n\nSigned-off-by: lichangdongtw <68023558+lichangdongtw@users.noreply.github.com>\n\n---------\n\nSigned-off-by: lichangdongtw <68023558+lichangdongtw@users.noreply.github.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "CICD",
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## Problem / 问题\n\nCompiling `fused_recurrent_gated_delta_rule` can hit the `combineInfo()` rank assertion while `ReplaceArguments` rebuilds loops carrying scalar/tensor pointers into base+offset form. Old IR is destroyed while `offsetMap` still references its Values; later allocations can reuse those addresses and incorrectly hit stale analysis.\n\n编译 `fused_recurrent_gated_delta_rule` 时，`ReplaceArguments` 会重建携带标量/张量指针的循环，将指针改写为 base+offset。旧 IR 已被销毁，但 `offsetMap` 仍保留其 Value 的分析结果；后续新 Value 复用旧地址时，可能误命中过期记录并触发 `combineInfo()` 的 rank 断言。\n\n## Fix / 修复\n\nAfter redirecting result uses, move replaced operations into a detached local `Block retiredOps`. The old operations leave the function immediately, while their Values remain allocated until rewriting finishes. Clear `offsetMap` before the block's destructor destroys the retired IR. This prevents address reuse during analysis and preserves cache reuse across replacements. Retaining old IR and cached analysis can increase peak memory.\n\n替换结果的使用后，将旧操作移入脱离函数的局部 `Block retiredOps`。旧操作立即从函数中移出，但其 Value 的存储保留到改写结束；先清空 `offsetMap`，再由该块的析构函数销毁旧 IR。这样既阻止分析期间的旧地址复用，也保留各次替换之间可复用的缓存。保留旧 IR 和分析缓存可能增加峰值内存。\n\n### Why this approach / 为什么采用这个方案\n\nWe compared three other approaches:\n\n此前比较过以下三种方案：\n\n- **Full cache clearing:** clearing `offsetMap` before each deletion fixes the lifetime issue, but also discards unaffected analysis, including reusable calculations outside the rewritten loop.\n\n  **整表清理：**每次删除旧 IR 前清空 `offsetMap` 可以修复生命周期问题，但也会丢弃不受影响的分析结果，包括循",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes stale offset-cache hits in ReplaceArguments by invalidating cached values when old IR is destroyed, preventing rank assertion failures during loop rebuilding.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend",
+   ".github/workflows"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0004",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:24Z"
+}

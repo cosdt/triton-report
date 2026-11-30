@@ -1,0 +1,60 @@
+{
+ "sha": "559ff2960ff679c6924d457b0b2718704b29f121",
+ "title": "[TRITON_KERNELS] Prevent padded top-k experts under FPSan (#10814)",
+ "desc": "Prevent padded top-k experts under FPSan",
+ "area": "TRITON_KERNELS",
+ "areas": [
+  "TRITON_KERNELS"
+ ],
+ "type": null,
+ "pr": 10814,
+ "backport_pr": null,
+ "author": {
+  "name": "Chenkai Mao",
+  "email": "chenkaim@openai.com"
+ },
+ "committed_at": "2026-07-07T21:25:16+00:00",
+ "date": "2026-07-07",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_topk.py",
+   "status": "M",
+   "additions": 22,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/topk_details/_topk_forward.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 26,
+  "deletions": 0
+ },
+ "body_excerpt": "<!-- PR title: [TRITON_KERNELS] Prevent padded top-k experts under FPSan\n-->\n\n## Description\n\nPrevent `triton_kernels.topk` from selecting padded expert lanes when\nFPSan payload carriers do not follow IEEE floating-point ordering.\n\n`streaming_topk` pads the final 32-lane expert block by loading `-inf`,\nconverts each float bit pattern into a sortable unsigned key, and packs\nthe expert-index tie-breaker into the low 16 bits. This assumes the\n`-inf` key is below every valid input key. FPSan can produce arbitrary\nfloat carrier bit patterns, so that assumption does not hold.\n\nFor example, for fp32, carrier bits `0xffffffff` map to key\n`0x00000000`, while the `-inf` bits `0xff800000` map to key\n`0x007fffff`. The padded lane can therefore rank above a valid expert\nand produce an index greater than or equal to `n_experts`.\n\nMask padded lanes to integer zero after constructing the packed key.\nEvery valid packed key is strictly positive because its expert-index\nkey, `N_EXPTS_PAD - index`, is nonzero. Zero is therefore a safe bottom\nsentinel independent of the FPSan carrier bit pattern.\n\nThe regression covers:\n\n- `apply_softmax=False` and `apply_softmax=True`\n- fp16, bf16, and fp32 carriers\n-",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "<!-- PR title: [TRITON_KERNELS] Prevent padded top-k experts under FPSan -->\n\n## Description\n\nPrevent `triton_kernels.topk` from selecting padded expert lanes when FPSan payload carriers do not follow IEEE floating-point ordering.\n\n`streaming_topk` pads the final 32-lane expert block by loading `-inf`, converts each float bit pattern into a sortable unsigned key, and packs the expert-index tie-breaker into the low 16 bits. This assumes the `-inf` key is below every valid input key. FPSan can produce arbitrary float carrier bit patterns, so that assumption does not hold.\n\nFor example, for fp32, carrier bits `0xffffffff` map to key `0x00000000`, while the `-inf` bits `0xff800000` map to key `0x007fffff`. The padded lane can therefore rank above a valid expert and produce an index greater than or equal to `n_experts`.\n\nMask padded lanes to integer zero after constructing the packed key. Every valid packed key is strictly positive because its expert-index key, `N_EXPTS_PAD - index`, is nonzero. Zero is therefore a safe bottom sentinel independent of the FPSan carrier bit pattern.\n\nThe regression covers:\n\n- `apply_softmax=False` and `apply_softmax=True`\n- fp16, bf16, and fp32 carriers\n- a single partial block with 13 experts\n- a multi-block case with 33 experts, where the partial block has fewer than `k` valid lanes\n\n## Validation\n\n- `python/triton_kernels/tests/test_topk.py::test_topk_fpsan_masks_padded_experts`: 12 passed\n- Existing `python/triton_kernels/tests/test_topk.py::tes",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Prevents triton_kernels.topk from selecting padded expert lanes when FPSan payloads break IEEE ordering assumptions.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton_kernels"
+  ],
+  "touched_interfaces": [
+   "triton_kernels.topk"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:25:34Z"
+}

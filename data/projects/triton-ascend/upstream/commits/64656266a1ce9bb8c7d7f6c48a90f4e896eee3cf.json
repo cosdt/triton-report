@@ -1,0 +1,60 @@
+{
+ "sha": "64656266a1ce9bb8c7d7f6c48a90f4e896eee3cf",
+ "title": "[ascend](fix) Fix bool AND results used as load masks (#3153)",
+ "desc": "Fix bool AND results used as load masks",
+ "area": "ascend",
+ "areas": [
+  "ascend"
+ ],
+ "type": "fix",
+ "pr": 3153,
+ "backport_pr": null,
+ "author": {
+  "name": "lichangdongtw",
+  "email": "68023558+lichangdongtw@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-19T19:23:10+08:00",
+ "date": "2026-11-19",
+ "files": [
+  {
+   "path": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "status": "M",
+   "additions": 38,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_bool_load_mask.py",
+   "status": "A",
+   "additions": 80,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 118,
+  "deletions": 8
+ },
+ "body_excerpt": "Bool loads retain byte-valued tensors on Ascend, but combining them with\na boundary condition loses their boolean provenance. Passing that AND\nresult to tl.load then fails TTIR verification because its mask is i8.\n\nTrack known boolean AND results with a dedicated marker and convert them\nto i1 only when consumed as load masks. Preserve their existing data\noperations and reject ordinary int8 masks. Add frontend and device\nregressions for operand order, dtype preservation and partial blocks.\n\nSigned-off-by: lichangdongtw <68023558+lichangdongtw@users.noreply.github.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "从 bool 指针加载的张量与边界条件做 `&` 后，再用作 `tl.load` 的 mask，会因结果为 i8、mask 要求 i1 而在 TTIR 校验时失败。\n\n此改动为已知布尔来源的 `&` 结果保留专用标记，在 `tl.load` 消费 mask 时转换为 i1，同时保留其原有 i8 数据表示和运算行为。普通 int8 mask 仍然拒绝。\n\n使用专用 `_bool_mask` 标记，是因为旧的 `was_bool_to_int8` 还会被取反、取模等现有逻辑读取。直接将旧标记传递给 `&` 的结果，会触发这些操作中的 bool 特殊处理，影响原有 i8 运算行为。新标记只用于跟踪布尔来源，并在结果作为 `tl.load` 的 mask 时转换为 i1，使修改范围限定在 mask 的处理上。\n\n新增回归测试，确认布尔值与边界条件做 `&` 时，交换两侧顺序都能正常编译，原有 i8 类型保持不变，普通 int8 数据仍不能直接作为 mask；同时在 NPU 上验证不同输入长度的计算结果，包括完整 block 和不足一个 block 的情况。\n\n# New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n- [x] I have written a PR description explaining the problem and the reason for this change, following the [commit-message guidelines](https://cbea.ms/git-commit/#why-not-how).\n- [x] I have run `pre-commit run --files` for the changed files on the target checkout.\n- [x] I have added regression tests under `third_party/ascend/unittest/pytest_ut`.\n- [x] I have not added any `lit` tests.",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fix Ascend compilation failure when a bool-derived tensor ANDed with a boundary condition is used as a tl.load mask by tagging bool-origin AND results and converting them to i1 at the mask site.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0013",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:30:02Z"
+}

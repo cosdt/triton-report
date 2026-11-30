@@ -1,0 +1,61 @@
+{
+ "sha": "215af05e20986052ef9afd2313a42b9dc41c00ed",
+ "title": "[FRONTEND] Fix tl.topk(x, k=1) crashing at compile time (#10952)",
+ "desc": "Fix tl.topk(x, k=1) crashing at compile time",
+ "area": "FRONTEND",
+ "areas": [
+  "FRONTEND"
+ ],
+ "type": null,
+ "pr": 10952,
+ "backport_pr": null,
+ "author": {
+  "name": "Xuyang Li",
+  "email": "32846078+Hughshine@users.noreply.github.com"
+ },
+ "committed_at": "2026-07-20T10:04:37+00:00",
+ "date": "2026-07-20",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_standard.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton/language/standard.py",
+   "status": "M",
+   "additions": 18,
+   "deletions": 13
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 19,
+  "deletions": 14
+ },
+ "body_excerpt": "`tl.topk(x, 1)` fails to compile with `AttributeError: 'dtype' object\nhas no attribute 'numel'`, while `k=2/4/8` work. `k=1` is a power of two\n(the documented requirement) and the canonical top-1 case, so it is a\nvalid input that crashes.\n\n`topk` runs `sort_impl` with `log_k = log2(k)`. For `k=1`, `log_k = 0`,\nso the bitonic-sort loop is empty and the top-k selection loop reduces\nthe hypercube along every dimension, all the way down to a 0-d scalar.\nThe reshape-back then does `input.type.numel` on that scalar, whose type\nis a `dtype` (not a `block_type`), which has no `numel` — hence the\ncrash. `k>=2` leaves at least a length-`2**log_k` tensor, so it never\nhits the scalar path.\n\nTop-1 is just a reduce, so this handles `k == 1` up front with a plain\n`max`/`min` along the sorted dim, keeping a length-1 tail\n(`keep_dims=True`) instead of collapsing to a scalar. The general\nbitonic path is unchanged.\n\n## Test\n\n`test_topk_k1` in `test_standard.py` runs `tl.topk(x, 1)` across shapes,\nascending/descending, and int32/fp16/fp32/bf16, comparing against\n`torch.topk(k=1)`. It crashes before this change and passes after.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "\r\n`tl.topk(x, 1)` fails to compile with `AttributeError: 'dtype' object has no attribute 'numel'`, while `k=2/4/8` work. `k=1` is a power of two (the documented requirement) and the canonical top-1 case, so it is a valid input that crashes.\r\n\r\n`topk` runs `sort_impl` with `log_k = log2(k)`. For `k=1`, `log_k = 0`, so the bitonic-sort loop is empty and the top-k selection loop reduces the hypercube along every dimension, all the way down to a 0-d scalar. The reshape-back then does `input.type.numel` on that scalar, whose type is a `dtype` (not a `block_type`), which has no `numel` — hence the crash. `k>=2` leaves at least a length-`2**log_k` tensor, so it never hits the scalar path.\r\n\r\nTop-1 is just a reduce, so this handles `k == 1` up front with a plain `max`/`min` along the sorted dim, keeping a length-1 tail (`keep_dims=True`) instead of collapsing to a scalar. The general bitonic path is unchanged.\r\n\r\n## Test\r\n\r\n`test_topk_k1` in `test_standard.py` runs `tl.topk(x, 1)` across shapes, ascending/descending, and int32/fp16/fp32/bf16, comparing against `torch.topk(k=1)`. It crashes before this change and passes after.\r\n",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fix a compile-time crash in tl.topk when k=1 by handling the empty bitonic-sort loop case.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton/language",
+   "python/test"
+  ],
+  "touched_interfaces": [
+   "tl.topk"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0011",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:40Z"
+}

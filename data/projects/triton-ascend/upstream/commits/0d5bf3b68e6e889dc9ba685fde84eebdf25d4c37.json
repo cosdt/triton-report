@@ -1,0 +1,61 @@
+{
+ "sha": "0d5bf3b68e6e889dc9ba685fde84eebdf25d4c37",
+ "title": "[ssbuffer](fix) erase cloned sync ops wrapped by multi-buffering (#2161)",
+ "desc": "erase cloned sync ops wrapped by multi-buffering",
+ "area": "ssbuffer",
+ "areas": [
+  "ssbuffer"
+ ],
+ "type": "fix",
+ "pr": 2161,
+ "backport_pr": null,
+ "author": {
+  "name": "Kuznetsov Anton",
+  "email": "147323633+CrDem@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-28T17:32:58+08:00",
+ "date": "2026-09-28",
+ "files": [
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/AddControlFlowCondition/CloneOps.cpp",
+   "status": "M",
+   "additions": 19,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition/clone-wrapped-sync.mlir",
+   "status": "A",
+   "additions": 50,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 69,
+  "deletions": 2
+ },
+ "body_excerpt": "CloneOps replays an earlier block's operations into a later one to make each block self-contained, which is how a cross-block memref dependency in a CUBE scope gets resolved, and erases from the copy what belongs to the original block. Rule 1 of that cleanup matches synchronisation and transfer ops by operation type. Inter-core multi-buffering runs earlier and, above a buffer count of one, wraps every sync op in an scf.if selecting this iteration's buffer half, so the type test stops matching and a cloned handshake is kept by the dependency rules.\n\nOne produced tile is then announced twice, from two pipeline stages whose iteration counters are their own, so one flag pair runs on two unrelated parities: the consumer is released by a producer that has not finished writing, or by nobody. Observed on flash attention at an inter-core buffer count of 2 as wrong results at 128x128 and a hang at 64x64, both silent.\n\nErase the wrapped form as well, restricted to scf.ifs that yield nothing so the wrapper around a transfer op is untouched, and make validateClonedSyncOpsErased look inside cloned ops so a clone that still survives falls back instead of emitting a duplicated handshake.\n\nSigned-o",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "CloneOps replays an earlier block's operations into a later one to make each block self-contained, which is how a cross-block memref dependency in a CUBE scope gets resolved, and erases from the copy what belongs to the original block. Rule 1 of that cleanup matches synchronisation and transfer ops by operation type. Inter-core multi-buffering runs earlier and, above a buffer count of one, wraps every sync op in an scf.if selecting this iteration's buffer half, so the type test stops matching and a cloned handshake is kept by the dependency rules.\r\n\r\nOne produced tile is then announced twice, from two pipeline stages whose iteration counters are their own, so one flag pair runs on two unrelated parities: the consumer is released by a producer that has not finished writing, or by nobody. Observed on flash attention at an inter-core buffer count of 2 as wrong results at 128x128 and a hang at 64x64, both silent.\r\n\r\nErase the wrapped form as well, restricted to scf.ifs that yield nothing so the wrapper around a transfer op is untouched, and make validateClonedSyncOpsErased look inside cloned ops so a clone that still survives falls back instead of emitting a duplicated handshake.\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Erases cloned sync and transfer operations even when wrapped by multi-buffering so CloneOps cleanup leaves no stale sync ops.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null
+ },
+ "feature_id": "other-ssbuffer",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:46Z"
+}

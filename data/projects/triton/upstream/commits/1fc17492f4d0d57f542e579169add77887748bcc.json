@@ -1,0 +1,72 @@
+{
+ "sha": "1fc17492f4d0d57f542e579169add77887748bcc",
+ "title": "[KERNELS] Add broadcastable MX scale pointer helpers (#11619)",
+ "desc": "Add broadcastable MX scale pointer helpers",
+ "area": "KERNELS",
+ "areas": [
+  "KERNELS"
+ ],
+ "type": null,
+ "pr": 11619,
+ "backport_pr": null,
+ "author": {
+  "name": "Roman Novak",
+  "email": "170452805+roman-openai@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-08T12:21:00-07:00",
+ "date": "2026-09-08",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_tensor_details/test_layout_blackwell.py",
+   "status": "M",
+   "additions": 36,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor_details/test_layout_hopper.py",
+   "status": "M",
+   "additions": 22,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_scale.py",
+   "status": "M",
+   "additions": 32,
+   "deletions": 26
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/hopper_scale.py",
+   "status": "M",
+   "additions": 15,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 105,
+  "deletions": 26
+ },
+ "body_excerpt": "Let Triton kernels load or store selected MX scales directly in packed\nBlackwell and Hopper storage. The new pointer helpers accept scalar,\npaired, or broadcast coordinates, so callers can express operations like\n`scales[rows, cols]` without duplicating the packing arithmetic.\nExisting Blackwell tile helpers reuse the same address calculation.\n\nReturning pointers preserves 64-bit accumulation when individual index\nterms fit in `int32` but their sum does not.\n\nImport the layout helpers, then use them inside a `@triton.jit` kernel\nto read a column from Blackwell scales or paired coordinates from Hopper\nscales:\n\n```python\nimport triton.language as tl\nfrom triton_kernels.tensor_details.layout_details import blackwell_scale, hopper_scale\n\n# Inside the kernel:\n# Blackwell: logical scales[rows, 0].\nptrs = blackwell_scale.swizzle_mx_scale_bw_ptr(BWScales, 0, rows, 0, *bw_strides)\ncolumn = tl.load(ptrs)\n\n# Hopper: logical scales[rows, cols], with the four-warp scale layout.\nptrs = hopper_scale.swizzle_mx_scale_hopper_ptr(HopperScales, rows, cols, *hopper_strides, 4)\nselected = tl.load(ptrs)\n```\n\nThe inputs are already packed with `convert_layout`. For\n`BlackwellMXScaleLayout`, `bw_strides` ",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Let Triton kernels load or store selected MX scales directly in packed Blackwell and Hopper storage. The new pointer helpers accept scalar, paired, or broadcast coordinates, so callers can express operations like `scales[rows, cols]` without duplicating the packing arithmetic. Existing Blackwell tile helpers reuse the same address calculation.\n\nReturning pointers preserves 64-bit accumulation when individual index terms fit in `int32` but their sum does not.\n\nImport the layout helpers, then use them inside a `@triton.jit` kernel to read a column from Blackwell scales or paired coordinates from Hopper scales:\n\n```python\nimport triton.language as tl\nfrom triton_kernels.tensor_details.layout_details import blackwell_scale, hopper_scale\n\n# Inside the kernel:\n# Blackwell: logical scales[rows, 0].\nptrs = blackwell_scale.swizzle_mx_scale_bw_ptr(BWScales, 0, rows, 0, *bw_strides)\ncolumn = tl.load(ptrs)\n\n# Hopper: logical scales[rows, cols], with the four-warp scale layout.\nptrs = hopper_scale.swizzle_mx_scale_hopper_ptr(HopperScales, rows, cols, *hopper_strides, 4)\nselected = tl.load(ptrs)\n```\n\nThe inputs are already packed with `convert_layout`. For `BlackwellMXScaleLayout`, `bw_strides` is `packed.stride()[1:]`; for `HopperMXScaleLayout(-1, 4)`, `hopper_strides` is `packed.stride()`. Each result has the broadcast shape of its coordinates. These helper names are absent on `main`. Literal coordinates also work in the interpreter.\n\n| Files | Added | Removed | Net |\n| --- | ---: | ---:",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Add pointer helpers to load/store MX scales with scalar, paired, or broadcast coordinates in packed Blackwell and Hopper storage.",
+  "category": "new_feature",
+  "touched_modules": [
+   "python/triton_kernels"
+  ],
+  "touched_interfaces": [
+   "blackwell_scale/hopper_scale pointer helpers"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:44Z"
+}

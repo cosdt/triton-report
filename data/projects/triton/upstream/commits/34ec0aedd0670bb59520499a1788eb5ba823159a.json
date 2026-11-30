@@ -1,0 +1,87 @@
+{
+ "sha": "34ec0aedd0670bb59520499a1788eb5ba823159a",
+ "title": "[AMD] Fix WMMA operands whose kWidth spans several instructions (#12477)",
+ "desc": "Fix WMMA operands whose kWidth spans several instructions",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 12477,
+ "backport_pr": null,
+ "author": {
+  "name": "Lei Zhang",
+  "email": "antiagainst@gmail.com"
+ },
+ "committed_at": "2026-10-26T09:41:45-07:00",
+ "date": "2026-10-26",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 17,
+   "deletions": 1
+  },
+  {
+   "path": "python/test/gluon/test_core.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_wmma_dot_to_llvm.mlir",
+   "status": "M",
+   "additions": 52,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/invalid.mlir",
+   "status": "M",
+   "additions": 15,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/WMMA.cpp",
+   "status": "M",
+   "additions": 44,
+   "deletions": 15
+  },
+  {
+   "path": "third_party/amd/python/test/test_gluon_cdna5.py",
+   "status": "M",
+   "additions": 23,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 156,
+  "deletions": 19
+ },
+ "body_excerpt": "A WMMA v2 dot operand with kWidth = 16 and a 16x16x16 instruction (kBase\n= 8) is accepted by the verifier and gives a valid layout: each lane\nholds 16 contiguous K elements, so one kWidth chunk covers two\ninstructions. The lowering, however, located each instruction's\nregisters by pseudo-inverting its first K coordinate and reading kBase\nconsecutive registers from there. Both instructions of a chunk resolved\nto register 0, so registers 8-15 were never read and the dot silently\nproduced wrong results (max abs error ~30 for a 64x64x64 f16 GEMM on\ngfx1201).\n\nLocate the chunk start instead and offset each instruction to its part\nof the chunk. The resulting K permutation is the same for A and B, so\nthe sum over K is unchanged. Subtiles along the non-K dimension are then\na whole chunk apart.\n\nA chunk spanning several instructions is only valid when the dot's K\ncovers it; otherwise the layout broadcasts its elements to lanes the\ninstructions read as different K. Reject that case in the dot verifier.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "A WMMA v2 dot operand with kWidth = 16 and a 16x16x16 instruction (kBase = 8) is accepted by the verifier and gives a valid layout: each lane holds 16 contiguous K elements, so one kWidth chunk covers two instructions. The lowering, however, located each instruction's registers by pseudo-inverting its first K coordinate and reading kBase consecutive registers from there. Both instructions of a chunk resolved to register 0, so registers 8-15 were never read and the dot silently produced wrong results (max abs error ~30 for a 64x64x64 f16 GEMM on gfx1201).\n\nLocate the chunk start instead and offset each instruction to its part of the chunk. The resulting K permutation is the same for A and B, so the sum over K is unchanged. Subtiles along the non-K dimension are then a whole chunk apart.\n\nA chunk spanning several instructions is only valid when the dot's K covers it; otherwise the layout broadcasts its elements to lanes the instructions read as different K. Reject that case in the dot verifier.",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fix AMD WMMA lowering for operands whose kWidth spans multiple instructions by locating each instruction's registers correctly.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/amd/lib/TritonAMDGPUToLLVM",
+   "lib/Dialect/TritonGPU/IR",
+   "test/Conversion/amd"
+  ],
+  "touched_interfaces": [
+   "WMMA dot lowering",
+   "TritonGPU layout verifier"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-P002",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T05:35:13Z"
+}

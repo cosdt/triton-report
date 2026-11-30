@@ -1,0 +1,59 @@
+{
+ "sha": "249c29ead385cfbd4272d1a96c90a7516ad754a5",
+ "title": "[AMD] Always insert a workgroup barrier before cluster barrier (#12342)",
+ "desc": "Always insert a workgroup barrier before cluster barrier",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 12342,
+ "backport_pr": null,
+ "author": {
+  "name": "Pengzhan Zhao",
+  "email": "borontion@gmail.com"
+ },
+ "committed_at": "2026-10-20T09:15:42-07:00",
+ "date": "2026-10-20",
+ "files": [
+  {
+   "path": "test/Conversion/amd/cluster_barrier_to_llvm.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 7,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 8,
+  "deletions": 0
+ },
+ "body_excerpt": "Currently the compiler does not follow this recommendation as suggested\nin the CDNA5 guide 5.6.6:\n\n> It is recommended that waves in a workgroup first synchronize by using\nthe workgroup barrier, then one wave per workgroup signals the cluster\nbarrier.\n\nThis will cause some troubles, in this minimal case:\n\n```python\n# assume a kernel with 2 cta, 8 warp\ngl.amd.cdna5.cluster.arrive() # signal  1\ngl.amd.cdna5.cluster.wait()   # barrier 1\ngl.amd.cdna5.cluster.arrive() # signal  2\ngl.amd.cdna5.cluster.wait()   # barrier 2\n```\n\nWhen 2 warp-0 from 2 ctas reached **signal 2** but a slower warp-n has\nnot yet reached **barrier 1** (n != 0), the warp-n will pass **barrier\n1**, but hang at **barrier 2**. As stated in the guide, cluster barrier\nis implemented using \"Cluster Barrier Wave State\", which has a single\nbit to indicate that the cluster barrier has completed. So when the\nwarp-n reaches **barrier 1**, its cluster-completion bit will be\nconsumed and there is no other wave-0 to set it again given they have\nalready passed **signal 2**.\n\nThe hang can happen in different variants:\n1) When the kernel manually uses more than one cluster barrier\n2) When the kernel uses more than one consecutive ",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Currently the compiler does not follow this recommendation as suggested in the [CDNA5 guide](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf) 5.6.6:\r\n\r\n> It is recommended that waves in a workgroup first synchronize by using the workgroup barrier, then one wave per workgroup signals the cluster barrier.\r\n\r\nThis will cause some troubles, in this minimal case:\r\n\r\n```python\r\n# assume a kernel with 2 cta, 8 warp\r\ngl.amd.cdna5.cluster.arrive() # signal  1\r\ngl.amd.cdna5.cluster.wait()   # barrier 1\r\ngl.amd.cdna5.cluster.arrive() # signal  2\r\ngl.amd.cdna5.cluster.wait()   # barrier 2\r\n```\r\n\r\nWhen 2 warp-0 from 2 ctas reached **signal 2** but a slower warp-n has not yet reached **barrier 1** (n != 0), the warp-n will pass **barrier 1**, but hang at **barrier 2**. As stated in the guide, cluster barrier is implemented using \"Cluster Barrier Wave State\", which has a single bit to indicate that the cluster barrier has completed. So when the warp-n reaches **barrier 1**, its cluster-completion bit will be consumed and there is no other wave-0 to set it again given they have already passed **signal 2**.\r\n\r\nThe hang can happen in different variants:\r\n1) When the kernel manually uses more than one cluster barrier\r\n2) When the kernel uses more than one consecutive atomics, which under the hood will insert cluster barriers\r\n\r\nA kernel-side remedy is to always insert a barrier before cluster b",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Inserts a workgroup barrier before cluster barrier arrival on CDNA5 as recommended by the ISA guide.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/amd/lib/TritonAMDGPUToLLVM",
+   "test/Conversion/amd"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "other-AMD",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T05:34:54Z"
+}

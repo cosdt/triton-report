@@ -1,0 +1,63 @@
+{
+ "sha": "3412130d638105963a34c3e8c622a98f843625ae",
+ "title": "[FRONTEND] Reject tl.dot accumulators whose dtype differs from the dot result (#12442)",
+ "desc": "Reject tl.dot accumulators whose dtype differs from the dot result",
+ "area": "FRONTEND",
+ "areas": [
+  "FRONTEND"
+ ],
+ "type": null,
+ "pr": 12442,
+ "backport_pr": null,
+ "author": {
+  "name": "Dudi Lester",
+  "email": "160421192+dudilester@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-03T10:45:10-05:00",
+ "date": "2026-11-03",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_frontend.py",
+   "status": "M",
+   "additions": 12,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/language/semantic.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 15,
+  "deletions": 0
+ },
+ "body_excerpt": "`tl.dot(a, b, acc)` accepts an accumulator whose dtype differs from the\ndot's result dtype, and the mismatch only surfaces later as an unrelated\ncompiler error. For example, int8 operands with an fp32 accumulator,\nwhich is easy to write when porting a float kernel:\n\n```python\nacc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\nacc = tl.dot(a_int8, b_int8, acc)\n```\n\nThe frontend types the result as int32, but `create_dot` builds the IR\nop with the accumulator's f32 type. Compilation then fails far from the\ncause: `arith.sitofp` on an f32 tensor, \"Loop-carried variable ...\nre-assigned\", or \"error encountered during parsing\", depending on how\nthe result is used.\n\nThe existing `acc.type.element_ty == out_dtype` check does not catch\nthis, because `out_dtype` defaults to the accumulator's dtype when only\n`acc` is passed. The comparison then holds by construction. The same gap\naffects bf16/fp32 operands with an fp16 accumulator and fp64 operands\nwith a non-fp64 accumulator.\n\nThis PR checks the accumulator against the result dtype that the\noperands produce. The check runs before the `out_dtype` check, so the\nerror suggests a fix that works: a matching accumulator, or `acc +=\ntl.dot(a, b).",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`tl.dot(a, b, acc)` accepts an accumulator whose dtype differs from the dot's result dtype, and the mismatch only surfaces later as an unrelated compiler error. For example, int8 operands with an fp32 accumulator, which is easy to write when porting a float kernel:\n\n```python\nacc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\nacc = tl.dot(a_int8, b_int8, acc)\n```\n\nThe frontend types the result as int32, but `create_dot` builds the IR op with the accumulator's f32 type. Compilation then fails far from the cause: `arith.sitofp` on an f32 tensor, \"Loop-carried variable ... re-assigned\", or \"error encountered during parsing\", depending on how the result is used.\n\nThe existing `acc.type.element_ty == out_dtype` check does not catch this, because `out_dtype` defaults to the accumulator's dtype when only `acc` is passed. The comparison then holds by construction. The same gap affects bf16/fp32 operands with an fp16 accumulator and fp64 operands with a non-fp64 accumulator.\n\nThis PR checks the accumulator against the result dtype that the operands produce. The check runs before the `out_dtype` check, so the error suggests a fix that works: a matching accumulator, or `acc += tl.dot(a, b).to(acc.dtype)`. With only the `out_dtype` check, the message would suggest passing an `out_dtype` that the operand types ignore. For example:\n\n```\nexpected accumulator dtype int32 for int8 operands, got fp32; use a int32 accumulator, or accumulate with acc += tl.dot(a, b).to(acc.dtype)\n```\n\n`acc += ",
+  "linked_issues": [
+   8381
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Make the frontend reject tl.dot accumulators whose dtype differs from the dot result dtype with a clear error.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton/language"
+  ],
+  "touched_interfaces": [
+   "tl.dot",
+   "semantic.dot"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "other-FRONTEND",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T05:35:40Z"
+}

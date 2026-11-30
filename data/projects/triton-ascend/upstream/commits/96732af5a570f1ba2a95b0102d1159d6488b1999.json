@@ -1,0 +1,77 @@
+{
+ "sha": "96732af5a570f1ba2a95b0102d1159d6488b1999",
+ "title": "[TritonToLinalg](fix) support noinline for community testcase (#2933)",
+ "desc": "support noinline for community testcase",
+ "area": "TritonToLinalg",
+ "areas": [
+  "TritonToLinalg"
+ ],
+ "type": "fix",
+ "pr": 2933,
+ "backport_pr": null,
+ "author": {
+  "name": "king",
+  "email": "49424481+kingsirvince@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-05T20:13:46+08:00",
+ "date": "2026-11-05",
+ "files": [
+  {
+   "path": "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+   "status": "M",
+   "additions": 81,
+   "deletions": 15
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_kernel_function_call.py",
+   "status": "M",
+   "additions": 0,
+   "deletions": 268
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_noinline.py",
+   "status": "A",
+   "additions": 627,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 720,
+  "deletions": 286
+ },
+ "body_excerpt": "* [TritonToLinalg](fix) support noinline calls that carry pointers\n\nAscend has no device-side calling convention, so a private noinline callee\nmust be inlined before lowering. Two gaps made the upstream\ntest_tensor_descriptor_return_value case fail:\n\n- TritonToUnstructure dropped scalar pointers whose producer the offset\n  analysis does not model (e.g. one extracted from a noinline tt.call\n  result), leaving an empty PtrOffsetInfo that later segfaulted when a\n  splat/addptr user read the base.\n- Inlining ran only after memory conversion, so BlockPtrAnalysis rejected\n  the tt.call as an unsupported scalar pointer producer.\n\nInline calls that pass or return pointers before the memory stage (keeping\nthe scalar-only calls where their ABI is already settled), register an\nunknown scalar pointer as an opaque base with zero displacement, and borrow\nthe program-info arguments the callee signature gained from the enclosing\nfunction. Also add the ported community noinline cases as\npytest_ut/test_community_noinline.py.\n\n* test: consolidate all noinline cases into test_noinline.py\n\nMove the noinline cases out of test_kernel_function_call.py and rename\ntest_community_noinline.py to test_noinline",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## 背景\r\n\r\n本 PR 补齐 Ascend 后端对 Triton `noinline` 语义的支持，并新增社区 `noinline` 用例集。\r\n\r\nAscend 没有设备侧函数调用约定，`@triton.jit(noinline=True)` 标注的私有 helper 无法真正跨函数调用，\r\n最终必须在 lowering 到 Linalg 之前全量内联展开。此前该机制已覆盖标量参数/返回值场景，但在\r\n**noinline 函数返回指针类数据（典型：返回 tensor descriptor 展开后的 10 元组）** 时失败。\r\n\r\n具体失败的社区用例：\r\npython/test/unit/language/test_tensor_descriptor.py::test_tensor_descriptor_return_value\r\n\r\n\r\n## 问题原因\r\n\r\n1. **`TritonToUnstructure` 阶段崩溃（Segmentation fault）**\r\n\r\n   `OffsetAnalysis::parse()` 的兜底分支对分析器不认识的标量指针（从 `tt.call` 多值结果中\r\n   `extract` 出来的 `!tt.ptr<f32>`）只创建一个空的 `PtrOffsetInfo`。后续 `splat` / `addptr`\r\n   user 读取其中的 base 字段时访问空指针，导致进程崩溃。\r\n\r\n2. **`TritonToLinalg` 阶段报错：unsupported scalar pointer producer**\r\n\r\n   内联（`inlinePrivateCallees`）执行在 `convertMemoryAndPointers` 之后。等内联真正发生时，\r\n   带标量指针返回值/参数的 `tt.call` 已经先进入 `BlockPtrAnalysis` 的类型转换，该阶段要求\r\n   标量指针的定义 op 必须是已知合法生产者，于是报：\r\n```\r\nunsupported scalar pointer producer 'tt.call' with original type '!tt.ptr <f32>'\r\nand converted type 'memref<?xf32>'</f32>\r\n```\r\n\r\n## 修复方案\r\n\r\n### 1. 指针承载的调用提前内联（`TritonToLinalgPass.cpp`）\r\n\r\n- 将 `inlinePrivateCallees` 参数化为 `inlineCallees(moduleOp, pointerCarryingOnly)`；\r\n- 新增 `carriesPointerType()` 与 `inlinePointerCarryingCallees()`，在 `runOnOperation()`\r\n最开始（`prepareMemoryConversion` 之前）执行，只内联**操作数或结果携带指针**的私有 callee；\r\n- 纯标量 `tt.call` 仍保留到内存转换之后内联，避免在 ABI 未定型时做无谓改写；\r\n- 内联时补齐 `prepareMemoryConversion` 追加到 callee 签名上的 program-info 参数（从外层函数借用），\r\n并修正 callee 删除时的符号引用统计（覆盖 `tt.call` 与 `func.call` 两种形态）。\r\n\r\n这样所有指针来源在进入 `BlockPt",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds support for @triton.jit(noinline=True) functions returning pointer-like values (e.g. tensor descriptor tuples) by fully inlining before TritonToLinalg lowering.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonToUnstructure"
+  ],
+  "touched_interfaces": [
+   "TritonToLinalgPass",
+   "OffsetAnalysis"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0004",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:29Z"
+}

@@ -1,0 +1,62 @@
+{
+ "sha": "8d749c1660d399b71d8a115bd0aacfa7f955d65b",
+ "title": "[AMD] Fix fp8 e4m3fnuz/e5m2fnuz NaN (0x80) silently decoding to a finite value (#10747)",
+ "desc": "Fix fp8 e4m3fnuz/e5m2fnuz NaN (0x80) silently decoding to a finite value",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10747,
+ "backport_pr": null,
+ "author": {
+  "name": "Xuyang Li",
+  "email": "32846078+Hughshine@users.noreply.github.com"
+ },
+ "committed_at": "2026-07-12T02:09:19+00:00",
+ "date": "2026-07-12",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_conversions.py",
+   "status": "M",
+   "additions": 25,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertFpCastOpToLLVM.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 6
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 39,
+  "deletions": 6
+ },
+ "body_excerpt": "## Summary\n\nThe FNUZ fp8 formats (`e4m3fnuz`, `e5m2fnuz`) encode their single NaN as the byte\n`0x80` — the slot IEEE-style formats use for `-0`, which FNUZ repurposes (these\nformats have no `-0` and no `Inf`). On AMD targets without native FNUZ fp8\nconversion (everything except CDNA3), the upcast is done in software, and the\nsoftware decoders turn `0x80` into a finite signed value instead of NaN—\nsilently corrupting any downstream NaN propagation/masking.\n\n## Root cause (three software decoders)\n\n- `Fp8E4M3fnuzToFp16OneValue`: a NaN guard mapping `0x80 → 0x7E00` is\npresent, but\nthe denorm/zero LUT (`vAbs == 0 → 0x0000`) and the trailing `a =\nb.or_(a, sign)`\nrun *after* it, so for `0x80` the LUT overwrites the NaN and the sign\nre-apply\n  yields `0x8000` (fp16 `-0.0`).\n- `Fp8E5M2fnuzToFp16OneValue`: no `0x80` case at all — `exp == 0` takes\nthe\n  `e_is_zero` branch and produces `sign | (m >> 1) = 0x8000`.\n- `Fp8E4M3fnuzToBf16SW`: its own bit-trick decoder turns `0x80` into\nbf16 `-0.0`;\n  there is no NaN guard.\n\n## Fix\n\n- `e4m3fnuz → f16`: move the `0x80 → 0x7E00` NaN guard to be the\n**last** write,\nafter the sign re-apply, so neither the LUT nor the sign-or can clobber\nit.\n- `e5m2fnuz",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/python/test/unit` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n\r\n\r\n---\r\n\r\n## Summary\r\n\r\nThe FNUZ fp8 formats (`e4m3fnuz`, `e5m2fnuz`) encode their single NaN as the byte\r\n`0x80` — the slot IEEE-style formats use for `-0`, which FNUZ repurposes (these\r\nformats have no `-0` and no `Inf`). On AMD targets without native FNUZ fp8\r\nconversion (everything except CDNA3), the upcast is done in software, and the\r\nsoftware decoders turn `0x80` into a finite signed value instead of NaN —\r\nsilently corrupting any downstream NaN propagation/masking.\r\n\r\n## Root cause (three software decoders)\r\n\r\n- `Fp8E4M3fnuzToFp16OneValue`: a NaN guard mapping `0x80 → 0x7E00` is present, but\r\n  the denorm/zero LUT (`vAbs == 0 → 0x0000`) and the trailing `a = b.or_(a, sign)`\r\n  run *after* it, so for `0x80` the LUT overwrites the NaN and the sign re-apply\r\n  yields `0x8000` (fp16 `-0.0`).\r\n- `Fp8E5M2fnuzToFp16OneValue`: no `0x80` case at all — `exp == 0` takes the\r\n  `e_is_zero` branch and produces `sign | (m >> 1) = 0x8000`.\r\n- `Fp8E4M3fnuzToBf16SW`: its own bit-trick decoder turns `0x80` into b",
+  "linked_issues": [
+   10745
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes AMD fp8 e4m3fnuz/e5m2fnuz conversion so that the NaN encoding (0x80) decodes to NaN rather than a finite value.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "ConvertFpCastOpToLLVM"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0013",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:17Z"
+}

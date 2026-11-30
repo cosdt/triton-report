@@ -1,0 +1,61 @@
+{
+ "sha": "cbdbffe3e49e33ad493419f1fa736292e176c198",
+ "title": "[TRITONGPU] Avoid selecting lane-degenerate layouts in conflict resolution (#11309)",
+ "desc": "Avoid selecting lane-degenerate layouts in conflict resolution",
+ "area": "TRITONGPU",
+ "areas": [
+  "TRITONGPU"
+ ],
+ "type": null,
+ "pr": 11309,
+ "backport_pr": null,
+ "author": {
+  "name": "Mingfei Guo",
+  "email": "52491257+guoriyue@users.noreply.github.com"
+ },
+ "committed_at": "2026-08-18T13:59:45+02:00",
+ "date": "2026-08-18",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/combine.mlir",
+   "status": "M",
+   "additions": 57,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 75,
+  "deletions": 0
+ },
+ "body_excerpt": "Fixes #10987.\n\n`LayoutPropagation::resolveConflicts` prefers blocked encodings for\nmemory ops and MMA encodings otherwise; when neither applies it falls\nback to `*info.encodings.begin()` — the first candidate that happened to\nbe inserted, which is arbitrary.\n\nThat fallback can pick a layout whose lane bases are all zero, so every\nlane of a warp holds the same element:\n\n```\n#linear = #ttg.linear<{register = [[4,0],[8,0]],\n                       lane = [[0,0],[0,0],[0,0],[0,0],[0,0]],\n                       warp = [[1,0],[2,0]], block = []}>\n```\n\nEach thread then materialises 32x more registers than an alternative\ncandidate needs, and every elementwise op placed in that layout is\nemitted once per duplicated register. In the issue's kernel two sibling\ndivisions get different insertion orders: one resolves to blocked (32\ninstructions, correct), the other to the degenerate layout (1024\ninstructions).\n\n`getUniqueElemsPerThread` cannot detect this — it calls\n`removeZeroBasesAlongDim(kReg)`, register dimension only, so the\ndegenerate layout scores as free. Lane replication also cannot be\ndeduplicated after the fact, since lanes are separate threads executing\nSIMT; the layout has to be avoi",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Fixes #10987.\n\n`LayoutPropagation::resolveConflicts` prefers blocked encodings for memory ops and MMA encodings otherwise; when neither applies it falls back to `*info.encodings.begin()` — the first candidate that happened to be inserted, which is arbitrary.\n\nThat fallback can pick a layout whose lane bases are all zero, so every lane of a warp holds the same element:\n\n```\n#linear = #ttg.linear<{register = [[4,0],[8,0]],\n                       lane = [[0,0],[0,0],[0,0],[0,0],[0,0]],\n                       warp = [[1,0],[2,0]], block = []}>\n```\n\nEach thread then materialises 32x more registers than an alternative candidate needs, and every elementwise op placed in that layout is emitted once per duplicated register. In the issue's kernel two sibling divisions get different insertion orders: one resolves to blocked (32 instructions, correct), the other to the degenerate layout (1024 instructions).\n\n`getUniqueElemsPerThread` cannot detect this — it calls `removeZeroBasesAlongDim(kReg)`, register dimension only, so the degenerate layout scores as free. Lane replication also cannot be deduplicated after the fact, since lanes are separate threads executing SIMT; the layout has to be avoided at selection time.\n\n**Change:** when neither existing preference applies, break the tie on `getTotalElemsPerThread` and keep the cheapest candidate. Total rather than unique, for the reason above. No op or shape is named.\n\n**Results** (sm_120):\n\n| | before | after |\n|---|---:|---:|\n| fp32 divisi",
+  "linked_issues": [
+   10987
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Makes layout conflict resolution avoid fallback candidate layouts with degenerate (zero) lane bases by inserting a lane-interleaved layout.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU/Transforms",
+   "test"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "other-TRITONGPU",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:49Z"
+}

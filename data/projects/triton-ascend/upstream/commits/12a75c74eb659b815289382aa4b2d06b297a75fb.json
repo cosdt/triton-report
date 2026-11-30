@@ -1,0 +1,74 @@
+{
+ "sha": "12a75c74eb659b815289382aa4b2d06b297a75fb",
+ "title": "[compiler](fix) compiler optimization (#2643)",
+ "desc": "compiler optimization",
+ "area": "compiler",
+ "areas": [
+  "compiler"
+ ],
+ "type": "fix",
+ "pr": 2643,
+ "backport_pr": null,
+ "author": {
+  "name": "LH-123L",
+  "email": "liuhuan261@huawei.com"
+ },
+ "committed_at": "2026-11-05T20:13:46+08:00",
+ "date": "2026-11-05",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 8,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/ascend/backend/driver.py",
+   "status": "M",
+   "additions": 9,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/backend/utils.py",
+   "status": "M",
+   "additions": 38,
+   "deletions": 56
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_compiler_layout_memory_contract.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 4
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 60,
+  "deletions": 73
+ },
+ "body_excerpt": "Signed-off-by: LH-123L <liuhuan261@huawei.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "**问题**：两个编译调用点（`compiler.py:796`、`compiler.py:1506`）原先为：\r\n\r\n```python\r\nif npu_utils.has_device_limit():\r\n    ... npu_utils.get_aicore_num()      # -> get_device_properties() -> 再解析一次 env + 新建 dict\r\n    ... npu_utils.get_aivector_core_num()  # 同上，再解析一次 env + 新建 dict\r\n```\r\n\r\n即一次判定 + 两次取值共解析 `NPU_DEVICE_LIMIT` **3 次**、分配 **2 个**临时 dict。\r\n\r\n**优化**（`driver.py`）：\r\n\r\n- 新增 `get_device_core_limits()`：解析一次 env，返回 `(aic, aiv)`；当未设置 / 非法 / 与硬件核数相等时返回 `None`；\r\n- `has_device_limit()` 改为薄包装：`return self.get_device_core_limits() is not None`；\r\n- 两个编译调用点改为一次调用拿到「是否限制 + 具体核数」。\r\n\r\n**收益与定位（需如实说明）**：此项**可观测性能收益很小**。真正昂贵的 torch 设备查询（`torch.npu.get_device_properties`）本就由 `get_device_core()` 上的 `@functools.lru_cache()` 缓存，优化前后都只执行一次；剩下的 `os.getenv`、预编译正则匹配与小 dict 分配均为微秒级。保留它的理由是**零风险消除重复逻辑与临时对象**，并让调用点更直接，而非缩短可感知的编译时延。\r\n\r\n**优化效果**\r\n|-|优化前ms|优化后ms|优化比|\r\n|-----|-----|-----|-----|\r\n|未控核时|2.63|1.27|51.5%|\r\n|控核时|3.09|1.617|47.6%|\r\n",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Consolidates NPU device-limit env parsing into a single get_device_core_limits() call, avoiding repeated env re-parsing and temporary dict allocation at compiler call sites.",
+  "category": "perf",
+  "touched_modules": [
+   "third_party/ascend/backend"
+  ],
+  "touched_interfaces": [
+   "npu_utils.get_device_core_limits"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "other-compiler",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:29Z"
+}

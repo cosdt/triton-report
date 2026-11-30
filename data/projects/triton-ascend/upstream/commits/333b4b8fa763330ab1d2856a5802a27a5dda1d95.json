@@ -1,0 +1,87 @@
+{
+ "sha": "333b4b8fa763330ab1d2856a5802a27a5dda1d95",
+ "title": "[bubbleup](fix) skip bubble-up for misaligned bf16 extract_slice on n… (#2498)",
+ "desc": "skip bubble-up for misaligned bf16 extract_slice on n…",
+ "area": "bubbleup",
+ "areas": [
+  "bubbleup"
+ ],
+ "type": "fix",
+ "pr": 2498,
+ "backport_pr": null,
+ "author": {
+  "name": "wutianyao",
+  "email": "wutianyao1@huawei.com"
+ },
+ "committed_at": "2026-10-14T17:26:51+08:00",
+ "date": "2026-10-14",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/include/TritonToUnstructure/BubbleUpOperation.h",
+   "status": "M",
+   "additions": 4,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/include/TritonToUnstructure/Passes.td",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToUnstructure/BubbleUpOperation.cpp",
+   "status": "M",
+   "additions": 43,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/triton_ascend.cc",
+   "status": "M",
+   "additions": 6,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_extract_slice_misaligned.py",
+   "status": "A",
+   "additions": 47,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 104,
+  "deletions": 9
+ },
+ "body_excerpt": "* [bubbleup](fix) skip bubble-up for misaligned bf16 extract_slice on non-A5\n\nOn non-A5 targets (e.g. A3), the vector cast (vcast) that arith.extf lowers to requires the source address to be 32-byte aligned; a misaligned cast normally degrades to a scalar cast, but A3 does not support scalar cast for bf16, so the misaligned bf16 slice has no fallback and fails.\n\nBubbling an extract_slice above an arith.extf bf16->f32 can turn an aligned f32 slice into a misaligned bf16 slice: bf16 is 2 bytes/element, so the slice start is 32-byte aligned only when the linear element offset is a multiple of 16.\n\nAdd a compile-on-910-95 option to the bubble-up-operation pass. When compiling for non-A5 targets, skip the rewrite for tensor.extract_slice whose producer is arith.extf on a bf16 source and whose linear element\noffset is not statically provable as a multiple of 16 (dynamic offsets are treated conservatively). A5 behavior is unchanged.\n\n* fix precommit\n\n* [UT](feat) Unit test for misaligned bugfix on non-A5 (#2498)\n\n[UT](feat) Unit test for misaligned bugfix on non-A5 (#2498)\n\n---------\n\nCo-authored-by: Wallace-ZhangLiang <wallacee036@gmail.com>\n(cherry picked from commit 5bb45168bdc6ced67bd",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "…on-A5\r\n\r\n# Summary\r\n\r\n`bubble-up-operation` rewrites tensor.extract_slice(arith.extf(src)) into arith.extf(tensor.extract_slice(src)) to improve data locality. On bf16 sources this rewrite is unsafe on non-A5 targets (e.g. A3): bf16 is 2 bytes/element, so bubbling the slice above the extf can turn an aligned f32 slice into a misaligned bf16 slice.\r\n\r\nOn a misaligned source, the vector cast (vcast) that arith.extf lowers to is unsupported and falls back to a scalar cast, but non-A5 devices do not support scalar casts for the bf16 data type. The misaligned bf16 slice therefore has no valid lowering, which can silently produce wrong results.\r\n\r\n# Changes\r\n\r\n* Add a compile-on-910-95 option to the bubble-up-operation pass and thread it through the BubbleUpExtract pattern and the Python pipeline binding (add_bubble_up_operation).\r\n* When compiling for non-A5 targets (compileOn91095 == false), skip the rewrite for tensor.extract_slice whose producer is arith.extf on a bf16 source and whose slice-start linear element offset cannot be statically proven to be a multiple of 16 (i.e. 32-byte aligned). Dynamic offsets are treated conservatively and also skip the rewrite.\r\n* A5 (91095) behavior is unchanged.\r\n\r\n\r\n* No explicit dense-layout check is needed: tensors reaching this pass are layout-free (no encoding), which by MLIR semantics means dense row-major, so the size-product stride below is exact rather than an approximation. The 32-byte alignment requirement only applies to contiguo",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Skips bubble-up rewriting of bf16 extract_slice on misaligned sources for non-A5 targets to avoid invalid vector casts.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "BubbleUpOperation"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0003",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:00Z"
+}

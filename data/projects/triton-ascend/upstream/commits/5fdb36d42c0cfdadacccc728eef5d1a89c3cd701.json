@@ -1,0 +1,69 @@
+{
+ "sha": "5fdb36d42c0cfdadacccc728eef5d1a89c3cd701",
+ "title": "[ssbuffer](fix) reshape skip (#3264)",
+ "desc": "reshape skip",
+ "area": "ssbuffer",
+ "areas": [
+  "ssbuffer"
+ ],
+ "type": "fix",
+ "pr": 3264,
+ "backport_pr": null,
+ "author": {
+  "name": "lrf22",
+  "email": "112365706+lrf22@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-24T21:36:52+08:00",
+ "date": "2026-11-24",
+ "files": [
+  {
+   "path": "third_party/ascend/include/DynamicCVPipeline/SplitDataflow/InterCoreTransferAndSync.h",
+   "status": "M",
+   "additions": 8,
+   "deletions": 13
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/SplitDataflow/InterCoreTransferAndSync.cpp",
+   "status": "M",
+   "additions": 137,
+   "deletions": 119
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/test_cube_to_vector_direct_store_transparent_yield.mlir",
+   "status": "A",
+   "additions": 106,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 251,
+  "deletions": 132
+ },
+ "body_excerpt": "Stage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: b92693adc660b83d1c2fb236175ed2adf9eb7eb8\nStage3-Main: c569abdaccbf4d6b8024a5b8cd519123df46495c",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "# Summary\r\n\r\n- Fix the CUBE→VECTOR direct-store pattern matching so it no longer misses cases where the data flows through transparent ops (`tensor.reshape`, zero-add, view-like ops) and SCF control-flow forwarding before reaching the store. The matcher now starts from the tagged VECTOR-side `bufferization.to_tensor` and traverses the full user chain.\r\n\r\n# Problem\r\n- The old matcher anchored on an SCF op (`scf.for` / `scf.while` / `scf.if`) and only matched when its `scf.yield` **directly** yielded a VECTOR-side `to_tensor` backed by a `hivm.tightly_coupled_buffer<N>` alloc. If the value passed through a `tensor.reshape` or was forwarded via SCF iter_args / condition / nested yields before reaching the post-loop `bufferization.materialize_in_destination`, the pattern failed to match. As a result, the required CUBE.PIPE_FIX → VECTOR.PIPE_MTE3 sync pair was never inserted, leaving the post-loop store unguarded (race between CUBE fixpipe producer and VECTOR store).\r\n\r\n# Solution\r\n\r\n- Rewrite `matchCubeToVectorDirectStorePattern` as a forward user-chain traversal starting from the transfer-tagged VECTOR `to_tensor`:\r\n  1. Walk through transparent ops (`isNotVFOperation`: `tensor.reshape`, zero-add, view-like).\r\n  2. Follow SCF control-flow forwarding: `scf.for` init-arg → region iter-arg, `scf.while` before-arg, `scf.condition` → after-arg/result, `scf.yield` → parent result.\r\n  3. Stop at the first store-like op; `getProducerOpForStore` then finds the SCF ancestor (for/while/if)",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes CUBE→VECTOR direct-store matching to traverse transparent ops and SCF control-flow forwarding.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "InterCoreTransferAndSync"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0002",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:30:08Z"
+}

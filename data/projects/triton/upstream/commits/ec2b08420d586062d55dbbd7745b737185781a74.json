@@ -1,0 +1,211 @@
+{
+ "sha": "ec2b08420d586062d55dbbd7745b737185781a74",
+ "title": "Switch Python bindings to nanobind (#10283)",
+ "desc": "Switch Python bindings to nanobind",
+ "area": "python/src",
+ "areas": [],
+ "type": null,
+ "pr": 10283,
+ "backport_pr": null,
+ "author": {
+  "name": "Lei Zhang",
+  "email": "antiagainst@gmail.com"
+ },
+ "committed_at": "2026-06-24T12:54:30-07:00",
+ "date": "2026-06-24",
+ "files": [
+  {
+   "path": "CMakeLists.txt",
+   "status": "M",
+   "additions": 17,
+   "deletions": 3
+  },
+  {
+   "path": "pyproject.toml",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/requirements.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 149,
+   "deletions": 127
+  },
+  {
+   "path": "python/src/interpreter.cc",
+   "status": "M",
+   "additions": 196,
+   "deletions": 90
+  },
+  {
+   "path": "python/src/ir.cc",
+   "status": "M",
+   "additions": 178,
+   "deletions": 155
+  },
+  {
+   "path": "python/src/linear_layout.cc",
+   "status": "M",
+   "additions": 48,
+   "deletions": 42
+  },
+  {
+   "path": "python/src/llvm.cc",
+   "status": "M",
+   "additions": 92,
+   "deletions": 90
+  },
+  {
+   "path": "python/src/main.cc",
+   "status": "M",
+   "additions": 33,
+   "deletions": 22
+  },
+  {
+   "path": "python/src/passes.cc",
+   "status": "M",
+   "additions": 31,
+   "deletions": 22
+  },
+  {
+   "path": "python/src/specialize.cc",
+   "status": "M",
+   "additions": 10,
+   "deletions": 12
+  },
+  {
+   "path": "python/test/unit/runtime/test_interpreter.py",
+   "status": "A",
+   "additions": 61,
+   "deletions": 0
+  },
+  {
+   "path": "python/test/unit/test_link.py",
+   "status": "M",
+   "additions": 10,
+   "deletions": 14
+  },
+  {
+   "path": "python/triton/experimental/gsan/src/gsan_testing.cc",
+   "status": "M",
+   "additions": 79,
+   "deletions": 88
+  },
+  {
+   "path": "python/triton/language/core.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/runtime/interpreter.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 3
+  },
+  {
+   "path": "setup.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 10
+  },
+  {
+   "path": "third_party/amd/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/python/triton_amd.cc",
+   "status": "M",
+   "additions": 88,
+   "deletions": 88
+  },
+  {
+   "path": "third_party/nvidia/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/nvidia/triton_nvidia.cc",
+   "status": "M",
+   "additions": 66,
+   "deletions": 62
+  },
+  {
+   "path": "third_party/proton/CMakeLists.txt",
+   "status": "M",
+   "additions": 16,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/proton/Dialect/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/proton/Dialect/triton_proton.cc",
+   "status": "M",
+   "additions": 11,
+   "deletions": 12
+  },
+  {
+   "path": "third_party/proton/csrc/Proton.cpp",
+   "status": "M",
+   "additions": 53,
+   "deletions": 48
+  },
+  {
+   "path": "third_party/proton/csrc/lib/Context/Python.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/proton/proton/metric.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 27,
+  "additions": 1159,
+  "deletions": 899
+ },
+ "body_excerpt": "This pull request migrates Triton’s Python C++ bindings from\npybind11 to nanobind. The build system now depends on\n`nanobind>=2.12.0`, builds and links `nanobind-static`.\n\nNanobind is a successor to pybind11; it focuses on a smaller,\nmodern subset of C++ to achieve significantly better efficiency.\nSee https://nanobind.readthedocs.io/en/latest/why.html\nfor the comparsion between pybind11 and nanobind.\n\nThis also paves the way for building against Python stable ABI\nstarting 3.12 to improve Triton releases.\n\nMost the changes are straightforward API translate. But for\nthe interpreter, bindings now normalize array-like inputs\nexplicitly and use nanobind ndarray views internally, to keep\npybind11-era behavior for views, masks, broadcasts, and\nstrided arrays. \n\nkernel launch microbenchmark;\n[before](https://github.com/triton-lang/triton/actions/runs/25681705831)\nvs\n[after](https://github.com/triton-lang/triton/actions/runs/25776031026):\n\n| platform | tensor inputs | TensorDescriptor inputs |\n| --- | --- | --- |\n| h100 | 0.242s -> 0.237s | 0.390s -> 0.382s |\n| gb200 | 0.252s -> 0.245s | 0.394s -> 0.388s |\n| mi350x | 0.322s ->  0.309s | 0.218s -> 0.200s |\n\nAssisted-by: Codex <noreply@openai",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "This pull request migrates Triton’s Python C++ bindings from\r\npybind11 to nanobind. The build system now depends on\r\n`nanobind>=2.12.0`, builds and links `nanobind-static`.\r\n\r\nNanobind is a successor to pybind11; it focuses on a smaller,\r\nmodern subset of C++ to achieve significantly better efficiency.\r\nSee https://nanobind.readthedocs.io/en/latest/why.html\r\nfor the comparsion between pybind11 and nanobind.\r\n\r\nThis also paves the way for building against Python stable ABI\r\nstarting 3.12 to improve Triton releases.\r\n\r\nMost the changes are straightforward API translate. But for\r\nthe interpreter, bindings now normalize array-like inputs\r\nexplicitly and use nanobind ndarray views internally, to keep\r\npybind11-era behavior for views, masks, broadcasts, and\r\nstrided arrays. \r\n\r\nkernel launch microbenchmark; [before](https://github.com/triton-lang/triton/actions/runs/25681705831) vs [after](https://github.com/triton-lang/triton/actions/runs/25776031026):\r\n\r\n| platform | tensor inputs | TensorDescriptor inputs |\r\n| --- | --- | --- |\r\n| h100 | 0.242s -> 0.237s | 0.390s -> 0.382s |\r\n| gb200 | 0.252s -> 0.245s | 0.394s -> 0.388s |\r\n| mi350x | 0.322s ->  0.309s | 0.218s -> 0.200s |\r\n\r\nAssisted-by: Codex <noreply@openai.com>\r\n\r\n",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Migrates the Python C++ bindings from pybind11 to nanobind, changing build dependencies and binding definitions.",
+  "category": "refactor",
+  "touched_modules": [
+   "python/src",
+   "CMakeLists.txt",
+   "python/requirements.txt",
+   "python/triton"
+  ],
+  "touched_interfaces": [
+   "python bindings (ir, passes, llvm, interpreter modules)"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0004",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:25:27Z"
+}

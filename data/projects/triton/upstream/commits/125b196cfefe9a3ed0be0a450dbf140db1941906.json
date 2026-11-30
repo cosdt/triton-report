@@ -1,0 +1,58 @@
+{
+ "sha": "125b196cfefe9a3ed0be0a450dbf140db1941906",
+ "title": "[AMD] Bypass the epilogue relayout for FMA (#11704)",
+ "desc": "Bypass the epilogue relayout for FMA",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 11704,
+ "backport_pr": null,
+ "author": {
+  "name": "Pablo Antonio Martinez",
+  "email": "pamartin@amd.com"
+ },
+ "committed_at": "2026-11-03T09:50:13-08:00",
+ "date": "2026-11-03",
+ "files": [
+  {
+   "path": "test/TritonGPU/amd/amd-optimize-epilogue.mlir",
+   "status": "M",
+   "additions": 187,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/OptimizeEpilogue.cpp",
+   "status": "M",
+   "additions": 68,
+   "deletions": 3
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 255,
+  "deletions": 3
+ },
+ "body_excerpt": "`BypassEpilogueSMEM` only rewrites a store when the `convert_layout`\nfeeding it is MMA (MFMA/WMMA), so FMA is silently skipped. That means\nthat the expensive relayout stays, with its LDS round trip, which hurts\nperformance. This PR replaces that bail-out with a profitability check,\nso the relayout can also be bypassed on FMA kernels when it is\nprofitable. With this PR, we measured ~10% speedup on several FMA\nkernels.\n\nTwo layouts are involved in the decision:\n1. The *candidate* layout is the `convert_layout` source (the one the\nstore would pivot to if the relayout is dropped, **srcType in the\ncode**)\n2. The *current* layout is the coalesced one the store uses today\n(**dstType** in the code)\n\nThe heuristic for when the relayout is profitable for FMA is simple: MMA\nsources keep being bypassed unconditionally. For any other distributed\nlayout (DistributedEncodingTrait: blocked, slice, linear, …), the checks\nbelow are computed on the linear layout. The bypass is applied only if\nall of the following hold:\n1. **No extra replication**: the candidate holds no more elements per\nthread than the current layout. A replicated source, e.g. the slice\nlayout of a reduction, would need more store i",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`BypassEpilogueSMEM` only rewrites a store when the `convert_layout` feeding it is MMA (MFMA/WMMA), so FMA is silently skipped. That means that the expensive relayout stays, with its LDS round trip, which hurts performance. This PR replaces that bail-out with a profitability check, so the relayout can also be bypassed on FMA kernels when it is profitable. With this PR, we measured ~10% speedup on several FMA kernels.\r\n\r\nTwo layouts are involved in the decision:\r\n1. The *candidate* layout is the `convert_layout` source (the one the store would pivot to if the relayout is dropped, **srcType in the code**)\r\n2. The *current* layout is the coalesced one the store uses today (**dstType** in the code)\r\n\r\nThe heuristic for when the relayout is profitable for FMA is simple: MMA sources keep being bypassed unconditionally. For any other distributed layout (DistributedEncodingTrait: blocked, slice, linear, …), the checks below are computed on the linear layout. The bypass is applied only if all of the following hold:\r\n1. **No extra replication**: the candidate holds no more elements per thread than the current layout. A replicated source, e.g. the slice layout of a reduction, would need more store instructions.\r\n2. **Same fastest-varying dimension**: otherwise the two contiguous runs are not comparable.\r\n3. **Coalesced:** consecutive lanes of the candidate layout run along that dimension; otherwise the store would not be coalesced.\r\n4. **No more stores:** the candidate's contiguous run ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Allow BypassEpilogueSMEM to skip the LDS relayout for FMA stores based on a profitability check instead of only handling MMA.",
+  "category": "perf",
+  "touched_modules": [
+   "third_party/amd"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "other-AMD",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T05:35:40Z"
+}

@@ -1,0 +1,73 @@
+{
+ "sha": "2f590a43cc64881f1165ac920bff18e9f11569e3",
+ "title": "[GPU] Reuse lane and warp offsets across grouped scan registers (#12935)",
+ "desc": "Reuse lane and warp offsets across grouped scan registers",
+ "area": "GPU",
+ "areas": [
+  "GPU"
+ ],
+ "type": null,
+ "pr": 12935,
+ "backport_pr": null,
+ "author": {
+  "name": "Keren Zhou",
+  "email": "kerenzhou@openai.com"
+ },
+ "committed_at": "2026-11-25T13:38:43-05:00",
+ "date": "2026-11-25",
+ "files": [
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/Utility.h",
+   "status": "M",
+   "additions": 7,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ScanOpToLLVM.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 11
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/Utility.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/Conversion/scan_to_llvm.mlir",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 28,
+  "deletions": 12
+ },
+ "body_excerpt": "Stacked on #12934. Grouped scan lowering now computes the lane and warp\ncontribution to a shared-memory address once per layout and reuses it\nacross registers for both stores and loads.\n\n### Performance\n\nCompared the head of #12934 (`b06f94a206`) with this change\n(`8c861fdcd1`). The lowering columns measure the\n`ConvertTritonGPUToLLVM` pass per scan function. The kernel columns\nmeasure execution on an NVIDIA GB200.\n\n| Carry | Scan direction | Lowering, parent (ms) | Lowering, this PR\n(ms) | Lowering time saved | Kernel, parent (µs) | Kernel, this PR (µs)\n|\n|---|---|---:|---:|---:|---:|---:|\n| Inclusive | Forward | 15.79 | 13.99 | 11.4% | 49.05 | 49.02 |\n| Inclusive | Reverse | 15.55 | 13.98 | 10.1% | 50.09 | 50.08 |\n| Exclusive | Forward | 5.11 | 4.84 | 5.3% | 26.29 | 26.30 |\n| Exclusive | Reverse | 5.18 | 4.88 | 5.9% | 26.09 | 26.10 |\n\nBoth benchmarks used 128 × 32 tiles and four warps. For lowering, each\nmodule contained eight copies of the grouped scan fixture (f32 and i64\noperands). Timings are medians of 12 measured runs per build after two\nwarmups, alternating build order on one Neoverse-V2 CPU core with MLIR\nthreading disabled.\n\nFor GPU timing, each kernel scanned four i32 f",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Stacked on #12934. Grouped scan lowering now computes the lane and warp contribution to a shared-memory address once per layout and reuses it across registers for both stores and loads.\n\n### Performance\n\nCompared the head of #12934 (`b06f94a206`) with this change (`8c861fdcd1`). The lowering columns measure the `ConvertTritonGPUToLLVM` pass per scan function. The kernel columns measure execution on an NVIDIA GB200.\n\n| Carry | Scan direction | Lowering, parent (ms) | Lowering, this PR (ms) | Lowering time saved | Kernel, parent (µs) | Kernel, this PR (µs) |\n|---|---|---:|---:|---:|---:|---:|\n| Inclusive | Forward | 15.79 | 13.99 | 11.4% | 49.05 | 49.02 |\n| Inclusive | Reverse | 15.55 | 13.98 | 10.1% | 50.09 | 50.08 |\n| Exclusive | Forward | 5.11 | 4.84 | 5.3% | 26.29 | 26.30 |\n| Exclusive | Reverse | 5.18 | 4.88 | 5.9% | 26.09 | 26.10 |\n\nBoth benchmarks used 128 × 32 tiles and four warps. For lowering, each module contained eight copies of the grouped scan fixture (f32 and i64 operands). Timings are medians of 12 measured runs per build after two warmups, alternating build order on one Neoverse-V2 CPU core with MLIR threading disabled.\n\nFor GPU timing, each kernel scanned four i32 fields across 1,024 tiles. Each time is the median of 21 paired CUDA graph samples with 32 launches per sample. All four kernels matched the reference output and had byte-identical machine instructions across builds. The measured gain is in compilation.\n\nThe scan lowering lit test and 53 targeted GPU",
+  "linked_issues": [
+   12934
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Reduces redundant address arithmetic in grouped scan lowering by computing lane and warp contributions once per layout and reusing them.",
+  "category": "perf",
+  "touched_modules": [
+   "include/triton/Conversion/TritonGPUToLLVM",
+   "lib/Conversion/TritonGPUToLLVM"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "other-GPU",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T06:18:32Z"
+}

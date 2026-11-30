@@ -1,0 +1,76 @@
+{
+ "sha": "f2a856705b14e81beaae0ba2215ac2af12c40327",
+ "title": "[TritonToStructured](fix) Look through bitcast in pointer analysis (#3041)",
+ "desc": "Look through bitcast in pointer analysis",
+ "area": "TritonToStructured",
+ "areas": [
+  "TritonToStructured"
+ ],
+ "type": "fix",
+ "pr": 3041,
+ "backport_pr": null,
+ "author": {
+  "name": "zhoudequan",
+  "email": "48673368+Return1456@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-11T18:58:19+08:00",
+ "date": "2026-11-11",
+ "files": [
+  {
+   "path": "third_party/ascend/include/TritonToStructured/PtrAnalysis.h",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToStructured/PtrAnalysis.cpp",
+   "status": "M",
+   "additions": 67,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToStructured/PtrAnalysisBitcast.mlir",
+   "status": "A",
+   "additions": 87,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_bool_bitcast_middle_axis.py",
+   "status": "A",
+   "additions": 107,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 270,
+  "deletions": 0
+ },
+ "body_excerpt": "* [TritonToStructured](fix) 指针分析穿透元素类型 bitcast\n\nbool 的 load/store 在前端会被改写为 ptr<i1> -> ptr<i8> 的 tt.bitcast，\nPtrAnalysis 原先把它整体当作不透明基址，丢失 broadcast/addptr 的逐维\nstride 信息，非 SIMT 路径因此生成 stride 为 0 的 memref 描述符并报\n\"strides must not be zero\"。\n\n新增 visitOperandBitcast：当张量形状、地址空间与 pointee 存储位宽一致\n(i1 按 8 位计) 时，递归分析 bitcast 的源操作数，并在标量基址上重建\nbitcast，使零 stride 轴仍能被 createAddPtrOp 压缩。\n\n* [TritonToStructured](test) 补充指针分析穿透等宽 bitcast 的 UT 用例\n\n* [TritonToStructured](test) 补充 bool 指针 bitcast 的端到端 UT 用例\n\n* [TritonToStructured](test) 按 yapf 规范格式化端到端 UT 用例\n\n* [TritonToStructured](test) 修正端到端 UT 的 BLOCK_N 未覆盖 N 的问题",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## 问题\n\nbool 张量在 load/store 前，前端会插入一次 `tt.bitcast`（`ptr<i1> -> ptr<i8>`），来源是 `semantic.py` 中的 `Treat pointer_type<tl.int1> as pointer_type<tl.int8>`。因此 TTIR 的形态固定为 `broadcast -> addptr -> bitcast -> load/store`。\n\n修复前 `PtrAnalysis` 把 bitcast 结果整体当作不透明 base，逐维 stride 信息在结构化阶段就丢了。到了 `triton-to-linalg`，`size=1` 的中间轴被写成 stride 0，BiShengIR 报：\n\n```\n[ConvertLinalgIRToBinary] error: strides must not be zero\n```\n\n下面按实际 pass 顺序说明每一步的 IR 变化。\n\n## 第 0 步：Python 前端 → TTIR\n\n最小复现的 kernel 结构（`[2,1,4]`，中间轴由 `tt.make_range(0, 1)` 展开，偏移恒 0）：\n\n```python\noffs = rm[:, None, None] * 4 + tl.arange(0, 1)[None, :, None] * 0 + rn[None, None, :]\nptrs = base + offs\ntl.store(out + offs, val)\n```\n\n前端生成的 TTIR（bool 版）：\n\n```mlir\n%o  = tt.broadcast %e2 : tensor<2x1x1xi32> -> tensor<2x1x4xi32>\n%sp = tt.splat %base : !tt.ptr<i1> -> tensor<2x1x4x!tt.ptr<i1>>\n%p  = tt.addptr %sp, %o : tensor<2x1x4x!tt.ptr<i1>>, tensor<2x1x4xi32>\n%bc = tt.bitcast %p : tensor<2x1x4x!tt.ptr<i1>> -> tensor<2x1x4x!tt.ptr<i8>>\n%v  = tt.load %bc : tensor<2x1x4x!tt.ptr<i8>>\n```\n\n关键点：`tt.bitcast` 在 `broadcast` 和 `addptr` **之后**，把整块指针 tensor 包住。\n\n## 第 1 步：triton-to-structured（第一次）\n\n这是修复的作用点。\n\n**修复前**：`visitOperand` 遇到 `tt.bitcast` 直接 `return failure()`，`initStateByPointer` 退化成“整个 bitcast 结果是不透明 base”。`PtrState` 的 `stateInfo` 为空，`createAddPtrOp` 无法判断哪些轴是广播出来的，指针形状保持 `[2,1,4]`：\n\n```mlir\n%4 = tt.addptr %3, %2 : tensor<2x1x1x!tt.ptr<i1>>, tensor<2x1x1xi32>\n%5 = tt.broadcast %4 : tensor<2x1x1x!tt.ptr<i1>> -> tensor<2x1x4x!tt.ptr<i1>>\n%6 = tt.bitcast",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Makes TritonToStructured pointer analysis look through tt.bitcast so per-dimension strides survive structuring, fixing zero-stride errors for bool tensors.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend/include/TritonToStructured",
+   "third_party/ascend/lib/TritonToStructured"
+  ],
+  "touched_interfaces": [
+   "PtrAnalysis"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0004",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:46Z"
+}

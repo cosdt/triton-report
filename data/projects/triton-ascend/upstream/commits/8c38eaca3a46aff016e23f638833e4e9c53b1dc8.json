@@ -1,0 +1,137 @@
+{
+ "sha": "8c38eaca3a46aff016e23f638833e4e9c53b1dc8",
+ "title": "[TritonToGraph](feat) coalesce private atomic group reductions (#3326)",
+ "desc": "coalesce private atomic group reductions",
+ "area": "TritonToGraph",
+ "areas": [
+  "TritonToGraph"
+ ],
+ "type": "feat",
+ "pr": 3326,
+ "backport_pr": null,
+ "author": {
+  "name": "zhan wei",
+  "email": "493694187@qq.com"
+ },
+ "committed_at": "2026-11-23T20:05:43+08:00",
+ "date": "2026-11-23",
+ "files": [
+  {
+   "path": "third_party/ascend/ascend_ir.cc",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/backend/launcher.py",
+   "status": "M",
+   "additions": 15,
+   "deletions": 15
+  },
+  {
+   "path": "third_party/ascend/backend/launcher_src/launcher_abi.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/backend/launcher_src/launcher_args.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/backend/program_grid.py",
+   "status": "M",
+   "additions": 19,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/GraphOptimization.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/GraphOptimizationRule.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/ProgramGridTransform.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/CMakeLists.txt",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/GraphOptimizationPass.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/ProgramGridTransform.cpp",
+   "status": "M",
+   "additions": 15,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/CoalescAtomicLockRemovalRule.cpp",
+   "status": "A",
+   "additions": 683,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/coalesc-atomic-lock-removal.mlir",
+   "status": "A",
+   "additions": 85,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_launcher_export_api.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 14,
+  "additions": 858,
+  "deletions": 37
+ },
+ "body_excerpt": "* [TritonToGraph](feat) coalesce private atomic group reductions\n\nRecognize modulo-grouped row reductions and move their partial updates to a single program per group. Carry the original grid extent through the launch ABI and preserve the per-row partial storage precision. Retry with a smaller column tile within the UB budget only when the two row reductions are independent.\n\nSigned-off-by: zhanwei33 <493694187@qq.com>\n\n* [TritonToGraph](NFC) rename atomic-removal launcher flag\n\nSigned-off-by: zhanwei33 <493694187@qq.com>\n\n* [TritonToGraph](fix) use rule mask alone for atomic lock removal\n\nThe operator enabling the rule owns the buffer and grid preconditions. Use the existing rule-mask opt-in and structural matching, and cover both explicit enablement and the default atomic path in the IR regression.\n\nSigned-off-by: zhanwei33 <493694187@qq.com>\n\n* [TritonToGraph](NFC) avoid repeated grouped grid validation\n\nReuse the normalized grid contract across launch spec construction and validate static cap fields when creating a native plan. Use the graph epoch contract at revalidation, and check reduction independence once when trying smaller column tiles.\n\nSigned-off-by: zhanwei33 <4936941",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## Motivation\n\nThe Triton LayerNorm backward kernel assigns one program to each input row. Rows with the same `row % GROUP_SIZE_M` serialize their partial weight and bias updates through a spin lock. For the QuACK shapes this gives the original kernel 32,768 programs.\n\n## Change\n\n- Add an opt-in GraphOptimize rule for one-dimensional modulo grouping with private, zero-initialized lock and counter storage. Match the CAS, first-write branch, and two additive partial updates.\n- Give each group its own program, preserve the per-row partial dtype conversions, and pass the original row count through the existing hidden grid ABI. Add a standalone v2 X-axis cap to launch `min(M, GROUP_SIZE_M)` logical programs.\n- Check the staged rewrite against the UB budget. When shrinking the column tile, recompute full-row statistics across tiles and require the two row reductions to be independent.\n- Keep first-write and accumulation control flow separate for A5 multibuffering. Add a regression that checks the rewrite and rejects dependent reductions when shrinking is required.\n\nEnable the rule with the existing `rule_mask=262144` option. The operator owns the buffer and grid preconditions.\n\n## Related operator\n\nThe motivating kernel is TritonBench's `triton_layer_norm` provider on the GitCode `npu` branch. Its backward wrapper launches `_layer_norm_bwd_dx_fused` with `(M,)` for an input flattened to `[M, N]`. That kernel writes `dx` by row and accumulates `dw/db` into `[GROUP_SIZE_M, N]` partia",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds an opt-in GraphOptimize rule that coalesces one-dimensional modulo-grouped private atomic lock/counter reductions into a single update.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "CoalescAtomicLockRemovalRule",
+   "ProgramGridTransform",
+   "GraphOptimizationRule"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:30:08Z"
+}

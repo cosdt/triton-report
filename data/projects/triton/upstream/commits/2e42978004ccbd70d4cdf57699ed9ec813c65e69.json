@@ -1,0 +1,78 @@
+{
+ "sha": "2e42978004ccbd70d4cdf57699ed9ec813c65e69",
+ "title": "[KERNELS] Correct shared-memory budgeting for FP4 reduction epilogues (#11648)",
+ "desc": "Correct shared-memory budgeting for FP4 reduction epilogues",
+ "area": "KERNELS",
+ "areas": [
+  "KERNELS"
+ ],
+ "type": null,
+ "pr": 11648,
+ "backport_pr": null,
+ "author": {
+  "name": "Joey Yu",
+  "email": "lyu@openai.com"
+ },
+ "committed_at": "2026-09-08T19:16:41-07:00",
+ "date": "2026-09-08",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_matmul.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/tests/test_matmul_details/test_opt_flags_nvidia.py",
+   "status": "M",
+   "additions": 149,
+   "deletions": 4
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/opt_flags.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/opt_flags_details/opt_flags_nvidia.py",
+   "status": "M",
+   "additions": 20,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 176,
+  "deletions": 6
+ },
+ "body_excerpt": "## Summary\n\nPersistent Blackwell FP4 matmul can underestimate the shared memory\nneeded to split FP32 accumulators during fused reductions, selecting too\nmany pipeline stages and causing launch failures. It can also\ndouble-count reused scratch buffers and select too few stages.\n\nThis change makes stage selection account for the selected warp count,\naccumulator-conversion scratch, buffer reuse, and\nsynchronization/alignment overhead. It applies to FP4 input/output\nepilogues with a pairwise reduction and an eight-byte effective item\nsize. Other epilogue configurations retain their existing heuristic.\n\nThe epilogue size hint is documented as bytes per reduced output\nelement, and the NVFP4 reduction test setup supplies the corresponding\nFP32 footprint.\n\nMeasured on NVIDIA GB300 with Triton 3.8.0. All counts are bytes.\n“Real” is compiler-reported allocation; “Before” and “After” are budget\nestimates.\nTile dimensions, stage count, and the eight-byte epilogue hint are held\nfixed.\n\nShared-memory limit: **232,448 bytes per block**.\n\n| Tile M×N×K | Warps / subtiles / stages | Real | Before | After |\nBefore → After decision |\n|---|---|---:|---:|---:|---|\n| 32×256×256 | 4 / 1 / 5 | 239,760 | 24",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\r\n\r\nPersistent Blackwell FP4 matmul can underestimate the shared memory needed to split FP32 accumulators during fused reductions, selecting too many pipeline stages and causing launch failures. It can also double-count reused scratch buffers and select too few stages.\r\n\r\nThis change makes stage selection account for the selected warp count, accumulator-conversion scratch, buffer reuse, and synchronization/alignment overhead. It applies to FP4 input/output epilogues with a pairwise reduction and an eight-byte effective item size. Other epilogue configurations retain their existing heuristic.\r\n\r\nThe epilogue size hint is documented as bytes per reduced output element, and the NVFP4 reduction test setup supplies the corresponding FP32 footprint.\r\n\r\nMeasured on NVIDIA GB300 with Triton 3.8.0. All counts are bytes.\r\n“Real” is compiler-reported allocation; “Before” and “After” are budget estimates.\r\nTile dimensions, stage count, and the eight-byte epilogue hint are held fixed.\r\n\r\nShared-memory limit: **232,448 bytes per block**.\r\n\r\n| Tile M×N×K | Warps / subtiles / stages | Real | Before | After | Before → After decision |\r\n|---|---|---:|---:|---:|---|\r\n| 32×256×256 | 4 / 1 / 5 | 239,760 | 248,360 | 240,504 | Reject → Reject |\r\n| 128×256×256 | 8 / 2 / 2 | 241,724 | 194,576 | 241,968 | Accept → Reject |\r\n| 128×256×256 | 4 / 1 / 3 | 231,516 | 317,464 | 231,752 | Reject → Accept |\r\n| 128×256×256 | 4 / 4 / 3 | 231,516 | 216,088 | 231,752 | Accept → Accept |\r\n\r\nThe first row ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Correct shared-memory budgeting in persistent FP4 matmul so stage selection accounts for warp count, accumulator-conversion scratch, and buffer reuse.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton_kernels"
+  ],
+  "touched_interfaces": [
+   "matmul stage selection / opt_flags"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:44Z"
+}

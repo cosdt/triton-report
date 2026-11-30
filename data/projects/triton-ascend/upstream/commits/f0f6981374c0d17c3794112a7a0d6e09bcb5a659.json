@@ -1,0 +1,139 @@
+{
+ "sha": "f0f6981374c0d17c3794112a7a0d6e09bcb5a659",
+ "title": "[ascend](feat) add A6 target support and fix option accessors (#2748)",
+ "desc": "add A6 target support and fix option accessors",
+ "area": "ascend",
+ "areas": [
+  "ascend"
+ ],
+ "type": "feat",
+ "pr": 2748,
+ "backport_pr": null,
+ "author": {
+  "name": "zhoudequan",
+  "email": "48673368+Return1456@users.noreply.github.com"
+ },
+ "committed_at": "2026-10-30T16:44:31+08:00",
+ "date": "2026-10-30",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 20,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/backend/dtype_guard.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/autotuner.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/cv_autotune/hardware_consts.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/ubtuner.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/utils.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/ascend/backend/utils.py",
+   "status": "M",
+   "additions": 127,
+   "deletions": 26
+  },
+  {
+   "path": "third_party/ascend/language/cann/extension/__init__.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/language/cann/extension/builder.py",
+   "status": "M",
+   "additions": 0,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/language/cann/extension/core.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/language/cann/extension/semantic.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/language/cann/extension/vec_ops.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_a6_target_contract.py",
+   "status": "M",
+   "additions": 182,
+   "deletions": 47
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_ascend_arch_table.py",
+   "status": "A",
+   "additions": 108,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 14,
+  "additions": 473,
+  "deletions": 107
+ },
+ "body_excerpt": "* [ascend](feat) add A6 target support via centralized arch table\n\nIntroduce third_party/ascend/backend/ascend_arch.py as the single source of\ntruth for target generation, UB / RF capacity, and backend feature flags.\nA6 (Ascend960 series) reuses the A5 register-based pipeline, so it is\ndescribed as a sibling generation (GEN6) instead of being hardcoded inline\nat every call site.\n\nAll backend call sites that previously open-coded arch prefix checks now\ndelegate to the table: compiler option normalization, dtype guards, the\nautotuner / ubtuner runtime helpers, and the CANN extension + libdevice\npaths.  ub_size_in_kbytes_for_arch, is_ffts_supported and force_disable_ffts\ndelegate as well, so per-generation capacities and the FFTS policy live in\nexactly one place.\n\nCo-authored-by: yezifa <yezifa1@huawei.com>\n\n* [compiler](fix) restore SOC detection cache and fix option accessor\n\nTwo defects surfaced once arch classification was centralized:\n\n- utils.py: is_compile_on_910_95() declares _is_compile_on_910_95 as\n  ``global`` and reads it before assigning, so the module-level binding must\n  exist and be documented.  Without it the accessor raises NameError when\n  called without an explicit",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## Summary\n\nThis PR supersedes #2747 (which is now closed) with a clean, linear history on branch `A6refactor-clean`.  The only intentional delta vs. the original `A6refactor` branch is the removal of one line of dead code in `autotuner.py`:\n\n- `self.print_autotuning = os.getenv(\"TRITON_PRINT_AUTOTUNING\", None) == \"1\"`\n\nThis assignment is **never read** anywhere in the backend — the real tuning-output switch is `knobs.autotuning.print` (`env_bool(\"TRITON_PRINT_AUTOTUNING\")`, `python/triton/knobs.py:375`), which `_print_autotuning_parse_result` already consults (`third_party/ascend/backend/runtime/autotuner.py:575`).  The line was an unconnected leftover that got swept into the pre-existing `A6refactor` mega-commit, so it is dropped here for tidiness and never belongs in an A6-focused change.\n\nNo A6-relevant code in that commit touches `print_autotuning`, so removing it does not alter the register-based pipeline, UB budget, or any observable behavior.\n\n## Changes (linear history)\n\n| # | Commit | What |\n|---|--------|------|\n| 1 | `[ascend](feat)` | Introduce `ascend_arch.py` as the single source of truth for target generation, UB / RF capacity, and FFTS policy.  All backend call sites delegate to it.  GEN6 = A6 (Ascend960 series), UB = 320 KB. |\n| 2 | `[compiler](fix)` | Restore the module-level `_is_compile_on_910_95` cache binding and fix `NPUOptions.compile_on_register_based` accessor; add offline contract tests. |\n| 3 | `[compiler](fix)` | Correct the A6 UB capacity 376 KB",
+  "linked_issues": [
+   2747
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds Ascend A6 target support and fixes option accessors across backend and runtime utilities.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "compiler.py",
+   "Autotuner",
+   "hardware_consts",
+   "cann.extension"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0010",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:13Z"
+}

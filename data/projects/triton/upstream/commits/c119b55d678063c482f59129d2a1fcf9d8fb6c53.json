@@ -1,0 +1,58 @@
+{
+ "sha": "c119b55d678063c482f59129d2a1fcf9d8fb6c53",
+ "title": "[WS] Fix use-list iterator invalidation in cloneMultiPartitionDataOps (#11067)",
+ "desc": "Fix use-list iterator invalidation in cloneMultiPartitionDataOps",
+ "area": "WS",
+ "areas": [
+  "WS"
+ ],
+ "type": null,
+ "pr": 11067,
+ "backport_pr": null,
+ "author": {
+  "name": "Zixin Huang",
+  "email": "zixinh.17@gmail.com"
+ },
+ "committed_at": "2026-07-28T16:23:40+09:00",
+ "date": "2026-07-28",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp",
+   "status": "M",
+   "additions": 7,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonGPU/partition-scheduling.mlir",
+   "status": "M",
+   "additions": 39,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 46,
+  "deletions": 1
+ },
+ "body_excerpt": "`cloneMultiPartitionDataOps` in\n\n`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp`\nclones a data op that partition scheduling assigned to multiple\npartitions\ninto one clone per partition, then rewrites the old op's uses to point\nat the\nmatching clone:\n\n```cpp\nfor (auto &use : oldOp->getUses()) {\n  ...\n  use.set(newOp->getResult(idx));  // unlinks `use` from oldOp's use-chain\n}\n```\n\n`use.set()` unlinks the current use from `oldOp`'s use-chain while that\nsame\nchain is being iterated, so only the first matching use is visited and\nrewritten. Any remaining users in the same partition keep consuming the\nold\nmulti-partition op. The function's own header comment says it exists\nbecause\n\"insert-aref pass cannot currently handle these\" — the surviving stale\nop is\nexactly such an input: `NVWSInsertAref::insertArefs` buckets the stale\nop's\nuse under the residual partition (membership minus producer partitions),\nwhile `getTransitiveConsumers` matches uses by exact partition-set\nequality\n(`{0,1} != {1}`), finds zero consumers, and aborts the compile:\n\n```\nthird_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp:448:\nvoid createArefGet(...): Assertion `consumers.si",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`cloneMultiPartitionDataOps` in\n`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp`\nclones a data op that partition scheduling assigned to multiple partitions\ninto one clone per partition, then rewrites the old op's uses to point at the\nmatching clone:\n\n```cpp\nfor (auto &use : oldOp->getUses()) {\n  ...\n  use.set(newOp->getResult(idx));  // unlinks `use` from oldOp's use-chain\n}\n```\n\n`use.set()` unlinks the current use from `oldOp`'s use-chain while that same\nchain is being iterated, so only the first matching use is visited and\nrewritten. Any remaining users in the same partition keep consuming the old\nmulti-partition op. The function's own header comment says it exists because\n\"insert-aref pass cannot currently handle these\" — the surviving stale op is\nexactly such an input: `NVWSInsertAref::insertArefs` buckets the stale op's\nuse under the residual partition (membership minus producer partitions),\nwhile `getTransitiveConsumers` matches uses by exact partition-set equality\n(`{0,1} != {1}`), finds zero consumers, and aborts the compile:\n\n```\nthird_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp:448:\nvoid createArefGet(...): Assertion `consumers.size() > 0' failed.\n```\n\n### Reproducer\n\nThe fused-attention tutorial (`python/tutorials/06-fused-attention.py`) with\n`BLOCK_M ∈ {16, 32}` and `warp_specialize=True` on Blackwell\n(`sm_100`/`sm_103a`) hits the assert at compile time. On this band there is\nno tcgen05 MMA, partition scheduling duplicates ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fix use-list iterator invalidation when cloneMultiPartitionDataOps rewrites uses of a cloned data op.",
+  "category": "refactor",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU/Transforms/WarpSpecialization"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0024",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:57Z"
+}

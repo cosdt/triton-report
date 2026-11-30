@@ -1,0 +1,125 @@
+{
+ "sha": "c51c2ce3b7de70432192e8d0994ba69c7486dce6",
+ "title": "[TritonToGraph](feat) enforce L0A/L0B/L0C cube buffer budgets in grap (#2841)",
+ "desc": "enforce L0A/L0B/L0C cube buffer budgets in grap",
+ "area": "TritonToGraph",
+ "areas": [
+  "TritonToGraph"
+ ],
+ "type": "feat",
+ "pr": 2841,
+ "backport_pr": null,
+ "author": {
+  "name": "zhuxuejie8",
+  "email": "zhuxuejie8@h-partners.com"
+ },
+ "committed_at": "2026-11-02T18:51:09+08:00",
+ "date": "2026-11-02",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 7,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/backend/utils.py",
+   "status": "M",
+   "additions": 19,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/DotRowCoalescing.h",
+   "status": "M",
+   "additions": 9,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/GraphOptimization.h",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/Passes.td",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/ResourceCostModel.h",
+   "status": "M",
+   "additions": 36,
+   "deletions": 7
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/GraphOptimizationPass.cpp",
+   "status": "M",
+   "additions": 30,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/ResourceCostModel.cpp",
+   "status": "M",
+   "additions": 131,
+   "deletions": 17
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/DotRowCoalescing.cpp",
+   "status": "M",
+   "additions": 75,
+   "deletions": 15
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/RowCoalescingRule.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/triton_ascend.cc",
+   "status": "M",
+   "additions": 23,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_compiler_layout_memory_contract.py",
+   "status": "M",
+   "additions": 19,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 12,
+  "additions": 369,
+  "deletions": 48
+ },
+ "body_excerpt": "* [TritonToGraph](feat) enforce L0A/L0B/L0C cube buffer budgets in graph optimization resource model\n\n* [TritonToGraph](refactor) expose exceedsCubeBudgets as standalone rule-facing cube query\n\nReplace the model-internal cube estimate/adjudication path with a single\nbool query: estimatePeakCubeBytes/CubeByteEstimate are removed and\nexceedsCubeBudgets(Operation*, const ResourceSnapshot&) now reports\nwhether the dot tiles under the queried root exceed the safe L0A/L0B/L0C\nbudgets. evaluateCandidateCost and ResourceCostAnalysis::evaluate are\nrestored to upstream behavior (no L0 adjudication, no auto-fill); the\nDotRowCoalescing factor constraints and the snapshot L0 budget accessors\nthey rely on are kept unchanged.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## 背景与动机\r\n\r\n图优化 pass（TritonToGraph）的资源模型此前**只建模统一缓冲区（UB）**：`ResourceSnapshot` 只有 `ubCapacityBytes`，改写候选的资源裁决（`evaluateCandidateCost`）只做 UB 活性峰值检查。而矩阵乘的 tile 驻留在三块独立的 cube 片上缓冲区中，模型完全不可见：\r\n\r\n| cube buffer | 存放内容 | 硬件容量 |\r\n|---|---|---|\r\n| L0A | cube 指令左矩阵（dot lhs）tile | 950: 64KB / 910: 64KB |\r\n| L0B | cube 指令右矩阵（dot rhs）tile | 950: 64KB / 910: 64KB |\r\n| L0C | 累加器与结果（含跨迭代携带的 acc） | 950: **256KB** / 910: **128KB** |\r\n\r\n风险：会放大矩阵乘 tile 的改写（如 DotRow 行合并把 lhs 从 `[BT, G, K]` 重塑为 `[BT*G, K]`）可能在 tile 物理放不进 cube buffer 时仍然提交，导致失败。\r\n\r\n## 改动内容\r\n\r\n### 1. 资源模型核心（ResourceCostModel.h / .cpp）\r\n\r\n- `ResourceSnapshot` 新增 `l0a/l0b/l0cCapacityBytes` 与 `l0SafetyPercent`（默认 80），提供：\r\n  - `hasL0Budgets()`：三容量非零且 percent 合法才为 true\r\n  - `getSafeL0A/L0B/L0CBudget()`：返回 `optional<uint64_t>`（容量 × 安全系数，防溢出计算）；`nullopt` 表示容量未知（检查禁用），与\"预算恰为 0\"语义区分\r\n- 新增独立 bool 查询 `exceedsCubeBudgets(Operation *root, const ResourceSnapshot &resources)`（详见下文\"对外查询接口\"）\r\n- `evaluateCandidateCost`、`ResourceCostAnalysis::evaluate` **不改动**（与上游一致，L0 不参与候选裁决）\r\n\r\n### 2. Pass option（Passes.td / GraphOptimization.h / GraphOptimizationPass.cpp / triton_ascend.cc）\r\n\r\n- GraphOptimize pass 新增 4 个 option：`mapping-l0a-capacity-bytes`、`mapping-l0b-capacity-bytes`、`mapping-l0c-capacity-bytes`（默认 0 = 检查禁用）、`l0-safety-percent`（默认 80）\r\n- `fromExplicit` 工厂扩展为 7 参（新参数全带默认值，旧调用点零改动兼容）\r\n- pybind `add_graph_optimize` 暴露同名 kwargs（默认 0/80），入口做 unsigned 范围与 percent∈(0,100] 校验，越界抛 `py::value_error`\r\n\r\n### 3. Python （backend/utils.py / backend/compiler.py）\r",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds L0A/L0B/L0C cube buffer capacity modeling to the TritonToGraph resource cost model so rewrites respect cube on-chip memory budgets.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "ResourceCostModel",
+   "ResourceSnapshot",
+   "GraphOptimization pass"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:21Z"
+}

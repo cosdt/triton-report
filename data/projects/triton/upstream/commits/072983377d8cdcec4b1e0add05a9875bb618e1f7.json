@@ -1,0 +1,66 @@
+{
+ "sha": "072983377d8cdcec4b1e0add05a9875bb618e1f7",
+ "title": "[FPSan] Avoid redundant per-thread work in vectorized scratch layouts (#11974)",
+ "desc": "Avoid redundant per-thread work in vectorized scratch layouts",
+ "area": "FPSan",
+ "areas": [
+  "FPSan"
+ ],
+ "type": null,
+ "pr": 11974,
+ "backport_pr": null,
+ "author": {
+  "name": "Joey Yu",
+  "email": "lyu@openai.com"
+ },
+ "committed_at": "2026-09-26T10:45:43+01:00",
+ "date": "2026-09-26",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 3
+  },
+  {
+   "path": "python/test/gluon/test_fpsan.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/nvidia-fpsan.mlir",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 9,
+  "deletions": 3
+ },
+ "body_excerpt": "## Summary\n\nFloating-point sanitizer (FPSan) scratch layouts increase vector width\nbut retain the scalar layout's lane and warp distribution. On narrow\nscale tensors, this replicates work across lanes and can inflate\ngenerated code.\n\nRecompute the distribution with the shape-aware blocked-layout builder.\n\n## Desired features\n\n- Avoid redundant lane replication after vectorization.\n- Preserve sanitizer checks and cluster layout.\n- Document a synthetic size/repetition benchmark in this description\nonly.\n\n## Expected scaling\n\nFor 8-bit elements, the 128-bit vector width is 16 elements. A one-warp\n`R×16` copy previously kept lane distribution `[2, 16]` instead of `[32,\n1]`, assigning 16× as many elements per thread (2048 → 128 for R=256).\nThe fix removes this replication.\n\nThis is a 16× reduction in the affected per-thread element work, not a\nceiling on compilation speedup: compiler and assembler costs are\nnonlinear, and other work is unchanged.\n\n## Validation\n\nOn NVIDIA GB300, the description-only benchmark copies E4M3 scales from\nshared memory to tensor memory in a one-warp worker. Copies have\ndistinct inputs and observable outputs. It checks byte-exact results in\nboth ordinary and F",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\nFloating-point sanitizer (FPSan) scratch layouts increase vector width but retain the scalar layout's lane and warp distribution. On narrow scale tensors, this replicates work across lanes and can inflate generated code.\n\nRecompute the distribution with the shape-aware blocked-layout builder.\n\n## Desired features\n\n- Avoid redundant lane replication after vectorization.\n- Preserve sanitizer checks and cluster layout.\n- Document a synthetic size/repetition benchmark in this description only.\n\n## Expected scaling\n\nFor 8-bit elements, the 128-bit vector width is 16 elements. A one-warp `R×16` copy previously kept lane distribution `[2, 16]` instead of `[32, 1]`, assigning 16× as many elements per thread (2048 → 128 for R=256). The fix removes this replication.\n\nThis is a 16× reduction in the affected per-thread element work, not a ceiling on compilation speedup: compiler and assembler costs are nonlinear, and other work is unchanged.\n\n## Validation\n\nOn NVIDIA GB300, the description-only benchmark copies E4M3 scales from shared memory to tensor memory in a one-warp worker. Copies have distinct inputs and observable outputs. It checks byte-exact results in both ordinary and FPSan execution and reports compiler-stage timings and PTX sizes.\n\nMedian compiler time over three forced recompilations per point, with identical source and launch settings; cache hits are rejected. Normal execution warms the toolchain before timing.\n\n| Scale shape | Copies | Before | After | Speedu",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Recomputes FPSan scratch layout distribution using the shape-aware blocked-layout builder to avoid redundant per-lane work on narrow scale tensors.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonInstrument",
+   "test/TritonGPU",
+   "python/test/gluon"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "other-FPSan",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:49Z"
+}

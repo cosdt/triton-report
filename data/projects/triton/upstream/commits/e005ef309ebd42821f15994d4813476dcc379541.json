@@ -1,0 +1,61 @@
+{
+ "sha": "e005ef309ebd42821f15994d4813476dcc379541",
+ "title": "[NVIDIA] Fix f64 to bf16 RTZ cast before SM90 (#12761)",
+ "desc": "Fix f64 to bf16 RTZ cast before SM90",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 12761,
+ "backport_pr": null,
+ "author": {
+  "name": "Logeswaran Sivakumar",
+  "email": "loges.siva14@gmail.com"
+ },
+ "committed_at": "2026-11-20T08:40:28-05:00",
+ "date": "2026-11-20",
+ "files": [
+  {
+   "path": "test/Conversion/tritongpu_to_ptx.mlir",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/ElementwiseOpToLLVM.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 17,
+  "deletions": 2
+ },
+ "body_excerpt": "Fixes #12741.\n\nCasting float64 to bfloat16 with `fp_downcast_rounding=\"rtz\"` on a\ntarget below SM90 compiled to PTX with no conversion in it, and the\nkernel stored garbage. With this change the cast is lowered through\nfloat32 and gives the right values.\n\nThe cast compiled for `cuda:80` and `cuda:89`, with the resulting PTX\nloaded and run on an RTX 5080:\n\nBefore (main at cc3d5aef):\n\n```\nerror: in function cast_rtz void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ptr addrspace(1)): unsupported conversion or rounding mode for llvm.fptrunc.round\nsm_80: .target sm_80 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16  (first values [-1.9938419936773738e+36, -1.9938419936773738e+36, -1.9938419936773738e+36])\nsm_89: .target sm_89 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16\n```\n\nAfter:\n\n```\nsm_80: .target sm_80 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16  (first values [1.0, 1.0, -1.0])\nsm_89: .target sm_89 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16\nsm_90: .target sm_90a | cvt.rz.bf16.f64\n```\n\nSM90 and newer still use the direct `cvt.rz.bf16.f64`.\n\n## Why\n\nSince #12237 the cast is lowered to `llvm.fptrunc.round.bf16.f64` with\n`round.to",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Fixes #12741.\n\nCasting float64 to bfloat16 with `fp_downcast_rounding=\"rtz\"` on a target below SM90 compiled to PTX with no conversion in it, and the kernel stored garbage. With this change the cast is lowered through float32 and gives the right values.\n\nThe cast compiled for `cuda:80` and `cuda:89`, with the resulting PTX loaded and run on an RTX 5080:\n\nBefore (main at cc3d5aef):\n\n```\nerror: in function cast_rtz void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ptr addrspace(1)): unsupported conversion or rounding mode for llvm.fptrunc.round\nsm_80: .target sm_80 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16  (first values [-1.9938419936773738e+36, -1.9938419936773738e+36, -1.9938419936773738e+36])\nsm_89: .target sm_89 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16\n```\n\nAfter:\n\n```\nsm_80: .target sm_80 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16  (first values [1.0, 1.0, -1.0])\nsm_89: .target sm_89 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16\nsm_90: .target sm_90a | cvt.rz.bf16.f64\n```\n\nSM90 and newer still use the direct `cvt.rz.bf16.f64`.\n\n## Why\n\nSince #12237 the cast is lowered to `llvm.fptrunc.round.bf16.f64` with `round.towardzero`. PTX has `cvt.rz.bf16.f64` only from SM90, so below that NVPTX reports an error for the call and emits nothing for it. Round-to-nearest is not affected, because NVPTX expands that case itself.\n\n`FpToFpOpConversion` now emits f64 -> f32 and then f32 -> bf16, both toward zero, when the targe",
+  "linked_issues": [
+   12083,
+   12237,
+   12260,
+   12276,
+   12741
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fix f64 to bf16 RTZ cast before SM90",
+  "category": "infra_docs_tests",
+  "touched_modules": [],
+  "touched_interfaces": [],
+  "skip_reason": "non_code_paths",
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0003",
+ "first_seen_range": "v3.9.0..HEAD"
+}

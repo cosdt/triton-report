@@ -1,0 +1,79 @@
+{
+ "sha": "b734173ff239e6c6ddf330c4878bd408f423a002",
+ "title": "[TRITON] Fold split(join(a,b)) -> (a,b) and join(split(x)) -> x (#10766)",
+ "desc": "Fold split(join(a,b)) -> (a,b) and join(split(x)) -> x",
+ "area": "TRITON",
+ "areas": [
+  "TRITON"
+ ],
+ "type": null,
+ "pr": 10766,
+ "backport_pr": null,
+ "author": {
+  "name": "Alessandro Potenza",
+  "email": "ap.alessandro.potenza@gmail.com"
+ },
+ "committed_at": "2026-08-30T20:33:40-07:00",
+ "date": "2026-08-30",
+ "files": [
+  {
+   "path": "include/triton/Dialect/Triton/IR/TritonOps.td",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/Triton/IR/Ops.cpp",
+   "status": "M",
+   "additions": 28,
+   "deletions": 0
+  },
+  {
+   "path": "test/Hopper/WarpSpecialization/ws_data_partition.mlir",
+   "status": "M",
+   "additions": 4,
+   "deletions": 1
+  },
+  {
+   "path": "test/Triton/canonicalize.mlir",
+   "status": "M",
+   "additions": 41,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 75,
+  "deletions": 1
+ },
+ "body_excerpt": "`tt.join` and `tt.split` are inverses, but neither had a folder, so a\nround-trip survived `-canonicalize`:\n\n- `split(join(a, b)) -> (a, b)`\n- `join(split(x)[0], split(x)[1]) -> x`\n\nThe join is a real use of both operands, so a surviving round-trip keeps\nthe unused half's producer chain alive. On a kernel whose unused half is\na `tl.dot`, folding takes shared memory from 16384 B to 0 and SASS from\n224 to 72 instructions. `ptxas` deletes the dead HMMA itself, but not\nthe shared-memory allocation, which Triton sizes before `ptxas` runs.\n\nBoth folds require exact type equality. Since #10749 a join/split pair\nmay differ by register broadcast, and a folder cannot materialise a\n`ttg.convert_layout`, so it declines there, as `TransOp::fold` does.\n\nTests in `test/Triton/canonicalize.mlir`. `ws_data_partition.mlir` used\nthe round-trip as a data-partition vehicle and is updated.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`tt.join` and `tt.split` are inverses, but neither had a folder, so a round-trip survived `-canonicalize`:\n\n- `split(join(a, b)) -> (a, b)`\n- `join(split(x)[0], split(x)[1]) -> x`\n\nThe join is a real use of both operands, so a surviving round-trip keeps the unused half's producer chain alive. On a kernel whose unused half is a `tl.dot`, folding takes shared memory from 16384 B to 0 and SASS from 224 to 72 instructions. `ptxas` deletes the dead HMMA itself, but not the shared-memory allocation, which Triton sizes before `ptxas` runs.\n\nBoth folds require exact type equality. Since #10749 a join/split pair may differ by register broadcast, and a folder cannot materialise a `ttg.convert_layout`, so it declines there, as `TransOp::fold` does.\n\nTests in `test/Triton/canonicalize.mlir`. `ws_data_partition.mlir` used the round-trip as a data-partition vehicle and is updated.\n",
+  "linked_issues": [
+   10749
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Add canonicalization folders folding split(join(a,b)) and join(split(x)) to eliminate redundant round-trips.",
+  "category": "improvement",
+  "touched_modules": [
+   "include",
+   "lib",
+   "test"
+  ],
+  "touched_interfaces": [
+   "tt.join",
+   "tt.split",
+   "JoinOp::fold",
+   "SplitOp::fold"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0012",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:23Z"
+}

@@ -1,0 +1,66 @@
+{
+ "sha": "5556aa8f96cc857f79efc4fe6553e96b6523d827",
+ "title": "[FPSan] Replace the sin/cos loop with exact integer polynomials (#12850)",
+ "desc": "Replace the sin/cos loop with exact integer polynomials",
+ "area": "FPSan",
+ "areas": [
+  "FPSan"
+ ],
+ "type": null,
+ "pr": 12850,
+ "backport_pr": null,
+ "author": {
+  "name": "bartek-openai",
+  "email": "bartek@openai.com"
+ },
+ "committed_at": "2026-11-19T16:54:40-08:00",
+ "date": "2026-11-19",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 58,
+   "deletions": 78
+  },
+  {
+   "path": "python/test/gluon/test_fpsan.py",
+   "status": "M",
+   "additions": 21,
+   "deletions": 34
+  },
+  {
+   "path": "test/TritonGPU/fpsan.mlir",
+   "status": "M",
+   "additions": 15,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 94,
+  "deletions": 112
+ },
+ "body_excerpt": "FpSan computes cosine and sine as the real and imaginary parts of $z^x$\nfor $z=(-3+4i)/5$ and integer payload $x$. The square-and-multiply loop\ntracks both parts for one round per payload bit, even when the kernel\nuses only one result. [Original\nlowering](https://github.com/triton-lang/triton/pull/10005)\n\nGenerate the coefficients on the compiler host and emit Horner\nevaluation of $P(x^2)$ for cosine or $x Q(x^2)$ for sine. For FP32, $P$\nhas degree 8 and $Q$ has degree 7. A kernel using both can share $x^2$\nand evaluate the two payloads with 15 integer multiply-adds and two\nmultiplies.\n\n### Why the polynomials are exact\n\nLet $t=z+z^{-1}-2=-16/5$. Both components of $z^x$ satisfy\n$f(x+1)-2f(x)+f(x-1)=t f(x)$. By Pascal's identity, the binomial sums in\n`getTrigCoefficients` satisfy that recurrence with the same values at 0\nand 1. The term indexed by $k$ is an integer multiple of $t^k/2$ for\ncosine and of $(4/5)t^k$ for sine. These terms vanish modulo $2^w$ once\n$4k-1\\ge w$ and $4k+2\\ge w$, respectively.\n\nFactoring the surviving binomials gives polynomials in the Newton basis\nat consecutive squares. The pass cancels the powers of two in each\nfactorial before taking the modular inverse",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "FpSan computes cosine and sine as the real and imaginary parts of $z^x$ for $z=(-3+4i)/5$ and integer payload $x$. The square-and-multiply loop tracks both parts for one round per payload bit, even when the kernel uses only one result. [Original lowering](https://github.com/triton-lang/triton/pull/10005)\n\nGenerate the coefficients on the compiler host and emit Horner evaluation of $P(x^2)$ for cosine or $x Q(x^2)$ for sine. For FP32, $P$ has degree 8 and $Q$ has degree 7. A kernel using both can share $x^2$ and evaluate the two payloads with 15 integer multiply-adds and two multiplies.\n\n### Why the polynomials are exact\n\nLet $t=z+z^{-1}-2=-16/5$. Both components of $z^x$ satisfy $f(x+1)-2f(x)+f(x-1)=t f(x)$. By Pascal's identity, the binomial sums in `getTrigCoefficients` satisfy that recurrence with the same values at 0 and 1. The term indexed by $k$ is an integer multiple of $t^k/2$ for cosine and of $(4/5)t^k$ for sine. These terms vanish modulo $2^w$ once $4k-1\\ge w$ and $4k+2\\ge w$, respectively.\n\nFactoring the surviving binomials gives polynomials in the Newton basis at consecutive squares. The pass cancels the powers of two in each factorial before taking the modular inverse of its odd part, then expands the basis into powers of $x^2$. This reproduces the existing fingerprints at every input.\n\n### GB300 measurements\n\nI compiled the following kernel at `4256cd01d3` and with the patch, using `instrumentation_mode=\"fpsan\"`, four warps, `sm_103a` and `ptxas` 13.5.37.\n\n```p",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Replace FPSan's square-and-multiply sin/cos loop with host-generated integer polynomial (Horner) evaluation.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonInstrument",
+   "python/test",
+   "test/TritonGPU"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "other-FPSan",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T06:18:14Z"
+}

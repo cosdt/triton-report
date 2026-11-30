@@ -1,0 +1,157 @@
+{
+ "sha": "cc4de30b891a7b452a7f25ed6e6dcd94ce7cf738",
+ "title": "[ssbuffer](feat) outline start end sync and reuse (#3000)",
+ "desc": "outline start end sync and reuse",
+ "area": "ssbuffer",
+ "areas": [
+  "ssbuffer"
+ ],
+ "type": "feat",
+ "pr": 3000,
+ "backport_pr": null,
+ "author": {
+  "name": "lrf22",
+  "email": "112365706+lrf22@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-06T21:54:23+08:00",
+ "date": "2026-11-06",
+ "files": [
+  {
+   "path": "third_party/ascend/include/DynamicCVPipeline/Common/Utils.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/include/DynamicCVPipeline/SplitDataflow/DataDependencyAnalysis.h",
+   "status": "M",
+   "additions": 10,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/include/DynamicCVPipeline/SplitDataflow/InterCoreTransferAndSync.h",
+   "status": "M",
+   "additions": 22,
+   "deletions": 21
+  },
+  {
+   "path": "third_party/ascend/include/DynamicCVPipeline/SplitDataflow/SyncAnalysis.h",
+   "status": "A",
+   "additions": 37,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/DynamicCVPipeline/SplitDataflow/Utils.h",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/AllocMultiCache/AddMultiBufferOuterScope.cpp",
+   "status": "M",
+   "additions": 64,
+   "deletions": 14
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/Common/FlagIdManager.cpp",
+   "status": "M",
+   "additions": 10,
+   "deletions": 16
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/RemoveAttributes.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/SplitDataflow/AddBlockIdForControlOps.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/SplitDataflow/DataDependencyAnalysis.cpp",
+   "status": "M",
+   "additions": 64,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/SplitDataflow/InterCoreTransferAndSync.cpp",
+   "status": "M",
+   "additions": 223,
+   "deletions": 285
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/SplitDataflow/SyncAnalysis.cpp",
+   "status": "A",
+   "additions": 182,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/SplitDataflow/Utils.cpp",
+   "status": "M",
+   "additions": 41,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AllocMultiCache/Outer-scope-shared-flag-lifecycle.mlir",
+   "status": "A",
+   "additions": 257,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/test_fill_init.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/test_if_else_reuse.mlir",
+   "status": "A",
+   "additions": 83,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/test_parallel_reuse.mlir",
+   "status": "A",
+   "additions": 158,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 17,
+  "additions": 1165,
+  "deletions": 343
+ },
+ "body_excerpt": "* [ssbuffer](feat) outline start end sync and reuse\n\n* [ssbuffer](fix) preserve shared outer-buffer sync lifecycles\n\nValidate an enclosing lifecycle owned by a sibling transfer group before\nrotating a shared flag. Report SSBUFFER rc=1 when coverage cannot be proven,\nwhile preserving explicitly requested single-buffer mode. Never insert a\ndrain at an in-loop receiver wait, and match extra sync by its original flag.\n\nKeep synchronization and buffer selection in their existing if/else form.\nCover shared V-to-C and C-to-V flags, missing lifecycles, and non-enclosing\nseeds. Use valid F32-to-F16 fixpipe conversion and current to_tensor syntax\nin the regression test.\n\nSigned-off-by: 1801ZDL <1241272204@qq.com>\n\n* [ssbuffer](fix) fix analyzeDepLoopInfo & looprange\n\n---------\n\nSigned-off-by: 1801ZDL <1241272204@qq.com>\nCo-authored-by: wodelt <1241272204@qq.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "# Key Changes\r\n### 1. New SyncAnalysis module： \r\n- `analyzeDepLoopInfo`: records the innermost enclosing scf.for/scf.while loop region and its depth for each dependency (loopRegion/loopDepth).\r\n- `analyzeSyncReuse`: pre-assigns flag IDs to all V2C/C2V/memory dependencies, groups them by loop depth and loop region; non-dominant regions (parallel regions with fewer dependencies) reuse the dominant region's flags round-robin (marked reuseStartEnd = true), while the dominant region keeps unique flags; finally remaps all IDs to a contiguous range starting at 0.\r\n### 2. Outline start/end sync \r\n- Removed analyzeLoopInclusion/moveStartEndSync and the whitelist gating; added findLoopRange, which derives loopStartBound/loopEndBound from the common ancestor of the earliest and latest loops, yielding an outline boundary that covers all loops.\r\n- Start/end syncs (setOpForStart/waitOpForEnd) are now inserted directly at the outline bounds, and only for dependencies in the dominant region that own unique flags (loopDepth != 0 && !reuseStartEnd); dependencies with reused flags no longer generate them.\r\n- Introduced the TransferSyncInsertPoint struct to carry producer/consumer start/end insertion points, and refactored around it.\r\n- Sync insertion now uses the pre-assigned dep.flagId instead of calling acquireId() on the fly.\r\n# Tests\r\nAdded test_parallel_reuse.mlir: three parallel loop regions (with 2/3/1 cross-core dependencies respectively) verifying flag reuse across parallel regions (on",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds SyncAnalysis to outline start/end sync and reuse flag IDs across grouped loop-depth dependencies, reducing redundant synchronization in dynamic CV pipelining.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend/lib/DynamicCVPipeline",
+   "third_party/ascend/include/DynamicCVPipeline"
+  ],
+  "touched_interfaces": [
+   "SyncAnalysis",
+   "DataDependencyAnalysis",
+   "InterCoreTransferAndSync",
+   "FlagIdManager"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0009",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:29Z"
+}

@@ -1,0 +1,62 @@
+{
+ "sha": "b891c3766756457a0f348e6b5b798e0f9802ac0b",
+ "title": "[Pipeliner] Only add extra buffer for loads that are already pipelined (#11786)",
+ "desc": "Only add extra buffer for loads that are already pipelined",
+ "area": "Pipeliner",
+ "areas": [
+  "Pipeliner"
+ ],
+ "type": null,
+ "pr": 11786,
+ "backport_pr": null,
+ "author": {
+  "name": "Cheng-Huan Tsai (Agron)",
+  "email": "harrison0911@gmail.com"
+ },
+ "committed_at": "2026-09-17T17:41:12-07:00",
+ "date": "2026-09-17",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/LowerLoops.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonGPU/pipeline-lower-loop.mlir",
+   "status": "M",
+   "additions": 25,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 28,
+  "deletions": 1
+ },
+ "body_excerpt": "",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Problem\r\n\r\nA block-scaled FP8 MoE GEMM got 8-10% slower while emitting fewer instructions and using fewer registers. Not worse codegen -- lost overlap.\r\n\r\nWhat the MLIR showed\r\n\r\n`getDefUseStageDiff` bumps the use stage when a load's user lands in a later cluster:\r\n\r\n    if (*_useCluster > *defCluster)\r\n      _useStage++; // \"extra buffer due to unusual execution order\"\r\n\r\n\"Extra\" assumes the load is already pipelined, but the bump fires unconditionally. On a load with real `useStage == defStage` it turns `stageDiff` 0 -> 1, and those mean very different things:\r\n\r\n- `stageDiff == 0`: not pipelined, `lowerLoads` skips the load\r\n- `stageDiff == 1`: async copy with `numBuffers == 1`\r\n\r\nOne buffer can't hold a value across an iteration, so no prologue copy is emitted -- the copy is issued, awaited, and consumed in the same iteration. All the cost of `cp.async`, none of the overlap.\r\n\r\nWorse, retiring it needs `cp.async.wait_group 0`, whose counter is global: it waits for every copy in flight, including the real multi-buffered prefetch the loop depends on.\r\n\r\nInstrumenting the affected loop made it concrete. `a_scale` and `b_scale` are the same kind of load at the same stage/cluster -- only `b_scale`'s user lands in a later cluster:\r\n\r\n    A/B:     def s0/c6 -> user mma s2/c3            stageDiff=3 (3 buffers)\r\n    a_scale: def s3/c0 -> user expand_dims s3/c0    stageDiff=0 (registers)\r\n    b_scale: def s3/c0 -> user convert_layout s3/c2 stageDiff=1 (BUMP, 1 buffer)\r\n\r\nResult: bu",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Only add an extra pipeline buffer when the load is already pipelined, preventing lost overlap in stage-difference computation for unpipelined loads.",
+  "category": "perf",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU/Transforms/Pipeliner",
+   "test/TritonGPU"
+  ],
+  "touched_interfaces": [
+   "getDefUseStageDiff",
+   "LowerLoops pipeliner"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0024",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:25Z"
+}

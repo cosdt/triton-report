@@ -1,0 +1,64 @@
+{
+ "sha": "54bb7c0405a2734a34838d37274fe34d94da2d91",
+ "title": "[ssbuffer](fix) Fallback when outer-scope double-buffer run out of flag (#1866)",
+ "desc": "Fallback when outer-scope double-buffer run out of flag",
+ "area": "ssbuffer",
+ "areas": [
+  "ssbuffer"
+ ],
+ "type": "fix",
+ "pr": 1866,
+ "backport_pr": null,
+ "author": {
+  "name": "wodelt",
+  "email": "44502978+1801ZDL@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-03T20:59:20+08:00",
+ "date": "2026-09-03",
+ "files": [
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/AllocMultiCache/AddMultiBufferOuterScope.cpp",
+   "status": "M",
+   "additions": 102,
+   "deletions": 104
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AllocMultiCache/Outer-scope-flag-budget-fallback.mlir",
+   "status": "A",
+   "additions": 275,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 377,
+  "deletions": 104
+ },
+ "body_excerpt": "* [ssbuffer](fix) Fall back when outer-scope double-buffer flag budget is exceeded\n\nInter-core double-buffering in AddMultiBufferOuterScope allocates one\noutput flag per transfer group via FlagIdManager::acquireId(), which\nstarts above every existing sync flag (both inter-core transfer syncs\nand inter-core memref-dependency syncs). Hardware provides 15 usable\nflag IDs (0..14); flag ID 15 is reserved for pipe synchronization and\nmust not be allocated to cross-core transfers.\n\nThe pass now estimates the final max flag ID from the output flags\nactually acquired for the transfer groups and, when it would reach 15:\n- keeps the module in single-buffer mode (skipping only the\n  double-buffer transformation and its load/store crossDeps tagging)\n  if the budget pressure comes from the double-buffer itself, or\n- falls back with return code 2 (ERRCODE_IGNORED) if the input IR\n  already carries a flag ID above 15, which this pass cannot fix.\n\nPreviously the pass used a worst-case (maxFlagId + groupCount)\nestimate and either silently downgraded or failed on a distinct-flag\ncount check that miscounted the legitimate pipe flag.\n\nCo-Authored-By: DeLong code\n\n* [UT](feat) add outer-scope flag-budge",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "…s exceeded\r\n\r\nInter-core double-buffering in AddMultiBufferOuterScope allocates one output flag per transfer group via FlagIdManager::acquireId(), which starts above every existing sync flag (both inter-core transfer syncs and inter-core memref-dependency syncs). When the largest acquired output flag reaches 15, the budget is exhausted because flag id 15 is reserved for pipe synchronization. Previously the pass silently downgraded to single-buffer (or errored on a distinct-flag count check that also counted the legitimate pipe flag). Now the pass estimates the final max flag id from the actually acquired output flags and, when it exceeds the usable range (0..14), disables ssbuf and falls back with return code 2 (ERRCODE_IGNORED) so the pipeline compiles without the ssbuf optimization.\r\n\r\nCo-Authored-By: DeLong code\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [ ] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [ ] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [ ] I have run `pre-c",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Falls back gracefully in outer-scope double buffering when output flag ids are exhausted, instead of failing.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "AddMultiBufferOuterScope",
+   "FlagIdManager"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "other-ssbuffer",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:27:57Z"
+}

@@ -1,0 +1,54 @@
+{
+ "sha": "e90faae67bfa4bcf8af29eb210bcdbb3151008fd",
+ "title": "[tritongpu] Deduplicate the three hoistConvert*() driver functions in RemoveLayoutConversions (#11291)",
+ "desc": "Deduplicate the three hoistConvert*() driver functions in RemoveLayoutConversions",
+ "area": "tritongpu",
+ "areas": [
+  "tritongpu"
+ ],
+ "type": null,
+ "pr": 11291,
+ "backport_pr": null,
+ "author": {
+  "name": "Ali Harbaji",
+  "email": "alli.harbaji@gmail.com"
+ },
+ "committed_at": "2026-08-17T08:15:01+00:00",
+ "date": "2026-08-17",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp",
+   "status": "M",
+   "additions": 17,
+   "deletions": 30
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 17,
+  "deletions": 30
+ },
+ "body_excerpt": "### Description\n\nThe `LayoutRematerialization` class in `RemoveLayoutConversions.cpp` had\nthree hoist driver methods — `hoistConvertOnTopOfExtOrBroadcast`,\n`hoistConvertIntoConditionals`, and `hoistConvertDotOperand` — whose\nbodies were byte-for-byte identical except for which per-op hoist\nroutine they called. This duplication was flagged by a long standing\nin-code TODO and made the drivers error-prone to keep in sync.\n\nThis PR extracts the shared \"walk every `ConvertLayoutOp`, try to hoist\nit, and record it for reuse on failure\" loop into a single\n`runHoistConvertPass` helper that takes the varying per-op step as a\ncallback, reducing each driver to a thin wrapper. The now-unused\n`convertOps` local in `hoistConvert` is removed.\n\nEach hoist pass keeps its own `LayoutRematerialization` instance. The\nissue's third bullet suggested sharing one instance across the three\npasses so `rematMapping` carries between them; that was tried and\nreverted, because it is not a safe cleanup. `runHoistConvertPass`\nrecords each convert it fails to hoist as `src -> convert result`, a\nlater pass is free to erase that convert, and `updateRematMapping` only\nfixes up entries whose *key* is in the replacemen",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "### Description\n\nThe `LayoutRematerialization` class in `RemoveLayoutConversions.cpp` had three hoist driver methods — `hoistConvertOnTopOfExtOrBroadcast`, `hoistConvertIntoConditionals`, and `hoistConvertDotOperand` — whose bodies were byte-for-byte identical except for which per-op hoist routine they called. This duplication was flagged by a long standing in-code TODO and made the drivers error-prone to keep in sync.\n\nThis PR extracts the shared \"walk every `ConvertLayoutOp`, try to hoist it, and record it for reuse on failure\" loop into a single `runHoistConvertPass` helper that takes the varying per-op step as a callback, reducing each driver to a thin wrapper. The now-unused `convertOps` local in `hoistConvert` is removed.\n\nEach hoist pass keeps its own `LayoutRematerialization` instance. The issue's third bullet suggested sharing one instance across the three passes so `rematMapping` carries between them; that was tried and reverted, because it is not a safe cleanup. `runHoistConvertPass` records each convert it fails to hoist as `src -> convert result`, a later pass is free to erase that convert, and `updateRematMapping` only fixes up entries whose *key* is in the replacement batch — so a mapped value pointing at erased IR survives and trips the `live.contains(remat)` assertion in `~LayoutRematerialization`. This is exactly the hazard the comment on `rematMapping` warns about: a value is only safe to store if it outlives the map, which held while each pass owned its ow",
+  "linked_issues": [
+   11290
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Merges the three identical hoistConvert* driver functions in RemoveLayoutConversions into a single parameterized driver.",
+  "category": "refactor",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU/Transforms"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "other-tritongpu",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:49Z"
+}

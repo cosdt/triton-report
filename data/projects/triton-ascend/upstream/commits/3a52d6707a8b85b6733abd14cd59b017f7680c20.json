@@ -1,0 +1,56 @@
+{
+ "sha": "3a52d6707a8b85b6733abd14cd59b017f7680c20",
+ "title": "[runtime](fix) import torch_npu explicitly in libentry (#3378)",
+ "desc": "import torch_npu explicitly in libentry",
+ "area": "runtime",
+ "areas": [
+  "runtime"
+ ],
+ "type": "fix",
+ "pr": 3378,
+ "backport_pr": null,
+ "author": {
+  "name": "king",
+  "email": "49424481+kingsirvince@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-26T21:00:45+08:00",
+ "date": "2026-11-26",
+ "files": [
+  {
+   "path": "python/triton/runtime/libentry.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 1,
+  "deletions": 0
+ },
+ "body_excerpt": "torch >= 2.8 skips loading out-of-tree device backends when\nTORCH_DEVICE_BACKEND_AUTOLOAD=0, so torch.npu is never registered and\nimporting triton.runtime.libentry fails with\n\"AttributeError: module 'torch' has no attribute 'npu'\".\nImport torch_npu explicitly before accessing torch.npu, matching the\nbehavior of the 3.2.2.post1 release.\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: 07ecaefd8f9347730fe60e393033af6b1ae9f3a1\nStage3-Main: 339e2cbe0b70bf3a486653945d73eb899255921c",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "restricted-files",
+   "python"
+  ],
+  "body_excerpt": "# [runtime](fix) import torch_npu explicitly in libentry\n\n## 问题背景\n\ntorch 2.8 引入了设备后端自动加载机制：`torch/__init__.py` 末尾的 `_import_device_backends()`\n会扫描 entry points 组 `torch.backends`（torch_npu 在此注册）并自动导入，其副作用是向\ntorch 注册 `torch.npu` 命名空间。该行为受环境变量 `TORCH_DEVICE_BACKEND_AUTOLOAD` 控制，\n**默认值为 1（开启）**。\n\n当用户显式设置 `TORCH_DEVICE_BACKEND_AUTOLOAD=0`（常见于控制导入顺序、规避后端冲突的场景）时，\ntorch 不再自动导入 torch_npu。而当前 main 分支的功能代码中没有任何一处显式\n`import torch_npu`，`python/triton/runtime/libentry.py` 又在**模块级**直接访问\n`torch.npu`：\n\n```python\ntorch_device_fn = torch.npu\nDEVICE_COUNT = torch_device_fn.device_count()\n```\n\n## 触发场景\n\n```python\nTORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 -c \"from triton.runtime.libentry import libentry\"\n```\n报错：\n```\nFile \".../triton/runtime/libentry.py\", line 44, in <module> torch_device_fn = torch.npu\nAttributeError: module 'torch' has no attribute 'npu' </module>\n```\n\n由于 `import triton` 本身不会导入 torch_npu，任何触发 libentry 导入的路径\n（所有 `@libentry` 装饰的 kernel 库）在该场景下全部失败。\n\n回归来源：3.2.2.post1 基线版本的 libentry.py 在访问 `torch.npu` 前有显式\n`import torch_npu`；main 分支在 fork 模式切换重建该文件时（社区适配\n\"adapt torch_device_fn to ascend\"），只做了 `torch.cuda → torch.npu` 的替换，\n显式导入被遗漏。\n\n## 修复方式\n\n恢复与基线一致的显式导入，一行改动：\n\n```diff\nimport triton\nimport torch\n+import torch_npu\nfrom .code_cache import config_cache_dir\n```\n\n在访问 `torch.npu` 前显式导入 torch_npu，保证无论 torch 的 autoload 开关如何设置，\n`torch.npu` 均已注册。\n",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Explicitly imports torch_npu in libentry so kernels work when torch backend autoload is disabled.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton/runtime"
+  ],
+  "touched_interfaces": [
+   "libentry"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0009",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:30:12Z"
+}

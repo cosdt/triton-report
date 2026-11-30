@@ -1,0 +1,62 @@
+{
+ "sha": "8f80860f1974ffb388031bb29dd60641c910b133",
+ "title": "[TRITONGPU] FuseNestedLoops: only trust llvm.assume that dominates the loop (#11521)",
+ "desc": "FuseNestedLoops: only trust llvm.assume that dominates the loop",
+ "area": "TRITONGPU",
+ "areas": [
+  "TRITONGPU"
+ ],
+ "type": null,
+ "pr": 11521,
+ "backport_pr": null,
+ "author": {
+  "name": "Gawr Gura 0721",
+  "email": "121242164+LiRunGuo@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-08T19:13:42+00:00",
+ "date": "2026-09-08",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/FuseNestedLoops.cpp",
+   "status": "M",
+   "additions": 7,
+   "deletions": 4
+  },
+  {
+   "path": "test/TritonGPU/fuse-nested-loops.mlir",
+   "status": "M",
+   "additions": 40,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 47,
+  "deletions": 4
+ },
+ "body_excerpt": "# [TRITONGPU] FuseNestedLoops: only trust `llvm.assume` that dominates\nthe loop\n\nFixes #11519.\n\n## Problem\n\n`tritongpu-fuse-nested-loops` proves an inner loop's trip count positive\nby\nmatching an `llvm.assume(ub > lb)` **anywhere in the function** — no\ndominance\nor reachability query. When the assume sits on a branch the loop nest is\nnot\nreachable from (e.g. a shape-specialization branch that asserts\nsomething\nabout another parameter), the pass marks the inner loop as must-execute\nand\ndrops the zero-trip version split it would otherwise emit.\n\nOn a fully legal call (`m=4, n=0` in the reproducer) the fused loop then\nruns\n`max(n, 1) * m` times: the kernel returns a value the source program\ncannot\nproduce, and stores into a buffer the source program never writes\n(silent\nmemory corruption, no diagnostic).\n\nThe assumption is not being weighed and found probable: it is being read\nfrom\na program point the code under transformation cannot reach, which no\nassumption-consuming analysis in LLVM or MLIR would consider valid\n(`llvm::isValidAssumeForContext` is dominance-gated).\n\n## Fix\n\nThread `DominanceInfo` (already held by the pass and used two functions\nabove\nin the same file) into `matchPo",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "# [TRITONGPU] FuseNestedLoops: only trust `llvm.assume` that dominates the loop\n\nFixes #11519.\n\n## Problem\n\n`tritongpu-fuse-nested-loops` proves an inner loop's trip count positive by\nmatching an `llvm.assume(ub > lb)` **anywhere in the function** — no dominance\nor reachability query. When the assume sits on a branch the loop nest is not\nreachable from (e.g. a shape-specialization branch that asserts something\nabout another parameter), the pass marks the inner loop as must-execute and\ndrops the zero-trip version split it would otherwise emit.\n\nOn a fully legal call (`m=4, n=0` in the reproducer) the fused loop then runs\n`max(n, 1) * m` times: the kernel returns a value the source program cannot\nproduce, and stores into a buffer the source program never writes (silent\nmemory corruption, no diagnostic).\n\nThe assumption is not being weighed and found probable: it is being read from\na program point the code under transformation cannot reach, which no\nassumption-consuming analysis in LLVM or MLIR would consider valid\n(`llvm::isValidAssumeForContext` is dominance-gated).\n\n## Fix\n\nThread `DominanceInfo` (already held by the pass and used two functions above\nin the same file) into `matchPositiveTripCount` and require the matched\n`llvm.assume` to **properly dominate the loop**. Otherwise fall through to the\nexisting version-split path, which is what every kernel without an in-scope\nassume gets today. The in-tree `_p_matmul` idiom (`tl.assume(loop_bound > 0)`\nimmediately before the loo",
+  "linked_issues": [
+   11519
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Require llvm.assume proving trip-count positivity to dominate the loop in FuseNestedLoops, avoiding trust in unreachable assumptions.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU/Transforms"
+  ],
+  "touched_interfaces": [
+   "FuseNestedLoops pass"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "other-TRITONGPU",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:44Z"
+}

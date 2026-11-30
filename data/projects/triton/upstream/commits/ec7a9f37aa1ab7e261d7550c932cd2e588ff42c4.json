@@ -1,0 +1,66 @@
+{
+ "sha": "ec7a9f37aa1ab7e261d7550c932cd2e588ff42c4",
+ "title": "[FPSan] Use a maximal-period base for exp2 across payload widths (#12851)",
+ "desc": "Use a maximal-period base for exp2 across payload widths",
+ "area": "FPSan",
+ "areas": [
+  "FPSan"
+ ],
+ "type": null,
+ "pr": 12851,
+ "backport_pr": null,
+ "author": {
+  "name": "bartek-openai",
+  "email": "bartek@openai.com"
+ },
+ "committed_at": "2026-11-20T12:40:35+00:00",
+ "date": "2026-11-20",
+ "files": [
+  {
+   "path": "docs/programming-guide/chapter-3/fpsan.rst",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 60,
+   "deletions": 43
+  },
+  {
+   "path": "python/test/gluon/test_fpsan.py",
+   "status": "M",
+   "additions": 20,
+   "deletions": 14
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 85,
+  "deletions": 58
+ },
+ "body_excerpt": "FpSan's FP32 `exp2` computes $257^x$ modulo $2^{32}$ for input payload\n$x$. Every result is 1 modulo 256. In an attention kernel that uses\n`tl.fpsan.homomorphic_cast(tl.exp2(score), fp8)`, the cast therefore\ngives every live key the same weight. Moving scores between keys can go\nundetected in the weighted sum.\n\nUse $E_w(x)=3^x \\bmod 2^w$ at each width. This raises the FP32 period\nfrom $2^{24}$ to $2^{30}$ and the number of distinct weights after a\nhomomorphic FP32→FP8 cast from **1 to 64**. Using the same generator at\nevery width makes taking the low $v$ bits of $E_w(x)$ equivalent to\ncomputing $E_v$ on the low $v$ bits of $x$. [Previous generator and\nperiod\ndiscussion](https://github.com/triton-lang/triton/pull/10561#pullrequestreview-4515175084)\n\nThis intentionally changes FpSan fingerprints for `exp2` and for `exp`,\nwhich scales the input before calling the same lowering. The exponential\naddition and reciprocal identities still hold. The choice of base also\ndetermines which expressions collide. For example, $E_w(x+1)$ now has\nthe same payload as three copies of $E_w(x)$ added together.\n\n### Lowering\n\nSplit the exponent into $u+r$, where $r$ contains the low $s$ bits and\n$u$ is a",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "FpSan's FP32 `exp2` computes $257^x$ modulo $2^{32}$ for input payload $x$. Every result is 1 modulo 256. In an attention kernel that uses `tl.fpsan.homomorphic_cast(tl.exp2(score), fp8)`, the cast therefore gives every live key the same weight. Moving scores between keys can go undetected in the weighted sum.\n\nUse $E_w(x)=3^x \\bmod 2^w$ at each width. This raises the FP32 period from $2^{24}$ to $2^{30}$ and the number of distinct weights after a homomorphic FP32→FP8 cast from **1 to 64**. Using the same generator at every width makes taking the low $v$ bits of $E_w(x)$ equivalent to computing $E_v$ on the low $v$ bits of $x$. [Previous generator and period discussion](https://github.com/triton-lang/triton/pull/10561#pullrequestreview-4515175084)\n\nThis intentionally changes FpSan fingerprints for `exp2` and for `exp`, which scales the input before calling the same lowering. The exponential addition and reciprocal identities still hold. The choice of base also determines which expressions collide. For example, $E_w(x+1)$ now has the same payload as three copies of $E_w(x)$ added together.\n\n### Lowering\n\nSplit the exponent into $u+r$, where $r$ contains the low $s$ bits and $u$ is a multiple of $m=2^s$. For $s\\ge 1$, $3^m-1$ has exactly $s+2$ trailing zero bits. This follows from $3^2-1=8$ and the fact that each subsequent squaring adds one trailing zero. It gives the maximal period $2^{w-2}$ and makes term $k$ of the binomial expansion of $(3^m)^{u/m}$ vanish once $k(s+2)\\ge ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Changes FpSan's exp2 fingerprint hash base to a maximal-period generator so FP32 exp2 results are distinguishable rather than all equal mod 256.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonInstrument",
+   "python/test/gluon",
+   "docs"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "other-FPSan",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T06:18:25Z"
+}

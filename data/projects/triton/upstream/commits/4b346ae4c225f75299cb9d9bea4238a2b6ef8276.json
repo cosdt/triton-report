@@ -1,0 +1,92 @@
+{
+ "sha": "4b346ae4c225f75299cb9d9bea4238a2b6ef8276",
+ "title": "[AMD] Expose AMD LDS allocation to LLVM with static shared memory (#12715)",
+ "desc": "Expose AMD LDS allocation to LLVM with static shared memory",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 12715,
+ "backport_pr": null,
+ "author": {
+  "name": "Nick Riasanovsky",
+  "email": "njriasan@meta.com"
+ },
+ "committed_at": "2026-11-17T00:32:50-06:00",
+ "date": "2026-11-17",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_compile_only.py",
+   "status": "M",
+   "additions": 24,
+   "deletions": 0
+  },
+  {
+   "path": "python/test/unit/runtime/test_launch.py",
+   "status": "M",
+   "additions": 36,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/amd/convert_layout.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/backend/driver.c",
+   "status": "M",
+   "additions": 10,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/amd/python/test/test_tdm_copy.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/tools/hip/compile.c",
+   "status": "M",
+   "additions": 1,
+   "deletions": 3
+  }
+ ],
+ "diff_stat": {
+  "files": 7,
+  "additions": 82,
+  "deletions": 19
+ },
+ "body_excerpt": "## Summary\n\nThe AMD backend currently lowers the compiled shared-memory requirement\nto an external zero-sized LDS global and supplies the bytes at launch.\nLLVM cannot account for that allocation when choosing occupancy and\nregister budgets.\n\nDefine `global_smem` as an internal array sized from `ttg.shared`, so\nall AMD shared memory is allocated statically in the kernel binary.\nTriton no longer supports dynamic LDS on AMD: `shared` metadata still\ncomes from `ttg.shared` and is packed for the launcher unchanged, but\nthe HIP runtime launcher and the AOT launcher both request zero bytes of\ndynamic shared memory.\n\nAllocations beyond the device's shared-memory limit raise\n`OutOfResources` at launch, through the existing check in\n`CompiledKernel._init_handles`, before the binary is loaded. With static\nLDS, LLVM now sees the oversized allocation and reports a `local memory\nexceeds limit` error, but it does not exit the process, so compilation\ncompletes and the launch-time check handles it.\n`test_launch_shared_memory_out_of_resources` covers this path.\n\nThis matters for register allocation: with `waves_per_eu=0`, LLVM will\nattempt to schedule registers for best performance. However, with hi",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\nThe AMD backend currently lowers the compiled shared-memory requirement to an external zero-sized LDS global and supplies the bytes at launch. LLVM cannot account for that allocation when choosing occupancy and register budgets.\n\nDefine `global_smem` as an internal array sized from `ttg.shared`, so all AMD shared memory is allocated statically in the kernel binary. Triton no longer supports dynamic LDS on AMD: `shared` metadata still comes from `ttg.shared` and is packed for the launcher unchanged, but the HIP runtime launcher and the AOT launcher both request zero bytes of dynamic shared memory.\n\nAllocations beyond the device's shared-memory limit raise `OutOfResources` at launch, through the existing check in `CompiledKernel._init_handles`, before the binary is loaded. With static LDS, LLVM now sees the oversized allocation and reports a `local memory exceeds limit` error, but it does not exit the process, so compilation completes and the launch-time check handles it. `test_launch_shared_memory_out_of_resources` covers this path.\n\nThis matters for register allocation: with `waves_per_eu=0`, LLVM will attempt to schedule registers for best performance. However, with high LDS usage there may be no advantage to using fewer registers. For example, if LDS usage were high enough we could determine that we must use `waves_per_eu=1` and therefore allow AGPR usage.\n",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "AMD backend now statically sizes global_smem from ttg.shared so LLVM can account for shared memory in occupancy and register budgeting.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "TritonGPUToLLVM AMD shared memory lowering",
+   "global_smem",
+   "amd backend driver launcher"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "other-AMD",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T06:18:05Z"
+}

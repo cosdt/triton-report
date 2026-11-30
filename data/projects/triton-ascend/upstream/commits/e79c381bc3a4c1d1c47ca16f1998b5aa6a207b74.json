@@ -1,0 +1,123 @@
+{
+ "sha": "e79c381bc3a4c1d1c47ca16f1998b5aa6a207b74",
+ "title": "[dtype](fix) add dtype check (#2190)",
+ "desc": "add dtype check",
+ "area": "dtype",
+ "areas": [
+  "dtype"
+ ],
+ "type": "fix",
+ "pr": 2190,
+ "backport_pr": null,
+ "author": {
+  "name": "LH-123L",
+  "email": "liuhuan261@huawei.com"
+ },
+ "committed_at": "2026-09-22T21:15:46+08:00",
+ "date": "2026-09-22",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/__init__.py",
+   "status": "M",
+   "additions": 12,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/backend/dtype_guard.py",
+   "status": "A",
+   "additions": 564,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/backend/op_dtype_config.py",
+   "status": "A",
+   "additions": 2059,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_annotations.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_histogram.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_hoistbroadcast.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_lanzcos.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_logical_and.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_logical_or.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_nearest.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_not.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_rand.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 12,
+  "additions": 2657,
+  "deletions": 17
+ },
+ "body_excerpt": "Signed-off-by: LH-123L <liuhuan261@huawei.com>\n(cherry picked from commit 5a4c4ed853d17a18d617ac838de3d24b3685bc0b)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "# 算子 dtype 前端拦截设计\r\n\r\n> 涉及文件：\r\n> - `third_party/ascend/backend/op_dtype_config.py`（算子 dtype 支持矩阵，911 行）\r\n> - `third_party/ascend/backend/dtype_guard.py`（两层拦截器，490 行）\r\n> - `third_party/ascend/backend/__init__.py`（在 Ascend patch 安装阶段挂接）\r\n\r\n## 1. 背景与目标\r\n\r\n不同昇腾平台（A2/A3 与 910_95/950）对 Triton 各算子支持的标量数据类型并不一致（例如 A2 多数算子不支持无符号整型与 fp8，910_95 则补齐了 `uint16/uint32/uint64` 与 fp8）。如果用户把不支持的 dtype 传到算子，错误往往要到很后面的 lowering / BishengIR 编译甚至运行期才以晦涩的形式暴露。\r\n\r\n本特性在**前端 AST trace 阶段**就对算子入参 dtype 做白名单校验：一旦命中平台不支持的 dtype，立即抛出带算子名、操作数序号、平台名与\"支持哪些 dtype、请用 `tl.cast` 转换\"提示的错误，把问题定位到用户源码的具体调用点。\r\n\r\n设计目标：\r\n\r\n1. **非侵入社区代码**：不修改 `python/triton/...` 下任何社区文件，全部通过 monkey patch 实现，随 Ascend backend 加载而安装；\r\n2. **数据驱动**：算子与 dtype 支持关系集中在 `op_dtype_config.py`，新增/调整算子只改配置，不改拦截逻辑；\r\n3. **覆盖用户的全部书写形式**：既要拦截 `tl.add(a, b)` 这样的命名调用，也要拦截 `a + b`、`a >> b`、`-a`、`a == b` 这样的运算符语法， triton.language 共计97个算子**本次拦截** ，cann 扩展算子，libdevice算子本次不做处理；\r\n4. **不误伤编译器内部 lowering**：拦截只作用于\"用户书写的算子\"，内部复用同一份语义叶子函数的 lowering 路径不能被误拦；\r\n5. **校验失败不拖垮编译**：除\"明确的 dtype 不支持\"外，任何守卫自身的异常都被吞掉，保证拦截器只做加法、不引入回归。\r\n6. **拦截原则**：文档中算子明确不支持的dtype拦截报错，对未明确的dtype不做拦截校验处理\r\n7. **实施方案**：基于拦截原则，统一采用黑名单拦截方式，对未明确的类型不做拦截\r\n8. **拦截提示文案**：\r\n[Ascend] operator 'clamp' does not support dtype 'int32' (operand '#'3); supported dtypes on Ascend A2/A3: float16, float32, bfloat16. Please cast the operand to a supported dtype via tl.cast before calling 'clamp'.\r\n\r\n\r\n## 2. 为什么需要两层拦截\r\n\r\nTriton 前端把 `@jit` kernel 当作普通 Python 函数执行，用 `CodeGenerator`（一个 `ast.NodeVisitor`）逐节点 trace。用户的一个算",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds a frontend dtype guard that rejects unsupported operator dtype combinations per Ascend hardware platform before lowering.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "dtype_guard",
+   "op_dtype_config"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0003",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:46Z"
+}

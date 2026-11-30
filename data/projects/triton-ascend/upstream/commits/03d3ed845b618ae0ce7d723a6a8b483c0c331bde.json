@@ -1,0 +1,140 @@
+{
+ "sha": "03d3ed845b618ae0ce7d723a6a8b483c0c331bde",
+ "title": "[GraphOptimize](feat) Coalesce independent dot rows (#2212)",
+ "desc": "Coalesce independent dot rows",
+ "area": "GraphOptimize",
+ "areas": [
+  "GraphOptimize"
+ ],
+ "type": "feat",
+ "pr": 2212,
+ "backport_pr": null,
+ "author": {
+  "name": "LIDALT",
+  "email": "70324128+LIDALT@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-20T20:47:10+08:00",
+ "date": "2026-09-20",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/program_grid.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/DotRowCoalescing.h",
+   "status": "A",
+   "additions": 43,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/GraphOptimization.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/GraphOptimizationRule.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/Passes.td",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/CMakeLists.txt",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/GraphOptimizationPass.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/ProgramGridTransform.cpp",
+   "status": "M",
+   "additions": 10,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/DotRowCoalescing.cpp",
+   "status": "A",
+   "additions": 819,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/RowCoalescingRule.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/row-coalescing-dot-basic.mlir",
+   "status": "A",
+   "additions": 302,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/row-coalescing-dot-fallback.mlir",
+   "status": "A",
+   "additions": 668,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/row-coalescing-dot-operation-rewrite.mlir",
+   "status": "A",
+   "additions": 65,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/row-coalescing-dot-runtime-grid.mlir",
+   "status": "A",
+   "additions": 146,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 14,
+  "additions": 2087,
+  "deletions": 10
+ },
+ "body_excerpt": "* [GraphOptimize](feat) Coalesce independent dot rows\n\n* [GraphOptimize](fix) Restrict dot row coalescing to non-SIMT modes\n\n* [GraphOptimize](fix) Restrict dot row coalescing to A5\n\n* [GraphOptimize](fix) Coalesce dot rows using the original runtime grid\n\n(cherry picked from commit 98ff8121ea7a3b928989f45da512aac8159768e2)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "扩展 RowCoalescing：在非纯 SIMT 模式下，对静态 grid、共享 RHS 的 FP16/BF16 单循环 dot 中，确认输出独立、循环边界安全后合并 program 的行计算，减少重复搬运。支持形状变换，遇到 reduction 跳过，保留逐行语义；不支持或预验证失败时保持原 IR。新增 20 个回归场景。`simt_only` 保留原有规则，不尝试新的 dot pattern；测试验证其输出与未应用 dot 优化时一致。\n\n- [x] 非琐碎改动，说明聚焦目的。\n- [x] 已添加最小化 lit 测试。\n- [x] 已运行 pre-commit 检查。\n\n\n### DSL 前后对照：合并独立行计算，共享右矩阵\n\n以下是编译器变换的等价 Triton DSL 示意，省略函数签名和装饰器；用户 kernel 无需改写，也无需新增 DSL 参数。假设 `M=16, K=N=32`，A/B 为 FP16 或 BF16，输出 C 为 FP32：\n\n- `A` 的形状为 `[P*M, K]`，每个原 program 读取独立的 M 行。\n- `B` 的形状为 `[P, K, N]`；第 i 轮的 `B[i]` 在不同 program 之间共享。\n- `C` 的形状为 `[P*M, N]`；program p 计算 `A_p @ B[0] + ... + A_p @ B[p]`。\n\n**变换前：grid 为 `(P,)`，每个 program 计算 M 行。**\n\n```python\npid = tl.program_id(0)\nm = pid * M + tl.arange(0, M)\nk = tl.arange(0, K)\nn = tl.arange(0, N)\na = tl.load(A + m[:, None] * K + k[None, :])\nacc = tl.full((M, N), 0, tl.float32)\n\nfor i in range(0, pid + 1):\n    b = tl.load(B + i * K * N + k[:, None] * N + n[None, :])\n    acc = tl.dot(a, b, acc)\n\ntl.store(C + m[:, None] * N + n[None, :], acc)\n```\n\n**变换后：以合并因子 R=8 为例，P 能被 R 整除，launcher 将 grid 缩为 `(P // R,)`，每个 program 计算 R*M 行。** `R` 在这里表示编译器选出的合并因子，不是新增的公开调优选项。\n\n```python\ngroup = tl.program_id(0)\nrow = tl.arange(0, R * M)\nm = group * R * M + row\noriginal_pid = group * R + row // M\nk = tl.arange(0, K)\nn = tl.arange(0, N)\na = tl.load(A + m[:, None] * K + k[None, :])\nacc = tl.full((R * M, N), 0, tl.float32)\n\nfor i in range(0, (group + 1) * R):\n    b = tl.load(B + i * K * N + k[:, None] * N + n[None, :])\n    next_acc = tl.dot(a, b, acc)\n  ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Extend RowCoalescing to merge independent dot rows sharing RHS in non-pure-SIMT mode for static grids.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend/lib/TritonToGraph",
+   "third_party/ascend/include/TritonToGraph",
+   "third_party/ascend/backend"
+  ],
+  "touched_interfaces": [
+   "DotRowCoalescing",
+   "GraphOptimization",
+   "GraphOptimizationRule",
+   "ProgramGridTransform"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:39Z"
+}

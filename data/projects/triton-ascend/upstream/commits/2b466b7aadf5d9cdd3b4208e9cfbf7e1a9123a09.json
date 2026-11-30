@@ -1,0 +1,62 @@
+{
+ "sha": "2b466b7aadf5d9cdd3b4208e9cfbf7e1a9123a09",
+ "title": "[compiler](fix) dlclose kernel callback library after reading metadata (#2816)",
+ "desc": "dlclose kernel callback library after reading metadata",
+ "area": "compiler",
+ "areas": [
+  "compiler"
+ ],
+ "type": "fix",
+ "pr": 2816,
+ "backport_pr": null,
+ "author": {
+  "name": "foyou",
+  "email": "35125624+lemisky@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-02T18:51:09+08:00",
+ "date": "2026-11-02",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 24,
+   "deletions": 12
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_compiler.py",
+   "status": "M",
+   "additions": 119,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 143,
+  "deletions": 12
+ },
+ "body_excerpt": "* fix(ascend): unload kernel callback library after reading metadata\n\nctypes.CDLL never calls dlclose, so the callback library opened to\nevaluate the kernel metadata callbacks stays mapped for the lifetime of\nthe process. Every JIT compilation therefore leaks a handful of VMAs.\n\nA long running vLLM worker that compiles ~1200 kernels a day exhausts\nthe default vm.max_map_count of 65530 after a few days, after which\nevery dlopen fails with:\n\n    OSError: /tmp/tmpXXXXXXXX/libkernel.so: failed to map segment from shared object\n\nsurfacing as a misleading MLIRCompilationError from\n[ConvertLinalgRToBinary], which points at the compiler rather than at\nthe loader.\n\nWrap the metadata reads in try/finally and dlclose the handle, in both\nlinalg_to_bin_enable_npu_compile_910_95 and\nlinalg_to_bin_enable_npu_compile_A2_A3. The callbacks return plain\nint64 values that are copied into metadata before the library is\nreleased, so nothing refers to it afterwards.\n\nMeasured on an Ascend 910B3 by compiling the same kernel with a varying\nconstexpr against an empty cache: 7.00 VMAs leaked per compilation\nbefore this change (210 over 30 compilations), 0.02 after (1 over 60).\nKernel results and the metadata",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "`ctypes.CDLL` never calls `dlclose`, so the callback library loaded to read the kernel metadata stays mapped for the lifetime of the process. Every JIT compilation therefore leaks the mapping permanently.\n\nA long running vLLM worker keeps missing the JIT cache, because dynamic prefill shapes produce new specializations indefinitely. At roughly 1200 compilations a day it exhausts the default `vm.max_map_count` of 65530 after about five days, and from then on every `dlopen` fails:\n\n```\nFile \".../triton/backends/ascend/compiler.py\", line 555, in linalg_to_bin_enable_npu_compile_A2_A3\n    lib = ctypes.CDLL(callback_path)\nOSError: /tmp/tmpXXXXXXXX/libkernel.so: failed to map segment from shared object\n```\n\nThe failure surfaces as `MLIRCompilationError: [ConvertLinalgRToBinary] encounters error`, which points at the compiler rather than at the loader and makes this hard to diagnose.\n\n## What changed\n\nThe `ctypes.CDLL` / metadata-callback block is extracted into `__load_metadata_by_callback()`, which releases the handle in a `finally`. Both compile paths, `linalg_to_bin_enable_npu_compile_910_95` and `linalg_to_bin_enable_npu_compile_A2_A3`, now go through it.\n\nThe callbacks return plain `int64` values that are copied into `metadata` before the library is released, so nothing refers to the library afterwards.\n\nThe unload is best-effort: a platform whose `_ctypes` has no `dlclose`, or a `dlclose` that fails, warns rather than failing a compilation that already succeeded.\n\n## Verified",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Closes the dynamically loaded kernel callback library after reading metadata to stop leaking memory mappings across JIT compilations.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "ascend compiler metadata loading"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0009",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:21Z"
+}

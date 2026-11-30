@@ -1,0 +1,72 @@
+{
+ "sha": "596bd304220ebabc84fa877d4ac794ca1046e710",
+ "title": "[NVIDIA] Pack independent 16-bit reduction shuffles (#12057)",
+ "desc": "Pack independent 16-bit reduction shuffles",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 12057,
+ "backport_pr": null,
+ "author": {
+  "name": "neildhar",
+  "email": "neildhar@users.noreply.github.com"
+ },
+ "committed_at": "2026-10-02T03:14:34+00:00",
+ "date": "2026-10-02",
+ "files": [
+  {
+   "path": "include/triton/Analysis/Utility.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 3
+  },
+  {
+   "path": "lib/Analysis/Utility.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp",
+   "status": "M",
+   "additions": 55,
+   "deletions": 21
+  },
+  {
+   "path": "test/Conversion/reduce_to_llvm.mlir",
+   "status": "M",
+   "additions": 102,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 159,
+  "deletions": 29
+ },
+ "body_excerpt": "Pack pairs of independent 16-bit reduction outputs into one 32-bit warp\nshuffle, then apply the packed combiner. This reduces shuffle and\ncombine instructions for FP16/BF16 reductions when a thread owns\nmultiple outputs.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Pack pairs of independent 16-bit reduction outputs into one 32-bit warp shuffle, then apply the packed combiner. This reduces shuffle and combine instructions for FP16/BF16 reductions when a thread owns multiple outputs.\r\n\r\n## Microbenchmark\r\n\r\nThese reduction-only kernels measure 1.03–1.08× speedup on H100 and 1.04–1.07× on GB300. The layout exercises both within-thread and cross-lane reduction; the kernel only loads, reduces, and stores. Timing variability is reported below.\r\n\r\nComparison: `dd7167259f38` → `14132e4922ef`. Timings were collected on `654b1d149956` → `986cab584f56`, before rebasing and the subsequent formatting, assertion, and cast cleanup. `sum` uses `dtype=x.dtype`; min/max use explicit `gl.reduce`, so this measures the shuffle optimization independently of frontend promotion.\r\n\r\nTimes are whole-kernel microseconds, shown as **before → after (speedup)**. Each kernel loads its input, performs one reduction, and stores FP32 results. The timing includes input loads, the reduction, output stores, and launch overhead; these small kernels do not isolate reduction-instruction latency.\r\n\r\nEach CTA holds a `[256 / lanes, 4 * lanes]` FP16/BF16 tensor: `[16,64]` for 16 lanes and `[8,128]` for 32 lanes. The blocked layout is `sizePerThread=[2,4]`, `threadsPerWarp=[32/lanes,lanes]`, `warpsPerCTA=[4,1]`, `order=[1,0]`. Each thread reduces four register values for each of two independent outputs, then reduces across 16 or 32 lanes. Inputs are deterministic integers in `[-1",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Pack pairs of independent 16-bit reduction outputs into single 32-bit warp shuffles to cut shuffle/combine instructions for FP16/BF16 reductions.",
+  "category": "perf",
+  "touched_modules": [
+   "lib/Conversion/TritonGPUToLLVM",
+   "lib/Analysis",
+   "include/triton/Analysis"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0004",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T05:34:06Z"
+}

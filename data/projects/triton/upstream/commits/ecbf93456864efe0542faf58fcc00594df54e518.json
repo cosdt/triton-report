@@ -1,0 +1,192 @@
+{
+ "sha": "ecbf93456864efe0542faf58fcc00594df54e518",
+ "title": "[AMD] Carry buffer-op base address pointer in the op format (#11379)",
+ "desc": "Carry buffer-op base address pointer in the op format",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 11379,
+ "backport_pr": null,
+ "author": {
+  "name": "Zhuoran Yin",
+  "email": "zhuoryin@amd.com"
+ },
+ "committed_at": "2026-08-20T11:12:42-07:00",
+ "date": "2026-08-20",
+ "files": [
+  {
+   "path": "include/triton/Dialect/Triton/IR/Types.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/Triton/IR/Types.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 4
+  },
+  {
+   "path": "python/test/gluon/test_frontend.py",
+   "status": "M",
+   "additions": 37,
+   "deletions": 37
+  },
+  {
+   "path": "test/Analysis/test-buffer-region-layout-alias.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/Conversion/amd/amdgpu_membar.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/amd/async-ops-alias-scopes.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/Conversion/amd/buffer_atomic_cas.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/amd/buffer_atomic_rmw_barrier.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/amd/buffer_load_store.mlir",
+   "status": "M",
+   "additions": 29,
+   "deletions": 29
+  },
+  {
+   "path": "test/Conversion/amd/buffer_load_to_local_to_llvm.mlir",
+   "status": "M",
+   "additions": 16,
+   "deletions": 16
+  },
+  {
+   "path": "test/Conversion/amd/buffer_ops_gfx1250.mlir",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "test/Conversion/amd/cluster_load.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-buffer-cache-modifiers-rdna3.mlir",
+   "status": "M",
+   "additions": 5,
+   "deletions": 5
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-consan.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-convert-buffer-ops-range-analysis.mlir",
+   "status": "M",
+   "additions": 22,
+   "deletions": 22
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-convert-buffer-ops-small-tensor.mlir",
+   "status": "M",
+   "additions": 3,
+   "deletions": 3
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-convert-buffer-ops.mlir",
+   "status": "M",
+   "additions": 5,
+   "deletions": 5
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-optimize-buffer-ops-base-ptr-increment.mlir",
+   "status": "M",
+   "additions": 29,
+   "deletions": 29
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-update-async-wait-count.mlir",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "test/TritonGPU/amd/in-thread-transpose.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonGPU/amd/invalid.mlir",
+   "status": "M",
+   "additions": 35,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td",
+   "status": "M",
+   "additions": 17,
+   "deletions": 11
+  },
+  {
+   "path": "third_party/amd/lib/Dialect/TritonAMDGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 23,
+  "additions": 242,
+  "deletions": 182
+ },
+ "body_excerpt": "The AMD buffer ops (`buffer_load, buffer_store`,\n`buffer_atomic_rmw/cas`) spelled only the result/value type and inferred\nthe scalar base pointer type via `getPointerTypeToElement()`, which\nfabricated a global address space. Two consequences:\n - the base's address space was invisible in the printed op\n- a non-global base could not round-trip (the parser re-inferred global\nand clashed with the declared base type).\n\nThis PR spells `type($ptr)` directly in the buffer-op assembly format,\nso the base pointer type is carried on the op itself. With inference\ngone:\n- getPointerTypeToElement is deleted (it was used only by these\nverifiers) and replaced by the address-space-agnostic\nelementTypeMatchesPointee.\n- the \"buffer writes require a global-memory base\" invariant —\npreviously enforced only as a side effect of the fabricated global type\nis re-expressed explicitly via verifyBufferWriteBase.\n\n  ```mlir\n// before: base address space invisible; global and non-global look\nidentical\n  %0 = amdg.buffer_load %arg0[%arg1] : tensor<256xf32, #blocked>\n  // after: base type (and its address space) spelled on the op\n%0 = amdg.buffer_load %arg0[%arg1] : !tt.ptr<f32> -> tensor<256xf32, #blocked>\n  ```",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "### Context\r\n\r\nMotivated by https://github.com/triton-lang/triton/pull/11294#discussion_r3816009720\r\n\r\nThe AMD buffer ops (`buffer_load, buffer_store`, `buffer_atomic_rmw/cas`) spelled only the result/value type and inferred the scalar base pointer type via `getPointerTypeToElement()`, which fabricated a global address space. Two consequences: \r\n - the base's address space was invisible in the printed op\r\n - a non-global base could not round-trip (the parser re-inferred global and clashed with the declared base type).\r\n\r\n### Implementation\r\n\r\nThis PR spells `type($ptr)` directly in the buffer-op assembly format, so the base pointer type is carried on the op itself. With inference gone:\r\n  - getPointerTypeToElement is deleted (it was used only by these verifiers) and replaced by the address-space-agnostic elementTypeMatchesPointee.\r\n  - the \"buffer writes require a global-memory base\" invariant — previously enforced only as a side effect of the fabricated global type is re-expressed explicitly via verifyBufferWriteBase.\r\n\r\n  ```mlir\r\n  // before: base address space invisible; global and non-global look identical\r\n  %0 = amdg.buffer_load %arg0[%arg1] : tensor<256xf32, #blocked>\r\n  // after: base type (and its address space) spelled on the op\r\n  %0 = amdg.buffer_load %arg0[%arg1] : <f32> -> tensor<256xf32, #blocked>\r\n  ```\r\n\r\n### Review\r\n\r\nPlease review by commit:\r\n\r\n1. [AMD] Carry buffer-op base address space in the op format, this is the meat.\r\n2. [AMD] Migrate buffer-op lit t",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Changes AMD buffer ops to carry the base address pointer type explicitly instead of inferring a fabricated global address space.",
+  "category": "breaking_change",
+  "touched_modules": [
+   "include/triton/Dialect/Triton",
+   "lib/Dialect/Triton",
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "buffer_load",
+   "buffer_store",
+   "buffer_atomic_rmw",
+   "buffer_atomic_cas",
+   "getPointerTypeToElement"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0028",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:57Z"
+}

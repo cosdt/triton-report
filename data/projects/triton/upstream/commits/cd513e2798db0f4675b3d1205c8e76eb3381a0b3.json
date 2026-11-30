@@ -1,0 +1,61 @@
+{
+ "sha": "cd513e2798db0f4675b3d1205c8e76eb3381a0b3",
+ "title": "[INTERPRETER] Fix interpreter histogram counting values equal to num_bins (#11194)",
+ "desc": "Fix interpreter histogram counting values equal to num_bins",
+ "area": "INTERPRETER",
+ "areas": [
+  "INTERPRETER"
+ ],
+ "type": null,
+ "pr": 11194,
+ "backport_pr": null,
+ "author": {
+  "name": "Ali",
+  "email": "alimilhim5@gmail.com"
+ },
+ "committed_at": "2026-08-07T17:21:03+08:00",
+ "date": "2026-08-07",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 19,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/runtime/interpreter.py",
+   "status": "M",
+   "additions": 7,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 26,
+  "deletions": 2
+ },
+ "body_excerpt": "`tl.histogram` under `TRITON_INTERPRET=1` counts a value equal to\n`num_bins` into the last bin, while the compiled GPU kernel drops it —\nthe same kernel returns different results in the two modes.\n\n**Cause:** the interpreter uses `np.histogram(data, bins, range=(0,\nbins))`, and numpy's last bin is a closed interval `[bins - 1, bins]`,\nso `value == bins` lands in it. The GPU instead does unsigned\n`icmp_ult(value, num_bins)` (`HistogramOpToLLVM.cpp`) and ignores it\n\n**Example:** input `[0, 1, 2, 3, 4, 4, 5, -1]` with `num_bins=4`\n\n|  | output|\n|---|---|\n| GPU | `[1, 1, 1, 1]` |\n| interpreter | `[1, 1, 1, 3]` |\n\n\n**Fix:** exclude `value >= bins` the same way masked elements are\nalready excluded (zero them out, then subtract the overcount from bin\n0).\n\n---------\n\nCo-authored-by: Keren Zhou <kerenzhou@openai.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`tl.histogram` under `TRITON_INTERPRET=1` counts a value equal to `num_bins` into the last bin, while the compiled GPU kernel drops it — the same kernel returns different results in the two modes.\r\n\r\n**Cause:** the interpreter uses `np.histogram(data, bins, range=(0, bins))`, and numpy's last bin is a closed interval `[bins - 1, bins]`, so `value == bins` lands in it. The GPU instead does unsigned `icmp_ult(value, num_bins)` (`HistogramOpToLLVM.cpp`) and ignores it\r\n\r\n**Example:** input `[0, 1, 2, 3, 4, 4, 5, -1]` with `num_bins=4`\r\n\r\n|  | output|\r\n|---|---|\r\n| GPU | `[1, 1, 1, 1]` |\r\n| interpreter | `[1, 1, 1, 3]` |\r\n\r\n\r\n**Fix:** exclude `value >= bins` the same way masked elements are already excluded (zero them out, then subtract the overcount from bin 0).\r\n",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Make the interpreter's tl.histogram drop values equal to num_bins so it matches compiled GPU kernel behavior.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton/runtime",
+   "python/test/unit/language"
+  ],
+  "touched_interfaces": [
+   "tl.histogram"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0025",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:32Z"
+}

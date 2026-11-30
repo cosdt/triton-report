@@ -1,0 +1,80 @@
+{
+ "sha": "286a9a89af049d0cfbc356a917508c657c631afc",
+ "title": "[DiscreteMask](fix) run atomic_rmw with cont-ptr and disc-mask in SIMD mode (#2418)",
+ "desc": "run atomic_rmw with cont-ptr and disc-mask in SIMD mode",
+ "area": "DiscreteMask",
+ "areas": [
+  "DiscreteMask"
+ ],
+ "type": "fix",
+ "pr": 2418,
+ "backport_pr": null,
+ "author": {
+  "name": "liwei",
+  "email": "leewill1120@gmail.com"
+ },
+ "committed_at": "2026-09-30T21:04:07+08:00",
+ "date": "2026-09-30",
+ "files": [
+  {
+   "path": "third_party/ascend/include/Utils/Utils.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/DiscreteMaskAccessConversion/DiscreteMaskAccessConversionPass.cpp",
+   "status": "M",
+   "additions": 27,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/DiscreteMaskAccess/indirect_atomic.mlir",
+   "status": "M",
+   "additions": 13,
+   "deletions": 13
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/indirect_atomic.mlir",
+   "status": "M",
+   "additions": 6,
+   "deletions": 7
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 47,
+  "deletions": 23
+ },
+ "body_excerpt": "Keep the mixCompileDiscreteMask bail-out in DiscreteMaskAtomicConversion\nonly for unstructured pointers: they need the SIMT indirect atomic ABI,\nwhich consumes the original lane mask. Structured pointers do not need\nthe indirect ABI and take the plain SIMD select+atomic rewrite instead.\n\nPointer structure is decided with OffsetAnalysis (triton::parse), the\nsame analysis TritonToUnstructure relies on, so both passes agree on\nthe verdict and structured accesses still reach the structured lowering.\nThe verdict is memoized on the op itself as an ExplictRouteToSIMD bool\nattribute: the greedy driver re-matches ops many times, and an\nattribute cannot dangle the way a cached Value would when the driver\nerases the ops behind it.\n\nSigned-off-by: liwei-link <leawill1120@gmail.com>\nCo-authored-by: Claude Code <noreply@anthropic.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "### Description\r\natomic_rmw with structured ptrs and discrete mask using SIMD for better performance\r\n\r\nThe earlier PR #700 achieves the same thing, but has been overwritten by PR #1490.\r\n\r\n### Change\r\n- Only unstructured pointers go through the SIMT template, structured pointers with discrete mask run in SIMD mode\r\n- Add a helper(`routeToSIMD`) that checks whether a pointer is structured; it reuses the pointer analysis module\r\n\r\n### Performance\r\nPerformance comparison of the same test cases\r\n| Atomic Op | simd_simt_template (us) | simd (us) | difference (us) |\r\n|---|---|---|---|\r\n| atomic_xchg | 18.504 | 20.071 | +1.567 |\r\n| atomic_or | 19.585 | 20.315 | +0.730 |\r\n| atomic_and | 19.777 | 19.892 | +0.115 |\r\n| atomic_xor | 19.086 | 20.453 | +1.367 |\r\n| atomic_max | 12.743 | 13.791 | +1.048 |\r\n| atomic_add | 13.089 | 14.255 | +1.166 |\r\n| atomic_min | 12.465 | 13.956 | +1.491 |\r\n\r\nKeep the mixCompileDiscreteMask bail-out in DiscreteMaskAtomicConversion only for unstructured pointers: they need the SIMT indirect atomic ABI, which consumes the original lane mask. Structured pointers do not need the indirect ABI and take the plain SIMD select+atomic rewrite instead.\r\n\r\nPointer structure is decided with OffsetAnalysis (triton::parse), the same analysis TritonToUnstructure relies on, so both passes agree on the verdict and structured accesses still reach the structured lowering. The verdict is memoized on the op itself as an ExplictRouteToSIMD bool attribute: the greedy driver re-mat",
+  "linked_issues": [
+   700,
+   1490
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Routes atomic_rmw with structured pointers and discrete masks through SIMD instead of the SIMT template.",
+  "category": "perf",
+  "touched_modules": [
+   "third_party/ascend/lib/DiscreteMaskAccessConversion",
+   "third_party/ascend/include/Utils"
+  ],
+  "touched_interfaces": [
+   "DiscreteMaskAccessConversionPass",
+   "routeToSIMD"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "other-DiscreteMask",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:54Z"
+}

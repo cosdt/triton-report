@@ -1,0 +1,76 @@
+{
+ "sha": "0699c93421aaa077667280f69c5dfef68ac629bd",
+ "title": "[AMD][LAYOUTS] Refine segment computation to support DS_READ_B128 (#11365)",
+ "desc": "Refine segment computation to support DS_READ_B128",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "LAYOUTS"
+ ],
+ "type": null,
+ "pr": 11365,
+ "backport_pr": null,
+ "author": {
+  "name": "Jian Li",
+  "email": "Jian.Li@amd.com"
+ },
+ "committed_at": "2026-08-28T05:49:25+00:00",
+ "date": "2026-08-28",
+ "files": [
+  {
+   "path": "include/triton/Tools/GenericSwizzling.h",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Tools/GenericSwizzling.cpp",
+   "status": "M",
+   "additions": 65,
+   "deletions": 56
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 4
+  },
+  {
+   "path": "unittest/Dialect/TritonGPU/SwizzleTest.cpp",
+   "status": "M",
+   "additions": 57,
+   "deletions": 17
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 130,
+  "deletions": 77
+ },
+ "body_excerpt": "DS_READ_B128 instruction has swizzled thread grouping in each phase\nreading from LDS.\n\nFor MI300:\nPhase 0: T0-T3, T20-T23\nPhase 1: T32-T35, T52-T55\nPhase 2: T4-T7, T16-T19\nPhase 3: T36-T39, T48-T51\nPhase 4: T8-T11, T28-T31\nPhase 5: T40-T43, T60-T63\nPhase 6: T12-T15, T24-T27\nPhase 7: T44-T47, T56-T59\n\nFor MI350:\nPhase 0: T0-T3, T12-T15, T20-T23, T24-T27\nPhase 1: T32-T35, T44-T47, T52-T55, T56-T59\nPhase 2: T4-T7, T8-T11, T16-T19, T28-T31\nPhase 3: T36-T39, T40-T43, T48-T51, T60-T63\n\nAs @FrederickVu pointed out: Lane basis vectors used for tracking\nconcurrent memory accesses during bank conflict accounting are chosen to\nensure their span defines the phase 0 lane ID subspace. Lane ID subspace\nof other phases is an affine shift of that of phase 0.\n\nFor MI300 we choose:\nV0 = span(l0, l1, l2 ⊕ l4)\nthus:\nV1 = V0 ⊕ l5\nV2 = V0 ⊕ l2\nV3 = V0 ⊕ l5 ⊕ l2\nV4 = V0 ⊕ l3\nV5 = V0 ⊕ l5 ⊕ l3\nV6 = V0 ⊕ l3 ⊕ l2\nV7 = V0 ⊕ l5 ⊕ l3 ⊕ l2\n\nFor MI350 we choose:\nV0 = span(l0, l1, l2 ⊕ l3, l2 ⊕ l4)\nthus:\nV1 = V0 ⊕ l5\nV2 = V0 ⊕ l2\nV3 = V0 ⊕ l5 ⊕ l2\n\nTo support the mixed/XORed basis, we refine computeSegment() by\nreplacing raw integer lookups with proper linear algebra operations over\nF2 to cleanly handle both power",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "DS_READ_B128 instruction has swizzled thread grouping in each phase reading from LDS.\r\n\r\nFor MI300:\r\nPhase 0: T0-T3, T20-T23\r\nPhase 1: T32-T35, T52-T55\r\nPhase 2: T4-T7, T16-T19\r\nPhase 3: T36-T39, T48-T51\r\nPhase 4: T8-T11, T28-T31\r\nPhase 5: T40-T43, T60-T63\r\nPhase 6: T12-T15, T24-T27\r\nPhase 7: T44-T47, T56-T59\r\n\r\nFor MI350:\r\nPhase 0: T0-T3, T12-T15, T20-T23, T24-T27\r\nPhase 1: T32-T35, T44-T47, T52-T55, T56-T59\r\nPhase 2: T4-T7, T8-T11, T16-T19, T28-T31\r\nPhase 3: T36-T39, T40-T43, T48-T51, T60-T63\r\n\r\nAs @FrederickVu pointed out: Lane basis vectors used for tracking concurrent memory accesses during bank conflict accounting are chosen to ensure their span defines the phase 0 lane ID subspace. Lane ID subspace of other phases is an affine shift of that of phase 0.\r\n\r\nFor MI300 we choose:\r\nV0 = span(l0, l1, l2 ⊕ l4)\r\nthus:\r\nV1 = V0 ⊕ l5\r\nV2 = V0 ⊕ l2\r\nV3 = V0 ⊕ l5 ⊕ l2\r\nV4 = V0 ⊕ l3\r\nV5 = V0 ⊕ l5 ⊕ l3\r\nV6 = V0 ⊕ l3 ⊕ l2\r\nV7 = V0 ⊕ l5 ⊕ l3 ⊕ l2\r\n\r\nFor MI350 we choose:\r\nV0 = span(l0, l1, l2 ⊕ l3, l2 ⊕ l4)\r\nthus:\r\nV1 = V0 ⊕ l5\r\nV2 = V0 ⊕ l2\r\nV3 = V0 ⊕ l5 ⊕ l2\r\n\r\nTo support the mixed/XORed basis, we refine computeSegment() by replacing raw integer lookups with proper linear algebra operations over F2 to cleanly handle both power-of-two inputs and mixed XOR patterns.\r\n\r\ncc: @antiagainst \r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask t",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Refines AMD segment/swizzle computation so LDS layouts support DS_READ_B128 thread groupings on MI300 and MI350.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "include/triton/Tools",
+   "lib/Tools",
+   "third_party/amd",
+   "unittest"
+  ],
+  "touched_interfaces": [
+   "GenericSwizzling"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0015",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:15Z"
+}

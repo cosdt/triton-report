@@ -1,0 +1,59 @@
+{
+ "sha": "1725224a65ebc2dc7ca2ee1d84458344d93ee797",
+ "title": "[AMD] Do not stagger CDNA4 padded layouts over rows that do not exist (#11890)",
+ "desc": "Do not stagger CDNA4 padded layouts over rows that do not exist",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 11890,
+ "backport_pr": null,
+ "author": {
+  "name": "bogdan-petkovic",
+  "email": "bpetkovi@amd.com"
+ },
+ "committed_at": "2026-09-29T11:08:49+01:00",
+ "date": "2026-09-29",
+ "files": [
+  {
+   "path": "test/TritonGPU/amd/amd-pipeline-padded-layout-wide-row-gfx950.mlir",
+   "status": "A",
+   "additions": 41,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Utility.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 44,
+  "deletions": 1
+ },
+ "body_excerpt": "`composePaddedLayoutForAsyncCopyCDNA4` aborts the compiler for any dot\noperand whose contiguous row spans more than a warp. This clamps `contigLanes` to `[1, warpSize]`, so\na warp counts as covering one row when a row is wider than a warp, and a\nrow narrower than a vector can no longer make it zero.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`composePaddedLayoutForAsyncCopyCDNA4` aborts the compiler for any dot operand whose contiguous row spans more than a warp of vectors. Downstream in [ROCm/rocmlirTriton](https://github.com/ROCm/rocmlirTriton) this took down a whole CI tuning stage on gfx950: a generated GEMM kernel with a 1x2048 f16 A tile died on `PaddedSharedEncodingAttr::verify` with \"Broadcasting in offset dimension is not supported\".\r\n\r\nThe function divides `warpSize` by `contigLanes` in two places. Once `contigLanes > warpSize` that quotient truncates to zero and both guards that depend on it stop working. `requiredRows` collapses to zero, so `xWayConflicts` always reports one and the \"too few rows to stagger\" path never triggers. The `useBestWrap` condition degenerates to `nonContigDim >= 0`, which is always true.\r\n\r\n`wrap` is then forced to 16 even for a tile with a single row. Bases are added for rows 1, 2, 4 and 8 that the tile does not have, the resulting linear layout broadcasts in the offset dimension, and the verifier rejects it. In an assertions build that aborts rather than falling back to a layout that would have worked.\r\n\r\nAs suggested in review, this clamps `contigLanes` to `[1, warpSize]`, so a warp counts as covering one row when a row is wider than a warp, and a row narrower than a vector can no longer make it zero.\r\n\r\nThe added lit test is a single dot whose A operand has 4 rows of 1024 f16 elements, 128 vectors of 8 against a warp size of 64. It aborts `triton-opt` without this change ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Prevents the CDNA4 padded-layout composer from staggering over nonexistent rows when a contiguous row spans more than a warp of vectors, avoiding verifier aborts.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/amd",
+   "test/TritonGPU"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0013",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:49Z"
+}

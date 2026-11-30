@@ -1,0 +1,73 @@
+{
+ "sha": "83c92283294543e12a2e1ea8980b0a34b66dedd2",
+ "title": "[FPSan] Make division invariant under common odd scaling (#12849)",
+ "desc": "Make division invariant under common odd scaling",
+ "area": "FPSan",
+ "areas": [
+  "FPSan"
+ ],
+ "type": null,
+ "pr": 12849,
+ "backport_pr": null,
+ "author": {
+  "name": "apgoucher",
+  "email": "apgoucher@openai.com"
+ },
+ "committed_at": "2026-11-20T01:47:17+00:00",
+ "date": "2026-11-20",
+ "files": [
+  {
+   "path": "docs/programming-guide/chapter-3/fpsan.rst",
+   "status": "M",
+   "additions": 10,
+   "deletions": 5
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVM.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 17,
+   "deletions": 14
+  },
+  {
+   "path": "python/test/gluon/test_fpsan.py",
+   "status": "M",
+   "additions": 30,
+   "deletions": 8
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 58,
+  "deletions": 27
+ },
+ "body_excerpt": "With logits `[1, 1]` and base-2 exponential weights, subtracting the row\nmaximum changes the FPSan payload of the first normalized weight from\n`0x9e12e2aa` to `0xaaaaaaaa`. Both weights are odd in payload space, so\ntheir sum is even. The reciprocal for even denominators prevents the\ncommon exponential factor from cancelling.\n\nFor a nonzero denominator payload $d = 2^k t$ with $t$ odd, use $J(d) =\n2^k t^{-1} \\pmod{2^w}$ and set $J(0) = 0$. For any odd scale $u$, $ud$\nhas the same power of two as $d$ and its odd part gains a factor of $u$.\nThis gives $J(ud) = u^{-1} J(d)$, so $(uN)J(uD) = NJ(D)$ for any\ndenominator. Both paths in the two-key example now give `0x00000002`.\n\nThe lowering counts trailing zeros, shifts out the power of two, applies\nNewton iteration to the odd part, and shifts the result back. Setting\nthe high bit in the input to the count keeps both shifts in range for\nzero. Seeding the iteration with the shifted payload gives three correct\nbits for odd inputs and keeps zero fixed.\n\nThe regression compares `tl.softmax` with unshifted normalization bit\nfor bit on two-key rows in FP32 and FP64. The division tests use\nPython’s modular `pow` as an independent reference.\n\n###",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "With logits `[1, 1]` and base-2 exponential weights, subtracting the row maximum changes the FPSan payload of the first normalized weight from `0x9e12e2aa` to `0xaaaaaaaa`. Both weights are odd in payload space, so their sum is even. The reciprocal for even denominators prevents the common exponential factor from cancelling.\r\n\r\nFor a nonzero denominator payload $d = 2^k t$ with $t$ odd, use $J(d) = 2^k t^{-1} \\pmod{2^w}$ and set $J(0) = 0$. For any odd scale $u$, $ud$ has the same power of two as $d$ and its odd part gains a factor of $u$. This gives $J(ud) = u^{-1} J(d)$, so $(uN)J(uD) = NJ(D)$ for any denominator. Both paths in the two-key example now give `0x00000002`.\r\n\r\nThe lowering counts trailing zeros, shifts out the power of two, applies Newton iteration to the odd part, and shifts the result back. Setting the high bit in the input to the count keeps both shifts in range for zero. Seeding the iteration with the shifted payload gives three correct bits for odd inputs and keeps zero fixed.\r\n\r\nThe regression compares `tl.softmax` with unshifted normalization bit for bit on two-key rows in FP32 and FP64. The division tests use Python’s modular `pow` as an independent reference.\r\n\r\n### Validation\r\n\r\n- On an NVIDIA GB300, both softmax regressions failed with the compiler from `main` and passed after rebuilding with this patch. The full `python/test/gluon/test_fpsan.py` run had 258 passed, 118 skipped, and 1 expected failure.\r\n- Ran the full lit suite with assertions enable",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Make FPSan division invariant under common odd scaling by handling the even denominator factor so normalization is stable across row-max subtraction.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Conversion/TritonGPUToLLVM",
+   "lib/Dialect/TritonInstrument",
+   "docs",
+   "python/test"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-P016",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T06:18:14Z"
+}

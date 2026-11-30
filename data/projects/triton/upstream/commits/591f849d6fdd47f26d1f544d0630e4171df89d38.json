@@ -1,0 +1,62 @@
+{
+ "sha": "591f849d6fdd47f26d1f544d0630e4171df89d38",
+ "title": "[TritonGPU] Skip thread-locality rewrite when the accumulator is read in-loop (#11842)",
+ "desc": "Skip thread-locality rewrite when the accumulator is read in-loop",
+ "area": "TritonGPU",
+ "areas": [
+  "TritonGPU"
+ ],
+ "type": null,
+ "pr": 11842,
+ "backport_pr": null,
+ "author": {
+  "name": "Yufeng He",
+  "email": "40085740+he-yufeng@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-21T16:55:35+00:00",
+ "date": "2026-09-21",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/OptimizeThreadLocality.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/optimize-locality.mlir",
+   "status": "M",
+   "additions": 55,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 61,
+  "deletions": 0
+ },
+ "body_excerpt": "## Summary\n\n`TritonGPUOptimizeThreadLocality` miscompiles a reduction accumulator\nthat is also read inside the loop body (#11836). The collector walk in\n`OptimizeThreadLocality.cpp` gates on the reduce having one use and the\nupdate having one use, but never on the accumulator's region block\nargument. For a loop that reads the accumulator in its body, e.g.\nstoring a snapshot before the update, the rewrite re-homes the\naccumulator into a thread-local partial under the optimized view and\nonly merges the running value back after the loop, so every in-loop read\nobserves the partial state instead of the running value. The reported\nsymptom follows exactly: snapshots read zero, the final accumulator\nstays correct.\n\nThe fix adds one gate to the collector walk: the accumulator's region\niter arg must have exactly one use (the update), otherwise the reduce is\nskipped.\n\n## Test plan\n\nNew negative lit test `in_loop_accumulator_use` in\n`test/TritonGPU/optimize-locality.mlir`: a loop that stores the\naccumulator in its body before the update. Without the gate the pass\nrewrites the loop signature and emits the `efficient_layout` view ops\nthe checks reject; with the gate the loop, the in-loop store, ",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\n`TritonGPUOptimizeThreadLocality` miscompiles a reduction accumulator that is also read inside the loop body (#11836). The collector walk in `OptimizeThreadLocality.cpp` gates on the reduce having one use and the update having one use, but never on the accumulator's region block argument. For a loop that reads the accumulator in its body, e.g. storing a snapshot before the update, the rewrite re-homes the accumulator into a thread-local partial under the optimized view and only merges the running value back after the loop, so every in-loop read observes the partial state instead of the running value. The reported symptom follows exactly: snapshots read zero, the final accumulator stays correct.\n\nThe fix adds one gate to the collector walk: the accumulator's region iter arg must have exactly one use (the update), otherwise the reduce is skipped.\n\n## Test plan\n\nNew negative lit test `in_loop_accumulator_use` in `test/TritonGPU/optimize-locality.mlir`: a loop that stores the accumulator in its body before the update. Without the gate the pass rewrites the loop signature and emits the `efficient_layout` view ops the checks reject; with the gate the loop, the in-loop store, and the original update survive unchanged.\n\nVerification scope, stated honestly: the mechanism above is established by reading the walk and the rewrite on current main, and the reporter's Python reproducer maps to every accepted gate (innermost axis, load operands, one-use reduce, one-use update fee",
+  "linked_issues": [
+   11836
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Skip the OptimizeThreadLocality accumulator rewrite when the accumulator region argument is read inside the loop body, avoiding miscompilation.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU"
+  ],
+  "touched_interfaces": [
+   "OptimizeThreadLocality"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "other-TritonGPU",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:33Z"
+}

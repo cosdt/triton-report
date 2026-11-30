@@ -1,0 +1,84 @@
+{
+ "sha": "63eacee4d696b63149789befdde6f18e516334b9",
+ "title": "[AMD] Avoid GIL deadlock during HIP library lookup (#11265)",
+ "desc": "Avoid GIL deadlock during HIP library lookup",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 11265,
+ "backport_pr": null,
+ "author": {
+  "name": "nemanjaudovic",
+  "email": "152565955+nemanjaudovic@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-14T17:56:25+00:00",
+ "date": "2026-09-14",
+ "files": [
+  {
+   "path": "third_party/amd/CMakeLists.txt",
+   "status": "M",
+   "additions": 4,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/backend/driver.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 44
+  },
+  {
+   "path": "third_party/amd/python/dylib_utils.cc",
+   "status": "A",
+   "additions": 91,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/python/dylib_utils.h",
+   "status": "A",
+   "additions": 17,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/python/test/test_libhip_lookup.py",
+   "status": "A",
+   "additions": 19,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/python/triton_amd.cc",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 137,
+  "deletions": 45
+ },
+ "body_excerpt": "## Summary\n\nLoading of AOT cache is thread-unsafe on amd. \nAvoid a ROCm startup deadlock by replacing Triton’s dl_iterate_phdr\npython\ncallback with a fully native callback compiled into the existing\ntriton._C.libtriton.amd extension.\n\nThis avoids entering Python while glibc holds its dynamic-loader lock\nwithout\nintroducing a separately runtime-compiled helper.\n\nAnother approach would be to add native callback that is compiled in\nruntime, but this seems a b it cleaner.\n\n## Root cause\n\nParallel AOT-cache deserialization can create an ABBA deadlock between\nPython's GIL and glibc's dynamic linker lock `_dl_load_write_lock`:\n\n- Triton calls `dl_iterate_phdr()` through `ctypes.CDLL`, which releases\nthe\nGIL for the native call. glibc acquires `_dl_load_write_lock` and\ninvokes\nTriton's `ctypes.CFUNCTYPE` callback while still holding it. Entering\nthat\n  Python callback requires reacquiring the GIL.\n\n- Concurrently, another Python thread calls `hipModuleLoadData()`\nthrough a\n  native extension that has not released the GIL. HIP/HSA calls\n`dl_iterate_phdr()` and blocks on `_dl_load_write_lock` while that\nthread\n  still owns the GIL.\n\nThis leaves one thread holding `_dl_load_write_lock` and wa",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\r\n\r\nLoading of AOT cache is thread-unsafe on amd. \r\nAvoid a ROCm startup deadlock by replacing Triton’s dl_iterate_phdr python\r\ncallback with a fully native callback compiled into the existing\r\ntriton._C.libtriton.amd extension.\r\n\r\nThis avoids entering Python while glibc holds its dynamic-loader lock without\r\nintroducing a separately runtime-compiled helper.\r\n\r\nAnother approach would be to add native callback that is compiled in runtime, but this seems a b it cleaner.\r\n\r\n## Root cause\r\n\r\nParallel AOT-cache deserialization can create an ABBA deadlock between\r\nPython's GIL and glibc's dynamic linker lock `_dl_load_write_lock`:\r\n\r\n- Triton calls `dl_iterate_phdr()` through `ctypes.CDLL`, which releases the\r\n  GIL for the native call. glibc acquires `_dl_load_write_lock` and invokes\r\n  Triton's `ctypes.CFUNCTYPE` callback while still holding it. Entering that\r\n  Python callback requires reacquiring the GIL.\r\n\r\n- Concurrently, another Python thread calls `hipModuleLoadData()` through a\r\n  native extension that has not released the GIL. HIP/HSA calls\r\n  `dl_iterate_phdr()` and blocks on `_dl_load_write_lock` while that thread\r\n  still owns the GIL.\r\n\r\nThis leaves one thread holding `_dl_load_write_lock` and waiting for the GIL,\r\nand the other holding the GIL and waiting for `_dl_load_write_lock` (as shown in gdb and pyspy trace)\r\n\r\nThis all is observed in vllm workload with amd/Mistral-7B-v0.1-FP8-KV model (vllm loads AOT cache concurrently). Hang is non-deterministic, an",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Replace the Python dl_iterate_phdr callback for HIP library lookup with a native callback in triton._C.libtriton.amd to avoid a GIL deadlock at startup.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "backend.driver"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0033",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:33:09Z"
+}

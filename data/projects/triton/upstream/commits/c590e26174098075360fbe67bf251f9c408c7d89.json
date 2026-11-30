@@ -1,0 +1,68 @@
+{
+ "sha": "c590e26174098075360fbe67bf251f9c408c7d89",
+ "title": "[PYTHON] Fix MLIR ModuleOp and detached default-arg ConstantIntOp leaks (#12437)",
+ "desc": "Fix MLIR ModuleOp and detached default-arg ConstantIntOp leaks",
+ "area": "PYTHON",
+ "areas": [
+  "PYTHON"
+ ],
+ "type": null,
+ "pr": 12437,
+ "backport_pr": null,
+ "author": {
+  "name": "Vladimir Suvorov",
+  "email": "suvorovv@google.com"
+ },
+ "committed_at": "2026-11-17T08:30:45-06:00",
+ "date": "2026-11-17",
+ "files": [
+  {
+   "path": "python/src/ir.cc",
+   "status": "M",
+   "additions": 30,
+   "deletions": 5
+  },
+  {
+   "path": "python/test/unit/language/test_compile_only.py",
+   "status": "M",
+   "additions": 107,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/compiler/code_generator.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 25
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 138,
+  "deletions": 30
+ },
+ "body_excerpt": "### Summary\n\nIn short words - there are small memory leaks that accumulate during AST\ncompilation and MLIR module parsing due to forgotten objects . That\nresult in failing ASAN/LSAN tests and may result in larger memory leak\nover time.\nThe PR fixes that by tying ModuleOp cleanup to Python object lifetime\nand dropping dead default-arg op creation.\n\n\nLong and detailed: \n\nFixes two host-memory leaks during Python AST compilation and MLIR\nmodule parsing:\n\n1. **Unowned top-level `mlir::ModuleOp` handles in Python bindings\n(`python/src/ir.cc`):**\n- `mlir::ModuleOp` is a non-owning handle around `mlir::Operation*`.\nNeither `TritonOpBuilder::create_module()` nor `parse_mlir_module()`\n(where `OwningOpRef<ModuleOp>` erased the parsed module while returning\nan unowned `module->clone()` copy) erased the underlying top-level\n`Operation*` when the Python `ir.module` was garbage-collected.\n- Wrap top-level modules returned to Python in an `OwningModuleOp`\nsubclass that erases the unparented `ModuleOp` in `~OwningModuleOp()`\nand holds a `py::object` reference to the Python `ir.context`\n(`py::find(&context)` / `py::find(self.getContext())`), which is\ndestroyed after `erase()` completes. Holding the",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "### Summary\r\n\r\nIn short words  - there are small memory leaks that accumulate during AST compilation and MLIR module parsing due to forgotten objects . That result in failing ASAN/LSAN tests and may result in larger memory leak over time. \r\nThe PR fixes that by tying ModuleOp cleanup to Python object lifetime and dropping dead default-arg op creation.\r\n\r\n\r\nLong and detailed: \r\n\r\nFixes two host-memory leaks during Python AST compilation and MLIR module parsing:\r\n\r\n1. **Unowned top-level `mlir::ModuleOp` handles in Python bindings (`python/src/ir.cc`):**\r\n   - `mlir::ModuleOp` is a non-owning handle around `mlir::Operation*`. Neither `TritonOpBuilder::create_module()` nor `parse_mlir_module()` (where `OwningOpRef<ModuleOp>` erased the parsed module while returning an unowned `module->clone()` copy) erased the underlying top-level `Operation*` when the Python `ir.module` was garbage-collected.\r\n   - Wrap top-level modules returned to Python in an `OwningModuleOp` subclass that erases the unparented `ModuleOp` in `~OwningModuleOp()` and holds a `py::object` reference to the Python `ir.context` (`py::find(&context)` / `py::find(self.getContext())`), which is destroyed after `erase()` completes. Holding the context directly rather than `py::keep_alive` through `TritonOpBuilder` avoids GC-invisible edges into `builder.__dict__` and prevents nanobind leak reports when a module remains alive until interpreter shutdown.\r\n\r\n2. **Detached constant ops from dead default-argument initializ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes host-memory leaks by tying MLIR ModuleOp cleanup to Python object lifetime and removing detached default-arg ConstantIntOp creation.",
+  "category": "refactor",
+  "touched_modules": [
+   "python/src",
+   "python/triton/compiler"
+  ],
+  "touched_interfaces": [
+   "python/src/ir.cc ModuleOp binding",
+   "code_generator default args"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0007",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T06:18:05Z"
+}

@@ -1,0 +1,64 @@
+{
+ "sha": "6686cb656fa28a94842de67f1f29c531bde5edad",
+ "title": "[ssbuffer](fix) fixpipe should consider scf.for (#1885)",
+ "desc": "fixpipe should consider scf.for",
+ "area": "ssbuffer",
+ "areas": [
+  "ssbuffer"
+ ],
+ "type": "fix",
+ "pr": 1885,
+ "backport_pr": null,
+ "author": {
+  "name": "Shao Yiyang",
+  "email": "57837045+Hsyy04@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-03T20:59:20+08:00",
+ "date": "2026-09-03",
+ "files": [
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/ComputeBlockOpt/FixpipeOptPass.cpp",
+   "status": "M",
+   "additions": 116,
+   "deletions": 22
+  },
+  {
+   "path": "third_party/ascend/lib/DynamicCVPipeline/StandardizeOp/SplitMatmulPattern.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 120,
+  "deletions": 24
+ },
+ "body_excerpt": "Co-authored-by: shaoyiyang <shaoyiyang1@huawei.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "# Description\r\n\r\n## Background\r\nFixpipeOptPass fuses the matmul → cast/mul → store-to-GM pattern into one compute block and sets core_type = CUBE. Previously the pass anchored on the linalg::MatmulOp it walked into, which is inside an scf.for when the matmul is a loop-carried accumulator (e.g. a_i = matmul(a_{i-1}, …)). The real consumer of the fixpipe pattern (the trunc/mulf/materialize_in_destination) reads the loop result that escapes the loop, so anchoring block-id assignment on the inner matmul produced a wrong targetBlockId and the optimization was skipped or applied to the wrong block.\r\n\r\n## Main Changes\r\n- Add getFirstResultAfterLoop(nowV, outerInValue): walks a loop-carried value out of an scf.for to the first value that escapes the loop (the loop's getResult). It only advances when the block arg has a single use that is the defining op, and the op's single user is the scf.yield at the matching operand index — i.e. the value is updated by exactly one op per iteration.\r\n- In matchFixpipePattern, resolve outerOuterValue via getFirstResultAfterLoop(matmulResult, *matmulOp.getDpsInits().begin()) and use its defining op to determine targetBlockId (marking a block id on demand). If that outer op is a matmul it is inserted into matchedOps.\r\n- Thread the resolved targetBlockId through matching → applying instead of recomputing it from matchedOps[0].\r\n- Construct ComputeBlockIdManager once and share it across match + apply (so block ids assigned while matching are visible whi",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Makes FixpipeOptPass handle matmuls nested in scf.for loops so fixpipe fusion still applies to loop-carried accumulators.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "FixpipeOptPass",
+   "SplitMatmulPattern"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "other-ssbuffer",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:27:57Z"
+}

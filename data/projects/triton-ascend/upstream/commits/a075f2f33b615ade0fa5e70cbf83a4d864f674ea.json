@@ -1,0 +1,68 @@
+{
+ "sha": "a075f2f33b615ade0fa5e70cbf83a4d864f674ea",
+ "title": "[build](fix) Improved compatibility of dependencies (#2647)",
+ "desc": "Improved compatibility of dependencies",
+ "area": "build",
+ "areas": [
+  "build"
+ ],
+ "type": "fix",
+ "pr": 2647,
+ "backport_pr": null,
+ "author": {
+  "name": "zhoudequan",
+  "email": "48673368+Return1456@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-02T18:51:09+08:00",
+ "date": "2026-11-02",
+ "files": [
+  {
+   "path": "requirements.txt",
+   "status": "M",
+   "additions": 2,
+   "deletions": 4
+  },
+  {
+   "path": "requirements_dev.txt",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/build/setup_patch.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 9
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 10,
+  "deletions": 14
+ },
+ "body_excerpt": "* Improved compatibility of dependencies and Python runtime environment\n\n* build: drop the torch-npu pin from requirements.txt\n\ntorch-npu is not declared in the wheel metadata, so this line only reached\nthe image build and developers running pip install -r. It also cannot be\nrelaxed the way the other packages in this PR were: every torch-npu release\nis built for one CANN line (CANN 8.5.0 -> 2.7.1.post8, CANN 9.1.0 ->\n2.10.0.post4) and pins torch exactly (torch-npu 2.7.1 requires torch==2.7.1,\n2.10.0.post4 requires torch==2.10.0). Neither the CANN pairing nor the torch\npairing can be expressed as a pip version range.\n\ndocker/Dockerfile already owns this decision through ARG TORCH_NPU_VERSION,\nso keeping the pin here installed torch-npu twice in the image and let it\ndrift from the build arg. Remove it instead of widening it.\n\n* Remove version restrictions on numpy, scipy, pybind11, pyelftools",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "dependencies",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## What this PR does\n\n本PR不仅仅是在简单放宽版本限制——它彻底移除了通用库的版本限制。Triton-Ascend本身不需要为周边CANN生态提供ABI保护。CANN预编译组件（pyACL、prof、aclruntime、te、tvm）和torch/torch_npu C++扩展负责自己的numpy版本兼容性。Triton-Ascend只直接使用这些包的Python API，不链接它们的C ABI。\n\n两个文件携带依赖声明：\n\n* `third_party/ascend/build/setup_patch.py :: _get_install_requirements()` — 唯一能到达wheel元数据的来源，因此它是`pip install`实际解析的内容。\n* `requirements.txt` — 被镜像构建使用(`docker/Dockerfile:47-51`)。pip在安装过程中无法解析它，但保持两者一致可避免文件漂移。\n\n## Changes\n\n| Dependency | Before | After | Rationale |\n|---|---|---|---|\n| `attrs` | `attrs==24.2.0` | `attrs` | 仓库代码不依赖24.2.0特有的API。 |\n| `decorator` | `decorator==5.1.1` | `decorator` | 未在仓库中发现版本特定的用途。 |\n| `psutil` | `psutil==6.0.0` | `psutil` | 只使用久远的API (`cpu_count(logical=False)`) |\n| `pytest` | `pytest>=8.3.2,<9.0.0` | removed | 仅测试使用，已由上游`tests` extra提供。 |\n| `pytest-xdist` | `pytest-xdist==3.6.1` | removed | 仅测试使用。 |\n| `numpy` | `numpy==1.26.4` | `numpy` | Triton-Ascend不链接numpy C ABI；无需为CANN兼容性固定版本。 |\n| `scipy` | `scipy==1.15.1` | `scipy` | 与numpy相同理由。 |\n| `protobuf` | `protobuf==3.20` in `requirements.txt` | removed | 仓库中无Python protobuf使用。 |\n| `torch-npu` | `torch-npu==2.7.1` in `requirements.txt` | removed | 不属于wheel元数据；`docker/Dockerfile`已拥有此选择。 |\n| `pybind11` | `pybind11` | `pybind11` | 已无版本限制；移除冗余的`>=2.12`约束。 |\n| `pyelftools` | `pyelftools>=0.29` | `pyelftools` | 仅使用稳定的`ELFFile`API；无需最小版本约束。 |\n\n保持不变：\n\n* `pandas` — 必需。Ascend自动调优通过性能分析器CSV读取数据。\n* `triton==3.6.0` — Ascend补丁绑定到这个Triton源代码修订版本。\n\n## Validation performed\n\n* 两个声明集都能正确解析为合法的PE",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Relaxes dependency version constraints in setup metadata and requirements to improve compatibility.",
+  "category": "infra_docs_tests",
+  "touched_modules": [
+   "third_party/ascend",
+   "requirements.txt"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null
+ },
+ "feature_id": "other-build",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:21Z"
+}

@@ -1,0 +1,70 @@
+{
+ "sha": "6b4b6332cf129905721a627b6babb0e45d0255ff",
+ "title": "[AMD] Stop lowering bf16 multiply to v_dot2_bf16_bf16 (#11227)",
+ "desc": "Stop lowering bf16 multiply to v_dot2_bf16_bf16",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 11227,
+ "backport_pr": null,
+ "author": {
+  "name": "DELUXA",
+  "email": "djernovevo@gmail.com"
+ },
+ "committed_at": "2026-08-14T16:48:55-07:00",
+ "date": "2026-08-14",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 35,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_to_llvm_rdna.mlir",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 28
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 43,
+  "deletions": 29
+ },
+ "body_excerpt": "Fixes #11217.\n\nOn RDNA, `arith.mulf` on bf16 is lowered to\n`llvm.amdgcn.fdot2.bf16.bf16` with the second lane of each vector\nzeroed, which emits `v_dot2_bf16_bf16`. #8444 introduced this on the\nassumption that the instruction rounds its bf16 result to nearest even\nand is bit for bit identical to the fp32 sequence it replaced. It is\nnot: the instruction truncates.\n\nMeasured on gfx1200 over 2^20 random bf16 pairs, driving the instruction\ndirectly from inline asm so nothing else is in the way:\n\n```\nv_dot2_bf16_bf16 <a,0>,<b,0>,0    RNE  52.54%   RTZ 100.00%\nfp32 multiply + RTNE              RNE 100.00%   RTZ  52.54%\n__bf16 a * b via hipcc            RNE 100.00%   RTZ  52.54%\n```\n\nThe error is at most 1 ulp per multiply, but it is a rounding mode\ndifference rather than noise, so it accumulates and makes AMD results\ndiverge from the CUDA backend and from torch for the same kernel. This\nsurfaced downstream while porting kernels to HIP in\n[Comfy-Org/comfy-kitchen#74](https://github.com/Comfy-Org/comfy-kitchen/pull/74):\na RoPE kernel that computes in the dtype of its frequency tensor puts\nabout 41% of its outputs outside `rtol=1e-3` of an fp32 reference when\nthe frequencies are bf16 on AMD",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Fixes #11217.\r\n\r\nOn RDNA, `arith.mulf` on bf16 is lowered to `llvm.amdgcn.fdot2.bf16.bf16` with the second lane of each vector zeroed, which emits `v_dot2_bf16_bf16`. #8444 introduced this on the assumption that the instruction rounds its bf16 result to nearest even and is bit for bit identical to the fp32 sequence it replaced. It is not: the instruction truncates.\r\n\r\nMeasured on gfx1200 over 2^20 random bf16 pairs, driving the instruction directly from inline asm so nothing else is in the way:\r\n\r\n```\r\nv_dot2_bf16_bf16 <a,0>,<b,0>,0    RNE  52.54%   RTZ 100.00%\r\nfp32 multiply + RTNE              RNE 100.00%   RTZ  52.54%\r\n__bf16 a * b via hipcc            RNE 100.00%   RTZ  52.54%\r\n```\r\n\r\nThe error is at most 1 ulp per multiply, but it is a rounding mode difference rather than noise, so it accumulates and makes AMD results diverge from the CUDA backend and from torch for the same kernel. This surfaced downstream while porting kernels to HIP in [Comfy-Org/comfy-kitchen#74](https://github.com/Comfy-Org/comfy-kitchen/pull/74): a RoPE kernel that computes in the dtype of its frequency tensor puts about 41% of its outputs outside `rtol=1e-3` of an fp32 reference when the frequencies are bf16 on AMD, against about 14% for the same formula in eager torch.\r\n\r\nThis drops the special case, so RDNA uses the same fp32 multiply plus explicit round to nearest even that the other AMD targets already use. After the change the lowering for gfx1200 is `llvm.fmul` on f32 followed by the RTNE se",
+  "linked_issues": [
+   74,
+   8444,
+   11217
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Stops lowering bf16 multiply to v_dot2_bf16_bf16 on AMD RDNA because the instruction truncates instead of rounding, changing numerics.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "ElementwiseOpToLLVM bf16 mul lowering"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0013",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:40Z"
+}

@@ -1,0 +1,87 @@
+{
+ "sha": "3753eaf03a46581d5d0001aa3b7f137de60e5a29",
+ "title": "[TritonToGraph](refactor) account UB multi-buffer per buffer instead of globally (#3083)",
+ "desc": "account UB multi-buffer per buffer instead of globally",
+ "area": "TritonToGraph",
+ "areas": [
+  "TritonToGraph"
+ ],
+ "type": "refactor",
+ "pr": 3083,
+ "backport_pr": null,
+ "author": {
+  "name": "gymgit1",
+  "email": "guoyiming17@huawei.com"
+ },
+ "committed_at": "2026-11-13T19:51:12+08:00",
+ "date": "2026-11-13",
+ "files": [
+  {
+   "path": "third_party/ascend/include/TritonToGraph/ResourceCostModel.h",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/include/TritonToGraph/RowLifting.h",
+   "status": "M",
+   "additions": 0,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/ResourceCostModel.cpp",
+   "status": "M",
+   "additions": 45,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/RowLifting.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/QueryRowBatchingRule.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/SelectedBlockScanBuild.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 11
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 58,
+  "deletions": 21
+ },
+ "body_excerpt": "The live-byte model doubled the whole-function peak to cover the backend\nauto multi-buffer, which wastes half the UB budget for every tensor even\nthough only DMA-written buffers inside a loop get duplicated.\n\nTrack a per-interval pipelined flag (in-loop tt.load/tt.descriptor_load),\ncompute peakPipelinedLiveBytes in the same scan, and let the two rewrite\ngates compare that field directly.  Measured on Ascend950PR: fwd D60 goes\nfrom R=4 to R=8 (325us -> 197us), bwd dQ D60 from R=8 to R=16 (119us ->\n106us); bwd dQ D100 regresses 25.8us -> 36.6us at R=4 because the small\nshape loses parallelism, which needs a separate core-count floor.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "### Background\r\n\r\nThe live-interval scan in `estimatePeakLiveBytes` reports a single-copy peak, and the two row-lifting gates (Rule A `SelectedBlockScan` and Rule B `QueryRowBatching`) multiplied that whole-function peak by a constant 2 to cover `--enable-auto-multi-buffer`. In practice the backend only multi-buffers the **on-chip side of a DMA inside a loop**; compute results, constants, masks and loop-carried accumulators stay single. The global factor therefore halves the usable budget and rejects otherwise legal row-lifting forms.\r\n\r\nThis PR moves the replication factor from \"whole function\" to \"per buffer\".\r\n\r\n### Changes\r\n\r\n- `ResourceCostModel.h/cpp`\r\n  - Add `kUBMultiBufferReplication` (=2) and `LiveByteEstimate::peakPipelinedLiveBytes`; `LiveTensorInterval` gains a `pipelined` flag.\r\n  - Add `isPipelinedBuffer`, matching the scope registered by `MarkMultiBuffer`: the destination buffer of an in-loop (`scf.for` / `scf.while`) `tt.load` / `tt.descriptor_load`, and the source buffer of an in-loop `tt.store`.\r\n  - The scan now maintains two ledgers: `peakLiveBytes` (one copy per tensor, semantics unchanged) and `peakPipelinedLiveBytes` (pipelined buffers counted twice).\r\n- `RowLifting.cpp/h`: `selectRowsPerProgram` drops `peakLiveBytes * kUBBufferReplication`; callers pass a peak that already accounts for replication.\r\n- `Rules/QueryRowBatchingRule.cpp`, `Rules/SelectedBlockScanBuild.cpp`: the post-rewrite sandbox gates compare `peakPipelinedLiveBytes` directly instead o",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Refactors peak live-byte estimation in the TritonToGraph cost model to account UB multi-buffering per buffer instead of a global x2 multiplier, adjusting row-lifting gates accordingly.",
+  "category": "refactor",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "estimatePeakLiveBytes"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:54Z"
+}

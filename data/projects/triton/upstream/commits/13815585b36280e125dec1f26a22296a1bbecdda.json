@@ -1,0 +1,53 @@
+{
+ "sha": "13815585b36280e125dec1f26a22296a1bbecdda",
+ "title": "[AMD][Kernels] Use block_m=16 for small MoE slices for CDNA4 (#9533)",
+ "desc": "Use block_m=16 for small MoE slices for CDNA4",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "Kernels"
+ ],
+ "type": null,
+ "pr": 9533,
+ "backport_pr": null,
+ "author": {
+  "name": "Micah Williamson",
+  "email": "micah.williamson@amd.com"
+ },
+ "committed_at": "2026-11-02T14:34:18-08:00",
+ "date": "2026-11-02",
+ "files": [
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/opt_flags.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 2,
+  "deletions": 0
+ },
+ "body_excerpt": "Small-batch MoE matmuls on AMD always used block_m=32, so slices of\nonly a few rows padded most of each tile. Use block_m=16 when the\nexpected slice size is at most 8 rows and keep the existing heuristic\nabove that.\n\nOn MI350X, gpt-oss MoE layers (bf16 x mxfp4, hidden size 2880,\ntop-4), the time for fc1 plus fc2 compared with main:\n\n```\n  rows/slice  scale layout     gpt-oss-20b    gpt-oss-120b\n  <= 8        CDNA4 preshuffle 1.09-1.17x     1.09-1.12x\n  <= 8        strided          1.03-1.06x     1.05-1.06x\n  9-15        both             unchanged      n/a\n```",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "When testing triton 3.6 with vllm on MI355, I noticed a performance regression with gpt-oss. Profiling revealed that the most significant difference was that in the Triton 3.6 case, it was calling `_matmul_ogs_NNT_bf16xbf16xmxfp4_32x128x256x1_swiglu`, whereas Triton 3.4 was calling `_matmul_ogs_NNT_bf16xbf16xmxfp4_16x128x256x1_swiglu`, which appeared to be 10% faster in the profiling results.\r\n\r\nWith help from @lburzawa and @vgokhale, we found that this is because the Triton branch that I was using to baseline performance was defaulting to `block_m=16` instead of `block_m=32` (https://github.com/ROCm/triton/blob/pytorch/rocm7.1_internal_testing/python/triton_kernels/triton_kernels/matmul_ogs_details/opt_flags.py#L75)\r\n\r\nRepro:\r\n```\r\nVLLM_ROCM_USE_AITER=1 vllm bench latency --model /models/openai/gpt-oss-20b/ --input-len 2048 --output-len 2048 --tensor-parallel-size 1 --num-iters-warmup 3 --num-iters 5 --trust-remote-code --attention-backend ROCM_AITER_UNIFIED_ATTN\r\n```\r\nBefore this PR:\r\n```\r\nAvg latency: 11.81028194129467 seconds\r\n10% percentile latency: 11.551852149143816 seconds\r\n25% percentile latency: 11.630724918097258 seconds\r\n50% percentile latency: 11.807022071443498 seconds\r\n75% percentile latency: 11.982565280981362 seconds\r\n90% percentile latency: 12.072122392058372 seconds\r\n99% percentile latency: 12.12585665870458 seconds\r\n\r\n```\r\n\r\nAfter this PR:\r\n```\r\nAvg latency: 10.723146574571729 seconds\r\n10% percentile latency: 10.618308212608099 seconds\r\n25% percentile late",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Tunes kernel selection to use block_m=16 for small MoE slices on CDNA4 to recover performance.",
+  "category": "perf",
+  "touched_modules": [
+   "python/triton_kernels"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T05:35:32Z"
+}

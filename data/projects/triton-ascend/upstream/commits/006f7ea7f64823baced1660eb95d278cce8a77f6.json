@@ -1,0 +1,65 @@
+{
+ "sha": "006f7ea7f64823baced1660eb95d278cce8a77f6",
+ "title": "[language](fix) 以 patch 方式修复 Python 3.14 aggregate 哈希包含 __annotate__ (#3045)",
+ "desc": "以 patch 方式修复 Python 3.14 aggregate 哈希包含 __annotate__",
+ "area": "language",
+ "areas": [
+  "language"
+ ],
+ "type": "fix",
+ "pr": 3045,
+ "backport_pr": null,
+ "author": {
+  "name": "zhoudequan",
+  "email": "48673368+Return1456@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-12T22:06:24+08:00",
+ "date": "2026-11-12",
+ "files": [
+  {
+   "path": "third_party/ascend/build/setup_patch.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "status": "M",
+   "additions": 23,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 24,
+  "deletions": 0
+ },
+ "body_excerpt": "Python 3.14 按 PEP 649 为带注解的类合成 __annotate__，_aggregate 通过\ninspect.getmembers 收集成员时会把它写入 hash_attrs，导致\nruntime/jit.py::record_reference 抛出 \"Unsupported function referenced\"，\ntest_aggregate_with_tuple 因此失败。\n\n按 Ascend 仓约定，不直接修改社区文件 python/triton/language/core.py，\n而是把改动写入 third_party/ascend/patch/triton-ascend-3.6.0.patch，\n并将 core.py 加入 setup_patch.py 的 patch 白名单。\n\n代码与注释对齐上游最新实现（#9529 与 #10581）：__annotate__ 与\n__annotate_func__ 均跳过，不额外发挥。\n\n(cherry picked from commit 9e74ed81e2850377f814d162e1fd332f65ecc74c)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "### 问题\n\nPython 3.14 下 `test_aggregate_with_tuple` 失败：\n\n```\nRuntimeError: Unsupported function referenced:\n<function AggregateWithTuple.__annotate__ at 0x...>\n```\n\n### 根因\n\nPython 3.14 按 PEP 649 为带注解的类合成 `__annotate__`。`_aggregate` 使用\n`inspect.getmembers(cls)` 收集函数成员并写入 `hash_attrs`，该合成属性被当作\n普通可调用对象记录；`runtime/jit.py::record_reference` 无法识别它，于是抛错。\n\n### 修改\n\n按 Ascend 仓约定，社区文件 `python/triton/language/core.py` 不做侵入式修改，\n改动以 patch 形式落地：\n\n1. `third_party/ascend/patch/triton-ascend-3.6.0.patch`：新增\n   `python/triton/language/core.py` 的 hunk，`_aggregate` 收集成员时跳过\n   `__annotate__` 与 `__annotate_func__`，前者不写入值类型，两者都不进入\n   `hash_attrs`。代码与注释对齐上游最新实现\n   （[#9529](https://github.com/triton-lang/triton/pull/9529)、\n   [#10581](https://github.com/triton-lang/triton/pull/10581)），逐字一致。\n2. `third_party/ascend/build/setup_patch.py`：将 `python/triton/language/core.py`\n   加入 `get_triton_ascend_patch_file()` 的 patch 白名单，使构建时自动应用。\n\n`core.py` 本体保持上游原样，`git diff origin/main-dev -- python/triton/language/core.py`\n为空。\n\n### 修复有效性\n\n报错链路为：`_aggregate` 写入 `hash_attrs` → `jit.py::record_reference`\n遍历 → 遇到未知可调用对象抛 `Unsupported function referenced`。\npatch 在**收集源头**过滤掉解释器合成成员，`record_reference` 不会再遇到它，\n`test_aggregate_with_tuple` 因此通过。已在 Python 3.14 下验证过滤逻辑生效。\n\n### 验证\n\n- 环境：A5（Ascend950PR），Python 3.14，设备卡 6（未使用 5 号卡）。\n- `git apply --check` 对 `core.py` 通过；单独应用该 hunk 输出\n  `Applied patch python/triton/language/core.py cleanly`。\n- 在 Python 3.14 下验证过滤逻辑：应用 patch 后 `hash_attrs` 中\n  `__annotate__` / `__annotate_func__` 数量均为",
+  "linked_issues": [
+   9529,
+   9572,
+   10581
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes Python 3.14 aggregate hashing by excluding the synthesized __annotate__ attribute via an Ascend patch.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend/patch",
+   "third_party/ascend/build"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null
+ },
+ "feature_id": "other-language",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:46Z"
+}

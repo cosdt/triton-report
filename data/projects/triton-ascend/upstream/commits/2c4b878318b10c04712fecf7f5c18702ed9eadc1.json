@@ -1,0 +1,146 @@
+{
+ "sha": "2c4b878318b10c04712fecf7f5c18702ed9eadc1",
+ "title": "[knobs](feat) add triton.knobs.ascend and warmup coverage (#2734)",
+ "desc": "add triton.knobs.ascend and warmup coverage",
+ "area": "knobs",
+ "areas": [
+  "knobs"
+ ],
+ "type": "feat",
+ "pr": 2734,
+ "backport_pr": null,
+ "author": {
+  "name": "liusongshuo",
+  "email": "liusongshuo@gmail.com"
+ },
+ "committed_at": "2026-10-26T21:25:32+08:00",
+ "date": "2026-10-26",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/__init__.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/backend/driver.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/backend/knobs.py",
+   "status": "A",
+   "additions": 150,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/backend/launcher.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/__init__.py",
+   "status": "M",
+   "additions": 8,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/autotuner.py",
+   "status": "M",
+   "additions": 30,
+   "deletions": 29
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/ubtuner.py",
+   "status": "M",
+   "additions": 7,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/backend/testing.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/backend/utils.py",
+   "status": "M",
+   "additions": 7,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/autotune_ut/test_autotune_param_valid.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/unittest/autotune_ut/test_compile_failure_cache.py",
+   "status": "M",
+   "additions": 8,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/autotune_ut/test_do_bench_compat.py",
+   "status": "M",
+   "additions": 20,
+   "deletions": 10
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_knob.py",
+   "status": "A",
+   "additions": 611,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_warmup.py",
+   "status": "A",
+   "additions": 116,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 16,
+  "additions": 988,
+  "deletions": 69
+ },
+ "body_excerpt": "* [knobs](feat) add triton.knobs.ascend and warmup coverage\n\nMotivation: Triton 3.6 replaced scattered configuration reads with typed\ntriton.knobs descriptors, but the Ascend backend still read its own switches\nthrough ad-hoc os.getenv calls. Those reads are untyped, hard to isolate in\ntests, and invisible to the compilation cache key. The warmup path also lacked\nAscend coverage and did not accept torch.dtype placeholders.\n\nDesign:\n- Add triton.knobs.ascend (11 descriptor fields) in backend/knobs.py, installed\n  when the backend is imported. Environment variable names and defaults are\n  unchanged; assignment propagates to the environment unless propagate_env is\n  False, and scope()/copy()/reset() behave like upstream knob groups.\n- Wrap get_cache_invalidating_env_vars in triton.runtime.jit,\n  triton.compiler.compiler, triton.runtime.autotuner and the Ascend autotuner so\n  compile- and autotune-affecting fields invalidate the cache. Runtime-only\n  switches (compile_only, taskqueue, device_print, grid_warn_print) and\n  autotune_parallel_compile deliberately stay out of the key.\n- Replace os.getenv reads in utils, driver, launcher, testing,\n  runtime.autotuner and runtime.ubtuner with",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## Summary\r\n\r\n- Add `triton.knobs.ascend`, consolidating the Ascend backend's scattered `os.getenv` reads into 11 typed fields. Environment variable names and defaults are unchanged.\r\n- Derive compile and autotune cache keys from the knob's **effective value** (override > env > default). This fixes the case where, with `propagate_env = False`, an override changed the artifact but not the cache key, allowing a shared cache to reuse a binary built with the old configuration.\r\n- Remove two duplicated ubtuner cache-key injections (`runtime/__init__.py`, `runtime/autotuner.py`) and replace them with a single wrapper.\r\n- Add `torch.dtype` placeholder support and Ascend coverage for autotuned `warmup`.\r\n\r\n## Changes\r\n\r\n### 1. New `triton.knobs.ascend`\r\n\r\nAdd `third_party/ascend/backend/knobs.py` with 11 descriptor fields:\r\n\r\n| Category | Field | Environment variable | Default |\r\n| --- | --- | --- | --- |\r\n| Compile | `enable_sanitizer` | `TRITON_ENABLE_SANITIZER` | `False` |\r\n| Compile | `print_ub_bits` | `ENABLE_PRINT_UB_BITS` | `False` |\r\n| Compile | `memory_display` | `TRITON_MEMORY_DISPLAY` | `False` |\r\n| Compile | `npu_compiler_path` | `TRITON_NPU_COMPILER_PATH` | `None` |\r\n| Compile / autotune | `enable_ubtuner` | `TRITON_ENABLE_UBTUNER` | `\"\"` |\r\n| Autotune | `autotune_parallel_compile` | `TRITON_AUTOTUNE_PARALLEL_COMPILE` | `True` |\r\n| Autotune | `bench_method` | `TRITON_BENCH_METHOD` | `\"default\"` |\r\n| Launcher / runtime | `compile_only` | `TRITON_COMPILE_ONLY` | `False` |\r",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Introduce triton.knobs.ascend with typed fields and derive cache keys from effective knob values.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "triton.knobs.ascend"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0010",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:07Z"
+}

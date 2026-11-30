@@ -1,0 +1,185 @@
+{
+ "id": "f-triton-v3.8.0..v3.9.0-0012",
+ "project": "triton",
+ "name": "Reduce/ExpandDims/Reshape canonicalization",
+ "kind": "improvement",
+ "summary": "该特性主要改进了 Triton 编译器中的 reduce 合并检测、引入 expand-dims reshape 并统一 reshape 在布局与广播 pass 中的处理。解决了之前只能识别特定 ExpandDimsOp 序列的问题，从而提升编译器的规范化能力，减少冗余布局转换，并优化了部分 broadcast-reduce-dot 模式的效率。对使用 Triton 的开发者来说，能够获得更简洁、更高效的编译结果。",
+ "range": {
+  "label": "v3.8.0..v3.9.0",
+  "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-06-28",
+ "last_seen": "2026-08-30",
+ "commits": [
+  {
+   "sha": "285de7a16f2d4585c6fdecad4167c6e7ee5cb869",
+   "date": "2026-06-28",
+   "title": "[Backend] Recognise reversed operand-argument mapping in ReduceOp::getSingleCombiner for commutative combiners (#10734)",
+   "pr": 10734,
+   "role": "related",
+   "area": "Backend"
+  },
+  {
+   "sha": "b75cf6c899908c8ca2e546a7dea921969fe69af3",
+   "date": "2026-07-01",
+   "title": "Support expand-dims reshapes (#10516)",
+   "pr": 10516,
+   "role": "core",
+   "area": "lib/Dialect"
+  },
+  {
+   "sha": "d1126b44549eaf63bf3a2103894629f426c4e491",
+   "date": "2026-07-01",
+   "title": "Generalize broadcast-reduce dot combine (#10545)",
+   "pr": 10545,
+   "role": "core",
+   "area": "lib/Dialect"
+  },
+  {
+   "sha": "517f94e5c421bb8582a98e976787e7c8cd76dafc",
+   "date": "2026-07-01",
+   "title": "Block forward propagation through efficient reshapes (#10593)",
+   "pr": 10593,
+   "role": "related",
+   "area": "lib/Dialect"
+  },
+  {
+   "sha": "dc267ee15e7188f1077f5507841f0aa765d19971",
+   "date": "2026-07-01",
+   "title": "Replace compiler internal expand dims with reshape (#10555)",
+   "pr": 10555,
+   "role": "core",
+   "area": "lib/Dialect"
+  },
+  {
+   "sha": "3f12c4582f97c2688146a7ebe17197ef5577ba8b",
+   "date": "2026-07-07",
+   "title": "Generalize split and join layout handling (#10749)",
+   "pr": 10749,
+   "role": "related",
+   "area": "lib/Dialect"
+  },
+  {
+   "sha": "b734173ff239e6c6ddf330c4878bd408f423a002",
+   "date": "2026-08-30",
+   "title": "[TRITON] Fold split(join(a,b)) -> (a,b) and join(split(x)) -> x (#10766)",
+   "pr": 10766,
+   "role": "related",
+   "area": "TRITON"
+  }
+ ],
+ "areas": [
+  "Backend",
+  "TRITON",
+  "lib/Dialect"
+ ],
+ "paths": [
+  "lib/Dialect",
+  "test/TritonGPU",
+  "include/triton",
+  "test/Triton",
+  "test/Conversion",
+  "third_party/amd",
+  "test/TritonNvidiaGPU",
+  "test/Hopper"
+ ],
+ "confidence": 0.85,
+ "impact": {
+  "level": "medium",
+  "rationale": "上游核心改动包括 ReshapeOp 新增 getExpandDimsAxis 并参与 canonicalization，RemoveLayoutConversions 对 ReshapeOp 的处理，Combine pass 中 broadcast-reduce-dot 模式改用 ReshapeOp，以及多处内部 ExpandDimsOp 替换为 ReshapeOp。昇腾后端基于上游 3.6.0 并通过 patch 修改，其 lowering（TritonToLLVM/ToStructured 等）可能依赖 ExpandDimsOp 和 ReshapeOp 的具体形式，且这些上游改动会改变 IR 结构，需要适配昇腾侧相关 pass 和 patch。",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib",
+   "third_party/ascend/include",
+   "third_party/ascend/unittest"
+  ],
+  "upstream_interfaces": [
+   "ReshapeOp::getExpandDimsAxis",
+   "ReshapeOp::getCanonicalizationPatterns",
+   "ExpandDimsOp::getCanonicalizationPatterns",
+   "RemoveLayoutConversions::hoistConvertOnTopOfExtOrBroadcast",
+   "Combine pass broadcast-reduce-dot pattern",
+   "ExpandDimsOp 和 ReshapeOp 的内部创建"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾后端基于上游 3.6.0，这些上游改动属于 3.7 或更新版本，需检查 patch 是否覆盖相关区域。",
+  "confidence": 0.8
+ },
+ "adaptation": {
+  "effort": "M",
+  "prerequisites": [],
+  "steps": [
+   {
+    "title": "评估并更新昇腾侧对 ReshapeOp 的 existing patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-<ver>.patch",
+     "third_party/ascend/patch/*-dev-*.patch"
+    ],
+    "detail": "检查 patch 是否触及 ReshapeOp 相关代码（如 RemoveLayoutConversions、Combine 等），若存在冲突需手动调整。确保 ReshapeOp::getExpandDimsAxis 的改动被正确合并，并保留昇腾特有逻辑。"
+   },
+   {
+    "title": "适配 Ascend lowering 对 ReshapeOp 和 ExpandDimsOp 的处理",
+    "files": [
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLinalg",
+     "third_party/ascend/lib/TritonToGraph",
+     "third_party/ascend/lib/TritonToHFusion",
+     "third_party/ascend/lib/TritonToHIVM"
+    ],
+    "detail": "上游将一些内部 ExpandDimsOp 替换为 ReshapeOp，昇腾各 lowering 可能只识别 ExpandDimsOp，需增加对 ReshapeOp 的支持。重点关注 ReshapeOp 新增的 getExpandDimsAxis 方法，在 layout/broadcast 相关 pass 中正确处理。"
+   },
+   {
+    "title": "调整昇腾本地 canonicalization 和 pass 注册",
+    "files": [
+     "third_party/ascend/lib/Transforms",
+     "third_party/ascend/include/Transforms"
+    ],
+    "detail": "若昇腾存在自定义的 canonicalization pass 或对上游 pass 的扩展，需同步注册 ReshapeOp::getCanonicalizationPatterns，并确保与上游行为一致。"
+   },
+   {
+    "title": "更新昇腾单元测试以覆盖新行为",
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "检查现有测试是否依赖 ExpandDimsOp 序列，若上游组合模式改变，需调整测试预期或添加针对新 ReshapeOp 行为的测试。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下相关 MLIR 测试",
+   "python/test 中涉及 reshape/expand_dims/reduce 的测试"
+  ],
+  "risks": [
+   "昇腾 lowering 可能对 ExpandDimsOp 有特殊处理，替换为 ReshapeOp 后引入额外开销或正确性问题。",
+   "patch 合并冲突可能导致编译错误或行为不一致。",
+   "新增的 ReshapeOp canonicalization 可能干扰昇腾特定的 layout 转换 pass。",
+   "如果昇腾依赖上游 3.6.0 未包含的接口（如 getExpandDimsAxis），需要同步更新依赖版本或进行后向移植。"
+  ],
+  "lessons": []
+ },
+ "continues": null,
+ "provisional": false,
+ "provenance": {
+  "clustered_at": "2026-11-30T06:16:05Z",
+  "model": "deepseek-v4-pro",
+  "clusters": [
+   "c057",
+   "c061",
+   "c068",
+   "c069",
+   "c070",
+   "c071",
+   "c072",
+   "c073",
+   "c074",
+   "c075",
+   "c076",
+   "c077",
+   "c078",
+   "c079"
+  ],
+  "analyzed_at": "2026-11-30T06:21:48Z",
+  "analysis_model": "deepseek-v4-pro"
+ }
+}

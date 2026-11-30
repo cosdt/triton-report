@@ -1,0 +1,206 @@
+{
+ "sha": "ed9deeb5860bc20f2dd41d1a9357e54c223b81b6",
+ "title": "[MultiCTA] Add `from_ctas` to arrive / expect (#10926)",
+ "desc": "Add `from_ctas` to arrive / expect",
+ "area": "MultiCTA",
+ "areas": [
+  "MultiCTA"
+ ],
+ "type": null,
+ "pr": 10926,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-07-21T16:39:26+02:00",
+ "date": "2026-07-21",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonNvidiaGPU/IR/TritonNvidiaGPUOps.td",
+   "status": "M",
+   "additions": 32,
+   "deletions": 13
+  },
+  {
+   "path": "lib/Dialect/Gluon/Transforms/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/Gluon/Transforms/Canonicalize.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp",
+   "status": "M",
+   "additions": 15,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/IR/Ops.cpp",
+   "status": "M",
+   "additions": 47,
+   "deletions": 2
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ClusterBarrierInsertion.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 3
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ConSanNVIDIA.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  },
+  {
+   "path": "python/examples/gluon/03-matmul-multicta.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/examples/gluon/04-2cta-block-scale-matmul.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 25,
+   "deletions": 9
+  },
+  {
+   "path": "python/test/gluon/test_consan.py",
+   "status": "M",
+   "additions": 61,
+   "deletions": 5
+  },
+  {
+   "path": "python/test/gluon/test_core.py",
+   "status": "M",
+   "additions": 16,
+   "deletions": 16
+  },
+  {
+   "path": "python/test/gluon/test_frontend.py",
+   "status": "M",
+   "additions": 33,
+   "deletions": 8
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/nvidia/ampere/mbarrier.py",
+   "status": "M",
+   "additions": 7,
+   "deletions": 3
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/nvidia/hopper/mbarrier.py",
+   "status": "M",
+   "additions": 14,
+   "deletions": 6
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/nvidia/rubin/mbarrier.py",
+   "status": "M",
+   "additions": 21,
+   "deletions": 17
+  },
+  {
+   "path": "python/tutorials/gluon/14-multicta.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm_rubin.mlir",
+   "status": "M",
+   "additions": 44,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/tritonnvidiagpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 39,
+   "deletions": 2
+  },
+  {
+   "path": "test/TritonGPU/consan.mlir",
+   "status": "M",
+   "additions": 37,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonNvidiaGPU/canonicalize.mlir",
+   "status": "M",
+   "additions": 19,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonNvidiaGPU/invalid.mlir",
+   "status": "M",
+   "additions": 60,
+   "deletions": 7
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar-cluster.mlir",
+   "status": "M",
+   "additions": 27,
+   "deletions": 5
+  },
+  {
+   "path": "test/TritonNvidiaGPU/ops.mlir",
+   "status": "M",
+   "additions": 8,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/BarrierOpToLLVM.cpp",
+   "status": "M",
+   "additions": 101,
+   "deletions": 20
+  }
+ ],
+ "diff_stat": {
+  "files": 25,
+  "additions": 627,
+  "deletions": 132
+ },
+ "body_excerpt": "We found this interesting problem with in multicta consan where you\nhave a pattern that looks as follows in the CLC partition:\n\n``` python\n@gluon.jit\ndef consumer(slot, sink, consumed, layout: ttgl.constexpr):\n    value = slot.load(layout)\n    sink.store(value)\n    mbarrier.arrive(consumed, count=1)\n\n@gluon.jit\ndef clc_partition(slot, result, clc_bar, consumed):\n    mbarrier.wait(consumed, 0, deps=[slot])\n    mbarrier.expect(clc_bar, 16)\n    clc.try_cancel(result, clc_bar)\n    mbarrier.wait(clc_bar, 0)\n    clc.load_result(result)\n    slot.store(gl.full([1], 1, gl.int64, layout=layout))\n\n```\n\nAssume the kernel has 2 CTAs.\n\nThen, the way that CLC works on multicast is that CTA0 tries to cancel\na block, and if it manages to do so, multicasts the result to all CTAs\n(into `result` in this example).\n\nWhat's rather surprising is that waiting on CTA1 on the the `clc_bar`\nwhere\nthis arrive is broadcasted DOES NOT transfer the visibility of the\n`slot.load` from CTA0 to CTA1 so it sees `slot.store` as a race.\n\nThis is quite crazy as clearly there isn't a way for `slot.store` to\nexecute before the `slot.load` in the `consumer` partition has finished!\n\nAccording to codex:\n```\nIn this case there",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "We found this interesting problem with in multicta consan where you\r\nhave a pattern that looks as follows in the CLC partition:\r\n\r\n``` python\r\n@gluon.jit\r\ndef consumer(slot, sink, consumed, layout: ttgl.constexpr):\r\n    value = slot.load(layout)\r\n    sink.store(value)\r\n    mbarrier.arrive(consumed, count=1)\r\n\r\n@gluon.jit\r\ndef clc_partition(slot, result, clc_bar, consumed):\r\n    mbarrier.wait(consumed, 0, deps=[slot])\r\n    mbarrier.expect(clc_bar, 16)\r\n    clc.try_cancel(result, clc_bar)\r\n    mbarrier.wait(clc_bar, 0)\r\n    clc.load_result(result)\r\n    slot.store(gl.full([1], 1, gl.int64, layout=layout))\r\n\r\n```\r\n\r\nAssume the kernel has 2 CTAs.\r\n\r\nThen, the way that CLC works on multicast is that CTA0 tries to cancel\r\na block, and if it manages to do so, multicasts the result to all CTAs\r\n(into `result` in this example).\r\n\r\nWhat's rather surprising is that waiting on CTA1 on the the `clc_bar` where\r\nthis arrive is broadcasted DOES NOT transfer the visibility of the\r\n`slot.load` from CTA0 to CTA1 so it sees `slot.store` as a race.\r\n\r\nThis is quite crazy as clearly there isn't a way for `slot.store` to\r\nexecute before the `slot.load` in the `consumer` partition has finished!\r\n\r\nAccording to codex:\r\n```\r\nIn this case there is an operational chain:\r\nload finishes\r\n → consumed arrival\r\n → consumed wait finishes\r\n → CLC is issued\r\n → CLC completes\r\n → CLC wait finishes\r\n → store executes\r\n so it is entirely reasonable to conclude that the load/store cannot physically overlap.\r\n What P",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Add from_ctas support to multi-CTA arrive/expect semantics in mbarrier ops and concurrency sanitizer.",
+  "category": "new_feature",
+  "touched_modules": [
+   "include/triton/Dialect/TritonNvidiaGPU",
+   "lib/Dialect/Gluon",
+   "lib/Dialect/TritonInstrument",
+   "lib/Dialect/TritonNvidiaGPU",
+   "python/src",
+   "python/triton/experimental/gluon/language/nvidia"
+  ],
+  "touched_interfaces": [
+   "mbarrier.arrive",
+   "mbarrier.expect",
+   "ConcurrencySanitizer",
+   "ClusterBarrierInsertion"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0020",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:40Z"
+}

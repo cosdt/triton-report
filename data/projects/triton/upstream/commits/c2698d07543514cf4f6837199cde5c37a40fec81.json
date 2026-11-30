@@ -1,0 +1,62 @@
+{
+ "sha": "c2698d07543514cf4f6837199cde5c37a40fec81",
+ "title": "[FRONTEND] Require identical operand shapes in `tl.cat` (#11353)",
+ "desc": "Require identical operand shapes in `tl.cat`",
+ "area": "FRONTEND",
+ "areas": [
+  "FRONTEND"
+ ],
+ "type": null,
+ "pr": 11353,
+ "backport_pr": null,
+ "author": {
+  "name": "Guanda Zhu",
+  "email": "zhuguandada@outlook.com"
+ },
+ "committed_at": "2026-08-21T15:07:36-07:00",
+ "date": "2026-08-21",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 20,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/language/core.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 23,
+  "deletions": 2
+ },
+ "body_excerpt": "## Summary\n\nThe precondition assertion of `tl.cat` follows the input contract of\n`torch.cat` — all dims except `dim` must match, and `dim` itself is\nallowed to differ. However, any input that differs along `dim` always\nfails to compile under the current implementation (the `join → permute →\nreshape` decomposition), and the error comes from the broadcast inside\n`join` or from the shape check inside `reshape` — it never mentions\n`cat`, so nothing points back to the call site. This PR tightens the\nassertion to require identical shapes and makes the error state the\nreason directly.\n\n## Background\n\nThe first step of the decomposition, `join`, requires both operands to\nhave the same shape at the IR level (`SameTypeOperands`). The frontend\naligns the shapes with `broadcast_impl_value` — that is broadcast\nsemantics, not concat semantics — so inputs that differ along `dim` fail\nin one of two ways:\n\n- Not broadcastable (e.g. `16 vs 8`): `join` raises `Cannot\nmake_shape_compatible: incompatible dimensions at index 0: 16 and 8`.\n- Broadcastable (e.g. `1 vs 8`): `join` broadcasts silently, then\n`reshape` raises `Shape element 0 must be a power of 2`.\n\nThis cannot be fixed by a better implementa",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\r\n\r\nThe precondition assertion of `tl.cat` follows the input contract of `torch.cat` — all dims except `dim` must match, and `dim` itself is allowed to differ. However, any input that differs along `dim` always fails to compile under the current implementation (the `join → permute → reshape` decomposition), and the error comes from the broadcast inside `join` or from the shape check inside `reshape` — it never mentions `cat`, so nothing points back to the call site. This PR tightens the assertion to require identical shapes and makes the error state the reason directly.\r\n\r\n## Background\r\n\r\nThe first step of the decomposition, `join`, requires both operands to have the same shape at the IR level (`SameTypeOperands`). The frontend aligns the shapes with `broadcast_impl_value` — that is broadcast semantics, not concat semantics — so inputs that differ along `dim` fail in one of two ways:\r\n\r\n- Not broadcastable (e.g. `16 vs 8`): `join` raises `Cannot make_shape_compatible: incompatible dimensions at index 0: 16 and 8`.\r\n- Broadcastable (e.g. `1 vs 8`): `join` broadcasts silently, then `reshape` raises `Shape element 0 must be a power of 2`.\r\n\r\nThis cannot be fixed by a better implementation: the sum of two distinct powers of two is never a power of two, so with different sizes along `dim` the output shape is itself not a legal Triton block shape, and no implementation that returns a block tensor can produce it. Tightening the assertion is the only correct fix.\r\n\r\n## Cha",
+  "linked_issues": [
+   11352
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Requires tl.cat operands to have identical shapes on all dims, matching what the implementation actually supports.",
+  "category": "breaking_change",
+  "touched_modules": [
+   "python/triton/language"
+  ],
+  "touched_interfaces": [
+   "cat"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "other-FRONTEND",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:57Z"
+}

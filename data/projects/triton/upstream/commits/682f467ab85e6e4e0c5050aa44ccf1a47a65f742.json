@@ -1,0 +1,96 @@
+{
+ "sha": "682f467ab85e6e4e0c5050aa44ccf1a47a65f742",
+ "title": "[AMD] Pipeline TDM descriptor stores and scatters in loops (#10564)",
+ "desc": "Pipeline TDM descriptor stores and scatters in loops",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10564,
+ "backport_pr": null,
+ "author": {
+  "name": "Zhuoran Yin",
+  "email": "zhuoryin@amd.com"
+ },
+ "committed_at": "2026-07-15T00:28:49+00:00",
+ "date": "2026-07-15",
+ "files": [
+  {
+   "path": "python/test/gluon/test_frontend.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "python/test/unit/language/test_pipeliner.py",
+   "status": "M",
+   "additions": 21,
+   "deletions": 6
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-pipeline-tdm.mlir",
+   "status": "M",
+   "additions": 144,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Pipeline.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/PipelineUtility.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/TDMStoresPipeline.cpp",
+   "status": "A",
+   "additions": 184,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 368,
+  "deletions": 8
+ },
+ "body_excerpt": "This brings AMD TDM descriptor store/scatter pipelining to parity with\nthe NVIDIA side. It mirrors `pipelineTMAStores`\n(`lib/Dialect/TritonGPU/Transforms/Pipeliner/TMAStoresPipeline.cpp`).\nThe gist of change is instead of lowering each in-loop descriptor\nstore/scatter to a blocking `local_store -> async TDM write ->\nwait(num=0)` sequence, the LDS buffer is software-pipelined across\niterations so the outgoing async write can overlap the next iteration's\ncompute.\n\n  ### Main changes\n\n- Token-carrying TDM ops. The async TDM write ops now produce an async\ntoken, and async_tdm_wait consumes tokens\n- New pipelineTDMStores pass. For each descriptor store/scatter\nsurviving in a loop body:\n- Hoist the LDS allocation out of the loop (one alloc per distinct src\nshape/dtype).\n- Thread a loop-carried token per store: each iteration waits on the\nprevious iteration's token before reusing the LDS buffer\n- Seed initial tokens before the loop and emit a drain wait after the\nloop to retire the final in-flight writes\n\nThe pass runs unconditionally over every loop and is a no-op when no\ndescriptor stores/scatters are present, so it is independent of the\nloop's pipeline-stage count.\n\n  ### Caveat\n\nThis ",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "This brings AMD TDM descriptor store/scatter pipelining to parity with the NVIDIA side. It mirrors `pipelineTMAStores` (`lib/Dialect/TritonGPU/Transforms/Pipeliner/TMAStoresPipeline.cpp`). The gist of change is instead of lowering each in-loop descriptor store/scatter to a blocking `local_store -> async TDM write -> wait(num=0)` sequence, the LDS buffer is software-pipelined across iterations so the outgoing async write can overlap the next iteration's compute.\r\n\r\n  ### Main changes\r\n\r\n  - Token-carrying TDM ops. The async TDM write ops now produce an async token, and async_tdm_wait consumes tokens\r\n  - New pipelineTDMStores pass. For each descriptor store/scatter surviving in a loop body:\r\n    - Hoist the LDS allocation out of the loop (one alloc per distinct src shape/dtype).\r\n    - Thread a loop-carried token per store: each iteration waits on the previous iteration's token before reusing the LDS buffer\r\n    - Seed initial tokens before the loop and emit a drain wait after the loop to retire the final in-flight writes\r\n\r\nThe pass runs unconditionally over every loop and is a no-op when no descriptor stores/scatters are present, so it is independent of the loop's pipeline-stage count.\r\n\r\n  ### Caveat\r\n\r\nThis restructures the IR for pipelining, but it does not yet yield true store/compute overlap on current hardware. TDM loads and stores share a single hardware counter: `s_wait_tensorcnt`, and same-warp TDM ops complete in issue order. Because store and load completion canno",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Software-pipeline TDM descriptor stores and scatters in loops on AMD to match NVIDIA TMA store pipelining.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "TDMStoresPipeline"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0021",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:25Z"
+}

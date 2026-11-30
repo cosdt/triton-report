@@ -1,0 +1,73 @@
+{
+ "sha": "088ff7913ab62636e03e9db96d9e9774ac49de46",
+ "title": "[TritonToLinalg](fix) unique lib-call names before creating the func op (#2366)",
+ "desc": "unique lib-call names before creating the func op",
+ "area": "TritonToLinalg",
+ "areas": [
+  "TritonToLinalg"
+ ],
+ "type": "fix",
+ "pr": 2366,
+ "backport_pr": null,
+ "author": {
+  "name": "zhangzhengshi",
+  "email": "zhangzhengshi@huawei.com"
+ },
+ "committed_at": "2026-09-24T21:59:48+08:00",
+ "date": "2026-09-24",
+ "files": [
+  {
+   "path": "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+   "status": "M",
+   "additions": 15,
+   "deletions": 22
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/950PR/TritonToLinalg/strided_axis_coalescing.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/dot_int4.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/test_device_print_offset_rewrite.mlir",
+   "status": "M",
+   "additions": 12,
+   "deletions": 12
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 29,
+  "deletions": 36
+ },
+ "body_excerpt": "A kernel whose name equals the base name of a library call emitted by\nTritonToLinalg crashes the compiler:\n\n  mlir/lib/IR/SymbolTable.cpp:136: SymbolTable::SymbolTable(Operation *):\n  Assertion `inserted.second && \"expected region to contain uniquely named\n  symbol operations\"' failed.\n\nsurfacing to the user as\n\n  [ConvertTritonIRToLinalgIR] encounters error: PassManager::run failed\n\nScanConverter, DevicePrintConverter and DeviceAssertConverter created the\nhelper func::FuncOp with a hard-coded base name first and only then built a\nSymbolTable over the module in order to call renameToUnique() on it. By that\npoint the module holds both the user kernel and the new declaration under the\nsame name, so the SymbolTable constructor asserts before any renaming can\nhappen. Repeated ops were fine (the first declaration is already renamed to\ntriton_cumsum_0 when the second one is created), so only a kernel named\ntriton_cumsum / triton_cumprod / triton_cummax / triton_cummin / triton_print /\ntriton_assert triggered it.\n\nUse generateUniqueFuncName() before creating the op, matching the other ten\nconverters in this file (triton_index_put, triton_stride_load, ...). No\nSymbolTable is constructed he",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "## Why\r\n\r\nA kernel whose name equals the base name of a library call emitted by TritonToLinalg crashes the compiler:\r\n\r\n```\r\nmlir/lib/IR/SymbolTable.cpp:136: SymbolTable::SymbolTable(Operation *): Assertion `inserted.second && \"expected region to contain uniquely named symbol operations\"' failed.\r\n```\r\n\r\nsurfacing to the user as\r\n\r\n```\r\n[ConvertTritonIRToLinalgIR] encounters error: PassManager::run failed\r\n```\r\n\r\n`ScanConverter`, `DevicePrintConverter` and `DeviceAssertConverter` created the helper `func::FuncOp` with a hard-coded base name first and only then built a `SymbolTable` over the module in order to call `renameToUnique()` on it. By that point the module holds both the user kernel and the new declaration under the same name, so the `SymbolTable` constructor asserts before any renaming can happen. Repeated ops were fine (the first declaration is already renamed to `triton_cumsum_0` when the second one is created), so only a kernel named `triton_cumsum` / `triton_cumprod` / `triton_cummax` / `triton_cummin` / `triton_print` / `triton_assert` triggered it.\r\n\r\nUse `generateUniqueFuncName()` before creating the op, matching the other ten converters in this file (`triton_index_put`, `triton_stride_load`, ...). No `SymbolTable` is constructed here any more, so the failure branch goes away as well -- it also reported `\"device_print\"` from all three sites.\r\n\r\nThe first declaration is now emitted as `triton_cumsum` rather than `triton_cumsum_0`, since `renameToUnique()` alway",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Ensures library-call function names are unique before creation, preventing symbol-table assertion crashes when a kernel name collides with a lib-call base name.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0004",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:46Z"
+}

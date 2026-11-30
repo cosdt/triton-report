@@ -1,0 +1,129 @@
+{
+ "sha": "95d7906dc9d3c9dfba26e9d8fcecb8f24f2cb9a0",
+ "title": "[TritonToUnstructure](fix) preserve masks and specialize A5 row copies (#2401)",
+ "desc": "preserve masks and specialize A5 row copies",
+ "area": "TritonToUnstructure",
+ "areas": [
+  "TritonToUnstructure"
+ ],
+ "type": "fix",
+ "pr": 2401,
+ "backport_pr": null,
+ "author": {
+  "name": "elstainniles",
+  "email": "86865808+elstainniles@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-29T19:08:40+08:00",
+ "date": "2026-09-29",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/compiler.py",
+   "status": "M",
+   "additions": 26,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/include/TritonToLinalg/Passes.td",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+   "status": "M",
+   "additions": 103,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToUnstructure/UnstructureConversionPass.cpp",
+   "status": "M",
+   "additions": 63,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/950PR/DiscreteMaskAccess/loop_mask_fallback.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/fp_to_fp_scalar_rtne.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/full_row_copy.mlir",
+   "status": "A",
+   "additions": 288,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/test_parse_div.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/test_parse_fptosi.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/mixed_axis_load_mask.mlir",
+   "status": "A",
+   "additions": 70,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_full_row_copy_inlining.py",
+   "status": "A",
+   "additions": 52,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_mixed_axis_load_mask.py",
+   "status": "A",
+   "additions": 176,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 12,
+  "additions": 785,
+  "deletions": 11
+ },
+ "body_excerpt": "* [TritonToUnstructure](fix) preserve masks and optimize full-row copies\n\nReapply the changes from #2377 after their revert in #2398, preserving the subsequent staged TritonToLinalg lowering on main-dev.\n\nSigned-off-by: zhaojingkai <zhaojingkai4@huawei.com>\n\n* [TritonToLinalg](fix) preserve A5 full-row copy specialization\n\nMark successfully specialized row-copy modules and opt supported A5 SIMD kernels into libcall inlining, so dynamic tail calls do not prevent the full-width path from specializing. Keep the compiler default for unmarked kernels, other execution modes, and unsupported toolchains.\n\nSigned-off-by: zhaojingkai <zhaojingkai4@huawei.com>\n\n---------\n\nSigned-off-by: zhaojingkai <zhaojingkai4@huawei.com>\n(cherry picked from commit 175f918e91e1a403b5f6819f7c801ab157fabd93)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "Mixed-axis masked loads can lose the bounds on retained structured dimensions when TritonToUnstructure extracts irregular dimensions into loops. Preserving the complete mask fixes the missing bounds, but redundant row predicates and dynamically sized row copies can also degrade contiguous loads. On A5, a shared non-inlined copy helper can prevent a complete row from benefiting from its constant width when the tail path calls the same helper with a dynamic width.\n\nThis PR restores the masked-load correctness and row-copy optimizations from #2377 and adds a scoped A5 inlining fix. The two parts are separate commits on current `main-dev`.\n\n## Preserve the remaining load bounds\n\nFor an analyzable masked load with at least one retained structured dimension, slice the residual mask using the same offsets, sizes, and strides as the pointer and attach it to the extracted load. Subsequent lowering can then preserve column lower bounds, upper bounds, tails, and the original scalar or tensor `other` values.\n\n`getResidualLoadMask()` removes a predicate only when it is a recognized broadcast strict upper bound on an extracted axis, mask analysis succeeds, and the zero-start loop bounds already enforce that predicate. It recursively handles conjunctions while retaining column conditions, scalar gates, nonzero or unknown starts, and predicates that cannot be proven redundant.\n\nThe `named-ops` defaults in the pass and Python `ttir_to_linalg()` are aligned to `true`. Tests that intentionally ",
+  "linked_issues": [
+   2377
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Preserves full masks when TritonToUnstructure extracts irregular-dimension loops, and specializes A5 row copies for better contiguity.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonToUnstructure",
+   "third_party/ascend/include/TritonToLinalg"
+  ],
+  "touched_interfaces": [
+   "Passes.td",
+   "TritonToLinalgPass",
+   "UnstructureConversionPass"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0003",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:54Z"
+}

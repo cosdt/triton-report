@@ -1,0 +1,75 @@
+{
+ "sha": "b0221dce5c3d2a8383282dac3b06d96e4028625b",
+ "title": "[TritonToGraph](fix) register the selected block scan only when both rule bits are on (#3230)",
+ "desc": "register the selected block scan only when both rule bits are on",
+ "area": "TritonToGraph",
+ "areas": [
+  "TritonToGraph"
+ ],
+ "type": "fix",
+ "pr": 3230,
+ "backport_pr": null,
+ "author": {
+  "name": "gymgit1",
+  "email": "guoyiming17@huawei.com"
+ },
+ "committed_at": "2026-11-23T20:05:43+08:00",
+ "date": "2026-11-23",
+ "files": [
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/GraphOptimizationPass.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/nsa_selected_block_scan.mlir",
+   "status": "M",
+   "additions": 14,
+   "deletions": 12
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/query-row-batching.mlir",
+   "status": "M",
+   "additions": 5,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_graph_optimize.py",
+   "status": "M",
+   "additions": 14,
+   "deletions": 13
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 39,
+  "deletions": 35
+ },
+ "body_excerpt": "(cherry picked from commit df1ae20253df8061566c3e63321257bc8f7e29d8)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "register the selected block scan only when both rule bits are on\n\n## Problem\n- With only rule A enabled (rule-mask=65536) the pass still rewrote the kernel:\n  SelectedBlockScan's plan calls QueryRowBatching's materialize entry directly\n  on its private sandbox and never consults bit 17, so \"A alone\" was equivalent\n  to \"A+B\".\n- Expected contract: only A+B (196608) enables the optimization; A alone and\n  B alone must both be no-ops.\n\n## Changes\n- GraphOptimizationPass.cpp: AND the two bits before registering anything. With\n  both set, register both SelectedBlockScanRule and QueryRowBatchingRule. The\n  latter keeps the row lift reachable for pid-bounded loops the scan matcher\n  declines; on a scan candidate it finds nothing left to rewrite.\n- nsa_selected_block_scan.mlir: add the 131072 no-op case, require 65536 and\n  131072 to be byte-identical to the rule-off run, and keep 196608 as the only\n  rewriting case. Add a FileCheck RUN that finally consumes the existing\n  REWRITTEN/EXTRA prefixes, and pass --verify-each on every RUN line.\n- query-row-batching.mlir: switch the RUN rule-mask from 131072 to 196608.\n- test_graph_optimize.py: rename test_rule_a_bit_alone_matches_a_plus_b to\n  test_rule_a_bit_alone_is_noop and invert the assertions (A alone == control,\n  B alone == control, A+B != control).\n\n## Test plan\n- triton-opt over the NSA fixture: masks 0 / 65536 / 131072 produce byte-identical\n  output with no hacc.program_grid_transforms; 196608 rewrites.\n- All nsa lit RUN lines",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes selected block scan so the rewrite only applies when both cooperating rule bits are enabled.",
+  "category": "infra_docs_tests",
+  "touched_modules": [
+   "third_party/ascend"
+  ],
+  "touched_interfaces": [
+   "GraphOptimizationPass"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:30:08Z"
+}

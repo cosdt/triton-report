@@ -1,0 +1,163 @@
+{
+ "id": "f-triton-v3.8.0..v3.9.0-0030",
+ "project": "triton",
+ "name": "Gluon cache policy attributes",
+ "kind": "new_feature",
+ "summary": "该特性将缓存策略从简单的 cache_modifier/eviction_policy 枚举对升级为统一的 CachePolicy IR 属性，并在 Gluon 中暴露丰富的 cache_policy 参数。这简化了缓存控制，提高了可移植性，并允许更细粒度的缓存提示。对使用 Triton 的开发者来说，这意味着更清晰、更可定制的缓存行为控制。",
+ "range": {
+  "label": "v3.8.0..v3.9.0",
+  "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-08-09",
+ "last_seen": "2026-09-16",
+ "commits": [
+  {
+   "sha": "4631efa58d28533353f4a0f7254db7999bc47e97",
+   "date": "2026-08-09",
+   "title": "Preserve AxisInfo hints on inlined jit call results (#11150)",
+   "pr": 11150,
+   "role": "core",
+   "area": "include/triton"
+  },
+  {
+   "sha": "aeafd7bd93b41ef9e2ba8b0cd7f9069653a0b1f5",
+   "date": "2026-08-20",
+   "title": "[AMD] Map tl.const pointer args to constant address space (#11294)",
+   "pr": 11294,
+   "role": "related",
+   "area": "AMD"
+  },
+  {
+   "sha": "f9f66876174b589677497cf3123f953ca0b45e7e",
+   "date": "2026-09-07",
+   "title": "[Gluon] Expose rich cache policies (#11482)",
+   "pr": 11482,
+   "role": "core",
+   "area": "Gluon"
+  },
+  {
+   "sha": "84f99580abd493fe2907cb0e8182ab86fcc18493",
+   "date": "2026-09-16",
+   "title": "[Gluon] Expose GluonASTSource for offline compilation (#11806)",
+   "pr": 11806,
+   "role": "related",
+   "area": "Gluon"
+  }
+ ],
+ "areas": [
+  "AMD",
+  "Gluon",
+  "include/triton"
+ ],
+ "paths": [
+  "python/triton",
+  "include/triton",
+  "third_party/amd",
+  "lib/Dialect",
+  "test/Conversion",
+  "test/TritonGPU",
+  "python/test",
+  "third_party/nvidia"
+ ],
+ "confidence": 0.85,
+ "impact": {
+  "level": "medium",
+  "rationale": "核心变更引入了 TT_CachePolicyAttr 和 TTNG_CachePolicyAttr，替代了 load/store 操作中的 cache_modifier 和 eviction_policy 属性。昇腾后端依赖这些属性进行内存访问优化（TritonToLLVM 等 passes）和 Python 端语义处理，需要适配新的属性结构。同时，修改了被 Ascend patch 直接修改的 TritonAttrDefs.td 和 core.py/semantic.py/interpreter.py/ir.cc，存在 patch 冲突风险。相关 commit 还包含 AxisInfo hints 在 inline 后的保留（昇腾后端可能受益）和 AMD 地址空间映射（昇腾可能参考）。",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/language/core.py",
+   "third_party/ascend/language/semantic.py",
+   "third_party/ascend/runtime/interpreter.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/unittest"
+  ],
+  "upstream_interfaces": [
+   "TT_CachePolicyAttr (mlir::triton::CachePolicyAttr)",
+   "TTNG_CachePolicyAttr",
+   "CacheModifier / EvictionPolicy 枚举（废弃）",
+   "LoadOp / StoreOp 属性变更：cache_modifier/eviction_policy -> cache_policy",
+   "DialectCachePolicyInterface",
+   "Gluon load/store cache_policy 参数",
+   "TritonInlinerInterface::handleResult（AxisInfo hints）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾当前基线为上游 3.6.0，此特性部分核心提交可能来自 3.7+ 开发周期。另外，Gluon 前端是较新的实验性组件，昇腾可能尚未完全集成，需确认 Gluon 路径下相关代码的状态。",
+  "confidence": 0.8
+ },
+ "adaptation": {
+  "effort": "M",
+  "prerequisites": [],
+  "steps": [
+   {
+    "title": "更新 Ascend patch 以适配新的 CachePolicy 属性",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendDialect.h"
+    ],
+    "detail": "重新生成或手工调整 patch 中涉及 TritonAttrDefs.td 的片段，移除旧 CacheModifier/EvictionPolicy 枚举定义，加入 CachePolicyAttr。在 Ascend 方言或相关 passes 中实现或使用 DialectCachePolicyInterface 进行验证。注意保持与上游一致的属性名称和语义。"
+   },
+   {
+    "title": "适配 Ascend 的 MLIR lowering passes",
+    "files": [
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonMemoryAccess"
+    ],
+    "detail": "检查所有读取 load/store 的 cache_modifier/eviction_policy 属性的代码，改为解析 cache_policy 属性。根据目标硬件映射到昇腾 NPU 的缓存策略枚举（如 CANN 中的缓存选项）。可参考上游 TritonToLLVM 对 AMD/NVIDIA 的处理，但需自定义昇腾的映射逻辑。"
+   },
+   {
+    "title": "更新 Python 前端语义处理",
+    "files": [
+     "third_party/ascend/language/core.py",
+     "third_party/ascend/language/semantic.py",
+     "third_party/ascend/runtime/interpreter.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "在 core.py 中处理新的 cache_policy 关键字参数，将其转换为 MLIR 的 cache_policy 属性。在 semantic.py 中调整验证逻辑。在 interpreter.py 中忽略或模拟新的缓存策略。在 compiler.py 中确保属性传递到后端。注意与 Gluon 的集成（如果昇腾启用了 Gluon）。"
+   },
+   {
+    "title": "评估 AxisInfo hints 保留对昇腾的益处",
+    "files": [
+     "third_party/ascend/lib/Dialect",
+     "third_party/ascend/lib/TritonControlFlowOpt"
+    ],
+    "detail": "该 commit 改进了 inline 后 AxisInfo 提示的保留，可能提升昇腾后端的一些依赖 AxisInfo 的优化。需要测试确认是否已通过上游合并自动获得，还是需要额外处理。通常无需修改，但需要跑相关测试。"
+   },
+   {
+    "title": "更新测试和验证",
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "针对新的缓存策略属性，更新或新增 MLIR 测试和 Python 测试。运行现有的 Ascend 单元测试套件，特别关注 load/store 相关测试。验证 inline 后 AxisInfo 提示是否仍然存在。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/ (运行全部)",
+   "python/test/unit/language/test_core.py（如果存在）",
+   "python/test/unit/runtime/test_interpreter.py（如果存在）",
+   "特定于缓存的测试：如 load_store_cache_policy.py"
+  ],
+  "risks": [
+   "上游引入了 DialectCachePolicyInterface，昇腾需要正确实现或链接，否则可能遇到编译错误或验证失败。",
+   "cache_policy 属性是目标中立的，昇腾后端需要将其映射到 CANN 的缓存选项，映射不当可能导致性能下降或错误。",
+   "与 Gluon 相关的代码在昇腾可能尚未完全集成，如果 Gluon 被默认启用，可能会引入额外依赖。",
+   "Patch 冲突可能很严重，需要仔细手工合并。",
+   "如果昇腾的 TritonToLLVM 等 passes 使用旧属性名称并且未同步修改，将导致 MLIR 解析或验证错误。"
+  ],
+  "lessons": []
+ },
+ "continues": null,
+ "provisional": false,
+ "provenance": {
+  "clustered_at": "2026-11-30T06:16:05Z",
+  "model": "deepseek-v4-pro",
+  "clusters": [
+   "c014"
+  ],
+  "analyzed_at": "2026-11-30T06:26:54Z",
+  "analysis_model": "deepseek-v4-pro"
+ }
+}

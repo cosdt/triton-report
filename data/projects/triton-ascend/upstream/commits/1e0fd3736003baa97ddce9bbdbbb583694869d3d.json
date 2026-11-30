@@ -1,0 +1,69 @@
+{
+ "sha": "1e0fd3736003baa97ddce9bbdbbb583694869d3d",
+ "title": "[compiler](fix) simplify host compiler identity to portable stat+ELF-magic (#2904)",
+ "desc": "simplify host compiler identity to portable stat+ELF-magic",
+ "area": "compiler",
+ "areas": [
+  "compiler"
+ ],
+ "type": "fix",
+ "pr": 2904,
+ "backport_pr": null,
+ "author": {
+  "name": "LH-123L",
+  "email": "liuhuan261@huawei.com"
+ },
+ "committed_at": "2026-11-10T19:00:31+08:00",
+ "date": "2026-11-10",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/driver.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/backend/utils.py",
+   "status": "M",
+   "additions": 20,
+   "deletions": 69
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_launcher_plan.py",
+   "status": "M",
+   "additions": 0,
+   "deletions": 30
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 21,
+  "deletions": 100
+ },
+ "body_excerpt": "(cherry picked from commit 7c1f9a30dd99f227ac93ead96b532e8d1109b44b)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "# 编译器版本指纹链路优化：前后代码逻辑图\r\n\r\n本次优化聚焦 `third_party/ascend/backend/utils.py` 中编译器版本指纹链路。\r\n入口链路 `_npu_compiler_version → _npu_compiler_identity` 保持不变，\r\n变化集中在 identity 的**身份采集方式**：去除 ELF/build-id/loader 依赖遍历，\r\n改为 `realpath + 文件 stat + ELF magic + 环境`。\r\n\r\n- 优化前：identity `schema = 1`，版本缓存 key 标签 `host-compiler-version-v1`\r\n- 优化后：identity `schema = 2`，版本缓存 key 标签 `host-compiler-version-v2`\r\n\r\n---\r\n\r\n## 一、整体调用链（前后一致）\r\n\r\n```mermaid\r\nflowchart TD\r\n    A[\"npu_extension_fingerprint()\"] --> B[\"_npu_fingerprint(cmd, compiler, stat, cann, policy)  LRU 32\"]\r\n    B --> C[\"_npu_compiler_version(compiler, identity)  LRU 进程内\"]\r\n    C --> D{\"knobs.cache 是 FileCacheManager?\"}\r\n    D -- \"否(自定义/远程)\" --> Q0[\"直接 query(): compiler --version\"]\r\n    D -- \"是\" --> E[\"_npu_compiler_identity(compiler)\"]\r\n    E -- \"None: 无法稳定识别\" --> Q0\r\n    E -- \"dict: 可识别安装\" --> F[\"key = sha256(tag + installation)\"]\r\n    F --> G{\"磁盘有 compiler-version.json<br/>且 _read 校验通过?\"}\r\n    G -- \"命中\" --> H[\"返回缓存 version\"]\r\n    G -- \"未命中/损坏\" --> I[\"文件锁内 build()\"]\r\n    I --> J[\"query(): compiler --version\"]\r\n    J --> K{\"再次 identity 与首次一致?\"}\r\n    K -- \"否(安装变动)\" --> X[\"抛错→本进程仍可复用, 不落盘\"]\r\n    K -- \"是\" --> L[\"写带 sha256 的 json\"] --> H\r\n```\r\n\r\n差异点只在 **E（`_npu_compiler_identity`）内部** 与 **F 的 key 标签（v1→v2）**。\r\n\r\n---\r\n\r\n## 二、优化前（schema 1）：ELF + build-id + loader 依赖遍历\r\n\r\n```mermaid\r\nflowchart TD\r\n    S[\"_npu_compiler_identity(compiler)\"] --> N{\"basename 匹配<br/>clang/gcc/g++ 版本后缀?\"}\r\n    N -- 否 --> Z[\"return None\"]\r\n    N -- 是 --> ENV[\"采集环境白名单<br/>CC/P",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Simplifies host compiler identity fingerprinting to use realpath, file stat, ELF magic and environment (schema 2) instead of ELF build-id/loader traversal, changing the cache key label.",
+  "category": "refactor",
+  "touched_modules": [
+   "third_party/ascend/backend"
+  ],
+  "touched_interfaces": [
+   "_npu_compiler_identity",
+   "_npu_compiler_version"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:38Z"
+}

@@ -1,0 +1,132 @@
+{
+ "sha": "2402327427aeab14bd3e83280a36b0760b2d7dcb",
+ "title": "[TritonToGraph](feat) merge batch and short axis (#2942)",
+ "desc": "merge batch and short axis",
+ "area": "TritonToGraph",
+ "areas": [
+  "TritonToGraph"
+ ],
+ "type": "feat",
+ "pr": 2942,
+ "backport_pr": null,
+ "author": {
+  "name": "猫粮",
+  "email": "104962830+WhiteLeafWhite@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-05T20:13:46+08:00",
+ "date": "2026-11-05",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/launcher.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/ascend/backend/launcher_src/launcher_abi.h",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/backend/launcher_src/launcher_args.h",
+   "status": "M",
+   "additions": 8,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/ascend/backend/program_grid.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/ProgramAxisDependenceAnalysis.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/ProgramGridTransform.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/lib/TritonToGraph/Rules/IndependentAxisTensorizeRule.cpp",
+   "status": "M",
+   "additions": 711,
+   "deletions": 15
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/graph-optimize-guarded-merge.mlir",
+   "status": "A",
+   "additions": 54,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/Conversion/General/TritonToGraph/graph-optimize-integer-row-reduction.mlir",
+   "status": "A",
+   "additions": 57,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_integer_row_grid_contract.py",
+   "status": "A",
+   "additions": 39,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_integer_row_safety.py",
+   "status": "A",
+   "additions": 30,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_launcher_plan.py",
+   "status": "M",
+   "additions": 13,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_launcher_runtime.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 13,
+  "additions": 936,
+  "deletions": 23
+ },
+ "body_excerpt": "Co-authored-by: cat_food <yanghaoyang2@huawei.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "compiler",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "[TritonToGraph](feat) merge batch and short axis- #2942\r\nThe purpose of this PR is optimize two scenes. The scalar load which are consecutive in terms of pid and short reduce.\r\nBy adding candidates in IndependentAxisTensorizeRule.cpp, it match two kind of patterns.\r\nScenario 1:scalar load + PID coefficient is 1\r\n\r\n```python\r\nlse_c = tl.load(\r\n            lse_ptr + c * stride_l_c + pid_b * stride_l_b + pid_h,\r\n            mask=valid,\r\n            other=float(\"-inf\"),\r\n )\r\n```\r\nwill be merged into vector load, which has higher performance on NPU :\r\n```C++\r\n%6 = arith.extui %arg10 : i32 to i64\r\n%7 = tt.splat %6 : i64 -> tensor<32xi64>\r\n%8 = arith.cmpi ult, %5, %7 {IATRuntimeExtentUnsignedMask} : tensor<32xi64>\r\n%73 = tt.load %71, %8, %cst_6 : tensor<32x!tt.ptr<f32>>\r\n```\r\nScenario 2: reduce on a fixed-size, one-dimensional integer tensor along axis 0.\r\n\r\n```python\r\nrow = tl.program_id(1)\r\ncols = tl.arange(0, WIDTH)\r\nx = tl.load(X + row * WIDTH + cols)  # Integer input.\r\ncount = tl.sum((x >= 0).to(tl.int32), axis=0)\r\ntl.store(Out + row, count)\r\n```\r\nBatching these programs aims to amortize short memory transfers and per-program overhead.\r\n\r\nIR before\r\n```C++\r\n%46 = \"tt.reduce\"(%45) <{axis = 0 : i32}> ({\r\n    ^bb0(%arg6: i32, %arg7: i32):\r\n      %58 = arith.extsi %arg6 : i32 to i64\r\n      %59 = arith.extsi %arg7 : i32 to i64\r\n      %60 = arith.addi %58, %59 : i64\r\n      %61 = arith.cmpi sle, %60, %c2147483647_i64 : i64\r\n      %62 = arith.cmpi sge, %60, %c-2147483648_i64 : i64\r\n   ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Adds TritonToGraph pattern matching that merges batch and short axes for consecutive scalar loads with PID coefficient 1 and short reductions, updating launcher grid handling.",
+  "category": "new_feature",
+  "touched_modules": [
+   "third_party/ascend/lib/TritonToGraph",
+   "third_party/ascend/backend"
+  ],
+  "touched_interfaces": [
+   "IndependentAxisTensorizeRule",
+   "ProgramAxisDependenceAnalysis",
+   "ProgramGridTransform"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0001",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:29:29Z"
+}

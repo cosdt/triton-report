@@ -1,0 +1,195 @@
+{
+ "id": "f-triton-v3.8.0..v3.9.0-0028",
+ "project": "triton",
+ "name": "AMD buffer ops and pointer address space refactor",
+ "kind": "breaking_change",
+ "summary": "该特性包含两个核心变更：一是 AMD buffer 操作显式携带基地址指针类型，二是将 tt.ptr 地址空间从裸整数改为命名枚举。这一重构统一了指针类型表示，避免了通过臆造全局地址空间来推断指针类型的错误做法，使 IR 和 Python API 中的指针地址空间语义更清晰，对开发者意味着编写代码时需使用新的枚举值（如 global 或 descriptor）而非数字 1 或 0。",
+ "range": {
+  "label": "v3.8.0..v3.9.0",
+  "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-07-28",
+ "last_seen": "2026-09-30",
+ "commits": [
+  {
+   "sha": "4828a310145fcd5f7599e746f0f20d26b14e3c41",
+   "date": "2026-07-28",
+   "title": "[AMD][gfx1250] Fix rank reducing TDM for INNER_DIM > 1024bytes (#11077)",
+   "pr": 11077,
+   "role": "related",
+   "area": "AMD"
+  },
+  {
+   "sha": "67563acd52c9e291f07c15c208933f938474489f",
+   "date": "2026-08-02",
+   "title": "[AMD][gfx1250] Add support for ds_read_tr4 lowering (#11145)",
+   "pr": 11145,
+   "role": "related",
+   "area": "AMD"
+  },
+  {
+   "sha": "a2c9e42a73ea3697bb6aac32646468a6034aa9ba",
+   "date": "2026-08-15",
+   "title": "[AMD] Guard extract-slice concat canonicalization (#11239)",
+   "pr": 11239,
+   "role": "related",
+   "area": "AMD"
+  },
+  {
+   "sha": "9c12f2f1165b5af8ea81ebdaf54db639ff56777c",
+   "date": "2026-08-17",
+   "title": "[AMD] Preserve i32 accumulation for small-K int8 dots (#11282)",
+   "pr": 11282,
+   "role": "related",
+   "area": "AMD"
+  },
+  {
+   "sha": "ecbf93456864efe0542faf58fcc00594df54e518",
+   "date": "2026-08-20",
+   "title": "[AMD] Carry buffer-op base address pointer in the op format (#11379)",
+   "pr": 11379,
+   "role": "core",
+   "area": "AMD"
+  },
+  {
+   "sha": "bf4ce1b8837332579e7cfcb86bc43f2030832649",
+   "date": "2026-08-20",
+   "title": "[Backend] Represent tt.ptr address space as a named enum (#11385)",
+   "pr": 11385,
+   "role": "core",
+   "area": "Backend"
+  },
+  {
+   "sha": "07f19f148e065e527d72160c7782bade58f9fc82",
+   "date": "2026-09-07",
+   "title": "[AMD] Use AMD dot_scaled decomposition path for RDNA (#11629)",
+   "pr": 11629,
+   "role": "related",
+   "area": "AMD"
+  },
+  {
+   "sha": "93ba8872b6d783665af1cf662ebd48bda49e60b9",
+   "date": "2026-09-29",
+   "title": "[AMD][gfx1250] Fix TDM verifiers to use shaperPerCTA (#11963)",
+   "pr": 11963,
+   "role": "related",
+   "area": "AMD"
+  },
+  {
+   "sha": "23b7630da4bee9c0326b9c27721ad6c26bab0433",
+   "date": "2026-09-30",
+   "title": "[AMD] Emit packed scaled_upcast layout for dot decomposition (#11909)",
+   "pr": 11909,
+   "role": "related",
+   "area": "AMD"
+  }
+ ],
+ "areas": [
+  "AMD",
+  "Backend"
+ ],
+ "paths": [
+  "test/TritonGPU",
+  "third_party/amd",
+  "test/Conversion",
+  "include/triton",
+  "python/test",
+  "third_party/proton",
+  "lib/Dialect",
+  "test/Analysis"
+ ],
+ "confidence": 0.85,
+ "impact": {
+  "level": "high",
+  "rationale": "该特性修改了 tt.ptr 类型的地址空间参数类型（从 int 变为 PtrAddrSpace 枚举），并更改了 C++ 中的 getPointerType 和 getAddressSpace 函数签名。这些接口被昇腾后端直接或间接使用，且昇腾侧存在对上游源码的 patch（python/src/ir.cc、python/triton/language/core.py、python/triton/language/semantic.py），很可能产生冲突。此外，AMD buffer op 变更虽主要针对 AMD 后端，但其中对 getPointerTypeToElement 的 refactor 可能影响昇腾相关代码。总体需要修改现有 patch 或适配代码。",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend",
+   "third_party/ascend/language",
+   "third_party/ascend/lib",
+   "third_party/ascend/include"
+  ],
+  "upstream_interfaces": [
+   "tt.ptr 地址空间参数类型",
+   "PtrAddrSpace 枚举",
+   "getPointerType(Type, PtrAddrSpace)",
+   "getAddressSpace(Type) 返回 PtrAddrSpace",
+   "getPointerTypeToElement(Type) 被 elementTypeMatchesPointee 替换"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线基于上游 3.6.0，该特性可能依赖 3.7 或更晚的上游改动；需确认昇腾当前使用的上游版本是否已包含相关基础。",
+  "confidence": 0.8
+ },
+ "adaptation": {
+  "effort": "L",
+  "prerequisites": [],
+  "steps": [
+   {
+    "title": "更新昇腾 patch 以适应上游指针地址空间枚举变更",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/patch/*-dev-*.patch"
+    ],
+    "detail": "检查并更新昇腾 patch 中涉及 python/src/ir.cc、python/triton/language/core.py、python/triton/language/semantic.py 的部分，确保与上游新增的 PtrAddrSpace 枚举 API 兼容。特别是 ir.cc 中构造指针类型的代码需要从 int 改为枚举值。"
+   },
+   {
+    "title": "适配昇腾后端 Python 代码中的指针类型构造",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/driver.py",
+     "third_party/ascend/language/tla/simd_semantic.py",
+     "third_party/ascend/language/cann"
+    ],
+    "detail": "查找所有直接使用数字地址空间（如 1 或 0）创建 tt.ptr 或调用相关函数的代码，替换为 PtrAddrSpace 枚举（如 triton.language.core.PtrAddrSpace.Global 或 descriptor）。注意 Python 绑定中地址空间类型的变化。"
+   },
+   {
+    "title": "更新昇腾 C++ 代码中的指针类型处理",
+    "files": [
+     "third_party/ascend/lib",
+     "third_party/ascend/include"
+    ],
+    "detail": "在昇腾的 C++ MLIR passes 中搜索 getPointerType、getAddressSpace 和 getPointerTypeToElement 的调用，根据新签名进行适配。如果昇腾有自己的 buffer 类似操作，确保基地址指针类型显式携带。"
+   },
+   {
+    "title": "处理 AMD buffer op 变更的潜在影响",
+    "files": [
+     "third_party/ascend/lib",
+     "third_party/ascend/include"
+    ],
+    "detail": "检查昇腾代码是否引用了被删除的 getPointerTypeToElement 或是否依赖旧的 buffer 操作类型推断逻辑。如果昇腾不直接使用 AMD buffer ops，可跳过此步，但需确认没有间接依赖。"
+   },
+   {
+    "title": "回归测试与验证",
+    "files": [
+     "third_party/ascend/unittest",
+     "python/test"
+    ],
+    "detail": "运行昇腾侧单元测试和上游相关测试，重点覆盖指针类型构造、地址空间使用、内存访问操作等场景。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/test_language_core.py",
+   "third_party/ascend/unittest/test_ir.py",
+   "python/test/test_semantic.py"
+  ],
+  "risks": [
+   "昇腾 patch 与上游变更冲突，导致构建失败或运行时错误。",
+   "Python 绑定中地址空间枚举未正确暴露，导致用户代码无法使用新枚举。",
+   "昇腾特有的 buffer 或内存操作未适配新指针类型，导致类型不匹配或 lowering 错误。",
+   "遗漏了某些隐性依赖 getPointerTypeToElement 的代码。"
+  ],
+  "lessons": []
+ },
+ "continues": null,
+ "provisional": false,
+ "provenance": {
+  "clustered_at": "2026-11-30T06:16:05Z",
+  "model": "deepseek-v4-pro",
+  "clusters": [
+   "c015"
+  ],
+  "analyzed_at": "2026-11-30T06:26:15Z",
+  "analysis_model": "deepseek-v4-pro"
+ }
+}

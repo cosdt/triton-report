@@ -1,0 +1,123 @@
+{
+ "sha": "5198bceaf9939c6e1d266d0bc0dc47cface0d2c3",
+ "title": "[KERNELS] Accelerate Blackwell and Hopper layout conversions (#11565)",
+ "desc": "Accelerate Blackwell and Hopper layout conversions",
+ "area": "KERNELS",
+ "areas": [
+  "KERNELS"
+ ],
+ "type": null,
+ "pr": 11565,
+ "backport_pr": null,
+ "author": {
+  "name": "Joey Yu",
+  "email": "lyu@openai.com"
+ },
+ "committed_at": "2026-09-04T11:56:53-07:00",
+ "date": "2026-09-04",
+ "files": [
+  {
+   "path": "python/triton/_compile_warmup.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton/_compile_warmup_state.py",
+   "status": "A",
+   "additions": 7,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/_internal_testing.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 6
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor.py",
+   "status": "M",
+   "additions": 103,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor_details/test_layout_blackwell.py",
+   "status": "M",
+   "additions": 303,
+   "deletions": 18
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor_details/test_layout_hopper.py",
+   "status": "M",
+   "additions": 189,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_scale.py",
+   "status": "M",
+   "additions": 158,
+   "deletions": 58
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_value.py",
+   "status": "M",
+   "additions": 103,
+   "deletions": 11
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_value_shuffled.py",
+   "status": "M",
+   "additions": 28,
+   "deletions": 38
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/hopper_scale.py",
+   "status": "M",
+   "additions": 70,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/scale.py",
+   "status": "A",
+   "additions": 34,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/testing.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 27
+  }
+ ],
+ "diff_stat": {
+  "files": 12,
+  "additions": 999,
+  "deletions": 160
+ },
+ "body_excerpt": "## Summary\n\nLayout conversion can require repeated padding, transposes, repacking,\nand full-tensor copies. This PR converts directly into the destination\nwith Triton kernels, accelerating Blackwell value/scale conversions and\nHopper scale conversions while preserving padding, strides, and fallback\nbehavior. Scale kernels use byte views to support FNUZ FP8 storage\nwithout requiring hardware arithmetic support for those formats.\nOrdinary FakeTensors retain the Torch fallback; explicit compile warmup\ncaptures the same conversion specializations used at runtime through\nshared state that does not initialize CUDA during import. Ragged inverse\nconversion zeros unused logical capacity, including when there are no\nslices.\n\nAll timings below clear L2 before **every sample** by writing zeros\nacross a separate buffer: 1 GiB on GB300 (129.25 MiB L2), 512 MiB on\nH100 (50 MiB L2). CUDA-graph event pairs bracket only the conversion;\ncache clearing and CPU allocation/launch overhead are excluded. Results\nare the median of three trials of 32 samples each; API tables use\npreallocated output. Bandwidth counts required input + output bytes.\n`rhs` uses K-axis `-2`; `lhs` uses K-axis `-1`.\n\n### Blackwell",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\nLayout conversion can require repeated padding, transposes, repacking, and full-tensor copies. This PR converts directly into the destination with Triton kernels, accelerating Blackwell value/scale conversions and Hopper scale conversions while preserving padding, strides, and fallback behavior. Scale kernels use byte views to support FNUZ FP8 storage without requiring hardware arithmetic support for those formats. Ordinary FakeTensors retain the Torch fallback; explicit compile warmup captures the same conversion specializations used at runtime through shared state that does not initialize CUDA during import. Ragged inverse conversion zeros unused logical capacity, including when there are no slices.\n\nAll timings below clear L2 before **every sample** by writing zeros across a separate buffer: 1 GiB on GB300 (129.25 MiB L2), 512 MiB on H100 (50 MiB L2). CUDA-graph event pairs bracket only the conversion; cache clearing and CPU allocation/launch overhead are excluded. Results are the median of three trials of 32 samples each; API tables use preallocated output. Bandwidth counts required input + output bytes. `rhs` uses K-axis `-2`; `lhs` uses K-axis `-1`.\n\n### Blackwell — GB300\n\nBaseline: `main` at `7ff97e310935`. Peak bandwidth: [8 TB/s per GPU](https://www.nvidia.com/en-us/data-center/gb300-nvl72/).\n\n| From | To | Logical shape | Main (ms) | PR (ms) | Speedup | PR TB/s | Main → PR % peak |\n| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |\n| `Strided(rhs)`<b",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Accelerates Blackwell and Hopper layout conversions with Triton kernels writing directly into destination, supporting FNUZ FP8 via byte views.",
+  "category": "perf",
+  "touched_modules": [
+   "python/triton",
+   "python/triton_kernels"
+  ],
+  "touched_interfaces": [
+   "blackwell_value",
+   "blackwell_scale",
+   "hopper_scale"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:35Z"
+}

@@ -1,0 +1,91 @@
+{
+ "sha": "661a3467163312f7f52d295b53caa9458b657e0d",
+ "title": "Revert \"Infer slice encodings for reshapes\" (#11658)",
+ "desc": "Revert \"Infer slice encodings for reshapes\"",
+ "area": "test/TritonGPU",
+ "areas": [],
+ "type": null,
+ "pr": 11658,
+ "backport_pr": null,
+ "author": {
+  "name": "peterbell10",
+  "email": "peterbell10@openai.com"
+ },
+ "committed_at": "2026-09-09T09:22:43-04:00",
+ "date": "2026-09-09",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 0,
+   "deletions": 47
+  },
+  {
+   "path": "python/test/gluon/test_frontend.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "test/TritonGPU/amd/accelerate-amd-matmul-mfma-decompose-scaled-dot.mlir",
+   "status": "M",
+   "additions": 6,
+   "deletions": 6
+  },
+  {
+   "path": "test/TritonGPU/amd/accelerate-amd-matmul-wmma-gfx1250.mlir",
+   "status": "M",
+   "additions": 8,
+   "deletions": 4
+  },
+  {
+   "path": "test/TritonGPU/combine.mlir",
+   "status": "M",
+   "additions": 21,
+   "deletions": 26
+  },
+  {
+   "path": "test/TritonGPU/fpsan.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 4
+  },
+  {
+   "path": "unittest/Dialect/TritonGPU/DialectTest.cpp",
+   "status": "M",
+   "additions": 8,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 7,
+  "additions": 47,
+  "deletions": 91
+ },
+ "body_excerpt": "Reverts triton-lang/triton#10796 as it is bc-breaking for gluon code\n\nConsider this minimal reproducer:\n```python\n@gluon.jit\ndef repro():\n    layout: gl.constexpr = gl.DistributedLinearLayout(\n        reg_bases=[[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [0, 32]],\n        lane_bases=[[1, 0], [2, 0], [4, 0], [8, 0], [16, 0]],\n        warp_bases=[[32, 0], [64, 0]],\n        block_bases=[],\n        shape=[128, 64],\n    )\n    x = gl.full([128, 64], 1, gl.float32, layout)\n    before = gl.max(x, 1)\n    after = gl.max(x.reshape([128, 1, 64]).reshape([128, 64]), 1)\n    gl.maximum(before, after)  # ValueError: Layout mismatch in broadcast.\n```\n\nBefore the change, both paths infer the same linear layout but after the\nreshape doesn't round-trip and gives a sliced layout.",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Reverts triton-lang/triton#10796 as it is bc-breaking for gluon code\r\n\r\nConsider this minimal reproducer:\r\n```python\r\n@gluon.jit\r\ndef repro():\r\n    layout: gl.constexpr = gl.DistributedLinearLayout(\r\n        reg_bases=[[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [0, 32]],\r\n        lane_bases=[[1, 0], [2, 0], [4, 0], [8, 0], [16, 0]],\r\n        warp_bases=[[32, 0], [64, 0]],\r\n        block_bases=[],\r\n        shape=[128, 64],\r\n    )\r\n    x = gl.full([128, 64], 1, gl.float32, layout)\r\n    before = gl.max(x, 1)\r\n    after = gl.max(x.reshape([128, 1, 64]).reshape([128, 64]), 1)\r\n    gl.maximum(before, after)  # ValueError: Layout mismatch in broadcast.\r\n```\r\n\r\nBefore the change, both paths infer the same linear layout but after the reshape doesn't round-trip and gives a sliced layout.",
+  "linked_issues": [
+   10796
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Revert slice-encoding inference for reshapes because it broke Gluon code using DistributedLinearLayout.",
+  "category": "breaking_change",
+  "touched_modules": [
+   "lib/Dialect/TritonGPU",
+   "test"
+  ],
+  "touched_interfaces": [
+   "TritonGPU reshape layout inference"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0034",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:52Z"
+}

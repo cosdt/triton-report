@@ -1,0 +1,57 @@
+{
+ "sha": "60910eb0072b7b720b430eed39fb936d5ffb3c8b",
+ "title": "[NVIDIA] Simplify fixed-cluster program counts (#11818)",
+ "desc": "Simplify fixed-cluster program counts",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 11818,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-16T14:41:53-07:00",
+ "date": "2026-09-16",
+ "files": [
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 8,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/SPMDOpToLLVM.cpp",
+   "status": "M",
+   "additions": 13,
+   "deletions": 22
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 21,
+  "deletions": 27
+ },
+ "body_excerpt": "`%nclusterid` reads make `ptxas` look up the grid dimensions through a\nconstant-memory address derived from the runtime cluster size.\n\nTriton launches clusters with dimensions `(num_ctas, 1, 1)`, so derive\n`num_programs(0)` from `%nctaid.x / num_ctas` and use `%nctaid.y` and\n`%nctaid.z` directly. This applies the same launch invariant as #11790.\n\nOne observed expansion of `%nclusterid.x` is:\n\n```sass\nCS2R.32 R2, SR_CgaSize;\nIMAD R2, R2, -0xa0, RZ;\nR2UR UR5, R2;\nLDCU UR5, c[0x0][UR5+0x2c0];\n```\n\nFor `num_ctas == 2`, the replacement uses a fixed-offset grid-dimension\nload and a right shift:\n\n```sass\nLDCU UR6, c[0x0][0x370];\nUSHF.R.U32.HI UR9, URZ, 0x1, UR6;\n```\n\nY and Z each become a fixed-offset load. In two inspected\nspecializations, the generated code loses nine SASS instructions and 128\nbytes per specialization, with unchanged register usage and no spills.\n\n<!-- codex-thread: 01a0abbf-e793-7401-97b3-46b2ca1f5944 -->",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "`%nclusterid` reads make `ptxas` look up the grid dimensions through a constant-memory address derived from the runtime cluster size.\n\nTriton launches clusters with dimensions `(num_ctas, 1, 1)`, so derive `num_programs(0)` from `%nctaid.x / num_ctas` and use `%nctaid.y` and `%nctaid.z` directly. This applies the same launch invariant as #11790.\n\nOne observed expansion of `%nclusterid.x` is:\n\n```sass\nCS2R.32 R2, SR_CgaSize;\nIMAD R2, R2, -0xa0, RZ;\nR2UR UR5, R2;\nLDCU UR5, c[0x0][UR5+0x2c0];\n```\n\nFor `num_ctas == 2`, the replacement uses a fixed-offset grid-dimension load and a right shift:\n\n```sass\nLDCU UR6, c[0x0][0x370];\nUSHF.R.U32.HI UR9, URZ, 0x1, UR6;\n```\n\nY and Z each become a fixed-offset load. In two inspected specializations, the generated code loses nine SASS instructions and 128 bytes per specialization, with unchanged register usage and no spills.\n\n<!-- codex-thread: 01a0abbf-e793-7401-97b3-46b2ca1f5944 -->",
+  "linked_issues": [
+   11790
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Simplify fixed-cluster program counts",
+  "category": "infra_docs_tests",
+  "touched_modules": [],
+  "touched_interfaces": [],
+  "skip_reason": "non_code_paths",
+  "ascend_relevance": "none"
+ },
+ "feature_id": "other-NVIDIA",
+ "first_seen_range": "v3.8.0..v3.9.0"
+}

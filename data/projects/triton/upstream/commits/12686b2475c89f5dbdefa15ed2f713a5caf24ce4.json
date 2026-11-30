@@ -1,0 +1,155 @@
+{
+ "sha": "12686b2475c89f5dbdefa15ed2f713a5caf24ce4",
+ "title": "[Gluon][AMD][gfx1250] Add explicit fused TDM copy ops (#10628)",
+ "desc": "Add explicit fused TDM copy ops",
+ "area": "Gluon",
+ "areas": [
+  "Gluon",
+  "AMD",
+  "gfx1250"
+ ],
+ "type": null,
+ "pr": 10628,
+ "backport_pr": null,
+ "author": {
+  "name": "Jungwook Park",
+  "email": "jungwook.park@amd.com"
+ },
+ "committed_at": "2026-07-14T16:04:37-07:00",
+ "date": "2026-07-14",
+ "files": [
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 13,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/amd/gfx1250/tdm.py",
+   "status": "M",
+   "additions": 59,
+   "deletions": 5
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_tdm_fused_to_llvm.mlir",
+   "status": "A",
+   "additions": 71,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-tdm-fused-wait-count.mlir",
+   "status": "A",
+   "additions": 19,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td",
+   "status": "M",
+   "additions": 35,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/amd/lib/Dialect/TritonAMDGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 147,
+   "deletions": 59
+  },
+  {
+   "path": "third_party/amd/lib/Dialect/TritonAMDGPU/Utility/CMakeLists.txt",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp",
+   "status": "M",
+   "additions": 68,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp",
+   "status": "M",
+   "additions": 119,
+   "deletions": 17
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.h",
+   "status": "M",
+   "additions": 29,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/CMakeLists.txt",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/ConSanAMD.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Pipeline.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/UpdateAsyncWaitCount.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/amd/python/examples/gluon/f16_gemm_warp_pipeline_gfx1250.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/amd/python/test/test_tdm_copy.py",
+   "status": "M",
+   "additions": 430,
+   "deletions": 24
+  }
+ ],
+ "diff_stat": {
+  "files": 17,
+  "additions": 1030,
+  "deletions": 120
+ },
+ "body_excerpt": "## Summary\n\nAdd explicit fused TDM copy IR and Gluon `tdm.async_load_fused` API\nfor 2-4 member TDM loads with per-member `warp_used_hint`.\n\n## Usage\n\n### Gluon API\n```mlir\nttgl.amd.gfx1250.tdm.async_load_fused([\n    (a_desc, a_buf, 0b00001111),\n    (b_desc, b_buf, 0b11110000),\n])\n```\n### Triton AMDGPU IR\n```mlir\n%token = amdg.async_tdm_fused_copy_global_to_local\n    %a_desc, %b_desc into %a_buf, %b_buf\n    {warp_used_hints = array<i32: 15, 240>}\n    : !tt.tensordesc<64x64xf16, #shared>,\n      !tt.tensordesc<64x64xf16, #shared>\n   -> !ttg.memdesc<64x64xf16, #shared, #smem, mutable>,\n      !ttg.memdesc<64x64xf16, #shared, #smem, mutable>\n```",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\r\n- Add explicit fused TDM copy IR and Gluon `tdm.async_load_fused` API for 2-4 member TDM loads with per-member `warp_used_hint`.\r\n- Replace implicit hinted-copy merging with an explicit adjacent unhinted auto-fuse pass that materializes fused ops and rewrites async tokens. Which can be disabled for debugging with `TRITON_AMD_DISABLE_TDM_AUTO_FUSE=1`.\r\n- Update fused lowering, wait-count accounting, docs, and consolidated TDM copy tests/manual coverage.\r\n\r\n## Usage\r\n\r\n### Gluon API\r\n```mlir\r\nttgl.amd.gfx1250.tdm.async_load_fused([\r\n    (a_desc, a_buf, 0b00001111),\r\n    (b_desc, b_buf, 0b11110000),\r\n])\r\n```\r\n### Triton AMDGPU IR\r\n```mlir\r\n%token = amdg.async_tdm_fused_copy_global_to_local\r\n    %a_desc, %b_desc into %a_buf, %b_buf\r\n    {warp_used_hints = array<i32: 15, 240>}\r\n    : !tt.tensordesc<64x64xf16, #shared>,\r\n      !tt.tensordesc<64x64xf16, #shared>\r\n   -> !ttg.memdesc<64x64xf16, #shared, #smem, mutable>,\r\n      !ttg.memdesc<64x64xf16, #shared, #smem, mutable>\r\n```",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Add explicit fused TDM copy ops and a tdm.async_load_fused Gluon API with an auto-fuse pass replacing implicit hinted-copy merging on gfx1250.",
+  "category": "new_feature",
+  "touched_modules": [
+   "python/src",
+   "python/triton/experimental/gluon",
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "tdm.async_load_fused",
+   "TritonAMDGPU fused TDM ops"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0021",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:25Z"
+}

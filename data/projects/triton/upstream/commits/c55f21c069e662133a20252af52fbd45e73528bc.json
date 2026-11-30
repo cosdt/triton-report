@@ -1,0 +1,60 @@
+{
+ "sha": "c55f21c069e662133a20252af52fbd45e73528bc",
+ "title": "[MEMBAR] Track aliased shared memory effects (#11411)",
+ "desc": "Track aliased shared memory effects",
+ "area": "MEMBAR",
+ "areas": [
+  "MEMBAR"
+ ],
+ "type": null,
+ "pr": 11411,
+ "backport_pr": null,
+ "author": {
+  "name": "Keren Zhou",
+  "email": "kerenzhou@openai.com"
+ },
+ "committed_at": "2026-08-23T16:26:45-04:00",
+ "date": "2026-08-23",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ClusterBarrierInsertion.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar-cluster.mlir",
+   "status": "M",
+   "additions": 39,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 40,
+  "deletions": 1
+ },
+ "body_excerpt": "## Summary\n\n- Track shared-memory effects through memdesc aliases in cluster barrier\ninsertion.\n- Add a four-CTA multicast TMA reuse regression at the membar pass\nboundary.\n\n## Standalone reproducer\n\nThe reproducer fails 1000/1000 trials on main and passes 1000/1000\ntrials on this branch.\n\n<details>\n<summary>Four-CTA Gluon reproducer</summary>\n\n```python\n\"\"\"Reproduce synchronization between multicast TMA and a remote shared store.\"\"\"\n\nimport argparse\n\nimport torch\n\nfrom triton.experimental import gluon\nfrom triton.experimental.gluon import language as gl\nfrom triton.experimental.gluon.language.nvidia.hopper import mbarrier, tma\nfrom triton.experimental.gluon.nvidia.hopper import TensorDescriptor\n\nBLOCK_M = gl.constexpr(256)\nBLOCK_N = gl.constexpr(64)\n\n\n@gluon.jit\ndef tma_remote_store_reuse_kernel(input_desc, output):\n    gl.static_assert(gl.num_ctas() == 4)\n\n    # The input value is row-sharded across all four CTAs.\n    src_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_N // 2],\n        threads_per_warp=[16, 2],\n        warps_per_cta=[4, 1],\n        order=[0, 1],\n        cga_layout=((1, 0), (2, 0)),\n    )\n    dst_layout: gl.constexpr = gl.BlockedLayout(\n",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "## Summary\n\n- Track shared-memory effects through memdesc aliases in cluster barrier insertion.\n- Add a four-CTA multicast TMA reuse regression at the membar pass boundary.\n\n## Standalone reproducer\n\nThe reproducer fails 1000/1000 trials on main and passes 1000/1000 trials on this branch.\n\n<details>\n<summary>Four-CTA Gluon reproducer</summary>\n\n```python\n\"\"\"Reproduce synchronization between multicast TMA and a remote shared store.\"\"\"\n\nimport argparse\n\nimport torch\n\nfrom triton.experimental import gluon\nfrom triton.experimental.gluon import language as gl\nfrom triton.experimental.gluon.language.nvidia.hopper import mbarrier, tma\nfrom triton.experimental.gluon.nvidia.hopper import TensorDescriptor\n\nBLOCK_M = gl.constexpr(256)\nBLOCK_N = gl.constexpr(64)\n\n\n@gluon.jit\ndef tma_remote_store_reuse_kernel(input_desc, output):\n    gl.static_assert(gl.num_ctas() == 4)\n\n    # The input value is row-sharded across all four CTAs.\n    src_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_N // 2],\n        threads_per_warp=[16, 2],\n        warps_per_cta=[4, 1],\n        order=[0, 1],\n        cga_layout=((1, 0), (2, 0)),\n    )\n    dst_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_M // 8],\n        threads_per_warp=[8, 4],\n        warps_per_cta=[4, 1],\n        order=[1, 0],\n        cga_layout=((0, 1), (0, 2)),\n    )\n    replacement_layout: gl.constexpr = gl.SwizzledSharedLayout(\n        vec=1,\n        per_phase=1,\n        max_phase=1,\n        ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Tracks shared-memory effects through memdesc aliases in cluster barrier insertion to fix missing synchronization.",
+  "category": "hardware_specific",
+  "touched_modules": [
+   "lib/Dialect/TritonNvidiaGPU/Transforms"
+  ],
+  "touched_interfaces": [
+   "ClusterBarrierInsertion"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0020",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:57Z"
+}

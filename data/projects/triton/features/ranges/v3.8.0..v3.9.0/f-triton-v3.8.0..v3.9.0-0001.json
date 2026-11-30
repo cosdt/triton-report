@@ -1,0 +1,166 @@
+{
+ "id": "f-triton-v3.8.0..v3.9.0-0001",
+ "project": "triton",
+ "name": "Python Autotuner and Test Fixes",
+ "kind": "improvement",
+ "summary": "该特性修复了 Python Autotuner 的多个问题：当分数 top_k 四舍五入为 0 时保留至少一个配置；在持久化缓存键中包含 ir_override；在 early pruning 之后应用分数 top_k；校验 autotune 配置键名必须是合法的内核参数。这些修复使自动调优更健壮，避免空配置崩溃、缓存冲突和静默忽略无效配置，提升开发体验。",
+ "range": {
+  "label": "v3.8.0..v3.9.0",
+  "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-06-23",
+ "last_seen": "2026-09-05",
+ "commits": [
+  {
+   "sha": "27c1b01fdce44319d423595e29ac23368584f8a3",
+   "date": "2026-06-23",
+   "title": "fix(autotuner): keep at least one config when a fractional top_k rounds to zero (#10689)",
+   "pr": 10689,
+   "role": "core",
+   "area": "python/test"
+  },
+  {
+   "sha": "f151bed97906d677eca69425018f70a834aee385",
+   "date": "2026-07-14",
+   "title": "fix: include IR overrides in autotune cache keys (#10880)",
+   "pr": 10880,
+   "role": "core",
+   "area": "python/test"
+  },
+  {
+   "sha": "b83aa684e4bc7441e3baed0d38a63d4b90540340",
+   "date": "2026-07-22",
+   "title": "fix(autotuner): apply fractional top_k after early pruning (#10967)",
+   "pr": 10967,
+   "role": "core",
+   "area": "python/test"
+  },
+  {
+   "sha": "20e6ba864830b88f56b907fef85cab5097cf3892",
+   "date": "2026-09-05",
+   "title": "[AUTOTUNER] Reject autotune name lists that are not kernel arguments (#11602)",
+   "pr": 11602,
+   "role": "core",
+   "area": "AUTOTUNER"
+  },
+  {
+   "sha": "60272e4a36cd7f767d820f85b0be0b3fa30f68e4",
+   "date": "2026-06-26",
+   "title": "Add cluster sync before 2CTA TMEM allocation (#10735)",
+   "pr": 10735,
+   "role": "related",
+   "area": "test/Conversion"
+  },
+  {
+   "sha": "5987a0af5343b37e6c7cb74ff41242c094efc5cc",
+   "date": "2026-07-27",
+   "title": "[CORE] Avoid side effects in assertions (#11062)",
+   "pr": 11062,
+   "role": "related",
+   "area": "CORE"
+  },
+  {
+   "sha": "4554389c98f07c3aee863b744a338fbcfe923e29",
+   "date": "2026-07-19",
+   "title": "[BACKEND] Guard Rubin shared-memory attribute query (#10957)",
+   "pr": 10957,
+   "role": "related",
+   "area": "BACKEND"
+  }
+ ],
+ "areas": [
+  "AUTOTUNER",
+  "BACKEND",
+  "CORE",
+  "python/test",
+  "test/Conversion"
+ ],
+ "paths": [
+  "python/test",
+  "python/triton",
+  "third_party/nvidia",
+  "test/Conversion",
+  "AGENTS.md",
+  "lib/Dialect",
+  "lib/Tools"
+ ],
+ "confidence": 0.85,
+ "impact": {
+  "level": "medium",
+  "rationale": "四个 core commits 均修改 python/triton/runtime/autotuner.py，该文件被 triton-ascend-3.6.0.patch 直接修改，存在 patch 冲突风险。昇腾后端在 third_party/ascend/backend/runtime/autotuner.py 和 __init__.py 中对 Autotuner 和 Config 进行了 monkey-patch（如 _patch_autotune、_patched_config_init），这些改动会影响 Autotuner 的行为，需要重新打补丁或适配。commit #10967 和 #11602 涉及 Autotuner 初始化方法签名的变化，可能影响昇腾侧自定义 BaseAutotuner 的兼容性。",
+  "affected_components": [
+   "third_party/ascend/backend/runtime/autotuner.py",
+   "third_party/ascend/backend/runtime/__init__.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "triton.runtime.autotuner.Autotuner.__init__",
+   "triton.runtime.autotuner.Autotuner.prune_configs",
+   "triton.runtime.autotuner.Config.__str__",
+   "triton.runtime.autotuner.Config.__hash__"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基于上游 3.6.0，patch 可能覆盖了 Autotuner 的初始化和配置相关逻辑。",
+  "confidence": 0.85
+ },
+ "adaptation": {
+  "effort": "M",
+  "prerequisites": [],
+  "steps": [
+   {
+    "title": "更新 triton-ascend-3.6.0.patch 以适配 upstream 修改",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "重新生成 patch，将 upstream commits #10689、#10880、#10967、#11602 应用到 python/triton/runtime/autotuner.py，并确保昇腾的原始修改（如自定义 config keys、缓存逻辑）仍能正常工作。"
+   },
+   {
+    "title": "检查并适配昇腾侧 Autotuner 的 monkey-patch",
+    "files": [
+     "third_party/ascend/backend/runtime/autotuner.py",
+     "third_party/ascend/backend/runtime/__init__.py"
+    ],
+    "detail": "查看 _patch_autotune 和 _patched_config_init 中对 Autotuner 或 Config 的补丁是否依赖上游实现细节，若存在，需调整补丁逻辑以兼容新的 prune_configs 和 __init__ 行为。特别注意参数校验新增逻辑可能影响昇腾自定义的 autotune 参数处理。"
+   },
+   {
+    "title": "运行昇腾适配单元测试",
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "检查 third_party/ascend/unittest 中与 autotuner 相关的测试，确保新行为（如至少一个配置、缓存键包含 ir_override、无效 key 报错）在昇腾后端上表现一致。"
+   }
+  ],
+  "tests": [
+   "python/test/regression/test_autotune.py",
+   "third_party/ascend/unittest/test_autotuner.py"
+  ],
+  "risks": [
+   "patch 合并冲突导致构建失败或静默行为变化。",
+   "昇腾自定义 autotune 逻辑可能与新的参数校验产生不兼容（例如昇腾可能使用非 kernel 参数的配置键）。",
+   "缓存键变化可能导致已有缓存失效或产生误命中。",
+   "若昇腾的 BaseAutotuner 继承自上游 Autotuner，则 __init__ 新增的检查可能导致昇腾侧初始化异常。"
+  ],
+  "lessons": []
+ },
+ "continues": null,
+ "provisional": false,
+ "provenance": {
+  "clustered_at": "2026-11-30T06:16:05Z",
+  "model": "deepseek-v4-pro",
+  "clusters": [
+   "c001",
+   "c049",
+   "c059",
+   "c060",
+   "c062",
+   "c063",
+   "c064",
+   "c065",
+   "c066",
+   "c111"
+  ],
+  "analyzed_at": "2026-11-30T06:17:53Z",
+  "analysis_model": "deepseek-v4-pro"
+ }
+}

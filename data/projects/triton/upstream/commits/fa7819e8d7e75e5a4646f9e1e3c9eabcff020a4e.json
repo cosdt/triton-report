@@ -1,0 +1,99 @@
+{
+ "sha": "fa7819e8d7e75e5a4646f9e1e3c9eabcff020a4e",
+ "title": "[ConSan] Track async-copy completion through mbarriers (#11626)",
+ "desc": "Track async-copy completion through mbarriers",
+ "area": "ConSan",
+ "areas": [
+  "ConSan"
+ ],
+ "type": null,
+ "pr": 11626,
+ "backport_pr": null,
+ "author": {
+  "name": "Chenkai Mao",
+  "email": "chenkaim@openai.com"
+ },
+ "committed_at": "2026-09-08T13:41:17-07:00",
+ "date": "2026-09-08",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/FunctionBuilder.h",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/Utility.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/TritonInstrument/Transforms/ConSanTargetHooks.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/FunctionBuilder.cpp",
+   "status": "M",
+   "additions": 109,
+   "deletions": 13
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/Utility.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ConSanNVIDIA.cpp",
+   "status": "M",
+   "additions": 7,
+   "deletions": 1
+  },
+  {
+   "path": "python/test/gluon/test_consan.py",
+   "status": "M",
+   "additions": 181,
+   "deletions": 7
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 320,
+  "deletions": 23
+ },
+ "body_excerpt": "ConSan leaves `cp.async` writes pending when they complete through\n`cp.async.mbarrier.arrive` and `mbarrier.wait`. Valid kernels then fail\nwith `Pending access type: async_copy_global_to_shared`.\n\nTrack the copies associated with each barrier phase using the existing\nwrite-tracking state. Preserve the copy issuer when mixing `wait_group`\nwith barrier completion, transfer visibility only to the acquiring\nthread/CTA, and protect the barrier while its asynchronous completion is\noutstanding. New writes clear stale copy and barrier associations.\nExisting wait-group-only kernels keep their current bookkeeping.\n\nThe regressions cover valid waits, missing or wrong waits, copies issued\nafter arrival, buffer reuse, cross-CTA visibility, barrier invalidation,\nmixed TMA/copy completion, and mixed wait-group/barrier synchronization.\nThe shared helper cache distinguishes mask layouts without introducing\nshared-memory conversions after allocation.\n\nValidation at `2c01e5879ae65d1d00e99a0aafa26162b1726caf`, based on\nupstream `20e6ba864830b88f56b907fef85cab5097cf3892`:\n\n- Fresh AArch64 GCC 13.3 build with assertions and the pinned LLVM\n`b010a18d2b648cab83c83967ff26b8fde11acdc6` passed.\n- Both existi",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "ConSan leaves `cp.async` writes pending when they complete through `cp.async.mbarrier.arrive` and `mbarrier.wait`. Valid kernels then fail with `Pending access type: async_copy_global_to_shared`.\n\nTrack the copies associated with each barrier phase using the existing write-tracking state. Preserve the copy issuer when mixing `wait_group` with barrier completion, transfer visibility only to the acquiring thread/CTA, and protect the barrier while its asynchronous completion is outstanding. New writes clear stale copy and barrier associations. Existing wait-group-only kernels keep their current bookkeeping.\n\nThe regressions cover valid waits, missing or wrong waits, copies issued after arrival, buffer reuse, cross-CTA visibility, barrier invalidation, mixed TMA/copy completion, and mixed wait-group/barrier synchronization. The shared helper cache distinguishes mask layouts without introducing shared-memory conversions after allocation.\n\nValidation at `2c01e5879ae65d1d00e99a0aafa26162b1726caf`, based on upstream `20e6ba864830b88f56b907fef85cab5097cf3892`:\n\n- Fresh AArch64 GCC 13.3 build with assertions and the pinned LLVM `b010a18d2b648cab83c83967ff26b8fde11acdc6` passed.\n- Both existing NVIDIA and AMD ConSan lit regression files passed.\n- On NVIDIA GB300 with a `ptxas` 13.3.69 override: 55 GPU cases passed, 6 skipped, and 492 deselected in 60.74 seconds. The negative cases still reject invalid synchronization.\n\nGPU regression command:\n\n```sh\nTRITON_PTXAS_BLACKWELL_PATH=/path/to/",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Track cp.async completion through mbarrier arrive/wait in ConSan so valid kernels no longer report pending async_copy_global_to_shared accesses.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonInstrument",
+   "lib/Dialect/TritonNvidiaGPU/Transforms"
+  ],
+  "touched_interfaces": [
+   "ConcurrencySanitizer",
+   "ConSanTargetHooks",
+   "FunctionBuilder"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:44Z"
+}

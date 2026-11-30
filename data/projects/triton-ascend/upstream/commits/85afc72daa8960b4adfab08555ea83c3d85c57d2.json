@@ -1,0 +1,63 @@
+{
+ "sha": "85afc72daa8960b4adfab08555ea83c3d85c57d2",
+ "title": "[frontend](fix) drop read/write effects mark on buffer-language alloc (#2165)",
+ "desc": "drop read/write effects mark on buffer-language alloc",
+ "area": "frontend",
+ "areas": [
+  "frontend"
+ ],
+ "type": "fix",
+ "pr": 2165,
+ "backport_pr": null,
+ "author": {
+  "name": "jqran",
+  "email": "93466710+jqran@users.noreply.github.com"
+ },
+ "committed_at": "2026-09-16T20:12:43+08:00",
+ "date": "2026-09-16",
+ "files": [
+  {
+   "path": "python/triton/extension/buffer/language/semantic.py",
+   "status": "M",
+   "additions": 0,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/ascend/unittest/pytest_ut/test_alloc_annotation.py",
+   "status": "A",
+   "additions": 157,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 157,
+  "deletions": 1
+ },
+ "body_excerpt": "* [frontend](fix) drop read/write effects mark on buffer-language alloc\n\nbl.alloc() unconditionally attached an effects = [\"write\", \"read\"] mark to\nevery buffer it allocated, so each alloc carried a synthetic read user even\nwhen it is never written.\n\nPlanMemory derives a buffer's lifetime (gen at first write, kill at last read)\nfrom the real memory effects in the IR, so the bogus read makes it treat an\nuninitialized alloc as a live buffer and then report an error because the\nbuffer has users but no write. Whether a buffer is written is only known to\nthe caller, so annotate nothing but mem_unique here and let the passes derive\neach buffer's effects from the actual stores and loads.\n\nSigned-off-by: jqran <jiaochaoran@huawei.com>\n\n* [frontend](test) cover bl.alloc annotations and a fixpipe buffer end to end\n\nAdd a pytest case for the annotations bl.alloc puts on a buffer:\n\n* the TTIR of kernels that call bl.alloc is checked for the annotation\n  itself: no mark may carry an \"effects\" attribute, and is_mem_unique=True\n  must still be annotated with mem_unique. The is_mem_unique assertion fails\n  on the previous behaviour, where bl.alloc also emitted\n  effects = [\"write\", \"read\"];\n* two ",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "restricted-files",
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "### What this fixes\n\n`bl.alloc()` unconditionally attached an `effects = [\"write\", \"read\"]` mark to every buffer it allocated, so each alloc got a synthetic read user even when it is never written.\n\nPlanMemory in AscendNPU-IR derives a buffer's lifetime (gen at first write, kill at last read) from the real memory effects in the IR, so the bogus read makes it treat an uninitialized alloc as a live buffer: the buffer survives the first write, and planning then reports a use of a buffer that has not been generated yet. Only the caller knows whether a buffer is written, so annotate nothing but `mem_unique` here and let the passes derive the effects of each buffer from the actual stores and loads.\n\n### How it was verified\n\n- Built on x86 (ubuntu20 container) from `main-dev` + this patch: wheel builds clean.\n- IR: `memref.alloc` now carries only `annotation.mark {mem_unique}`; the `effects` attribute is gone. `is_mem_unique=True` is still annotated.\n- New `third_party/ascend/unittest/pytest_ut/test_alloc_annotation.py` (3 cases, all passing on a5):\n  `test_alloc_does_not_annotate_memory_effects` checks the TTIR (`mem_unique` kept, `effects` gone) and fails when\n  `semantic.py` is reverted to the previous behaviour, so it is a real regression guard;\n  `test_alloc_as_fixpipe_dst_on_npu` / `test_unique_alloc_as_fixpipe_dst_on_npu` really run a `bl.alloc`ated UB\n  buffer the way the flash attention kernel uses it (fixpipe destination of a `tl.dot` result, read back with\n  `to_tensor`) ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Stops bl.alloc from unconditionally attaching read/write effects so uninitialized buffers are not treated as live in memory planning.",
+  "category": "improvement",
+  "touched_modules": [
+   "python/triton/extension/buffer"
+  ],
+  "touched_interfaces": [
+   "bl.alloc"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0003",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:24Z"
+}

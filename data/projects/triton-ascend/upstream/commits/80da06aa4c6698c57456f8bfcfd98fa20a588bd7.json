@@ -1,0 +1,62 @@
+{
+ "sha": "80da06aa4c6698c57456f8bfcfd98fa20a588bd7",
+ "title": "[backend](fix) defer arch-dependent queries out of import time (#2238)",
+ "desc": "defer arch-dependent queries out of import time",
+ "area": "backend",
+ "areas": [
+  "backend"
+ ],
+ "type": "fix",
+ "pr": 2238,
+ "backport_pr": null,
+ "author": {
+  "name": "XuanPeng",
+  "email": "hin.meego@gmail.com"
+ },
+ "committed_at": "2026-09-20T20:47:10+08:00",
+ "date": "2026-09-20",
+ "files": [
+  {
+   "path": "third_party/ascend/backend/runtime/cv_autotune/hardware_consts.py",
+   "status": "M",
+   "additions": 13,
+   "deletions": 10
+  },
+  {
+   "path": "third_party/ascend/backend/runtime/tile_generator.py",
+   "status": "M",
+   "additions": 10,
+   "deletions": 10
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 23,
+  "deletions": 20
+ },
+ "body_excerpt": "HardwareConstraints and TileGenerator read `target.arch` /\n`num_vector_core` / `ub_size_in_kbytes` at class-body and module\nimport time, which forces device initialization as soon as the runtime\nmodule is imported.\n\n- hardware_consts: replace the class-body `if target.arch...` overrides\n  with `field(default_factory=...)` calling `_arch_default`, evaluated\n  only when an argument is omitted. Explicit values still win.\n- tile_generator: snapshot `num_vector_core` on the instance and read\n  the other device-dependent sizes through the `utils` module at\n  construction time instead of binding them at import.\n\nCo-authored-by: Claude Code <noreply@anthropic.com>\n(cherry picked from commit 8b9d00e9972221e60b2678e8b8a65cca622910de)",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [
+   "python",
+   "ascend-backend"
+  ],
+  "body_excerpt": "### What\n\nDefer the device/arch-dependent lookups in the Ascend runtime out of import time, so that `triton.backends.ascend.runtime` can be imported in a process that has not loaded `torch_npu`.\n\n- `runtime/cv_autotune/hardware_consts.py`: the class-body `if target.arch.startswith(...)` block overriding `l0c_size` / `ub_size` / `max_l2_size` forced a target probe during import (the `from ..utils import target` on line 30 is the reported trigger). The overrides move into `field(default_factory=_arch_default)`, so the probe only fires when a caller actually omits the argument.\n- `runtime/tile_generator.py`: `num_vector_core`, `ub_size_in_kbytes` and `rf_size_in_kbytes` were bound at module import, which tripped the same lazy-attribute probe. They are now read through the `utils` module at construction time, with `num_vector_core` snapshotted on the `TileGenerator` instance.\n\nBehaviour is unchanged for a given arch: explicit constructor arguments still take precedence over the arch default, and the resolved values are identical.\n\nFixes https://github.com/triton-lang/triton-ascend/issues/2232\n",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Defer device/arch-dependent constant queries so the Ascend runtime module can be imported without torch_npu loaded.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/ascend/backend/runtime"
+  ],
+  "touched_interfaces": [
+   "hardware_consts"
+  ],
+  "skip_reason": null
+ },
+ "feature_id": "f-triton-ascend-2026-08-29..2026-11-29-0010",
+ "first_seen_range": "2026-08-29..2026-11-29",
+ "phase1_at": "2026-11-30T06:28:39Z"
+}

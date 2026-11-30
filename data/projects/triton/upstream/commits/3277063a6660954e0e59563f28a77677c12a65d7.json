@@ -1,0 +1,108 @@
+{
+ "sha": "3277063a6660954e0e59563f28a77677c12a65d7",
+ "title": "[GSan] Avoid materializing full pointer tensors for TMA accesses (#11297)",
+ "desc": "Avoid materializing full pointer tensors for TMA accesses",
+ "area": "GSan",
+ "areas": [
+  "GSan"
+ ],
+ "type": null,
+ "pr": 11297,
+ "backport_pr": null,
+ "author": {
+  "name": "peterbell10",
+  "email": "peterbell10@openai.com"
+ },
+ "committed_at": "2026-08-17T21:42:47+01:00",
+ "date": "2026-08-17",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/TritonInstrumentOps.td",
+   "status": "M",
+   "additions": 41,
+   "deletions": 25
+  },
+  {
+   "path": "lib/Conversion/TritonInstrumentToLLVM/GSanToLLVM.cpp",
+   "status": "M",
+   "additions": 182,
+   "deletions": 178
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/GlobalSanitizer.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 274
+  },
+  {
+   "path": "python/test/gsan/test_gsan.py",
+   "status": "M",
+   "additions": 79,
+   "deletions": 16
+  },
+  {
+   "path": "python/triton/experimental/gsan/src/GSan.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/experimental/gsan/src/GSanLibrary.cu",
+   "status": "M",
+   "additions": 284,
+   "deletions": 16
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm_gsan.mlir",
+   "status": "M",
+   "additions": 64,
+   "deletions": 8
+  },
+  {
+   "path": "test/Conversion/tritoninstrument_to_llvm.mlir",
+   "status": "M",
+   "additions": 0,
+   "deletions": 28
+  },
+  {
+   "path": "test/TritonGPU/gsan.mlir",
+   "status": "M",
+   "additions": 23,
+   "deletions": 18
+  }
+ ],
+ "diff_stat": {
+  "files": 9,
+  "additions": 689,
+  "deletions": 563
+ },
+ "body_excerpt": "This PR reduce GSan overhead for TMA operations by replacing per-element\npointer/mask instrumentation with rectangular access descriptors.\n\nWe still keep a stack of input regions, but now each region represents a\ntile by its base pointer, row width, row stride, and row count.\nGather/scatter operations use the same interface but with each row being\nits own rectangle.\n\n## Performance\n### Attention\n\nFor gluon-attention, we see a nice 7-29% speedup.\n\n### Attention\n\n| Head dim | CTAs | Main | This PR | Speedup |\n|---:|---:|---:|---:|---:|\n| 64 | 1 | 10.41 ms | 9.49 ms | **1.10×** |\n| 64 | 2 | 12.70 ms | 11.83 ms | **1.07×** |\n| 128 | 1 | 24.80 ms | 19.29 ms | **1.29×** |\n| 128 | 2 | 20.20 ms | 16.76 ms | **1.21×** |\n\n### MoE\nFor MoE, apparently the HBM swizzling was interfering with the pointer\naccess coalescing before and we're actually seeing a massive speedup\nfrom this change.\n\n| Batch size | Main | This PR | Speedup |\n|---:|---:|---:|---:|\n| 128 | 125.15 ms | 33.10 ms | **3.78×** |\n| 256 | 135.35 ms | 36.19 ms | **3.74×** |\n| 512 | 182.02 ms | 48.32 ms | **3.77×** |\n| 1024 | 228.43 ms | 61.16 ms | **3.73×** |",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "This PR reduce GSan overhead for TMA operations by replacing per-element pointer/mask instrumentation with rectangular access descriptors.\r\n\r\nWe still keep a stack of input regions, but now each region represents a tile by its base pointer, row width, row stride, and row count. Gather/scatter operations use the same interface but with each row being its own rectangle.\r\n\r\n## Performance\r\n### Attention\r\n\r\nFor gluon-attention, we see a nice 7-29% speedup.\r\n\r\n### Attention\r\n\r\n| Head dim | CTAs | Main | This PR | Speedup |\r\n|---:|---:|---:|---:|---:|\r\n| 64 | 1 | 10.41 ms | 9.49 ms | **1.10×** |\r\n| 64 | 2 | 12.70 ms | 11.83 ms | **1.07×** |\r\n| 128 | 1 | 24.80 ms | 19.29 ms | **1.29×** |\r\n| 128 | 2 | 20.20 ms | 16.76 ms | **1.21×** |\r\n\r\n### MoE\r\nFor MoE, apparently the HBM swizzling was interfering with the pointer access coalescing before and we're actually seeing a massive speedup from this change.\r\n\r\n| Batch size | Main | This PR | Speedup |\r\n|---:|---:|---:|---:|\r\n| 128 | 125.15 ms | 33.10 ms | **3.78×** |\r\n| 256 | 135.35 ms | 36.19 ms | **3.74×** |\r\n| 512 | 182.02 ms | 48.32 ms | **3.77×** |\r\n| 1024 | 228.43 ms | 61.16 ms | **3.73×** |",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Replaces per-element pointer/mask GSan instrumentation for TMA with rectangular access descriptors to reduce overhead.",
+  "category": "perf",
+  "touched_modules": [
+   "lib/Dialect/TritonInstrument",
+   "lib/Conversion/TritonInstrumentToLLVM",
+   "include/triton/Dialect/TritonInstrument",
+   "python/triton/experimental/gsan",
+   "test"
+  ],
+  "touched_interfaces": [
+   "TritonInstrument IR ops",
+   "GlobalSanitizer pass",
+   "GSan runtime"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:49Z"
+}

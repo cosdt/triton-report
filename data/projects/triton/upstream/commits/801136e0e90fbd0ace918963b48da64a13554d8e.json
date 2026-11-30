@@ -1,0 +1,62 @@
+{
+ "sha": "801136e0e90fbd0ace918963b48da64a13554d8e",
+ "title": "[OPTIMIZER] Respect disable_licm in Triton LICM (#11520)",
+ "desc": "Respect disable_licm in Triton LICM",
+ "area": "OPTIMIZER",
+ "areas": [
+  "OPTIMIZER"
+ ],
+ "type": null,
+ "pr": 11520,
+ "backport_pr": null,
+ "author": {
+  "name": "sinan-flash",
+  "email": "619545323@qq.com"
+ },
+ "committed_at": "2026-08-31T17:23:37-04:00",
+ "date": "2026-08-31",
+ "files": [
+  {
+   "path": "lib/Dialect/Triton/Transforms/LoopInvariantCodeMotion.cpp",
+   "status": "M",
+   "additions": 17,
+   "deletions": 0
+  },
+  {
+   "path": "test/Triton/loop-invariant-code-motion.mlir",
+   "status": "M",
+   "additions": 14,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 31,
+  "deletions": 0
+ },
+ "body_excerpt": "Triton LICM still occurs even through `tl.range(..., disable_licm=True)`\nis used. The frontend records this option in the loop's\nllvm.loop_annotation, but Triton's LICM pass previously ignored the\nsetting and hoisted invariant operations out of the loop.\n\nThe issue can be reproduced with:\n```\nimport triton\nimport triton.language as tl\nfrom triton.runtime import MockTensor\n\n\n@triton.jit\ndef kernel(output, n, a, b):\n    product = 0\n    for _ in tl.range(0, n, disable_licm=True):\n        product += a * b\n    tl.store(output, product)\n\n\ncompiled = kernel.warmup(MockTensor(tl.int32), 10, 3, 4, grid=(1, ))\nprint(compiled.asm[\"ttgir\"])\n```\n\nBefore this commit, a * b is hoisted outside the loop:\n```\n%invariant = arith.muli %a, %b\n%result = scf.for ... {\n  %next = arith.addi %acc, %invariant\n}\n```\nAfter this commit, the multiplication remains inside the loop as\nrequested:\n```\n%result = scf.for ... {\n  %invariant = arith.muli %a, %b\n  %next = arith.addi %acc, %invariant\n}\n```\nLoops without disable_licm=True retain the existing LICM behavior. A\nminimal scf.for regression test is included.\n\n\n<!---\nThe core Triton is a small number of people, and we receive many PRs\n(thank\nyou!).  To help us re",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Triton LICM still occurs even through `tl.range(..., disable_licm=True)` is used. The frontend records this option in the loop's llvm.loop_annotation, but Triton's LICM pass previously ignored the setting and hoisted invariant operations out of the loop.\r\n\r\nThe issue can be reproduced with:\r\n```\r\nimport triton\r\nimport triton.language as tl\r\nfrom triton.runtime import MockTensor\r\n\r\n\r\n@triton.jit\r\ndef kernel(output, n, a, b):\r\n    product = 0\r\n    for _ in tl.range(0, n, disable_licm=True):\r\n        product += a * b\r\n    tl.store(output, product)\r\n\r\n\r\ncompiled = kernel.warmup(MockTensor(tl.int32), 10, 3, 4, grid=(1, ))\r\nprint(compiled.asm[\"ttgir\"])\r\n```\r\n\r\nBefore this commit, a * b is hoisted outside the loop:\r\n```\r\n%invariant = arith.muli %a, %b\r\n%result = scf.for ... {\r\n  %next = arith.addi %acc, %invariant\r\n}\r\n```\r\nAfter this commit, the multiplication remains inside the loop as requested:\r\n```\r\n%result = scf.for ... {\r\n  %invariant = arith.muli %a, %b\r\n  %next = arith.addi %acc, %invariant\r\n}\r\n```\r\nLoops without disable_licm=True retain the existing LICM behavior. A minimal scf.for regression test is included.\r\n\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and repla",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Make Triton's LICM pass honor the disable_licm loop annotation emitted by tl.range.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib",
+   "test"
+  ],
+  "touched_interfaces": [
+   "LoopInvariantCodeMotion pass",
+   "tl.range disable_licm annotation"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "likely"
+ },
+ "feature_id": "other-OPTIMIZER",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:32:23Z"
+}

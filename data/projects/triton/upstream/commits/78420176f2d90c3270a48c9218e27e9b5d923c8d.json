@@ -1,0 +1,58 @@
+{
+ "sha": "78420176f2d90c3270a48c9218e27e9b5d923c8d",
+ "title": "[Backend] Use single shuffle for warp-flip in reversed scan (#11070)",
+ "desc": "Use single shuffle for warp-flip in reversed scan",
+ "area": "Backend",
+ "areas": [
+  "Backend"
+ ],
+ "type": null,
+ "pr": 11070,
+ "backport_pr": null,
+ "author": {
+  "name": "Weiwen He",
+  "email": "60433849+he-weiwen@users.noreply.github.com"
+ },
+ "committed_at": "2026-07-29T00:18:30+08:00",
+ "date": "2026-07-29",
+ "files": [
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ScanOpToLLVM.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 5
+  },
+  {
+   "path": "test/Conversion/scan_to_llvm.mlir",
+   "status": "M",
+   "additions": 20,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 24,
+  "deletions": 5
+ },
+ "body_excerpt": "Currently, a reversed scan is implemented as `flip(scan(flip))`.\nFlipping is implemented as `log2(warpSize)` rounds of shuffles at\nwarp-level. where thread `i` shuffle with thread `i ^ warpSize/2`, …, `i\n^1`.\n\nHowever given the algebraic identity `x ^ 0b11…1 + x = 0b11..1`, the\nsame warp reversal operation can be done in just one `shuffleXor` with\n`warpSize - 1`(`=0b11..1 `for power of 2 `warpSize`). e.g. for warpSize\n= 32, thread 0 shuffle with 31, thread 1 shuffle with 30, etc.\n\nCounting both flip and unflip this saves 8 shuffles for NVIDIA 32 thread\nwarps and 10 for AMD wave64 per reversed scan.\n\n```python\n  @triton.jit\n  def reverse_scan_kernel(x_ptr, out_ptr):\n      offsets = tl.arange(0, 32)\n      x = tl.load(x_ptr + offsets)\n\n      # Lowers to tt.scan with reverse=true.\n      y = tl.cumsum(x, axis=0, reverse=True)\n\n      tl.store(out_ptr + offsets, y)\n\n  # ptx: before\n  # // flip: reverse all 32 lanes\n  #   shfl.sync.bfly.b32 %r5,  %r1,  16, 31, -1;\n  #   shfl.sync.bfly.b32 %r6,  %r5,   8, 31, -1;\n  #   shfl.sync.bfly.b32 %r7,  %r6,   4, 31, -1;\n  #   shfl.sync.bfly.b32 %r8,  %r7,   2, 31, -1;\n  #   shfl.sync.bfly.b32 %r9,  %r8,   1, 31, -1;\n  # //  scan: \n  #   ...\n  # // u",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Currently, a reversed scan is implemented as `flip(scan(flip))`.  Flipping is implemented as `log2(warpSize)` rounds of shuffles at warp-level. where thread `i` shuffle with thread `i ^ warpSize/2`, …, `i ^1`.\r\n\r\nHowever given the algebraic identity `x ^ 0b11…1 + x = 0b11..1`, the same warp reversal operation can be done in just one `shuffleXor` with `warpSize - 1`(`=0b11..1 `for power of 2 `warpSize`). e.g. for warpSize = 32, thread 0 shuffle with 31, thread 1 shuffle with 30, etc.\r\n\r\nCounting both flip and unflip this saves 8 shuffles for NVIDIA 32 thread warps and 10 for AMD wave64 per reversed scan.\r\n\r\n```python\r\n  @triton.jit\r\n  def reverse_scan_kernel(x_ptr, out_ptr):\r\n      offsets = tl.arange(0, 32)\r\n      x = tl.load(x_ptr + offsets)\r\n\r\n      # Lowers to tt.scan with reverse=true.\r\n      y = tl.cumsum(x, axis=0, reverse=True)\r\n\r\n      tl.store(out_ptr + offsets, y)\r\n\r\n  # ptx: before\r\n  # // flip: reverse all 32 lanes\r\n  #   shfl.sync.bfly.b32 %r5,  %r1,  16, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r6,  %r5,   8, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r7,  %r6,   4, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r8,  %r7,   2, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r9,  %r8,   1, 31, -1;\r\n  # //  scan: \r\n  #   ...\r\n  # // unflip: restore lane order\r\n  #   shfl.sync.bfly.b32 %r25, %r24, 16, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r26, %r25,  8, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r27, %r26,  4, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r28, %r27,  2, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r2,  %r28,  1, 31, -",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Implement warp-flip in reversed scan with a single shuffleXor instead of log2(warpSize) shuffle rounds.",
+  "category": "perf",
+  "touched_modules": [
+   "lib/Conversion/TritonGPUToLLVM"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:30:57Z"
+}

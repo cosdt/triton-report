@@ -1,0 +1,65 @@
+{
+ "sha": "932ceaa2b1b52d5fade0934d561033d2d7bd5ddb",
+ "title": "[AMD] CanonicalizePointers: fix asymmetric select on tensor result (#10804)",
+ "desc": "CanonicalizePointers: fix asymmetric select on tensor result",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10804,
+ "backport_pr": null,
+ "author": {
+  "name": "Kashif Rasul",
+  "email": "kashif.rasul@gmail.com"
+ },
+ "committed_at": "2026-07-06T17:39:52+00:00",
+ "date": "2026-07-06",
+ "files": [
+  {
+   "path": "test/TritonGPU/amd/amd-canonicalize-pointers-different-bases.mlir",
+   "status": "M",
+   "additions": 62,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/CanonicalizePointers.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 16
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 76,
+  "deletions": 16
+ },
+ "body_excerpt": "Hit this while running fla's `attnres_fwd_kernel` on ROCm nightly\n(43422b04). the asymmetric-fatPtr branch of ConvertArithSelectOp was\nbuilding a `tt.addptr` directly with `selectOp.getType()`, which, for a\ntensor-of-pointers result with a scalar base on the (base, offset) side,\nviolates TT_AddPtrOp's TypesMatchWith verifier:\n\n```\nerror: 'tt.addptr' op failed to verify that result type matches ptr type\n    p = tl.where(o_l == 2, base2, p)\n```\n\nhappens when arms come from different rewrites, e.g. a chained\n`arith.select` where one arm was already materialized by a previous\ntensor-condition select (size 1) and the other is still a (base, offset)\npair from a fresh splat (size 2). PR #10535 fixed the symmetric\nsize-2/size-2 case with `createTensorPointer`; this routes the\nasymmetric branch through the same helper so a scalar base gets splatted\nbefore combining with a tensor offset. scalar cases lower identically.\n\nminimal repro (fails on current main + 10535):\n\n```python\nimport torch, triton, triton.language as tl\n\n@triton.jit\ndef chain(out, base0, base1, base2, base3, D: tl.constexpr, BL: tl.constexpr):\n    i = tl.program_id(0).to(tl.int64)\n    o_l = tl.arange(0, BL); o_d = tl.arange(",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "Hit this while running fla's `attnres_fwd_kernel` on ROCm nightly (43422b04). the asymmetric-fatPtr branch of ConvertArithSelectOp was building a `tt.addptr` directly with `selectOp.getType()`, which, for a tensor-of-pointers result with a scalar base on the (base, offset) side, violates TT_AddPtrOp's TypesMatchWith verifier:\r\n\r\n```\r\nerror: 'tt.addptr' op failed to verify that result type matches ptr type\r\n    p = tl.where(o_l == 2, base2, p)\r\n```\r\n\r\nhappens when arms come from different rewrites, e.g. a chained `arith.select` where one arm was already materialized by a previous tensor-condition select (size 1) and the other is still a (base, offset) pair from a fresh splat (size 2). PR #10535 fixed the symmetric size-2/size-2 case with `createTensorPointer`; this routes the asymmetric branch through the same helper so a scalar base gets splatted before combining with a tensor offset. scalar cases lower identically.\r\n\r\nminimal repro (fails on current main + 10535):\r\n\r\n```python\r\nimport torch, triton, triton.language as tl\r\n\r\n@triton.jit\r\ndef chain(out, base0, base1, base2, base3, D: tl.constexpr, BL: tl.constexpr):\r\n    i = tl.program_id(0).to(tl.int64)\r\n    o_l = tl.arange(0, BL); o_d = tl.arange(0, D)\r\n    p = base0\r\n    p = tl.where(o_l == 1, base1, p)\r\n    p = tl.where(o_l == 2, base2, p)   # crashes here\r\n    p = tl.where(o_l == 3, base3, p)\r\n    v = tl.load(p[:, None] + (i * D + o_d[None, :]))\r\n    tl.store(out + o_l[:, None] * D + o_d[None, :], v)\r\n\r\ndev = 'cuda'\r\na, b",
+  "linked_issues": [
+   9859,
+   9891,
+   10381,
+   10535
+  ]
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes CanonicalizePointers to build addptr with a type consistent with the select result when lowering asymmetric pointer selects.",
+  "category": "improvement",
+  "touched_modules": [
+   "third_party/amd"
+  ],
+  "touched_interfaces": [
+   "CanonicalizePointers ConvertArithSelectOp"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "none"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0014",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:25:34Z"
+}

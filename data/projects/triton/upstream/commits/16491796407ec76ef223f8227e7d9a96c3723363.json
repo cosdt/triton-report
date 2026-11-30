@@ -1,0 +1,72 @@
+{
+ "sha": "16491796407ec76ef223f8227e7d9a96c3723363",
+ "title": "[ConSan] Synchronize allocation poisoning across CTAs (#11908)",
+ "desc": "Synchronize allocation poisoning across CTAs",
+ "area": "ConSan",
+ "areas": [
+  "ConSan"
+ ],
+ "type": null,
+ "pr": 11908,
+ "backport_pr": null,
+ "author": {
+  "name": "Keren Zhou",
+  "email": "kerenzhou@openai.com"
+ },
+ "committed_at": "2026-10-20T16:23:36-07:00",
+ "date": "2026-10-20",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp",
+   "status": "M",
+   "additions": 16,
+   "deletions": 10
+  },
+  {
+   "path": "python/test/gluon/test_consan.py",
+   "status": "M",
+   "additions": 0,
+   "deletions": 3
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-consan.mlir",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/consan.mlir",
+   "status": "M",
+   "additions": 68,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 88,
+  "deletions": 13
+ },
+ "body_excerpt": "ConSan's poison writes can race with a peer CTA's first access to an\nallocation. In particular, a two-CTA MMA can access the peer's TMEM\nbefore that CTA finishes poisoning it, corrupting the result with NaNs.\n\n- Conservatively synchronize all CTAs after allocation poisoning\nwhenever `numCTAs > 1`, covering both TMEM initialization and\nshared-memory initialization. Retain the CTA barrier for single-CTA\nkernels.\n- Remove the explicit cluster-barrier workaround from\n`test_local_indexed_cross_cta_visibility` in\n`python/test/gluon/test_consan.py`.\n- Move the shared-memory async-proxy fence into `initializeAllocation`.\nEmit it after the barrier, using `shared::cluster` coverage for\nmulti-CTA kernels and `shared::cta` for single-CTA kernels. This orders\nthe acquired poison stores, including peers' stores, before subsequent\nasync accesses. TMEM initialization continues to use its store wait.\n\nAdd lit coverage for two- and four-CTA TMEM initialization, multibuffer\nallocations, single-CTA and disabled-initialization behavior, and\nshared-memory initialization on NVIDIA and AMD. Check the proxy fence's\ncoverage and placement for single-CTA TMA, multicast TMA, and CLC.\n\nValidation: compiler reb",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "ConSan's poison writes can race with a peer CTA's first access to an allocation. In particular, a two-CTA MMA can access the peer's TMEM before that CTA finishes poisoning it, corrupting the result with NaNs.\n\n- Conservatively synchronize all CTAs after allocation poisoning whenever `numCTAs > 1`, covering both TMEM initialization and shared-memory initialization. Retain the CTA barrier for single-CTA kernels.\n- Remove the explicit cluster-barrier workaround from `test_local_indexed_cross_cta_visibility` in `python/test/gluon/test_consan.py`.\n- Move the shared-memory async-proxy fence into `initializeAllocation`. Emit it after the barrier, using `shared::cluster` coverage for multi-CTA kernels and `shared::cta` for single-CTA kernels. This orders the acquired poison stores, including peers' stores, before subsequent async accesses. TMEM initialization continues to use its store wait.\n\nAdd lit coverage for two- and four-CTA TMEM initialization, multibuffer allocations, single-CTA and disabled-initialization behavior, and shared-memory initialization on NVIDIA and AMD. Check the proxy fence's coverage and placement for single-CTA TMA, multicast TMA, and CLC.\n\nValidation: compiler rebuild and both ConSan lit files passed; targeted GPU tests passed with 99 passed and 20 skipped; `pre-commit run --from-ref origin/main --to-ref HEAD` passed.",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Synchronizes all CTAs after allocation poisoning when numCTAs > 1 so ConSan poison writes cannot race with a peer CTA's first access to TMEM or shared memory.",
+  "category": "improvement",
+  "touched_modules": [
+   "lib/Dialect/TritonInstrument/Transforms",
+   "python/test/gluon",
+   "test/TritonGPU"
+  ],
+  "touched_interfaces": [],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "other-ConSan",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-11-30T05:34:54Z"
+}

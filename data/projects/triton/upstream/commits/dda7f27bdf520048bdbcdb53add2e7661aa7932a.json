@@ -1,0 +1,60 @@
+{
+ "sha": "dda7f27bdf520048bdbcdb53add2e7661aa7932a",
+ "title": "[BACKEND] Fix use-after-free in RewriteStore/ScatterPattern (#11288)",
+ "desc": "Fix use-after-free in RewriteStore/ScatterPattern",
+ "area": "BACKEND",
+ "areas": [
+  "BACKEND"
+ ],
+ "type": null,
+ "pr": 11288,
+ "backport_pr": null,
+ "author": {
+  "name": "Jie Fu (傅杰)",
+  "email": "jiefu@tencent.com"
+ },
+ "committed_at": "2026-08-13T07:18:01-07:00",
+ "date": "2026-08-13",
+ "files": [
+  {
+   "path": "lib/Dialect/Triton/Transforms/RewriteTensorDescriptorToPointer.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 2
+  },
+  {
+   "path": "test/Triton/rewrite-tensor-descriptor-to-pointer.mlir",
+   "status": "M",
+   "additions": 52,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 63,
+  "deletions": 2
+ },
+ "body_excerpt": "### Problem\n\n`RewriteStorePattern` and `RewriteScatterPattern` in the\n`--triton-rewrite-tensor-descriptor-to-pointer` pass access\n`op->getAttrs()` after calling `rewriter.replaceOpWithNewOp(op, ...)`.\nBecause this pass sets `config.allowPatternRollback = false`,\n`replaceOpWithNewOp` immediately erases and frees the original op's\nmemory. Any subsequent access to `op` is a use-after-free — undefined\nbehavior per the C++ standard.\n\n### Why this wasn't caught before\n\n- On Linux (glibc malloc), freed memory typically remains in a free list\nwith stale data intact, so the read \"happens to work\" and tests pass\nsilently.\n- On macOS (libmalloc), the allocator reclaims or poisons freed pages\nmore aggressively, causing a stable segfault when running `triton-opt`\non the existing `@store` test case.\n\n### Behavior after this fix\n\n`op->getAttrs()` is captured into a local variable **before**\n`replaceOpWithNewOp` is called, ensuring no access to freed memory. The\nfix is applied to both `RewriteStorePattern` and `RewriteScatterPattern`\nsince they share the identical problematic pattern.\n\n### Testing\n\n- The existing `@store` lit test now passes on macOS without segfault.\n- A new `@scatter` lit test i",
+ "pr_meta": {
+  "is_pr": true,
+  "labels": [],
+  "body_excerpt": "### Problem\r\n\r\n`RewriteStorePattern` and `RewriteScatterPattern` in the `--triton-rewrite-tensor-descriptor-to-pointer` pass access `op->getAttrs()` after calling `rewriter.replaceOpWithNewOp(op, ...)`. Because this pass sets `config.allowPatternRollback = false`, `replaceOpWithNewOp` immediately erases and frees the original op's memory. Any subsequent access to `op` is a use-after-free — undefined behavior per the C++ standard.\r\n\r\n### Why this wasn't caught before\r\n\r\n- On Linux (glibc malloc), freed memory typically remains in a free list with stale data intact, so the read \"happens to work\" and tests pass silently.\r\n- On macOS (libmalloc), the allocator reclaims or poisons freed pages more aggressively, causing a stable segfault when running `triton-opt` on the existing `@store` test case.\r\n\r\n### Behavior after this fix\r\n\r\n`op->getAttrs()` is captured into a local variable **before** `replaceOpWithNewOp` is called, ensuring no access to freed memory. The fix is applied to both `RewriteStorePattern` and `RewriteScatterPattern` since they share the identical problematic pattern.\r\n\r\n### Testing\r\n\r\n- The existing `@store` lit test now passes on macOS without segfault.\r\n- A new `@scatter` lit test is added to provide coverage for `RewriteScatterPattern`, which previously had no test in `rewrite-tensor-descriptor-to-pointer.mlir`.\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are ",
+  "linked_issues": []
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "intent": "Fixes a use-after-free in RewriteStore/RewriteScatterPattern by reading attributes before replacing the op.",
+  "category": "refactor",
+  "touched_modules": [
+   "lib/Dialect/Triton/Transforms"
+  ],
+  "touched_interfaces": [
+   "RewriteTensorDescriptorToPointer"
+  ],
+  "skip_reason": null,
+  "ascend_relevance": "potentially"
+ },
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0011",
+ "first_seen_range": "v3.8.0..v3.9.0",
+ "phase1_at": "2026-11-30T05:31:40Z"
+}
