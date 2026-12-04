@@ -138,6 +138,29 @@ def range_metrics(cfg: ProjectConfig, label: str) -> dict:
         if in_other(mine) != in_other(theirs) or (not in_other(mine) and mine != theirs):
             rev_mismatch += 1                      # both in other (any other-* id) counts as together
 
+    # E4 metadata: the range's own metadata must describe *this* range.  R05 F-034 wrote
+    # index["range"] = "Build", ghost range keys and orphan catalog entries, and none of
+    # the checks above noticed.
+    ranges = ((read_json(cfg.assignments_file, {}) or {}).get("ranges") or {})
+    catalog = (read_json(cfg.catalog_file, {}) or {}).get("features") or {}
+    valid_keys = {d.name for d in (cfg.features_dir / "ranges").iterdir() if (d / "index.json").exists()} \
+        if (cfg.features_dir / "ranges").exists() else set()
+    mine = ranges.get(label) or {}
+    ids = {f.get("id") for f in feats}
+    ghosts = sorted(k for k in ranges if k not in valid_keys)
+    orphans = sorted(i for i in catalog if i.startswith(f"f-{cfg.name}-{label}-") and i not in ids)
+    meta = {
+        "index_range": idx.get("range"),
+        "range_name_ok": idx.get("range") == label,
+        "ledger_range_ok": bool(mine) and mine.get("features") == len(feats)
+        and mine.get("other") == n_other and mine.get("total") == total,
+        "ghost_range_keys": ghosts,
+        "catalog_orphans": orphans,
+        "catalog_names_ok": all((catalog.get(f.get("id")) or {}).get("name") == f.get("name") for f in feats),
+    }
+    ledger_ok = ledger_ok and all(meta[k] for k in ("range_name_ok", "ledger_range_ok", "catalog_names_ok")) \
+        and not ghosts and not orphans
+
     # E5 cluster integrity: pre-clusters (>= 2 commits) whose commits all share one place
     cl_map = (read_json(rdir / "_clusters.json", {}) or {}).get("clusters", {}) or {}
     place = {s: ("other" if str(r.get("feature_id", "")).startswith(OTHER_PREFIX) else r.get("feature_id"))
@@ -171,7 +194,7 @@ def range_metrics(cfg: ProjectConfig, label: str) -> dict:
         "reverts": {"checked": rev_total, "not_with_original": rev_mismatch, "target_not_found": rev_unmatched},
         "ledger": {"ok": ledger_ok, "duplicates_within_feature": within_dup,
                    "in_several_features": len(multi), "feature_and_other": len(both),
-                   "unassigned": len(missing)},
+                   "unassigned": len(missing), **meta},
         "cost": {k: st.get(k) for k in ("prompt_tokens", "completion_tokens", "calls", "retries")},
         "pipeline_stats": {k: st.get(k) for k in ("selfcheck_ops", "dedup_merges", "splits", "forced_splits",
                                                   "demoted_infra", "revert_followed", "pruned_related",

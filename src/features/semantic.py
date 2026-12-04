@@ -1820,14 +1820,59 @@ def split_big(cfg: ProjectConfig, d: FeatureDraft, recs: dict[str, dict], other:
 
 
 # --------------------------------------------------------------------------- materialise
+def rematerialize(cfg: ProjectConfig, label: str) -> dict:
+    """Re-run ``materialize`` for an already materialised range from the files on disk
+    (feature records, index, cluster map, commit records).  No LLM: used to repair range
+    metadata after a materialise bug (R05 F-034) without re-clustering."""
+    from .store import read_json, read_commit_records
+    rdir = cfg.features_dir / "ranges" / label
+    idx = read_json(rdir / "index.json", {}) or {}       # its "range" may be the corrupted value:
+    feats = [read_json(p, {}) or {} for p in sorted(rdir.glob("f-*.json"))]   # the directory name is the truth
+    clustered_at = (feats[0].get("provenance") or {}).get("clustered_at") if feats else None
+    drafts = [FeatureDraft(name=f["name"], definition=f.get("summary") or "", kind=f.get("kind") or "improvement",
+                           confidence=float(f.get("confidence") or 0.7), shas=[c["sha"] for c in f["commits"]],
+                           core={c["sha"][:12] for c in f["commits"] if c.get("role") == "core"},
+                           cluster_ids=list((f.get("provenance") or {}).get("clusters") or []), id=f["id"])
+              for f in feats]
+    records = [r for r in read_commit_records(cfg.commits_dir).values() if r.get("first_seen_range") == label]
+    other = {r["sha"]: (r.get("area") or "misc") for r in records if str(r.get("feature_id", "")).startswith("other-")}
+    cl = read_json(rdir / "_clusters.json", {}) or {}
+    result = ClusterResult(features=drafts, other=other, stats=idx.get("stats") or {}, cluster_map=cl.get("clusters") or {})
+    carry = {f["id"]: {**{k: f.get(k) for k in ("impact", "adaptation", "continues")},
+                      "model": (f.get("provenance") or {}).get("model")} for f in feats}
+    return materialize(cfg, label, idx.get("from_sha") or "", idx.get("to_sha") or "", result, records,
+                       frozen=bool(idx.get("frozen")), clustered_at=clustered_at, carry=carry)
+
+
 def _slug(name: str, max_len: int = 48) -> str:
     import re
     s = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.")
     return s[:max_len].rstrip("-.") or "feature"
 
 
+def _rebuild_catalog(cfg: ProjectConfig) -> dict:
+    """The feature catalog is a pure index of the materialised ranges: id -> name, the
+    ranges a feature appears in, and the first one.  Rebuilt from disk every time so
+    superseded runs cannot leave orphans behind (R05 F-034: 17 orphans + ghost ranges)."""
+    features: dict[str, dict] = {}
+    for rdir in sorted((cfg.features_dir / "ranges").iterdir()):
+        idx = read_json(rdir / "index.json", {}) or {}
+        if not idx.get("range"):
+            continue
+        for f in idx.get("features") or []:
+            e = features.setdefault(f["id"], {"name": f["name"], "ranges": [], "first_range": idx["range"]})
+            e["name"] = f["name"]
+            if idx["range"] not in e["ranges"]:
+                e["ranges"].append(idx["range"])
+    for e in features.values():
+        e["ranges"].sort()
+        e["first_range"] = e["ranges"][0] if e["ranges"] else e["first_range"]
+    return {"project": cfg.name, "features": features}
+
+
 def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
-                result: ClusterResult, records: list[dict], frozen: bool = False) -> dict:
+                result: ClusterResult, records: list[dict], frozen: bool = False,
+                clustered_at: str | None = None, carry: dict[str, dict] | None = None) -> dict:
     """Write feature records, assignment ledger, index and catalog for one range."""
     recs = {r["sha"]: r for r in records}
     rdir = cfg.features_dir / "ranges" / label
@@ -1836,6 +1881,7 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
         old.unlink()
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    clustered_at = clustered_at or now
     features_out: list[dict] = []
     assignments: dict[str, str] = {}
     seen: set[str] = set()
@@ -1863,6 +1909,7 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
                 k = clustering._dir_key(f["path"])
                 path_counts[k] = path_counts.get(k, 0) + 1
         dates = sorted(c["date"] for c in commits if c["date"])
+        kept = (carry or {}).get(fid) or {}
         rec = {
             "id": fid, "project": cfg.name, "name": d.name, "kind": d.kind,
             "summary": d.definition,
@@ -1872,10 +1919,11 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
             "areas": areas,
             "paths": [k for k, _ in sorted(path_counts.items(), key=lambda kv: -kv[1])[:8]],
             "confidence": round(d.confidence, 2),
-            "impact": None, "adaptation": None,
-            "continues": None,
+            "impact": kept.get("impact"), "adaptation": kept.get("adaptation"),
+            "continues": kept.get("continues"),
             "provisional": d.provisional,
-            "provenance": {"clustered_at": now, "model": MODEL_PRO, "clusters": d.cluster_ids},
+            "provenance": {"clustered_at": clustered_at, "model": kept.get("model") or MODEL_PRO,
+                           "clusters": d.cluster_ids},
         }
         write_json(rdir / f"{fid}.json", rec)
         features_out.append(rec)
@@ -1895,8 +1943,8 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
         key = area_key(area) or "misc"
         fid = f"other-{key}"
         assignments[s] = fid
-        label = max(spelling[key], key=spelling[key].get) if spelling.get(key) else (area or "misc")
-        other_by_area[label] = other_by_area.get(label, 0) + 1
+        area_label = max(spelling[key], key=spelling[key].get) if spelling.get(key) else (area or "misc")
+        other_by_area[area_label] = other_by_area.get(area_label, 0) + 1
         recs[s]["feature_id"] = fid
 
     for s in assignments:
@@ -1926,22 +1974,23 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
         "clusters": result.cluster_map,
     })
 
-    # ledger
+    # ledger.  A range entry must correspond to a materialised range directory; keys that
+    # do not are leftovers of a bug (R05 F-034 wrote 'LLVM' and 'Build' as range names)
     ledger = read_json(cfg.assignments_file, {"project": cfg.name, "assignments": {}, "ranges": {}}) or {}
     ledger.setdefault("assignments", {}).update(assignments)
+    known = {d.name for d in (cfg.features_dir / "ranges").iterdir() if (d / "index.json").exists()}
+    ghosts = sorted(k for k in (ledger.setdefault("ranges", {}) or {}) if k not in known)
+    for k in ghosts:
+        del ledger["ranges"][k]
     ledger["ranges"][label] = {"from_sha": from_sha, "to_sha": to_sha, "total": total,
                                "assigned": len(assignments), "other": len(result.other),
                                "features": len(features_out), "frozen": frozen}
     ledger["updated_at"] = now
     write_json(cfg.assignments_file, ledger)
+    if ghosts:
+        print(f"  [ledger] dropped {len(ghosts)} range key(s) without a range directory: {ghosts}", flush=True)
 
-    # catalog
-    catalog = read_json(cfg.catalog_file, {"project": cfg.name, "features": {}}) or {}
-    for f in features_out:
-        entry = catalog["features"].setdefault(f["id"], {"name": f["name"], "ranges": []})
-        entry["name"], entry["first_range"] = f["name"], label
-        if label not in entry["ranges"]:
-            entry["ranges"].append(label)
-    write_json(cfg.catalog_file, catalog)
+    # catalog: a pure index of the materialised ranges, rebuilt from disk
+    write_json(cfg.catalog_file, _rebuild_catalog(cfg))
     return {"range": label, "features": len(features_out), "other": len(result.other),
-            "total": total, "dir": str(rdir)}
+            "total": total, "dir": str(rdir), "dropped_range_keys": ghosts}

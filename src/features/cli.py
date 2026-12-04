@@ -162,6 +162,13 @@ def _dump_raw(cfg, label: str) -> None:
         (dbg / f"{label}_failed_{i:02d}.txt").write_text(raw, encoding="utf-8")
 
 
+def cmd_rematerialize(args) -> None:
+    """Rebuild a range's metadata (index, ledger, catalog) from the files on disk.  No LLM."""
+    from . import semantic
+    cfg = get_project(args.project)
+    _print(semantic.rematerialize(cfg, args.range))
+
+
 def cmd_metrics(args) -> None:
     """E4/E5/E6 metrics of reviews/PROTOCOL.md §6, computed from committed data."""
     import json
@@ -265,6 +272,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--range", required=True)
     p.add_argument("--full", action="store_true", help="list all commits per feature")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("rematerialize", help="rebuild a range's index / ledger / catalog from disk (no LLM)")
+    p.add_argument("--project", default="triton")
+    p.add_argument("--range", required=True)
+    p.set_defaults(func=cmd_rematerialize)
 
     p = sub.add_parser("metrics", help="ledger / automatic / stability metrics (PROTOCOL §6)")
     p.add_argument("--project", default="triton")

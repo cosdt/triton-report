@@ -702,6 +702,49 @@ def test_micro_features_and_ci_only_series_are_not_features():
     assert semantic._ci_test_only(rmap["eeee4444"]) and not semantic._ci_test_only(rmap["ffff5555"])
 
 
+def test_materialize_keeps_range_label_and_rebuilds_metadata(tmp_path, monkeypatch):
+    """R05 F-034: a loop variable shadowed the range label, so index["range"] became the
+    last other-area label, the ledger got ghost range keys and the catalog orphans."""
+    import json
+    from src.features import config, metrics
+    from src.features.store import read_json, write_json
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    cfg = config.get_project("triton")
+    label = "v1.0.0..v1.1.0"
+    recs = [_rec(f"{i:08x}", [f"lib/x/{i}.cc"], "Build" if i % 2 else "BUILD", "2026-09-01") for i in range(6)]
+    for r in recs:
+        r["first_seen_range"] = label
+        write_json(cfg.commits_dir / f"{r['sha']}.json", r)
+    feat = semantic.FeatureDraft("Theme", "d", "improvement", 0.8, [r["sha"] for r in recs[:3]],
+                                 {recs[0]["sha"][:12]}, ["c001"])
+    result = semantic.ClusterResult(features=[feat], other={r["sha"]: r["area"] for r in recs[3:]},
+                                    stats={"features": 1}, cluster_map={"c001": [r["sha"] for r in recs[:3]]})
+    out = semantic.materialize(cfg, label, "a" * 40, "b" * 40, result, recs)
+    rdir = cfg.features_dir / "ranges" / label
+    idx = read_json(rdir / "index.json")
+    assert idx["range"] == label and out["range"] == label
+    assert idx["other_bucket"]["by_area"] in ({"Build": 3}, {"BUILD": 3})          # one bucket, one spelling
+    ledger = read_json(cfg.assignments_file)
+    assert list(ledger["ranges"]) == [label] and ledger["ranges"][label]["other"] == 3
+    catalog = read_json(cfg.catalog_file)
+    assert list(catalog["features"]) == [feat.id or idx["features"][0]["id"]]
+    assert catalog["features"][idx["features"][0]["id"]]["first_range"] == label
+    # corruption as it happened in run I: ghost keys and orphans are cleaned by a rematerialize
+    ledger["ranges"]["Build"] = dict(ledger["ranges"][label])
+    catalog["features"][f"f-triton-{label}-0042"] = {"name": "orphan", "ranges": [label]}
+    write_json(cfg.assignments_file, ledger)
+    write_json(cfg.catalog_file, catalog)
+    assert metrics.range_metrics(cfg, label)["ledger"]["ok"] is False
+    out = semantic.rematerialize(cfg, label)
+    assert out["dropped_range_keys"] == ["Build"]
+    m = metrics.range_metrics(cfg, label)
+    assert m["ledger"]["ok"] is True and m["ledger"]["ghost_range_keys"] == [] and m["ledger"]["catalog_orphans"] == []
+    idx["range"] = "Build"                                                       # the original symptom
+    write_json(rdir / "index.json", idx)
+    m = metrics.range_metrics(cfg, label)
+    assert m["ledger"]["ok"] is False and m["ledger"]["range_name_ok"] is False and m["ledger"]["index_range"] == "Build"
+
+
 def test_links_block_and_prompt_show_structural_evidence():
     links = {("c012", "c034"): {"edges": 3, "max_weight": 1.0, "files": ["lib/Dialect/X.cpp"]},
              ("c002", "c005"): {"edges": 9, "max_weight": 1.4, "files": ["a.py"]}}
