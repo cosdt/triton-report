@@ -40,6 +40,10 @@ class Params:
     # language/core.py, a backend's compiler.py ...): they carry no signal about
     # "same piece of work" and would glue everything into giant communities.
     hub_df_max: int | None = None   # default: max(8, 2.5% of commits)
+    # Generic infrastructure files (Utility.cpp, TargetInfo.cpp, Ops.cpp, Dialect.cpp ...)
+    # are touched in passing by many different themes; they become hubs already at this
+    # document frequency (R05 F-035: df 8..16 utility files glued unrelated PRs).
+    generic_df_max: int = 4
     exclude_tests: bool = True      # test/doc paths never create edges
     exclude_registry: bool = True   # registration points (python/src/*.cc, ...) never create edges
     # Second-chance edges for commits that ended up with no edge at all (backend
@@ -51,8 +55,13 @@ class Params:
     link_min_edges: int = 2
     link_min_weight: float = 1.0
 
-_TEST_PREFIXES = ("python/test/", "test/", "unittest/", "python/tutorials/", "docs/",
-                  "benchmarks/", ".github/")
+# Directory segments (not only prefixes: third_party/*/test/, python/*/tests/ count too)
+_TEST_SEGMENTS = {"test", "tests", "unittest", "unit", "benchmarks", "tutorials", "examples", "docs"}
+
+# Generic infrastructure by exact basename: shared by many themes, so sharing them says
+# nothing about "same piece of work" (unlike ConSanNVIDIA.cpp or AccelerateMatmul.cpp)
+_GENERIC_BASENAMES = {"Utility.cpp", "Utility.h", "TargetInfo.cpp", "TargetInfo.h", "TargetInfoBase.h",
+                      "TargetFeatures.cpp", "TargetFeatures.h", "Ops.cpp", "Dialect.cpp", "Dialect.h"}
 
 # Files every other PR seems to touch because that is where things get registered
 # (C++ bindings entry points, dialect registration, TableGen op definitions, build
@@ -65,6 +74,11 @@ _REGISTRY_PATTERNS = (
     # conftest.py glued a BC-breaking frontend change and a CI warmup series into one cluster)
     "Makefile", "**/Makefile", "pytest.ini", "pyproject.toml", "setup.py", "setup.cfg",
     "**/conftest.py", "MANIFEST.in", ".pre-commit-config.yaml", "tox.ini",
+    # backend bindings / op definitions / pass registration (R05 F-035: triton_amd.cc glued
+    # the nanobind migration, abi3 wheels, TheRock and LLVM CLI changes into one cluster)
+    "third_party/*/python/*.cc", "third_party/*/*triton_*.cc",
+    "include/triton/Dialect/*/IR/*.td", "third_party/*/include/Dialect/*/IR/*.td",
+    "**/Passes.td", "python/triton/_internal_testing.py",
 )
 
 
@@ -100,7 +114,9 @@ def _dir_set(rec: dict) -> set[str]:
 
 
 def _is_test_path(path: str) -> bool:
-    return path.startswith(_TEST_PREFIXES) or path.endswith((".md", ".rst"))
+    parts = path.split("/")
+    return (path.startswith(".github/") or path.endswith((".md", ".rst"))
+            or bool(_TEST_SEGMENTS.intersection(parts[:-1])))
 
 
 def _issues(rec: dict) -> set[int]:
@@ -116,13 +132,16 @@ def _day(rec: dict) -> int:
 
 
 def hub_files(records: list[dict], p: Params) -> set[str]:
-    """Files changed by too many commits to say anything about 'same work'."""
+    """Files changed by too many commits to say anything about 'same work': more than
+    ``hub_df_max`` commits for ordinary files, more than ``generic_df_max`` for generic
+    infrastructure files."""
     df: dict[str, int] = defaultdict(int)
     for r in records:
         for f in _file_set(r):
             df[f] += 1
     hub_max = p.hub_df_max if p.hub_df_max is not None else max(8, round(0.025 * len(records)))
-    return {f for f, n in df.items() if n > hub_max}
+    return {f for f, n in df.items()
+            if n > (p.generic_df_max if f.split("/")[-1] in _GENERIC_BASENAMES else hub_max)}
 
 
 def build_edges(records: list[dict], p: Params, with_stats: bool = False):
