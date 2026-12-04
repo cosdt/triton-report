@@ -1,4 +1,6 @@
-"""OpenAI-compatible chat client (DeepSeek by default) with JSON mode and retries."""
+"""OpenAI-compatible chat client (DeepSeek by default; endpoint and model names come
+from config — FR_LLM_API_KEY / FR_LLM_API_BASE / FR_MODEL_* override the shared
+LLM_API_* variables) with JSON mode and retries."""
 from __future__ import annotations
 
 import json

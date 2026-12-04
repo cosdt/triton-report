@@ -91,7 +91,11 @@ def get_project(name: str) -> ProjectConfig:
 
 
 # LLM settings (OpenAI-compatible chat/completions endpoint).
-LLM_API_KEY_ENV = "LLM_API_KEY"
-LLM_API_BASE = os.environ.get("LLM_API_BASE", "https://api.deepseek.com").rstrip("/")
+# The feature pipeline has its own optional provider variables (FR_LLM_*) so it can
+# run on a different endpoint than the legacy per-commit pipeline, which reads
+# LLM_API_KEY / LLM_API_BASE / LLM_MODEL.  Unset -> fall back to the shared ones.
+LLM_API_KEY_ENV = "FR_LLM_API_KEY" if os.environ.get("FR_LLM_API_KEY", "").strip() else "LLM_API_KEY"
+LLM_API_BASE = (os.environ.get("FR_LLM_API_BASE") or os.environ.get("LLM_API_BASE")
+                or "https://api.deepseek.com").rstrip("/")
 MODEL_PHASE1 = os.environ.get("FR_MODEL_PHASE1", "deepseek-v4-flash")   # cheap, bulk
 MODEL_PRO = os.environ.get("FR_MODEL_PRO", "deepseek-v4-pro")          # clustering / analysis
