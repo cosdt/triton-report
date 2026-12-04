@@ -76,3 +76,18 @@ def infer_area_from_paths(paths: list[str]) -> str | None:
             key = parts[0]
         counts[key] = counts.get(key, 0) + 1
     return max(counts, key=counts.get) if counts else None
+
+
+# Known misspellings of area tags seen upstream (comparison key -> canonical key).
+_AREA_ALIASES = {"bakcend": "backend", "fronend": "frontend", "frnotend": "frontend"}
+
+
+def area_key(area: str | None) -> str | None:
+    """Comparison key for an ``[Area]`` tag: case-, space- and punctuation-insensitive.
+
+    Upstream spells the same tag as ``BACKEND`` / ``Backend`` / ``BAKCEND`` and
+    ``BC Breaking`` / ``BC-Breaking``; graph and merge logic must compare keys, not raw tags."""
+    if not area:
+        return None
+    key = re.sub(r"[^a-z0-9]", "", area.lower())
+    return _AREA_ALIASES.get(key, key)

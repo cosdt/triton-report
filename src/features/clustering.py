@@ -11,11 +11,14 @@ Weights and thresholds are the initial values from docs/design/02b §3.
 """
 from __future__ import annotations
 
+import fnmatch
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 
 import networkx as nx
+
+from .titles import area_key
 
 
 @dataclass
@@ -36,9 +39,28 @@ class Params:
     # "same piece of work" and would glue everything into giant communities.
     hub_df_max: int | None = None   # default: max(8, 2.5% of commits)
     exclude_tests: bool = True      # test/doc paths never create edges
+    exclude_registry: bool = True   # registration points (python/src/*.cc, ...) never create edges
+    # Second-chance edges for commits that ended up with no edge at all (backend
+    # lowering PRs that touch nothing but hub files): same depth-3 directory, same
+    # [Area] tag, within `weak_window_days`.  Weight equals the threshold.
+    weak_weight: float = 0.6
+    weak_window_days: int = 60
 
 _TEST_PREFIXES = ("python/test/", "test/", "unittest/", "python/tutorials/", "docs/",
                   "benchmarks/", ".github/")
+
+# Files every other PR seems to touch because that is where things get registered
+# (C++ bindings entry points, dialect registration, TableGen op definitions, build
+# lists).  Sharing them says nothing about "same piece of work".
+_REGISTRY_PATTERNS = (
+    "python/src/*.cc", "python/src/*.h", "bin/RegisterTritonDialects.h",
+    "include/triton/Dialect/*/IR/*.td",
+    "**/CMakeLists.txt", "CMakeLists.txt",
+)
+
+
+def _is_registry(path: str) -> bool:
+    return any(fnmatch.fnmatch(path, pat) for pat in _REGISTRY_PATTERNS)
 
 
 @dataclass
@@ -92,12 +114,16 @@ def hub_files(records: list[dict], p: Params) -> set[str]:
     return {f for f, n in df.items() if n > hub_max}
 
 
-def build_edges(records: list[dict], p: Params) -> list[tuple[str, str, float]]:
-    """Weighted edges between commits that share at least one file or issue."""
+def build_edges(records: list[dict], p: Params, with_stats: bool = False):
+    """Weighted edges between commits that share at least one file or issue.
+
+    Strong edges come from shared (non-hub, non-test, non-registry) files or a shared
+    issue.  Commits left without any edge then get second-chance *weak* edges
+    (see ``_weak_edges``).  With ``with_stats`` also returns the number of weak edges."""
     files = {r["sha"]: _file_set(r) for r in records}
     dirs = {r["sha"]: _dir_set(r) for r in records}
     issues = {r["sha"]: _issues(r) for r in records}
-    area = {r["sha"]: r.get("area") for r in records}
+    area = {r["sha"]: area_key(r.get("area")) for r in records}
     day = {r["sha"]: _day(r) for r in records}
 
     hubs = hub_files(records, p)
@@ -105,7 +131,8 @@ def build_edges(records: list[dict], p: Params) -> list[tuple[str, str, float]]:
     by_file: dict[str, list[str]] = defaultdict(list)
     for sha, fs in files.items():
         for f in fs:
-            if f in hubs or (p.exclude_tests and _is_test_path(f)):
+            if f in hubs or (p.exclude_tests and _is_test_path(f)) \
+                    or (p.exclude_registry and _is_registry(f)):
                 continue
             by_file[f].append(sha)
     by_issue: dict[int, list[str]] = defaultdict(list)
@@ -139,7 +166,60 @@ def build_edges(records: list[dict], p: Params) -> list[tuple[str, str, float]]:
              + p.w_time * time_term + p.w_issue * issue_term)
         if w >= p.threshold:
             edges.append((a, b, round(w, 4)))
-    return edges
+
+    n_weak = 0
+    if p.weak_weight > 0:
+        linked = {s for a, b, _ in edges for s in (a, b)}
+        weak = _weak_edges(records, p, files, area, day, linked)
+        n_weak = len(weak)
+        edges.extend(weak)
+    return (edges, n_weak) if with_stats else edges
+
+
+def _weak_key(path: str) -> str | None:
+    """Directory key for weak edges: depth 3, or the parent directory for 3-segment
+    paths.  Shallower paths (top-level files) carry no directory signal."""
+    parts = path.split("/")
+    if len(parts) >= 4:
+        return "/".join(parts[:3])
+    if len(parts) == 3:
+        return "/".join(parts[:2])
+    return None
+
+
+def _weak_edges(records: list[dict], p: Params, files: dict[str, set[str]],
+                area: dict, day: dict, linked: set[str]) -> list[tuple[str, str, float]]:
+    """Second-chance edges for commits with no strong edge.
+
+    Backend-lowering PRs often touch nothing but hub files (a backend's
+    ``LoadStoreOpToLLVM.cpp``, ``compiler.py``), so hub exclusion leaves them isolated.
+    Two unlinked commits that touch the same depth-3 directory, carry the same
+    [Area] tag and landed within ``weak_window_days`` get an edge at the threshold
+    weight: enough to pre-group a time-local series, too weak to glue a whole backend."""
+    by_dir: dict[str, list[str]] = defaultdict(list)
+    for r in records:
+        s = r["sha"]
+        if s in linked:
+            continue
+        for f in files[s]:
+            if _is_test_path(f) or (p.exclude_registry and _is_registry(f)):
+                continue
+            k = _weak_key(f)
+            if k:
+                by_dir[k].append(s)
+    out: list[tuple[str, str, float]] = []
+    seen: set[tuple[str, str]] = set()
+    for members in by_dir.values():
+        shas = sorted(set(members))
+        for i in range(len(shas)):
+            for j in range(i + 1, len(shas)):
+                a, b = shas[i], shas[j]
+                if area[a] != area[b] or abs(day[a] - day[b]) > p.weak_window_days:
+                    continue
+                if (a, b) not in seen:
+                    seen.add((a, b))
+                    out.append((a, b, round(p.weak_weight, 4)))
+    return out
 
 
 def _split_community(g: nx.Graph, members: list[str], p: Params, recs: dict[str, dict]) -> list[list[str]]:
@@ -193,7 +273,7 @@ def precluster(records: list[dict], p: Params | None = None) -> tuple[list[Clust
     """Return candidate clusters (oldest first) and graph statistics."""
     p = p or Params()
     recs = {r["sha"]: r for r in records}
-    edges = build_edges(records, p)
+    edges, n_weak = build_edges(records, p, with_stats=True)
     g = nx.Graph()
     g.add_nodes_from(recs)
     for a, b, w in edges:
@@ -228,7 +308,8 @@ def precluster(records: list[dict], p: Params | None = None) -> tuple[list[Clust
             top_paths=sorted(path_counts.items(), key=lambda kv: -kv[1])[:5],
         ))
     stats = {
-        "commits": len(records), "edges": len(edges), "hub_files": len(hub_files(records, p)),
+        "commits": len(records), "edges": len(edges), "weak_edges": n_weak,
+        "hub_files": len(hub_files(records, p)),
         "communities": len(communities), "clusters": len(clusters),
         "split_communities": n_split,
         "singletons": sum(1 for c in clusters if len(c.shas) == 1),

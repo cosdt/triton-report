@@ -18,10 +18,14 @@ CATEGORIES = ["new_feature", "improvement", "perf", "refactor", "breaking_change
               "hardware_specific", "infra_docs_tests"]
 RELEVANCE = ["none", "potentially", "likely"]
 
-# Paths that never change compiler/runtime behaviour.
+# Paths that never change compiler/runtime behaviour.  Deliberately NOT listed:
+# ``third_party/<vendor>/`` (the AMD/NVIDIA backends' actual implementation) and
+# ``include/`` (IR headers) — these are source code and must get an intent; ``cmake/``
+# is analysed too (cheap, and a core LLVM pin bump is a real change for downstream
+# backends while routine version bumps end up in "other" by category).
 _NON_CODE_PREFIXES = (
     "python/test/", "python/tutorials/", "unittest/", "test/", "tests/", "docs/",
-    ".github/", "cmake/", "examples/", "benchmarks/", "third_party/nvidia/", "include/",
+    ".github/", "examples/", "benchmarks/",
 )
 _NON_CODE_SUFFIXES = (".md", ".rst", ".txt", ".png", ".jpg", ".svg", ".yaml", ".yml")
 # Hardware-specific areas / paths: irrelevant to Ascend but still need an intent.
@@ -135,13 +139,24 @@ def analyze_batch(cfg: ProjectConfig, recs: list[dict]) -> dict[str, dict]:
 
 
 def run_phase1(cfg: ProjectConfig, force: bool = False, limit: int | None = None) -> dict:
-    """Fill phase1 for every commit record that lacks it."""
+    """Fill phase1 for every commit record that lacks it.
+
+    Also picks up records that were skipped by an *older* triage rule but are no
+    longer skipped (e.g. backend sources once treated as non-code), and records
+    whose previous batch failed (``phase1_error``)."""
     records = read_commit_records(cfg.commits_dir)
-    todo = [r for r in records.values()
-            if force or not r.get("phase1")]
+
+    def needs(r: dict) -> bool:
+        if force or not r.get("phase1") or r.get("phase1_error"):
+            return True
+        p1 = r["phase1"]
+        return bool(p1.get("skip_reason")) and not triage(cfg, r)["skip"]
+
+    todo = [r for r in records.values() if needs(r)]
+    stats_retried = sum(1 for r in todo if r.get("phase1"))
     todo.sort(key=lambda r: (r.get("committed_at", ""), r["sha"]))
-    stats = {"total": len(records), "todo": len(todo), "triaged_skip": 0, "analyzed": 0,
-             "failed": 0, "batches": 0}
+    stats = {"total": len(records), "todo": len(todo), "retried": stats_retried, "triaged_skip": 0,
+             "analyzed": 0, "failed": 0, "batches": 0}
     pending: list[dict] = []
     for rec in todo:
         t = triage(cfg, rec)
