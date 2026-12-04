@@ -4,6 +4,7 @@ LLM_API_* variables) with JSON mode and retries."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -37,6 +38,8 @@ class LLMResult:
     model: str
     usage: dict = field(default_factory=dict)
     elapsed_s: float = 0.0
+    finish_reason: str | None = None
+    truncation_retries: int = 0     # answers re-requested because they were cut off by max_tokens
 
 
 @dataclass
@@ -57,6 +60,10 @@ class Usage:
 
 TOTAL = Usage()
 VERBOSE = True
+# Sampling temperature for every pipeline call.  The server default made two runs of the
+# same input agree on only ~31% of within-feature commit pairs (R02 runs B/C); the
+# pipeline wants the most repeatable answer, not a creative one.
+DEFAULT_TEMPERATURE = float(os.environ.get("FR_TEMPERATURE", "0.1"))
 
 
 def chat(messages: list[dict], model: str, max_tokens: int = 8192, json_mode: bool = True,
@@ -72,8 +79,7 @@ def chat(messages: list[dict], model: str, max_tokens: int = 8192, json_mode: bo
     }
     if json_mode:
         body["response_format"] = {"type": "json_object"}
-    if temperature is not None:
-        body["temperature"] = temperature
+    body["temperature"] = DEFAULT_TEMPERATURE if temperature is None else temperature
     last: Exception | None = None
     for attempt in range(retries + 1):
         t0 = time.time()
@@ -85,16 +91,21 @@ def chat(messages: list[dict], model: str, max_tokens: int = 8192, json_mode: bo
             if resp.status_code != 200:
                 raise LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}")
             data = resp.json()
-            content = data["choices"][0]["message"]["content"] or ""
+            choice = data["choices"][0]
+            content = choice["message"]["content"] or ""
             if not content.strip():
                 raise LLMError("empty content")
             usage = data.get("usage", {})
             TOTAL.add(usage)
+            reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
             if VERBOSE:
                 print(f"    [llm {model}] {usage.get('prompt_tokens', '?')}+"
-                      f"{usage.get('completion_tokens', '?')} tok, {time.time() - t0:.1f}s",
+                      f"{usage.get('completion_tokens', '?')} tok"
+                      + (f" (reasoning {reasoning})" if reasoning else "")
+                      + f", finish={choice.get('finish_reason')}, {time.time() - t0:.1f}s",
                       file=sys.stderr, flush=True)
-            return LLMResult(content=content, model=model, usage=usage, elapsed_s=time.time() - t0)
+            return LLMResult(content=content, model=model, usage=usage, elapsed_s=time.time() - t0,
+                             finish_reason=choice.get("finish_reason"))
         except (requests.RequestException, KeyError, IndexError, ValueError, LLMError) as exc:
             last = exc
             if attempt < retries:
@@ -126,9 +137,38 @@ def parse_json(text: str) -> object:
     raise LLMError(f"no JSON found in model output: {s[:200]!r}")
 
 
+_COMPACT = ("注意：你上一次的回答因为超过长度上限被截断了。请重新输出完整的 JSON，并严格精简：core 只列构成主体的 "
+            "commit（每个特性不超过 10 个），definition 不超过 40 个字，commits 与 moves 只在确有必要时输出，"
+            "不要重复 clusters 里已经包含的 commit。只输出 JSON。")
+
+# raw answers that could not be parsed (written to features/_debug by the CLI)
+LAST_FAILED: list[str] = []
+
+
 def chat_json(messages: list[dict], model: str, **kw) -> tuple[object, LLMResult]:
+    """Chat in JSON mode.  If the answer was cut off by ``max_tokens`` (finish_reason
+    ``length``), retry once with an explicit compactness instruction."""
     res = chat(messages, model, json_mode=True, **kw)
-    return parse_json(res.content), res
+    try:
+        return parse_json(res.content), res
+    except LLMError:
+        if res.finish_reason != "length":
+            LAST_FAILED.append(res.content)
+            raise
+    if messages[-1].get("role") != "user":
+        LAST_FAILED.append(res.content)
+        raise LLMError(f"truncated JSON output ({len(res.content)} chars) and cannot re-prompt")
+    retry = messages[:-1] + [{"role": "user", "content": messages[-1]["content"] + "\n\n" + _COMPACT}]
+    second = chat(retry, model, json_mode=True, **kw)
+    second.truncation_retries = res.truncation_retries + 1
+    for k in ("prompt_tokens", "completion_tokens"):
+        second.usage[k] = int(second.usage.get(k, 0)) + int(res.usage.get(k, 0))
+    second.elapsed_s += res.elapsed_s
+    try:
+        return parse_json(second.content), second
+    except LLMError:
+        LAST_FAILED.append(second.content)
+        raise
 
 
 __all__ = ["LLMError", "LLMResult", "Usage", "TOTAL", "chat", "chat_json", "parse_json",
