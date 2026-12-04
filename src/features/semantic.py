@@ -605,8 +605,11 @@ def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
         drafts, other2 = _to_drafts(data, pseudo, recs, sha12)
         other.update(other2)
 
-    # 2b. pre-clusters are atomic; nothing is forced at community level
-    judged = {"judged": set()}
+    # 2b. linked cluster pairs the grouping separated: pairwise judgment, then join
+    judged, u = resolve_linked_pairs(cfg, drafts, other, cmap, links, recs)
+    spend(u)
+    usage["calls"] += u.get("calls", 0)
+    stats.update({k: v for k, v in judged.items() if k != "judged"})
     drafts = [d for d in drafts if d.shas]
 
     # 2c. clusters the grouping declared mixed
@@ -1211,6 +1214,180 @@ def bucket_kind(d: FeatureDraft, recs: dict[str, dict], common: set[str], hubs: 
         if total and linked / total < 0.10 and _area_share(recs, shas) < BUCKET_AREA_SHARE:
             return "bucket"
     return None
+
+
+LINK_PAIR_MIN_WEIGHT = 1.3    # one edge this strong = several shared files, or a file and an issue
+LINK_PAIR_MIN_EDGES = 4       # ... or at least this many edges between the two clusters ...
+LINK_PAIR_MIN_DENSITY = 0.2   # ... that are dense relative to the cluster sizes
+LINK_PAIR_MAX = 20            # bound on pairwise judgments per range (one call; in R04's three
+                               # benchmark runs the judge found 0 same-theme pairs among 180)
+LINK_PAIR_BATCH = 20          # pairs per call
+
+
+def link_candidates(drafts: list[FeatureDraft], other: dict[str, str], cmap: dict[str, clustering.Cluster],
+                    links: dict) -> list[tuple[str, str, dict]]:
+    """Linked cluster pairs that ended up in different places (two features, or a feature
+    and other), strongest structural evidence first, at most ``LINK_PAIR_MAX``."""
+    holders: dict[str, list[int]] = defaultdict(list)
+    for i, d in enumerate(drafts):
+        for cid in d.cluster_ids:
+            holders[cid].append(i)
+
+    def place(cid: str):
+        """(ok, feature index or None for other); not ok when the cluster is split over
+        several features."""
+        hs = holders.get(cid, [])
+        if len(hs) == 1:
+            return True, hs[0]
+        if not hs and all(s in other for s in cmap[cid].shas):
+            return True, None
+        return False, None
+
+    out = []
+    for (a, b), e in links.items():
+        if a not in cmap or b not in cmap:
+            continue
+        oka, pa = place(a)
+        okb, pb = place(b)
+        if not (oka and okb) or pa == pb:
+            continue
+        dense = e["edges"] / (len(cmap[a].shas) * len(cmap[b].shas))
+        if e["max_weight"] < LINK_PAIR_MIN_WEIGHT and not (e["edges"] >= LINK_PAIR_MIN_EDGES and dense >= LINK_PAIR_MIN_DENSITY):
+            continue
+        out.append((a, b, e))
+    out.sort(key=lambda x: (-round(x[2]["max_weight"], 2), -x[2]["edges"], x[0], x[1]))
+    return out[:LINK_PAIR_MAX]
+
+
+def _pair_prompt(items: list[tuple[str, str, dict, int | None, int | None]],
+                 drafts: list[FeatureDraft], cmap: dict, recs: dict[str, dict]) -> str:
+    def where(cid: str, di: int | None) -> str:
+        if di is None:
+            return "other（未归属）"
+        d = drafts[di]
+        return f"特性 {d.name!r}（{len(d.shas)} 个 commit）：{d.definition}"
+
+    parts = []
+    for a, b, e, ia, ib in items:
+        parts.append(
+            f"对 ({a}, {b})：强边 {e['edges']} 条（最强 {e['max_weight']:.2f}）"
+            + (f"，共享 {', '.join(e['files'][:3])}" if e["files"] else "") + "\n"
+            f"  簇 {a}（{len(cmap[a].shas)} 个 commit）→ {where(a, ia)}\n"
+            + "\n".join("    " + ln for ln in clustering.render_cluster(cmap[a], recs, 6).splitlines()[1:]) + "\n"
+            f"  簇 {b}（{len(cmap[b].shas)} 个 commit）→ {where(b, ib)}\n"
+            + "\n".join("    " + ln for ln in clustering.render_cluster(cmap[b], recs, 6).splitlines()[1:]))
+    return ("下面是若干对候选簇。每一对的成员都共同改过同一个非测试、非枢纽文件（结构证据），但分组时被放进了不同的"
+            "位置。逐对判断：两者是否描述同一个主题（同一个能力或同一个改造），应该放进同一个特性？\n\n"
+            "原则：\n"
+            "- 结构证据只是必要条件：不同主题的 PR 也会碰同一个文件（同一个后端里的不同功能、同一个 pass 的不同改造、"
+            "构建脚本被各种改动顺带修改）。\n"
+            "- 同一系列的连续工作是同一主题：同一个功能的主 PR 和后续修复、同一个工具的多轮改进、同一个硬件能力的多个 PR，"
+            "即使标题差别很大。\n"
+            "- 拿不准时回答 false：宁可保留两个小特性，也不要合并成大杂烩。\n\n"
+            '输出 JSON：{"decisions": [{"pair": ["c012", "c034"], "same_theme": true}, ...]}\n\n'
+            + "\n\n".join(parts))
+
+
+def _join_linked(drafts: list[FeatureDraft], other: dict[str, str], cmap: dict[str, clustering.Cluster],
+                 same: set[frozenset[str]], recs: dict[str, dict]) -> tuple[int, int]:
+    """Union-find over the pairs judged 'same theme'; every component that spans several
+    places is moved (whole clusters) into the feature holding most of its commits.
+    Returns (components joined, commits moved)."""
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for pr in same:
+        a, b = sorted(pr)
+        parent[find(a)] = find(b)
+    comp: dict[str, list[str]] = defaultdict(list)
+    for x in list(parent):
+        comp[find(x)].append(x)
+    holder = {cid: i for i, d in enumerate(drafts) for cid in d.cluster_ids}
+    order = lambda x: (recs[x].get("committed_at", ""), x)  # noqa: E731
+    joins = moved = 0
+    for root, cids in sorted(comp.items()):
+        in_features = [c for c in cids if c in holder]
+        if not in_features or len({holder[c] for c in in_features}) == 1 and len(in_features) == len(cids):
+            continue                                 # all in other, or all in one feature already
+        sizes: dict[int, int] = defaultdict(int)
+        for cid in in_features:
+            sizes[holder[cid]] += len(cmap[cid].shas)
+        target_di = max(sizes, key=lambda i: (sizes[i], len(drafts[i].shas), -i))
+        t = drafts[target_di]
+        for cid in sorted(cids):
+            shas = cmap[cid].shas
+            src_i = holder.get(cid)
+            if src_i == target_di:
+                continue
+            moving = set(shas)
+            if src_i is None:
+                for s in shas:
+                    other.pop(s, None)
+            else:
+                src = drafts[src_i]
+                t.core |= {x[:12] for x in moving if x[:12] in src.core}
+                src.core -= {x[:12] for x in moving}
+                src.shas = [x for x in src.shas if x not in moving]
+                src.cluster_ids = [c for c in src.cluster_ids if c != cid]
+            t.shas = sorted(set(t.shas) | moving, key=order)
+            t.cluster_ids.append(cid)
+            moved += len(shas)
+        print(f"  [links] {' + '.join(sorted(cids))} judged the same theme -> joined into {t.name!r}",
+              flush=True)
+        joins += 1
+    return joins, moved
+
+
+def resolve_linked_pairs(cfg: ProjectConfig, drafts: list[FeatureDraft], other: dict[str, str],
+                         cmap: dict[str, clustering.Cluster], links: dict, recs: dict[str, dict]
+                         ) -> tuple[dict, dict]:
+    """The pairwise step for F-011: every linked cluster pair the grouping separated is
+    asked 'same theme?' (strongest evidence first, bounded); 'yes' pairs are joined."""
+    stats = {"link_pairs_candidates": 0, "link_pairs_judged": 0, "link_pairs_same": 0,
+             "link_joins": 0, "link_moved_commits": 0}
+    cands = link_candidates(drafts, other, cmap, links)
+    stats["link_pairs_candidates"] = len(cands)
+    if not cands:
+        return {**stats, "judged": set()}, {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+    holder = {cid: i for i, d in enumerate(drafts) for cid in d.cluster_ids}
+    in_other = {cid for cid, c in cmap.items() if all(s in other for s in c.shas)}
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+    same: set[frozenset[str]] = set()
+    judged: set[frozenset[str]] = set()
+    for i in range(0, len(cands), LINK_PAIR_BATCH):
+        batch = cands[i:i + LINK_PAIR_BATCH]
+        data, res = chat_json([{"role": "system", "content": _SYSTEM},
+                               {"role": "user", "content": _pair_prompt(
+                                   [(a, b, e, holder.get(a), holder.get(b)) for a, b, e in batch],
+                                   drafts, cmap, recs)}],
+                              model=MODEL_PRO, max_tokens=4000)
+        LAST_RAW.append(res.content)
+        usage["prompt_tokens"] += res.usage.get("prompt_tokens", 0)
+        usage["completion_tokens"] += res.usage.get("completion_tokens", 0)
+        usage["calls"] += 1
+        said = set()
+        for d in (data or {}).get("decisions") or []:  # type: ignore[union-attr]
+            pr = d.get("pair") if isinstance(d, dict) else None
+            if isinstance(pr, list) and len(pr) == 2:
+                said.add(frozenset(str(x) for x in pr))
+                if d.get("same_theme") is True:
+                    same.add(frozenset(str(x) for x in pr))
+        for a, b, _ in batch:
+            judged.add(frozenset((a, b)))
+        missing = [frozenset((a, b)) for a, b, _ in batch if frozenset((a, b)) not in said]
+        if missing:
+            print(f"  [links] {len(missing)} pair(s) without a decision -> treated as different", flush=True)
+    stats["link_pairs_judged"] = len(judged)
+    stats["link_pairs_same"] = len(same)
+    joins, moved = _join_linked(drafts, other, cmap, same, recs)
+    stats["link_joins"], stats["link_moved_commits"] = joins, moved
+    return {**stats, "judged": judged}, usage
 
 
 def _apply_split_requests(cfg: ProjectConfig, requests: list[dict], cmap: dict[str, clustering.Cluster],
