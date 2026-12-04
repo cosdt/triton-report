@@ -116,9 +116,12 @@
       .sort((a, b) => (IMPACT_ORDER[a.impact_level] - IMPACT_ORDER[b.impact_level]) || (b.commit_count - a.commit_count));
     const others = view.other_commits || [];
     const otherByArea = Object.entries(index.other_bucket?.by_area || {}).sort((a, b) => b[1] - a[1]);
+    // features re-clustered but not re-analysed yet: say so instead of leaving the columns blank
+    const unanalyzed = triton && k.features > 0 && (k.impact?.unanalyzed || 0) === k.features;
 
     setHTML(app, `
       <div class="page-head"><h1>总览</h1><span class="muted">${esc(view.project)} · ${esc(view.range)} · ${esc(view.from_date || '?')} ~ ${esc(view.to_date || 'now')}${triton && view.context_note ? ' · ' + esc(view.context_note) : ''}</span></div>
+      ${unanalyzed ? '<div class="notice">聚类评估中：本区间的特性来自最近一次聚类，昇腾影响与适配方案尚未按当前特性重新分析，聚类稳定后统一更新。</div>' : ''}
       <div class="kpi-grid">
         <div class="kpi"><div class="label">特性</div><div class="value">${k.features}</div><div class="sub">单 commit 特性 ${k.single_commit_features} · 平均置信度 ${k.mean_confidence}</div></div>
         <div class="kpi"><div class="label">commit 总数</div><div class="value">${k.total_commits}</div><div class="sub">归属特性 ${k.feature_commits} · 其他变更 ${k.other_commits}（${pct(k.other_commits, k.total_commits)}）</div></div>

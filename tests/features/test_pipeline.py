@@ -102,7 +102,7 @@ def test_validate_grouping_catches_missing_and_duplicate():
     assert "not assigned" in semantic._validate_grouping(missing, ids, sha12)
     bad_move = {"features": [{"name": "A", "definition": "d", "clusters": ["c001"]}],
                 "other_clusters": ["c002", "c003"], "moves": [{"sha": "zzz", "to": 0}]}
-    assert "unknown sha" in semantic._validate_grouping(bad_move, ids, sha12)
+    assert "atomic" in semantic._validate_grouping(bad_move, ids, sha12)   # clusters cannot be split
 
 
 def test_to_drafts_applies_moves_and_other():
@@ -138,10 +138,9 @@ def test_apply_ops_merge_rename_split():
          {"op": "split", "feature": 0, "commits": [recs[0]["sha"][:12]], "name": "A-part",
           "definition": "dp", "kind": "improvement"}],
         [d0, d1, d2], {}, rmap, sha12)
-    assert [d.name for d in drafts] == ["AB", "C2", "A-part"]
+    assert [d.name for d in drafts] == ["AB", "C2"]          # self-check splits are ignored since R04
     ab = drafts[0]
-    assert ab.shas == [r["sha"] for r in recs[1:5]]
-    assert drafts[2].shas == [recs[0]["sha"]] and drafts[2].kind == "improvement"
+    assert ab.shas == [r["sha"] for r in recs[:5]]
 
 
 def test_target_range():
@@ -299,13 +298,23 @@ def test_revert_follows_the_original_commit():
     recs[0]["pr"] = 1001
     recs[1]["title"], recs[1]["pr"] = 'Revert "[NVIDIA] Do thing (#1001)"', 1002
     recs[2]["title"], recs[2]["pr"] = 'Reland "[NVIDIA] Do thing (#1001)"', 1003
+    recs[3]["title"], recs[3]["pr"] = 'Revert "[NVIDIA] Other thing"', 1004     # quoted title, no PR number
+    recs[3]["desc"] = "Other thing"
+    recs[0]["desc"] = "Do thing"
     d0 = semantic.FeatureDraft("Thing", "d", "new_feature", 0.8, [recs[0]["sha"]], {recs[0]["sha"][:12]}, ["c1"])
     d1 = semantic.FeatureDraft("Other feature", "d", "improvement", 0.8, [recs[1]["sha"], recs[3]["sha"]], set(), ["c2"])
     other = {recs[2]["sha"]: "X"}
+    by_pr, by_desc = semantic.revert_index(rmap)
+    assert semantic.revert_target(recs[3], by_pr, by_desc) is None      # no original "Other thing" in range
     assert semantic.follow_reverts([d0, d1], other, rmap) == 2
     assert set(d0.shas) == {recs[0]["sha"], recs[1]["sha"], recs[2]["sha"]}
     assert d0.core == {recs[0]["sha"][:12]}             # followers are related, not core
     assert d1.shas == [recs[3]["sha"]] and other == {}
+    # quoted title with the original present in the range
+    recs[3]["title"] = 'Revert "[NVIDIA] Do thing (#1001)"'
+    assert semantic.revert_target(recs[3], by_pr, by_desc) == recs[0]["sha"]
+    recs[3]["title"] = '[BACKEND] Revert "[NVIDIA] Do thing"'
+    assert semantic.revert_target(recs[3], by_pr, by_desc) == recs[0]["sha"]   # tags + no PR number
 
 
 def test_prune_moves_unlinked_related_to_other():
@@ -319,8 +328,8 @@ def test_prune_moves_unlinked_related_to_other():
     d = semantic.FeatureDraft("Autotuner", "d", "improvement", 0.8, [r["sha"] for r in recs],
                               {recs[0]["sha"][:12]}, ["c1"])
     other: dict = {}
-    out = semantic.prune_unlinked_related([d], other, rmap)
-    assert out[0].shas == [recs[0]["sha"], recs[1]["sha"], recs[3]["sha"]]   # same dir kept, revert exempt
+    out, demoted = semantic.prune_unlinked_related([d], other, rmap)
+    assert demoted == 0 and out[0].shas == [recs[0]["sha"], recs[1]["sha"], recs[3]["sha"]]   # same dir kept, revert exempt
     assert set(other) == {recs[2]["sha"], recs[4]["sha"]}  # unrelated backend fix and unlinked test -> other
 
 
@@ -435,15 +444,18 @@ def test_rescue_stranded_series_with_scripted_model(monkeypatch):
     d = semantic.FeatureDraft("Other feature", "def", "improvement", 0.8,
                               [r["sha"] for r in rest], {rest[0]["sha"][:12]}, ["c1"])
     other = {r["sha"]: "GSan" for r in gsan}
-    assert semantic._stranded_series([d], other, rmap) == [sorted((r["sha"] for r in gsan), key=lambda s: (rmap[s]["date"], s))]
-    # a feature whose core carries the tag means the series is not stranded
+    series = semantic._stranded_series([d], other, rmap)
+    labels = {why for why, _ in series}
+    assert labels == {"都带着 [GSan] 标签", "都改动了目录 lib/gsan"}      # same dir AND same tag
+    assert all(len(shas) == 10 for _, shas in series)
+    # a feature whose core carries the tag means the tag series is not stranded
     d2 = semantic.FeatureDraft("GSan", "def", "new_feature", 0.8, [r["sha"] for r in gsan[:2]],
                                {gsan[0]["sha"][:12]}, ["c2"])
     assert semantic._stranded_series([d, d2], other, rmap) == []
 
     def fake(messages, model, **kw):
         prompt = messages[-1]["content"]
-        assert "GSan" in prompt and "Other feature" in prompt
+        assert "GSan" in prompt and "Other feature" in prompt and "不是特性" in prompt
         return ({"new": {"name": "GSan sanitizer", "definition": "d", "kind": "new_feature",
                          "core": [gsan[0]["sha"][:12]]},
                  "assignments": [{"sha": r["sha"][:12], "to": "new"} for r in gsan[:8]]
@@ -452,9 +464,307 @@ def test_rescue_stranded_series_with_scripted_model(monkeypatch):
 
     monkeypatch.setattr(semantic, "chat_json", fake)
     drafts = [d]
-    report = semantic.rescue_stranded_series(get_project("triton"), drafts, other, rmap)
+    report, _usage = semantic.rescue_stranded_series(get_project("triton"), drafts, other, rmap)
     assert len(drafts) == 2 and drafts[1].name == "GSan sanitizer" and len(drafts[1].shas) == 8
     assert drafts[1].core == {gsan[0]["sha"][:12]}
     assert len(drafts[0].shas) == 7 and gsan[8]["sha"] in drafts[0].shas   # attached to the existing feature
     assert list(other) == [gsan[9]["sha"]]                                   # truly misc stays
-    assert report == {"GSan (10)": "8 -> new feature, 1 -> existing, 1 stay in other"}
+    assert len(report) == 1 and "8 -> new feature, 1 -> existing, 1 stay in other" in next(iter(report.values()))
+    assert next(iter(report)).endswith("(10)")
+
+    # with pre-clusters: a moved commit takes its cluster-mates out of other (clusters stay atomic)
+    other = {r["sha"]: "GSan" for r in gsan}
+    drafts = [semantic.FeatureDraft("Other feature", "def", "improvement", 0.8,
+                                    [r["sha"] for r in rest], {rest[0]["sha"][:12]}, ["c1"])]
+    cmap = {"c009": clustering.Cluster("c009", [gsan[8]["sha"], gsan[9]["sha"]], "", "")}
+    monkeypatch.setattr(semantic, "chat_json", fake)
+    semantic.rescue_stranded_series(get_project("triton"), drafts, other, rmap, cmap)
+    assert gsan[9]["sha"] in drafts[0].shas and not other            # the mate follows to the same feature
+
+    # a rescued "feature" that is pure CI/build noise goes back to other
+    ci = [_rec(f"aa{i:04x}", [".github/workflows/ci.yml", "cmake/llvm-build-info.json"], "CI", "2026-09-01") for i in range(8)]
+    rest2 = [_rec(f"bb{i:04x}", ["lib/other/x.cc"], "X", "2026-09-01") for i in range(30)]   # CI stays a rare tag
+    recs2 = ci + rest2
+    rmap2 = {r["sha"]: r for r in recs2}
+    drafts2 = [semantic.FeatureDraft("Other feature", "def", "improvement", 0.8, [r["sha"] for r in rest2], set(), ["c1"])]
+    other2 = {r["sha"]: "CI" for r in ci}
+    monkeypatch.setattr(semantic, "chat_json", lambda messages, model, **kw: (
+        {"new": {"name": "CI warmup", "definition": "d", "kind": "infra_docs_tests"},
+         "assignments": [{"sha": r["sha"][:12], "to": "new"} for r in ci]},
+        LLMResult("{}", model, {"prompt_tokens": 1, "completion_tokens": 1})))
+    report2, _ = semantic.rescue_stranded_series(get_project("triton"), drafts2, other2, rmap2, None, set(), set())
+    assert len(drafts2) == 1 and len(other2) == 8 and "back to other" in next(iter(report2.values()))
+
+
+# --------------------------------------------------------------------------- review round 3 (R04): structural prior
+
+def _themed(n_themes=4, per=3, prefix="lib/theme"):
+    recs = []
+    for t in range(n_themes):
+        for i in range(per):
+            recs.append(_rec(f"{t:04x}{i:04x}", [f"{prefix}{t}/core.cc", f"{prefix}{t}/p{i}.cpp"], area=f"T{t}",
+                             day=f"2026-09-{i + 1:02d}"))
+    return recs
+
+
+def test_clusters_carry_community_and_cross_cluster_links():
+    recs = _themed(3, 3)
+    recs[3]["files"] += [{"path": "lib/theme0/core.cc", "status": "M", "additions": 1, "deletions": 0},
+                         {"path": "lib/theme0/p0.cpp", "status": "M", "additions": 1, "deletions": 0}]   # one tight bridge
+    clusters, stats = clustering.precluster(recs, clustering.Params(hub_df_max=100))
+    assert all(c.community >= 0 for c in clusters) and len(clusters) == 3   # cliques stay separate
+    holder = {s: c.cluster_id for c in clusters for s in c.shas}
+    links = clustering.cluster_links(recs, clusters, clustering.Params(hub_df_max=100, weak_weight=0.0))
+    assert set(links) == {tuple(sorted((holder["00000000"], holder["00010000"])))}
+    link = links[next(iter(links))]
+    assert link["edges"] == 3 and link["max_weight"] >= 1.0 and "lib/theme0/core.cc" in link["files"]  # one edge per theme-0 commit
+
+
+def test_validate_grouping_is_hard_checks_only():
+    recs = [_rec(f"{i:08x}", ["x"]) for i in range(5)]
+    sha12 = semantic._sha12_map(recs)
+    clusters = _cl([recs[0]["sha"]], [recs[1]["sha"]], [recs[2]["sha"]], [recs[3]["sha"]], [recs[4]["sha"]])
+    ids = set(clusters)
+    ok = {"features": [{"name": "A", "definition": "d", "clusters": ["c001", "c002"]},
+                       {"name": "B", "definition": "d", "clusters": ["c003", "c004", "c005"]}],
+          "other_clusters": []}
+    assert semantic._validate_grouping(ok, ids, sha12) is None
+    with_moves = {"features": [{"name": "A", "definition": "d", "clusters": sorted(ids)}],
+                  "moves": [{"sha": recs[0]["sha"][:12], "to": 0}]}
+    assert "atomic" in semantic._validate_grouping(with_moves, ids, sha12)
+    missing = {"features": [{"name": "A", "definition": "d", "clusters": ["c001"]}], "other_clusters": ["c002"]}
+    assert "not assigned" in semantic._validate_grouping(missing, ids, sha12)
+    # a leftover 'separate' list is ignored (there is no community constraint any more)
+    leftover = dict(ok, separate=[{"clusters": ["c001", "c002"], "reason": "x"}])
+    assert semantic._validate_grouping(leftover, ids, sha12) is None
+    notes = semantic._repair_grouping(leftover, ids, sha12)
+    assert "separate" not in leftover and notes == []
+
+
+def _linked_fixture():
+    """Three clusters: a and b share a file with a strong edge (max weight >= 1.3),
+    c is only loosely tied to a (one edge at the threshold)."""
+    recs = _themed(3, 2)
+    rmap = {r["sha"]: r for r in recs}
+    clusters, _ = clustering.precluster(recs, clustering.Params(hub_df_max=100))
+    cmap = {c.cluster_id: c for c in clusters}
+    a, b, c = (clusters[i].cluster_id for i in range(3))
+    links = {(a, b): {"edges": 3, "max_weight": 1.5, "files": ["lib/x/a.cc"]},
+             (a, c): {"edges": 1, "max_weight": 0.7, "files": ["lib/y/b.cc"]}}
+    return rmap, cmap, a, b, c, links
+
+
+def test_link_candidates_rank_strong_pairs_and_skip_weak_ones():
+    rmap, cmap, a, b, c, links = _linked_fixture()
+    d0 = semantic.FeatureDraft("A", "d", "improvement", 0.8, list(cmap[a].shas), {cmap[a].shas[0][:12]}, [a])
+    d1 = semantic.FeatureDraft("B", "d", "improvement", 0.8, list(cmap[b].shas), set(), [b])
+    other = {s: "AMD" for s in cmap[c].shas}
+    cands = semantic.link_candidates([d0, d1], other, cmap, links)
+    assert [x[:2] for x in cands] == [(a, b)]                 # (a, c) is too weak to judge
+    d2 = semantic.FeatureDraft("C", "d", "improvement", 0.8, list(cmap[c].shas), set(), [c])
+    other = {}
+    cands = semantic.link_candidates([d0, d1, d2], other, cmap,
+                                     {(a, b): {"edges": 3, "max_weight": 1.5, "files": []},
+                                      (b, c): {"edges": 6, "max_weight": 0.8, "files": []},
+                                      (a, c): {"edges": 2, "max_weight": 0.7, "files": []}})
+    assert [x[:2] for x in cands] == [(a, b), (b, c)]          # strongest edge first, dense pair kept
+    # a cluster split over two features (parts of a split) is never a candidate
+    d0.cluster_ids, d1.cluster_ids = [a], [a]
+    assert semantic.link_candidates([d0, d1], {}, cmap, links) == []
+
+
+def test_join_linked_moves_whole_clusters_and_keeps_core():
+    rmap, cmap, a, b, c, links = _linked_fixture()
+    d0 = semantic.FeatureDraft("A", "d", "improvement", 0.8, list(cmap[a].shas), {cmap[a].shas[0][:12]}, [a])
+    d1 = semantic.FeatureDraft("B", "d", "improvement", 0.8, list(cmap[b].shas), {cmap[b].shas[0][:12]}, [b])
+    other = {s: "AMD" for s in cmap[c].shas}
+    joins, moved = semantic._join_linked([d0, d1], other, cmap, {frozenset((a, b)), frozenset((a, c))}, rmap)
+    assert joins == 1 and moved == len(cmap[b].shas) + len(cmap[c].shas)
+    assert set(d0.shas) == set(cmap[a].shas) | set(cmap[b].shas) | set(cmap[c].shas) and d1.shas == []
+    assert d0.core == {cmap[a].shas[0][:12], cmap[b].shas[0][:12]} and not other     # pulled out of other
+    assert sorted(d0.cluster_ids) == sorted([a, b, c])
+    # a component that already sits in one feature is left alone
+    d2 = semantic.FeatureDraft("A", "d", "improvement", 0.8, list(cmap[a].shas) + list(cmap[b].shas), set(), [a, b])
+    assert semantic._join_linked([d2], {}, cmap, {frozenset((a, b))}, rmap) == (0, 0)
+    # everything in other: nothing to join into
+    assert semantic._join_linked([], {s: "AMD" for c_ in (a, b) for s in cmap[c_].shas}, cmap,
+                                 {frozenset((a, b))}, rmap) == (0, 0)
+
+
+def test_resolve_linked_pairs_with_scripted_model(monkeypatch):
+    from src.features.llm import LLMResult
+    rmap, cmap, a, b, c, links = _linked_fixture()
+    recs4 = _themed(4, 2)
+    prompts = []
+
+    def fake(messages, model, **kw):
+        prompt = messages[-1]["content"]
+        prompts.append(prompt)
+        assert "逐对判断" in prompt and "same_theme" in prompt
+        # the model answers only one of the two pairs; the unanswered pair counts as 'different'
+        return {"decisions": [{"pair": [a, b], "same_theme": True}]}, \
+               LLMResult("{}", model, {"prompt_tokens": 7, "completion_tokens": 3})
+
+    monkeypatch.setattr(semantic, "chat_json", fake)
+    monkeypatch.setattr(semantic, "LINK_PAIR_BATCH", 2)
+    d0 = semantic.FeatureDraft("A", "d", "improvement", 0.8, list(cmap[a].shas), set(), [a])
+    d1 = semantic.FeatureDraft("B", "d", "improvement", 0.8, list(cmap[b].shas), set(), [b])
+    other = {s: "AMD" for s in cmap[c].shas}
+    links2 = {(a, b): {"edges": 3, "max_weight": 1.5, "files": ["lib/x/a.cc"]},
+              (a, c): {"edges": 4, "max_weight": 1.4, "files": []}}
+    stats, usage = semantic.resolve_linked_pairs(None, [d0, d1], other, cmap, links2, rmap)
+    assert stats["link_pairs_judged"] == 2 and stats["link_pairs_same"] == 1 and stats["link_joins"] == 1
+    assert stats["link_moved_commits"] == len(cmap[b].shas) and set(d0.shas) == set(cmap[a].shas) | set(cmap[b].shas)
+    assert usage == {"prompt_tokens": 7, "completion_tokens": 3, "calls": 1}
+    assert len(prompts) == 1 and "other（未归属）" in prompts[0] and f"特性 'A'" in prompts[0]
+    assert recs4                      # (fixture kept for readability of the test module)
+    assert semantic.resolve_linked_pairs(None, [], {}, cmap, {}, rmap)[0]["link_pairs_judged"] == 0
+
+
+def test_bucket_kind_structural_tests():
+    infra = [_rec(f"aaaa{i:04d}", ["cmake/llvm-build-info.json", ".github/workflows/ci.yml"], "CI", "2026-09-01") for i in range(4)]
+    code = [_rec(f"bbbb{i:04d}", [f"lib/x{i}/a.cc", f"lib/x{i}/b.cc"], "X", "2026-09-01") for i in range(4)]
+    unrelated = [_rec(f"cccc{i:04d}", [f"lib/u{i}/only{i}.cc"], f"U{i}", "2026-09-01") for i in range(12)]
+    recs = infra + code + unrelated
+    rmap = {r["sha"]: r for r in recs}
+    hubs: set = set()
+    d_infra = semantic.FeatureDraft("LLVM build & pin maintenance", "d", "infra_docs_tests", 0.7,
+                                    [r["sha"] for r in infra] + [r["sha"] for r in code], set(), ["c1"])
+    assert semantic.bucket_kind(d_infra, rmap, set(), hubs) == "infra"        # half of the commits are pure build noise
+    d_bucket = semantic.FeatureDraft("Lowering micro-optimizations", "d", "perf", 0.7,
+                                     [r["sha"] for r in unrelated], set(), ["c2"])
+    assert semantic.bucket_kind(d_bucket, rmap, set(), hubs) == "bucket"      # no pair shares anything
+    for r in unrelated:
+        r["area"] = "ConSan"                                                  # one rare tag: a tree-wide series
+    assert semantic.bucket_kind(d_bucket, rmap, set(), hubs) is None          # ... is not a bucket
+    assert semantic._area_share(rmap, d_bucket.shas) == 1.0
+    d_ok = semantic.FeatureDraft("Theme", "d", "improvement", 0.7, [r["sha"] for r in code], set(), ["c3"])
+    assert semantic.bucket_kind(d_ok, rmap, set(), hubs) is None
+    assert semantic._JOINT_NAME.search("Blackwell MMA, TMEM & packed arithmetic")
+    assert semantic._JOINT_NAME.search("Pipeliner & loop/thread-locality passes")
+    assert not semantic._JOINT_NAME.search("NVIDIA Rubin and Blackwell support")
+
+
+def test_core_audit_demotes_stray_core():
+    recs = [_rec("aaaa0000", ["python/triton/runtime/autotuner.py"]),
+            _rec("bbbb1111", ["python/triton/runtime/autotuner.py"]),
+            _rec("cccc2222", ["python/triton/runtime/helpers.py"]),
+            _rec("dddd3333", ["third_party/amd/backend/compiler.py"], "AMD")]
+    rmap = {r["sha"]: r for r in recs}
+    d = semantic.FeatureDraft("Autotuner", "d", "improvement", 0.8, [r["sha"] for r in recs],
+                              {recs[0]["sha"][:12], recs[1]["sha"][:12], recs[3]["sha"][:12]}, ["c1"])
+    out, demoted = semantic.prune_unlinked_related([d], {}, rmap)
+    assert demoted == 1 and recs[3]["sha"][:12] not in out[0].core          # AMD compiler.py is not autotuner core
+    assert set(out[0].shas) == {recs[0]["sha"], recs[1]["sha"], recs[2]["sha"]}   # ... and then pruned as a stray
+
+
+def test_prune_keeps_pre_clusters_atomic():
+    recs = [_rec("aaaa0000", ["python/triton/runtime/autotuner.py"]),
+            _rec("bbbb1111", ["python/triton/runtime/autotuner.py"]),            # core: autotuner files
+            _rec("cccc2222", ["python/triton/runtime/autotuner.py", "lib/x/only.cc"], "Y"),   # linked through autotuner.py
+            _rec("dddd3333", ["lib/x/only.cc"], "Y")]                           # same pre-cluster as cccc, no core link
+    rmap = {r["sha"]: r for r in recs}
+    d = semantic.FeatureDraft("Autotuner", "d", "improvement", 0.8, [r["sha"] for r in recs],
+                              {recs[0]["sha"][:12], recs[1]["sha"][:12]}, ["c1"])
+    out, _ = semantic.prune_unlinked_related([d], {}, rmap)                     # without clusters: dddd is a stray
+    assert recs[3]["sha"] not in out[0].shas
+    d = semantic.FeatureDraft("Autotuner", "d", "improvement", 0.8, [r["sha"] for r in recs],
+                              {recs[0]["sha"][:12], recs[1]["sha"][:12]}, ["c1"])
+    cluster_of = {recs[2]["sha"]: "c009", recs[3]["sha"]: "c009"}               # its cluster-mate stays -> it stays
+    out, _ = semantic.prune_unlinked_related([d], {}, rmap, cluster_of)
+    assert set(out[0].shas) == {r["sha"] for r in recs}
+
+
+def test_make_parts_atomic_keeps_pre_clusters_together():
+    a, b, c = "aaaa0000", "bbbb1111", "cccc2222"
+    p0 = semantic.FeatureDraft("P0", "d", "improvement", 0.8, [a, c], {a[:12]}, ["c1"])
+    p1 = semantic.FeatureDraft("P1", "d", "improvement", 0.8, [b], {b[:12]}, ["c1"])
+    out = semantic._make_parts_atomic([p0, p1], {"aaaa0000": "c009", "bbbb1111": "c009", "cccc2222": "c023"})
+    assert [p.shas for p in out] == [[a, c, b]]              # tie (one member each side): the larger part wins
+    assert out[0].core == {a[:12]}                           # b is only related in its new part
+    assert semantic._make_parts_atomic([p0, p1], None) == [p0, p1]
+    p0 = semantic.FeatureDraft("P0", "d", "improvement", 0.8, [a], set(), ["c1"])
+    p1 = semantic.FeatureDraft("P1", "d", "improvement", 0.8, [b, c, "dddd3333"], set(), ["c1"])
+    out = semantic._make_parts_atomic([p0, p1], {"aaaa0000": "c009", "bbbb1111": "c009", "cccc2222": "c023"})
+    assert [p.shas for p in out] == [[b, c, "dddd3333", a]]  # majority side wins even though it is not larger
+
+
+def test_micro_features_and_ci_only_series_are_not_features():
+    recs = [_rec("aaaa0000", ["lib/x/a.cc"]), _rec("bbbb1111", ["lib/x/b.cc"]), _rec("cccc2222", ["lib/x/c.cc"]),
+            _rec("dddd3333", ["lib/y/d.cc"]), _rec("eeee4444", [".github/workflows/ci.yml", "Makefile", "python/test/unit/t.py"]),
+            _rec("ffff5555", ["python/test/unit/t.py", "lib/Dialect/A.cc"])]
+    rmap = {r["sha"]: r for r in recs}
+    big = semantic.FeatureDraft("Theme", "d", "improvement", 0.8, ["aaaa0000", "bbbb1111", "cccc2222"], {"aaaa0000"}, ["c1"])
+    micro = semantic.FeatureDraft("One PR", "d", "improvement", 0.8, ["dddd3333"], {"dddd3333"}, ["c2"])
+    other: dict = {}
+    out, names = semantic.dissolve_micro_features([big, micro], other, rmap)
+    assert out == [big] and names == ["One PR"] and list(other) == ["dddd3333"]
+    assert semantic._ci_test_only(rmap["eeee4444"]) and not semantic._ci_test_only(rmap["ffff5555"])
+
+
+def test_links_block_and_prompt_show_structural_evidence():
+    links = {("c012", "c034"): {"edges": 3, "max_weight": 1.0, "files": ["lib/Dialect/X.cpp"]},
+             ("c002", "c005"): {"edges": 9, "max_weight": 1.4, "files": ["a.py"]}}
+    text = semantic._links_block(links)
+    assert "c002–c005：9 条边，最强 1.40" in text and "lib/Dialect/X.cpp" in text
+    assert text.index("c002–c005") < text.index("c012–c034")          # strongest edge first
+    assert semantic._links_block({}) == ""
+    assert "社区" not in text and "必须放进同一个特性" not in text
+    p = semantic._prompt("v3.8.0..v3.9.0", 684, ["簇 c001：2 个 commit"], 10, 27, "triton", text)
+    assert "簇是原子的" in p and '"separate"' not in p and '"split_clusters"' in p and '"moves"' not in p
+    assert "跨簇强边" in p and "不要用 & 或逗号" in p
+
+
+def test_precluster_is_reproducible_across_processes():
+    """Louvain iterates over node sets; with string nodes the result depended on the
+    process hash seed, so every run started from different pre-clusters (found in R04)."""
+    import hashlib
+    import json
+    import os
+    import subprocess
+    recs = []
+    for i in range(60):
+        theme = i % 6
+        recs.append(_rec(f"{i:08x}", [f"lib/t{theme}/mod{i % 3}.cc", f"lib/t{theme}/shared.cc"], f"T{theme}",
+                         f"2026-09-{(i % 27) + 1:02d}", issues=[100 + theme]))
+    code = ("import sys; sys.path.insert(0, '.'); import json\n"
+            "from src.features import clustering\n"
+            "recs = json.load(sys.stdin)\n"
+            "clusters, stats = clustering.precluster(recs)\n"
+            "print(sorted(tuple(c.shas) for c in clusters))\n")
+    sigs = set()
+    for seed in ("0", "1", "12345"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        out = subprocess.run([sys.executable, "-c", code], input=json.dumps(recs), text=True,
+                             capture_output=True, env=env, check=True).stdout
+        sigs.add(hashlib.md5(out.encode()).hexdigest())
+    assert len(sigs) == 1
+    rev = clustering.precluster(list(reversed(recs)))[0]
+    assert sorted(tuple(c.shas) for c in rev) == sorted(tuple(c.shas) for c in clustering.precluster(recs)[0])
+
+
+def test_group_with_retry_keeps_the_better_attempt(monkeypatch):
+    """A retry that raises the other ratio must not replace the first, better attempt."""
+    from src.features.llm import LLMResult
+    recs = _themed(10, 2)
+    rmap = {r["sha"]: r for r in recs}
+    sha12 = semantic._sha12_map(recs)
+    clusters, _ = clustering.precluster(recs, clustering.Params(hub_df_max=100))
+    cmap = {c.cluster_id: c for c in clusters}
+    ids = list(cmap)
+    assert len(ids) == 10
+    first = {"features": [{"name": f"F{i}", "definition": "d", "clusters": [c]} for i, c in enumerate(ids[:9])]
+             + [{"name": "F9", "definition": "d", "clusters": [ids[9]]}],   # 10 features: target for 20 commits is (5, 8)
+             "other_clusters": []}
+    worse = {"features": [{"name": f"G{i}", "definition": "d", "clusters": [c]} for i, c in enumerate(ids[:5])],
+             "other_clusters": ids[5:]}                                           # 50% into other
+    answers = [first, worse]
+
+    def fake(messages, model, **kw):
+        return answers.pop(0), LLMResult("{}", model, {"prompt_tokens": 10, "completion_tokens": 5})
+
+    monkeypatch.setattr(semantic, "chat_json", fake)
+    data, usage = semantic._group_with_retry([{"role": "user", "content": "x"}], set(ids), sha12,
+                                             count_range=(5, 8), clusters=cmap, recs_by_sha=rmap)
+    assert len(data["features"]) == 10 and not data["other_clusters"]     # first attempt kept
+    assert usage["retries"] == 1 and usage["prompt_tokens"] == 20          # both attempts are paid for
