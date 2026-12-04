@@ -21,7 +21,9 @@ except Exception:  # pragma: no cover
 
 
 class LLMError(RuntimeError):
-    pass
+    def __init__(self, msg: str, status: int | None = None):
+        super().__init__(msg)
+        self.status = status
 
 
 def _api_key() -> str:
@@ -66,8 +68,11 @@ VERBOSE = True
 DEFAULT_TEMPERATURE = float(os.environ.get("FR_TEMPERATURE", "0.1"))
 
 
+TIMEOUT = int(os.environ.get("FR_LLM_TIMEOUT", "900"))   # glm-5.4 needs up to ~7 min on long prompts
+
+
 def chat(messages: list[dict], model: str, max_tokens: int = 8192, json_mode: bool = True,
-         timeout: int = 600, retries: int = 2, temperature: float | None = None) -> LLMResult:
+         timeout: int = TIMEOUT, retries: int = 2, temperature: float | None = None) -> LLMResult:
     """One chat completion.  ``thinking`` is disabled (DeepSeek v4 default would
     otherwise spend max_tokens on hidden reasoning)."""
     key = _api_key()
@@ -89,7 +94,7 @@ def chat(messages: list[dict], model: str, max_tokens: int = 8192, json_mode: bo
                                           "Content-Type": "application/json"},
                                  json=body, timeout=timeout)
             if resp.status_code != 200:
-                raise LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                raise LLMError(f"HTTP {resp.status_code}: {resp.text[:300]}", status=resp.status_code)
             data = resp.json()
             choice = data["choices"][0]
             content = choice["message"]["content"] or ""
@@ -109,7 +114,8 @@ def chat(messages: list[dict], model: str, max_tokens: int = 8192, json_mode: bo
         except (requests.RequestException, KeyError, IndexError, ValueError, LLMError) as exc:
             last = exc
             if attempt < retries:
-                time.sleep(3 * (attempt + 1))
+                # rate limits (429) need a real pause; everything else a short one
+                time.sleep(30 * (attempt + 1) if getattr(exc, "status", None) == 429 else 3 * (attempt + 1))
     raise LLMError(f"chat failed after {retries + 1} attempts: {last}")
 
 

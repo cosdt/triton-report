@@ -167,14 +167,17 @@ def cmd_metrics(args) -> None:
     import json
     from pathlib import Path
     from . import metrics
-    from .store import read_json, write_json
+    from .store import read_commit_records, read_json, write_json
     cfg = get_project(args.project)
     out = metrics.range_metrics(cfg, args.range)
     assign = metrics.range_assignments(cfg, args.range)
     if args.compare:
         snap = read_json(Path(args.compare), {}) or {}
         out["compare_with"] = str(args.compare)
-        out["stability"] = metrics.compare_assignments(snap.get("assignments", {}), assign)
+        recs = {sha: rec for sha, rec in read_commit_records(cfg.commits_dir).items()
+                if rec.get("first_seen_range") == args.range}
+        out["stability"] = metrics.compare_assignments(snap.get("assignments", {}), assign,
+                                                       metrics.strong_pairs(recs))
     if args.snapshot:
         write_json(Path(args.snapshot), {"range": args.range, "project": cfg.name,
                                          "features": out["features"], "assignments": assign})

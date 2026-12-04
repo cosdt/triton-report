@@ -3,9 +3,11 @@
 Commits are nodes; an edge exists when two commits look like the same piece
 of work: they change the same files (dominant signal), the same directories,
 carry the same ``[Area]`` tag, reference the same issue, or land close in
-time.  Communities found on this graph are *candidate clusters* — a compact
-way to hand a few hundred commits to the LLM.  Cluster boundaries are not
-trusted; the LLM merges, splits and names them (see semantic.py).
+time.  Communities found on this graph are the *candidate clusters* — and
+since review round 4 they are atomic units for the LLM, which merges them
+into theme-level features, asks for a split of the rare mixed cluster, and
+judges linked pairs pairwise (see semantic.py).  The result is reproducible:
+the same commits always give the same clusters (integer node ids, sorted edges).
 
 Weights and thresholds are the initial values from docs/design/02b §3.
 """
@@ -45,6 +47,9 @@ class Params:
     # [Area] tag, within `weak_window_days`.  Weight equals the threshold.
     weak_weight: float = 0.6
     weak_window_days: int = 60
+    # cross-cluster structural evidence shown to the model / used for pairwise checks
+    link_min_edges: int = 2
+    link_min_weight: float = 1.0
 
 _TEST_PREFIXES = ("python/test/", "test/", "unittest/", "python/tutorials/", "docs/",
                   "benchmarks/", ".github/")
@@ -56,6 +61,10 @@ _REGISTRY_PATTERNS = (
     "python/src/*.cc", "python/src/*.h", "bin/RegisterTritonDialects.h",
     "include/triton/Dialect/*/IR/*.td",
     "**/CMakeLists.txt", "CMakeLists.txt",
+    # build / test configuration that unrelated PRs touch in passing (R04: Makefile +
+    # conftest.py glued a BC-breaking frontend change and a CI warmup series into one cluster)
+    "Makefile", "**/Makefile", "pytest.ini", "pyproject.toml", "setup.py", "setup.cfg",
+    "**/conftest.py", "MANIFEST.in", ".pre-commit-config.yaml", "tox.ini",
 )
 
 
@@ -73,6 +82,8 @@ class Cluster:
     types: list[str] = field(default_factory=list)
     top_paths: list[tuple[str, int]] = field(default_factory=list)
     split_from: str | None = None
+    community: int = -1         # Louvain community before the size cut; -1 when unknown
+    cohesive: bool = True       # False: held together only by weak (same dir + area + time) edges
 
 
 def _dir_key(path: str, depth: int = 2) -> str:
@@ -152,8 +163,10 @@ def build_edges(records: list[dict], p: Params, with_stats: bool = False):
                 a, b = shas[i], shas[j]
                 candidates.add((a, b) if a < b else (b, a))
 
+    # sorted: set iteration order depends on the process hash seed, and Louvain's result
+    # depends on the edge insertion order -- the pre-clusters must be the same in every run
     edges: list[tuple[str, str, float]] = []
-    for a, b in candidates:
+    for a, b in sorted(candidates):
         shared = len((files[a] & files[b]) - hubs)
         file_term = min(1.0, shared / p.k_files) if shared else 0.0
         da, db = dirs[a], dirs[b]
@@ -172,7 +185,7 @@ def build_edges(records: list[dict], p: Params, with_stats: bool = False):
         linked = {s for a, b, _ in edges for s in (a, b)}
         weak = _weak_edges(records, p, files, area, day, linked)
         n_weak = len(weak)
-        edges.extend(weak)
+        edges.extend(sorted(weak))
     return (edges, n_weak) if with_stats else edges
 
 
@@ -222,41 +235,43 @@ def _weak_edges(records: list[dict], p: Params, files: dict[str, set[str]],
     return out
 
 
-def _split_community(g: nx.Graph, members: list[str], p: Params, recs: dict[str, dict]) -> list[list[str]]:
+def _split_community(g: nx.Graph, members: list[int], p: Params, order: dict[int, str],
+                     files_of: dict[int, list[str]]) -> list[list[int]]:
     """Break an oversized community into pieces <= max_cluster.
 
     First try harder: re-run Louvain on the sub-graph with increasing resolution
     (giant communities are usually loose confederations held together by a few
     medium-frequency files).  Fall back to directory packing for whatever is
-    still too big."""
+    still too big.  Nodes are integer ids (see ``precluster``)."""
     sub = g.subgraph(members)
     res = p.resolution
     for _ in range(4):
         res *= 2
-        comms = [list(c) for c in nx.community.louvain_communities(
+        comms = [sorted(c) for c in nx.community.louvain_communities(
             sub, weight="weight", resolution=res, seed=p.seed)]
         if all(len(c) <= p.max_cluster for c in comms) and len(comms) > 1:
-            return [sorted(c, key=lambda s: recs[s].get("committed_at", "")) for c in comms]
-    out: list[list[str]] = []
+            return [sorted(c, key=order.get) for c in comms]
+    out: list[list[int]] = []
     for c in comms:
         if len(c) > p.max_cluster:
-            out.extend(_split_by_dir(c, recs, p.max_cluster))
+            out.extend(_split_by_dir(c, files_of, order, p.max_cluster))
         else:
-            out.append(sorted(c, key=lambda s: recs[s].get("committed_at", "")))
+            out.append(sorted(c, key=order.get))
     return out
 
 
-def _split_by_dir(shas: list[str], recs: dict[str, dict], max_size: int) -> list[list[str]]:
+def _split_by_dir(nodes: list[int], files_of: dict[int, list[str]], order: dict[int, str],
+                  max_size: int) -> list[list[int]]:
     """Greedy packing of a too-big community into chunks that keep directories together."""
-    groups: dict[str, list[str]] = defaultdict(list)
-    for sha in shas:
-        fs = [f["path"] for f in recs[sha].get("files", [])]
+    groups: dict[str, list[int]] = defaultdict(list)
+    for n in nodes:
+        fs = files_of[n]
         key = _dir_key(fs[0], 3) if fs else "(none)"
-        groups[key].append(sha)
-    chunks: list[list[str]] = []
-    current: list[str] = []
-    for key in sorted(groups, key=lambda k: -len(groups[k])):
-        g = groups[key]
+        groups[key].append(n)
+    chunks: list[list[int]] = []
+    current: list[int] = []
+    for key in sorted(groups, key=lambda k: (-len(groups[k]), k)):
+        g = sorted(groups[key], key=order.get)
         if current and len(current) + len(g) > max_size:
             chunks.append(current)
             current = []
@@ -274,26 +289,41 @@ def precluster(records: list[dict], p: Params | None = None) -> tuple[list[Clust
     p = p or Params()
     recs = {r["sha"]: r for r in records}
     edges, n_weak = build_edges(records, p, with_stats=True)
+    # Louvain iterates over sets of nodes; for string nodes that order depends on the
+    # process hash seed and the optimisation lands in a different local optimum every
+    # time.  Integer node ids (sorted shas) make the whole pre-clustering reproducible.
+    ids = sorted(recs)
+    idx = {s: i for i, s in enumerate(ids)}
     g = nx.Graph()
-    g.add_nodes_from(recs)
+    g.add_nodes_from(range(len(ids)))
     for a, b, w in edges:
-        g.add_edge(a, b, weight=w)
-    communities = [list(c) for c in nx.community.louvain_communities(
+        g.add_edge(idx[a], idx[b], weight=w)
+    communities = [sorted(c) for c in nx.community.louvain_communities(
         g, weight="weight", resolution=p.resolution, seed=p.seed)]
-    communities.sort(key=lambda c: min(_day(recs[s]) for s in c))
+    communities.sort(key=lambda c: min(_day(recs[ids[i]]) for i in c))
 
-    flat: list[list[str]] = []
+    order = {i: recs[s].get("committed_at", "") for s, i in idx.items()}
+    files_of = {i: [f["path"] for f in recs[s].get("files", [])] for s, i in idx.items()}
+    if p.weak_weight > 0:
+        strong = {tuple(sorted((a, b))) for a, b, _ in build_edges(records, Params(**{**p.__dict__, "weak_weight": 0.0}))}
+    else:
+        strong = {tuple(sorted((a, b))) for a, b, _ in edges}
+
+    def to_shas(chunk: list[int]) -> list[str]:
+        return [ids[i] for i in chunk]
+
+    flat: list[tuple[int, list[str]]] = []      # (community index, members)
     n_split = 0
-    for comm in communities:
+    for gi, comm in enumerate(communities):
         if len(comm) > p.max_cluster:
-            for chunk in _split_community(g, comm, p, recs):
-                flat.append(sorted(chunk, key=lambda s: recs[s].get("committed_at", "")))
+            for chunk in _split_community(g, comm, p, order, files_of):
+                flat.append((gi, to_shas(chunk)))
             n_split += 1
         else:
-            flat.append(sorted(comm, key=lambda s: recs[s].get("committed_at", "")))
+            flat.append((gi, to_shas(comm)))
 
     clusters: list[Cluster] = []
-    for i, shas in enumerate(flat, 1):
+    for i, (gi, shas) in enumerate(flat, 1):
         rs = [recs[s] for s in shas]
         path_counts: dict[str, int] = defaultdict(int)
         for r in rs:
@@ -306,6 +336,8 @@ def precluster(records: list[dict], p: Params | None = None) -> tuple[list[Clust
             cluster_id=f"c{i:03d}", shas=shas, first_date=dates[0], last_date=dates[-1],
             areas=areas, types=types,
             top_paths=sorted(path_counts.items(), key=lambda kv: -kv[1])[:5],
+            community=gi,
+            cohesive=len(shas) < 2 or any((x, y) in strong for i, x in enumerate(shas) for y in shas[i + 1:]),
         ))
     stats = {
         "commits": len(records), "edges": len(edges), "weak_edges": n_weak,
@@ -314,9 +346,38 @@ def precluster(records: list[dict], p: Params | None = None) -> tuple[list[Clust
         "split_communities": n_split,
         "singletons": sum(1 for c in clusters if len(c.shas) == 1),
         "isolated_nodes": sum(1 for n in g.nodes if g.degree(n) == 0),
+        "nodes": g.number_of_nodes(),
+        "loose_clusters": sum(1 for c in clusters if not c.cohesive),
         "largest": max((len(c.shas) for c in clusters), default=0),
     }
     return clusters, stats
+
+
+def cluster_links(records: list[dict], clusters: list[Cluster], p: Params | None = None
+                   ) -> dict[tuple[str, str], dict]:
+    """Strong-edge evidence *between* pre-clusters: for every pair of clusters that has
+    at least ``link_min_edges`` file/issue-sharing edges between their members (or one
+    edge with weight >= ``link_min_weight``), how many edges, the max weight and up to
+    three shared files.  Shown to the grouping model as clues and used to pick the pairs
+    for the pairwise same-theme judgment (``semantic.resolve_linked_pairs``)."""
+    p = p or Params(weak_weight=0.0)
+    edges = build_edges(records, p)
+    recs = {r["sha"]: r for r in records}
+    cid = {s: c.cluster_id for c in clusters for s in c.shas}
+    acc: dict[tuple[str, str], dict] = {}
+    for a, b, w in edges:
+        ca, cb = cid[a], cid[b]
+        if ca == cb:
+            continue
+        key = (ca, cb) if ca < cb else (cb, ca)
+        e = acc.setdefault(key, {"edges": 0, "max_weight": 0.0, "files": []})
+        e["edges"] += 1
+        e["max_weight"] = max(e["max_weight"], w)
+        shared = sorted({f["path"] for f in recs[a].get("files", [])} & {f["path"] for f in recs[b].get("files", [])})[:2]
+        for f in shared:
+            if f not in e["files"] and len(e["files"]) < 3:
+                e["files"].append(f)
+    return {k: v for k, v in acc.items() if v["edges"] >= p.link_min_edges or v["max_weight"] >= p.link_min_weight}
 
 
 def render_cluster(c: Cluster, recs: dict[str, dict], max_commits: int = 12) -> str:
@@ -331,7 +392,7 @@ def render_cluster(c: Cluster, recs: dict[str, dict], max_commits: int = 12) -> 
     paths = ", ".join(f"{k}({n})" for k, n in c.top_paths) or "(none)"
     lines = [
         f"簇 {c.cluster_id}：{len(c.shas)} 个 commit，{c.first_date} ~ {c.last_date}，"
-        f"areas {c.areas or '-'}，types {c.types or '-'}",
+        f"areas {c.areas or '-'}，types {c.types or '-'}" + ("" if c.cohesive else "，松散（成员没有共同改过的文件，只是同目录、同 area、时期相近）"),
         f"  路径：{paths}",
     ]
     for sha in c.shas[:max_commits]:
