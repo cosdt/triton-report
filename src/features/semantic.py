@@ -169,7 +169,7 @@ def _selfcheck_prompt(items: list[str], candidates: list[tuple[int, int, str]] |
 特性列表：
 
 """ + "\n\n".join(items)
-    return text.replace("{cand}", cand)
+    return text
 
 
 # --------------------------------------------------------------------------- helpers
