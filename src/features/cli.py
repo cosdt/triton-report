@@ -67,7 +67,8 @@ def cmd_cluster(args) -> None:
     print(f"[cluster] {cfg.name} {label}: {len(records)} commits", flush=True)
     try:
         result = semantic.cluster_records(cfg, label, records, params,
-                                          selfcheck_rounds=0 if args.no_selfcheck else 2)
+                                          selfcheck_rounds=0 if args.no_selfcheck else 2,
+                                          groupings=args.groupings)
         stats = {k: v for k, v in result.stats.items()}
         _print(stats)
         out = semantic.materialize(cfg, label, from_sha, to_sha, result, records, frozen=args.frozen)
@@ -235,6 +236,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--frozen", action="store_true", help="mark the range as frozen (closed)")
     p.add_argument("--no-selfcheck", action="store_true")
     p.add_argument("--param", action="append", default=[], help="k_files=2 threshold=0.6 ...")
+    p.add_argument("--groupings", type=int, default=3,
+                   help="independent grouping runs behind the consensus (3 = Step B majority; 1 = single grouping)")
     p.set_defaults(func=cmd_cluster)
 
     p = sub.add_parser("ascend-context", help="write ascend map.json and patch_catalog.json")

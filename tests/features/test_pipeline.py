@@ -404,17 +404,20 @@ def test_cluster_records_end_to_end_with_scripted_model(monkeypatch, tmp_path):
     seen: list[str] = []
 
     def fake_chat_json(messages, model, **kw):
-        prompt = messages[-1]["content"]
+        prompt = next((m["content"] for m in messages if m["role"] == "user"), messages[-1]["content"])
         res = LLMResult("{}", model, {"prompt_tokens": 1, "completion_tokens": 1})
         if prompt.startswith("下面是 Triton 编译器"):
             seen.append("group")
             ids = sorted(set(re.findall(r"簇 (c\d+)", prompt)))
             feats = [{"name": f"Theme {n}", "definition": "d", "kind": "new_feature", "clusters": [c], "core": []}
-                     for n, c in enumerate(ids)]
-            return {"features": feats, "other_clusters": [], "moves": []}, res
+                     for n, c in enumerate(ids[:-1])]                   # the last cluster goes to other ...
+            return {"features": feats, "other_clusters": ids[-1:], "moves": []}, res   # ... in every run
         if prompt.startswith("下面是自动聚类得到的特性列表"):
             seen.append("selfcheck")
             return {"ops": []}, res
+        if prompt.startswith("下面这些特性的提交集合在多轮共识后"):
+            seen.append("refresh")
+            return {"features": []}, res
         if '"decisions"' in prompt:
             seen.append("dedup")
             return {"decisions": []}, res
@@ -422,15 +425,40 @@ def test_cluster_records_end_to_end_with_scripted_model(monkeypatch, tmp_path):
 
     monkeypatch.setattr(semantic, "chat_json", fake_chat_json)
     result = semantic.cluster_records(cfg, "r", recs, clustering.Params(hub_df_max=100), selfcheck_rounds=2)
-    assert seen[0] == "group" and "selfcheck" in seen
-    assert len(result.features) == 5 and not result.other
+    assert seen.count("group") >= 3 and "selfcheck" not in seen   # Step B: 3 groupings, deterministic consensus, no noisy selfcheck
+    assert result.stats["groupings"] == 3 and result.stats["consensus_units"] == 4
+    assert result.stats["consensus_clusters_dropped_by_vote"] == 1
+    assert len(result.features) == 4 and len(result.other) == 5                  # other in every run -> stays in other
     assert all(len(d.shas) == 5 for d in result.features)
     out = semantic.materialize(cfg, "r", "a" * 40, "b" * 40, result, recs)
-    assert out["features"] == 5 and out["other"] == 0
+    assert out["features"] == 4 and out["other"] == 5
     idx = json.loads((cfg.features_dir / "ranges" / "r" / "index.json").read_text())
-    assert len(idx["features"]) == 3 + 2 and idx["other_bucket"]["count"] == 0
+    assert len(idx["features"]) == 4 and idx["other_bucket"]["count"] == 5
     ledger = json.loads(cfg.assignments_file.read_text())
     assert len(ledger["assignments"]) == 25
+
+
+def test_consensus_groups_majority_and_avg_linkage():
+    cmap = {f"c{i}": clustering.Cluster(f"c{i}", [f"{i:08x}" * 5, f"{i + 10:08x}" * 5], "", "") for i in range(1, 7)}
+    # 3 runs:
+    # - c1+c2 together in 2/3 -> merged into one group
+    # - c3 together with c1+c2 in only 1/3 -> stays separate, appears in ambiguous pairs
+    # - c4 in a feature in 2/3 -> kept; c5 in only 1/3 -> dropped to other; c6 in 0/3 -> dropped to other
+    run1 = {"features": [{"name": "F1", "definition": "d", "clusters": ["c1", "c2", "c3"]},
+                         {"name": "F4", "definition": "d", "clusters": ["c4"]}], "other_clusters": ["c5", "c6"]}
+    run2 = {"features": [{"name": "G1", "definition": "d", "clusters": ["c1", "c2"]},
+                         {"name": "G3", "definition": "d", "clusters": ["c3", "c4"]}], "other_clusters": ["c5", "c6"]}
+    run3 = {"features": [{"name": "H1", "definition": "d", "clusters": ["c1"]},
+                         {"name": "H2", "definition": "d", "clusters": ["c2"]},
+                         {"name": "H3", "definition": "d", "clusters": ["c3", "c5"]}], "other_clusters": ["c4", "c6"]}
+    groups, ambiguous, votes = semantic.consensus_groups([run1, run2, run3], cmap)
+    assert groups == [["c1", "c2"], ["c3"], ["c4"]]          # c5 (1/3) and c6 (0/3) voted to other
+    assert votes == {"c1": 3, "c2": 3, "c3": 3, "c4": 2, "c5": 1, "c6": 0}
+    amb_pairs = {(i, j) for i, j, _ in ambiguous}
+    assert amb_pairs == {(0, 1), (1, 2)}                      # (c1+c2, c3) in run1; (c3, c4) in run2
+    merged = semantic._merge_consensus_groups(groups, [(1, 2)], cmap)
+    assert merged == [["c1", "c2"], ["c3", "c4"]]
+    assert semantic.consensus_range(684) == (15, 32) and semantic.consensus_range(25) == (5, 8)
 
 
 def test_rescue_stranded_series_with_scripted_model(monkeypatch):
@@ -891,3 +919,76 @@ def test_group_with_retry_keeps_the_better_attempt(monkeypatch):
                                              count_range=(5, 8), clusters=cmap, recs_by_sha=rmap)
     assert len(data["features"]) == 10 and not data["other_clusters"]     # first attempt kept
     assert usage["retries"] == 1 and usage["prompt_tokens"] == 20          # both attempts are paid for
+
+
+def test_demote_grab_bags_counts_commits_not_clusters():
+    """R07 F-040: NVIDIA Rubin (11-commit cluster + 3 singletons = 3/4 clusters, 3/14 commits)
+    was demoted as a catch-all because singleton share was computed over clusters."""
+    recs = [_rec(f"aa00{i:04x}", [f"lib/d{i}/f{i}.cc"], f"A{i % 5}", "2026-09-01") for i in range(14)]
+    rmap = {r["sha"]: r for r in recs}
+    clusters = {
+        "c001": clustering.Cluster("c001", [r["sha"] for r in recs[:11]], "", ""),
+        "c002": clustering.Cluster("c002", [recs[11]["sha"]], "", ""),
+        "c003": clustering.Cluster("c003", [recs[12]["sha"]], "", ""),
+        "c004": clustering.Cluster("c004", [recs[13]["sha"]], "", ""),
+    }
+    data = {"features": [{"name": "NVIDIA Rubin enablement", "definition": "d",
+                          "clusters": ["c001", "c002", "c003", "c004"]}], "other_clusters": []}
+    notes = semantic._demote_grab_bags(data, clusters, rmap)
+    assert len(data["features"]) == 1 and not data["other_clusters"] and not notes
+    # whereas 13 unrelated singletons spread over 13 dirs IS demoted
+    singles = {f"s{i:03d}": clustering.Cluster(f"s{i:03d}", [r["sha"]], "", "") for i, r in enumerate(recs)}
+    data2 = {"features": [{"name": "Scattered", "definition": "d", "clusters": list(singles)}], "other_clusters": []}
+    notes2 = semantic._demote_grab_bags(data2, singles, rmap)
+    assert not data2["features"] and len(data2["other_clusters"]) == 14 and any("looks like a catch-all" in x for x in notes2)
+
+
+def test_small_features_merge_formal_only_and_reject_empty_summary(tmp_path, monkeypatch):
+    """R07 F-041 / F-032: fallback merges into formal (>max_size) features BEFORE _substantial,
+    never into another micro feature; explicit new_themes stay intact; E4 rejects empty summary."""
+    from src.features import config, metrics
+    from src.features.llm import LLMResult
+    from src.features.store import write_json
+
+    recs = [_rec(f"bb00{i:04x}", [f"lib/formal/f{i}.cc"]) for i in range(3)]
+    recs.append(_rec("cc000001", ["lib/formal/f1.cc"]))                    # shares file with formal
+    recs[-1]["diff_stat"] = {"additions": 300, "deletions": 10}            # substantial! must STILL merge into formal first
+    recs.append(_rec("cc000002", ["lib/micro/m.cc"]))                      # two micro features sharing lib/micro/m.cc ...
+    recs.append(_rec("dd000001", ["lib/micro/m.cc"]))                      # ... must NOT merge into each other (formal only)
+    rmap = {r["sha"]: r for r in recs}
+
+    formal = semantic.FeatureDraft("Formal", "formal def", "improvement", 0.8, [r["sha"] for r in recs[:3]], {recs[0]["sha"][:12]}, ["c1"])
+    m1 = semantic.FeatureDraft("Sub PR", "sub def", "improvement", 0.7, [recs[3]["sha"]], {recs[3]["sha"][:12]}, ["c2"])
+    m2 = semantic.FeatureDraft("Micro 2", "m2 def", "improvement", 0.7, [recs[4]["sha"]], {recs[4]["sha"][:12]}, ["c3"])
+    m3 = semantic.FeatureDraft("Tiny", "tiny def", "improvement", 0.7, [recs[5]["sha"]], {recs[5]["sha"][:12]}, ["c4"])
+    other: dict = {}
+    out, _ = semantic.dissolve_micro_features([formal, m1, m2, m3], other, rmap)
+    assert len(out) == 1 and out[0] is formal and recs[3]["sha"] in formal.shas
+    assert set(other) == {recs[4]["sha"], recs[5]["sha"]}
+
+    # batch LLM assignment: explicit new_theme of 1 commit is kept, and E4 catches empty summary
+    m_new = semantic.FeatureDraft("Single PR", "single def", "new_feature", 0.7, [recs[5]["sha"]], {recs[5]["sha"][:12]}, ["c4"])
+    drafts = [formal, m_new]
+
+    def fake(messages, model, **kw):
+        return ({"new_themes": [{"name": "Standalone", "definition": "独立特性定义", "kind": "new_feature", "candidates": [0]}],
+                 "assignments": []}, LLMResult("{}", model, {"prompt_tokens": 5, "completion_tokens": 5}))
+
+    monkeypatch.setattr(semantic, "chat_json", fake)
+    names, usage = semantic.assign_small_features(None, drafts, {}, rmap)
+    kept = [d for d in drafts if d.shas]
+    assert len(kept) == 2 and any(d.name == "Standalone" and d.definition == "独立特性定义" for d in kept)
+    assert usage["calls"] == 1 and any("Standalone" in x for x in names)
+
+    # E4 rejects a feature with an empty summary
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    cfg = config.get_project("triton")
+    for r in recs[:3]:
+        r["first_seen_range"] = "v1..v2"
+        write_json(cfg.commits_dir / f"{r['sha']}.json", r)
+    bad = semantic.FeatureDraft("No summary", "", "improvement", 0.7, [r["sha"] for r in recs[:3]], {recs[0]["sha"][:12]}, ["c1"])
+    semantic.materialize(cfg, "v1..v2", "a" * 40, "b" * 40,
+                         semantic.ClusterResult(features=[bad], other={}, stats={"features": 1}, cluster_map={}), recs[:3])
+    m = metrics.range_metrics(cfg, "v1..v2")
+    assert m["ledger"]["ok"] is False and len(m["ledger"]["features_without_summary"]) == 1
+
