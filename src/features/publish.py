@@ -84,7 +84,7 @@ def publish_range(cfg: ProjectConfig, label: str) -> dict:
     from .store import write_json
     write_json(out, view)
     manifest = publish_manifest()
-    return {"written": str(out), "kpi": view["kpi"], "manifest": manifest["projects"].keys()}
+    return {"written": str(out), "kpi": view["kpi"], "manifest": sorted(manifest["projects"])}
 
 
 def publish_manifest() -> dict:

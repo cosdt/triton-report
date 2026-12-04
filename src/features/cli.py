@@ -68,15 +68,13 @@ def cmd_cluster(args) -> None:
     try:
         result = semantic.cluster_records(cfg, label, records, params,
                                           selfcheck_rounds=0 if args.no_selfcheck else 2)
-    except Exception as exc:
-        dbg = cfg.features_dir / "_debug"
-        dbg.mkdir(parents=True, exist_ok=True)
-        for i, raw in enumerate(semantic.LAST_RAW, 1):
-            (dbg / f"{label}_group_attempt{i}.txt").write_text(raw, encoding="utf-8")
+        stats = {k: v for k, v in result.stats.items()}
+        _print(stats)
+        out = semantic.materialize(cfg, label, from_sha, to_sha, result, records, frozen=args.frozen)
+    except Exception:
+        _dump_raw(cfg, label)     # keep every raw model answer for debugging / the review
         raise
-    stats = {k: v for k, v in result.stats.items()}
-    _print(stats)
-    out = semantic.materialize(cfg, label, from_sha, to_sha, result, records, frozen=args.frozen)
+    _dump_raw(cfg, label)
     _print(out)
     for f in result.features:
         print(f"  {f.kind:<16} {len(f.shas):>3} commits  conf={f.confidence:.2f}  {f.name}")
@@ -147,6 +145,40 @@ def cmd_report(args) -> None:
     from . import report
     cfg = get_project(args.project)
     print(report.build_report(cfg, args.range, full=args.full))
+
+
+def _dump_raw(cfg, label: str) -> None:
+    """Write the raw model answers of the last clustering call to features/_debug/
+    (answers that could not be parsed are kept as *_failed_NN.txt)."""
+    from . import llm, semantic
+    dbg = cfg.features_dir / "_debug"
+    dbg.mkdir(parents=True, exist_ok=True)
+    for pattern in (f"{label}_group_attempt*.txt", f"{label}_failed_*.txt"):
+        for old in dbg.glob(pattern):
+            old.unlink()
+    for i, raw in enumerate(semantic.LAST_RAW, 1):
+        (dbg / f"{label}_group_attempt{i:02d}.txt").write_text(raw, encoding="utf-8")
+    for i, raw in enumerate(llm.LAST_FAILED, 1):
+        (dbg / f"{label}_failed_{i:02d}.txt").write_text(raw, encoding="utf-8")
+
+
+def cmd_metrics(args) -> None:
+    """E4/E5/E6 metrics of reviews/PROTOCOL.md §6, computed from committed data."""
+    import json
+    from pathlib import Path
+    from . import metrics
+    from .store import read_json, write_json
+    cfg = get_project(args.project)
+    out = metrics.range_metrics(cfg, args.range)
+    assign = metrics.range_assignments(cfg, args.range)
+    if args.compare:
+        snap = read_json(Path(args.compare), {}) or {}
+        out["compare_with"] = str(args.compare)
+        out["stability"] = metrics.compare_assignments(snap.get("assignments", {}), assign)
+    if args.snapshot:
+        write_json(Path(args.snapshot), {"range": args.range, "project": cfg.name,
+                                         "features": out["features"], "assignments": assign})
+    print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
 def _parse_params(items: list[str]) -> dict:
@@ -230,6 +262,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--range", required=True)
     p.add_argument("--full", action="store_true", help="list all commits per feature")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("metrics", help="ledger / automatic / stability metrics (PROTOCOL §6)")
+    p.add_argument("--project", default="triton")
+    p.add_argument("--range", required=True)
+    p.add_argument("--snapshot", default=None, help="save sha -> feature_id of this run to a file")
+    p.add_argument("--compare", default=None, help="compare with a saved snapshot (E6 stability)")
+    p.set_defaults(func=cmd_metrics)
 
     args = parser.parse_args(argv)
     args.func(args)
