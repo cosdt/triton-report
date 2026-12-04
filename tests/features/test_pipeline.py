@@ -473,13 +473,24 @@ def test_rescue_stranded_series_with_scripted_model(monkeypatch):
     assert next(iter(report)).endswith("(10)")
 
     # with pre-clusters: a moved commit takes its cluster-mates out of other (clusters stay atomic)
+    # unless the model gave the mate an explicit destination (R05 F-037: an explicit "other" wins)
     other = {r["sha"]: "GSan" for r in gsan}
     drafts = [semantic.FeatureDraft("Other feature", "def", "improvement", 0.8,
                                     [r["sha"] for r in rest], {rest[0]["sha"][:12]}, ["c1"])]
     cmap = {"c009": clustering.Cluster("c009", [gsan[8]["sha"], gsan[9]["sha"]], "", "")}
     monkeypatch.setattr(semantic, "chat_json", fake)
     semantic.rescue_stranded_series(get_project("triton"), drafts, other, rmap, cmap)
-    assert gsan[9]["sha"] in drafts[0].shas and not other            # the mate follows to the same feature
+    # the two mates got different explicit destinations -> unified to other (tie: conservative)
+    assert gsan[8]["sha"] not in drafts[0].shas and gsan[9]["sha"] not in drafts[0].shas
+    assert gsan[8]["sha"] in other and gsan[9]["sha"] in other
+    other = {r["sha"]: "GSan" for r in gsan}
+    drafts = [semantic.FeatureDraft("Other feature", "def", "improvement", 0.8,
+                                    [r["sha"] for r in rest], {rest[0]["sha"][:12]}, ["c1"])]
+    monkeypatch.setattr(semantic, "chat_json", lambda messages, model, **kw: (
+        {"new": None, "assignments": [{"sha": gsan[8]["sha"][:12], "to": 0}]},            # mate not mentioned
+        LLMResult("{}", model, {"prompt_tokens": 1, "completion_tokens": 1})))
+    semantic.rescue_stranded_series(get_project("triton"), drafts, other, rmap, cmap)
+    assert gsan[9]["sha"] in drafts[0].shas and gsan[9]["sha"] not in other   # ... then the mate follows
 
     # a rescued "feature" that is pure CI/build noise goes back to other
     ci = [_rec(f"aa{i:04x}", [".github/workflows/ci.yml", "cmake/llvm-build-info.json"], "CI", "2026-09-01") for i in range(8)]
@@ -642,7 +653,37 @@ def test_bucket_kind_structural_tests():
     assert semantic.bucket_kind(d_ok, rmap, set(), hubs) is None
     assert semantic._JOINT_NAME.search("Blackwell MMA, TMEM & packed arithmetic")
     assert semantic._JOINT_NAME.search("Pipeliner & loop/thread-locality passes")
-    assert not semantic._JOINT_NAME.search("NVIDIA Rubin and Blackwell support")
+    assert semantic._JOINT_NAME.search("Warp reduction, histogram and scan lowering")     # ", " and " and " count
+    assert semantic._JOINT_NAME.search("NVIDIA Rubin and Blackwell support")               # observed ...
+    assert not semantic._JOINT_NAME.search("Gluon CDNA5 MXFP path")
+    # ... but only a structural gap in the core turns a glued name into a forced split (R05 F-022)
+    left = [_rec(f"aa10{i:04x}", [f"lib/one/src/a{i}.cc"], "L", "2026-09-01") for i in range(8)]
+    right = [_rec(f"bb20{i:04x}", [f"lib/two/src/b{i}.cc"], "R", "2026-09-01") for i in range(8)]
+    rmap2 = {r["sha"]: r for r in left + right}
+    split_me = semantic.FeatureDraft("Alpha & beta", "d", "improvement", 0.7, [r["sha"] for r in left + right],
+                                      {r["sha"][:12] for r in left[:3] + right[:3]}, ["c1", "c2"])
+    assert semantic.bucket_kind(split_me, rmap2, set(), set()) == "glued"
+    one_theme = semantic.FeatureDraft("Alpha & beta", "d", "improvement", 0.7, [r["sha"] for r in left + right],
+                                       {r["sha"][:12] for r in left[:6]}, ["c1", "c2"])
+    assert semantic.bucket_kind(one_theme, rmap2, set(), set()) is None      # one connected core: no split
+    # R05 F-025 (approved wording): catch-all name + >= 15 commits + core over >= 4 source dirs
+    grab = [_rec(f"cc30{i:04x}", [f"lib/g{i}/x{i}.cc", f"lib/shared{i % 3}/y.cc"], "AMD", "2026-09-01") for i in range(16)]
+    filler = [_rec(f"ff60{i:04x}", ["lib/f/z.cc"], "X", "2026-09-01") for i in range(60)]    # AMD becomes a *common* area
+    rmap3 = {r["sha"]: r for r in grab + filler}
+    named = semantic.FeatureDraft("AMD backend fixes and cleanup", "d", "improvement", 0.7, [r["sha"] for r in grab],
+                                   {r["sha"][:12] for r in grab[:8]}, ["c3"])
+    assert semantic.bucket_kind(named, rmap3, set(), set()) == "bucket"
+    tagged = [_rec(f"dd40{i:04x}", [f"lib/g{i}/x{i}.cc"], "ConSan", "2026-09-01") for i in range(16)]
+    rmap4 = {r["sha"]: r for r in tagged}
+    series = semantic.FeatureDraft("Misc fixes and cleanup", "d", "improvement", 0.7, [r["sha"] for r in tagged],
+                                    {r["sha"][:12] for r in tagged[:8]}, ["c4"])
+    assert semantic.bucket_kind(series, rmap4, set(), set()) is None        # dominant rare tag vetoes
+    # infra_docs_tests share >= 0.6 makes a feature infra even when its files are code
+    infra_cat = [_rec(f"ee50{i:04x}", [f"lib/x/{i}.cc"], "X", "2026-09-01", cat="infra_docs_tests") for i in range(5)]
+    infra_cat.append(_rec("ee5099", ["lib/x/z.cc"], "X", "2026-09-01"))
+    rmap5 = {r["sha"]: r for r in infra_cat}
+    assert semantic.bucket_kind(semantic.FeatureDraft("Warmup", "d", "perf", 0.7, [r["sha"] for r in infra_cat], set(), ["c5"]),
+                                rmap5, set(), set()) == "infra"
 
 
 def test_core_audit_demotes_stray_core():
@@ -698,7 +739,13 @@ def test_micro_features_and_ci_only_series_are_not_features():
     micro = semantic.FeatureDraft("One PR", "d", "improvement", 0.8, ["dddd3333"], {"dddd3333"}, ["c2"])
     other: dict = {}
     out, names = semantic.dissolve_micro_features([big, micro], other, rmap)
-    assert out == [big] and names == ["One PR"] and list(other) == ["dddd3333"]
+    assert out == [big] and names == ["One PR -> other"] and list(other) == ["dddd3333"]
+    # a micro feature that shares a file with exactly one feature is merged back instead (R05 F-032)
+    micro2 = semantic.FeatureDraft("Fragment", "d", "improvement", 0.8, ["eeee5555"], {"eeee5555"}, ["c3"])
+    rmap["eeee5555"] = _rec("eeee5555", ["lib/x/b.cc"])                       # shares lib/x/b.cc with bbbb1111
+    other = {}
+    out, names = semantic.dissolve_micro_features([big, micro2], other, rmap)
+    assert out == [big] and "eeee5555" in big.shas and not other and names == ["Fragment -> merged into 'Theme'"]
     assert semantic._ci_test_only(rmap["eeee4444"]) and not semantic._ci_test_only(rmap["ffff5555"])
 
 
@@ -743,6 +790,39 @@ def test_materialize_keeps_range_label_and_rebuilds_metadata(tmp_path, monkeypat
     write_json(rdir / "index.json", idx)
     m = metrics.range_metrics(cfg, label)
     assert m["ledger"]["ok"] is False and m["ledger"]["range_name_ok"] is False and m["ledger"]["index_range"] == "Build"
+
+
+def test_follow_reverts_moves_alone_when_the_cluster_holds_conflicting_reverts():
+    a, b = "aaaa0000", "bbbb1111"                      # two originals, different features
+    r1, r2, m = "cccc2222", "dddd3333", "eeee4444"     # two reverts + a mate, one pre-cluster
+    recs = [_rec(a, ["lib/x/a.cc"]), _rec(b, ["lib/y/b.cc"]),
+            _rec(r1, ["lib/x/a.cc", "lib/z/c.cc"]), _rec(r2, ["lib/y/b.cc", "lib/z/c.cc"]), _rec(m, ["lib/z/c.cc"])]
+    recs[2]["title"], recs[3]["title"] = 'Revert "commit aaaa"', 'Revert "commit bbbb"'
+    recs[0]["desc"], recs[1]["desc"] = "commit aaaa", "commit bbbb"
+    rmap = {r["sha"]: r for r in recs}
+    mk = lambda name, shas: semantic.FeatureDraft(name, "d", "improvement", 0.8, list(shas), set(), ["c1"])
+    drafts = [mk("A", [a, r1, r2, m]), mk("B", [b])]
+    cluster_of = {r1: "c009", r2: "c009", m: "c009"}
+    conflicts: list[str] = []
+    assert semantic.follow_reverts(drafts, {}, rmap, cluster_of, conflicts) == 1   # r2 alone (r1 is home already)
+    assert r1 in drafts[0].shas and r2 in drafts[1].shas and m in drafts[0].shas and conflicts == ["c009"]
+    assert semantic.follow_reverts(drafts, {}, rmap, cluster_of, conflicts) == 0     # no ping-pong
+    assert r2 in drafts[1].shas
+
+
+def test_micro_feature_that_is_a_substantial_theme_is_kept():
+    recs = [_rec("aaaa0000", ["lib/x/a.cc"]), _rec("bbbb1111", ["lib/x/b.cc"]), _rec("ffff5555", ["lib/x/c.cc"]),
+            _rec("cccc2222", ["lib/bindings/nanobind.cc"]), _rec("dddd3333", ["lib/t/tiny.cc"])]
+    recs[3]["diff_stat"] = {"additions": 1159, "deletions": 899}
+    recs[3]["phase1"]["category"] = "refactor"
+    rmap = {r["sha"]: r for r in recs}
+    big = semantic.FeatureDraft("Theme", "d", "improvement", 0.8, ["aaaa0000", "bbbb1111", "ffff5555"], {"aaaa0000"}, ["c1"])
+    nano = semantic.FeatureDraft("Switch Python bindings to nanobind", "d", "refactor", 0.7, ["cccc2222"], {"cccc2222"}, ["c2"])
+    tiny = semantic.FeatureDraft("One NFC", "d", "improvement", 0.7, ["dddd3333"], {"dddd3333"}, ["c3"])
+    other: dict = {}
+    out, names = semantic.dissolve_micro_features([big, nano, tiny], other, rmap)
+    assert nano in out and tiny not in out and list(other) == ["dddd3333"]
+    assert any("kept" in x for x in names) and "One NFC -> other" in names
 
 
 def test_links_block_and_prompt_show_structural_evidence():

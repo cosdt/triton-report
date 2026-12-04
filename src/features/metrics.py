@@ -63,6 +63,13 @@ def compare_assignments(a: dict[str, str], b: dict[str, str],
         "recall_a_in_b": round(shared / len(pa), 3) if pa else None,
         "precision_b_from_a": round(shared / len(pb), 3) if pb else None,
     }
+    # feature-vs-other flips: in a feature in one run, in other in the other (R05 ruling: report
+    # together with Jaccard -- it is where the 26%~33% swing of the other ratio shows)
+    is_other = lambda f: str(f).startswith(OTHER_PREFIX)  # noqa: E731
+    flips = sum(1 for s in common if is_other(a2[s]) != is_other(b2[s]))
+    out["other_share_a"] = round(sum(1 for s in common if is_other(a2[s])) / len(common), 3) if common else None
+    out["other_share_b"] = round(sum(1 for s in common if is_other(b2[s])) / len(common), 3) if common else None
+    out["flip_rate"] = round(flips / len(common), 3) if common else None
     if strong_pairs:
         sp = {p for p in strong_pairs if p[0] in common_set and p[1] in common_set}
         if sp:
@@ -167,6 +174,20 @@ def range_metrics(cfg: ProjectConfig, label: str) -> dict:
              for s, r in recs.items()}
     multi_cl = [shas for shas in cl_map.values() if len(shas) >= 2]
     intact = sum(1 for shas in multi_cl if len({place.get(s) for s in shas}) == 1)
+    split_c = [cid for cid, shas in sorted(cl_map.items())
+               if len(shas) >= 2 and len({place.get(s) for s in shas}) != 1]
+    # why a pre-cluster was split: the grouping asked for it, a model split scattered it, or -- the
+    # only bad case -- post-processing pulled it apart
+    requested = {str(x).split(" -> ")[0].strip()
+                 for x in ((idx.get("stats", {}) or {}).get("cluster_splits") or [])}
+    by_split = set((idx.get("stats", {}) or {}).get("clusters_scattered_by_split") or [])
+    conflicts = set((idx.get("stats", {}) or {}).get("revert_cluster_conflicts") or [])
+    integrity = {"multi_commit_clusters": len(multi_cl), "intact": intact, "split": split_c,
+                 "split_by_model_request": [c for c in split_c if c in requested],
+                 "split_by_split_step": [c for c in split_c if c not in requested and c in by_split],
+                 "split_by_revert_conflict": [c for c in split_c if c not in requested and c not in by_split and c in conflicts],
+                 "split_by_postprocessing": [c for c in split_c if c not in requested and c not in by_split
+                                            and c not in conflicts]}
 
     st = idx.get("stats", {}) or {}
     return {
@@ -204,7 +225,5 @@ def range_metrics(cfg: ProjectConfig, label: str) -> dict:
                                                   "micro_dissolved",
                                                   "rescued_series", "final_other_ratio", "communities_multi",
                                                   "cluster_links")},
-        "cluster_integrity": {"multi_commit_clusters": len(multi_cl), "intact": intact,
-                              "split": [cid for cid, shas in sorted(cl_map.items())
-                                        if len(shas) >= 2 and len({place.get(s) for s in shas}) != 1]},
+        "cluster_integrity": integrity,
     }
