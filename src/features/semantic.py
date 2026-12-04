@@ -51,6 +51,7 @@ class ClusterResult:
     features: list[FeatureDraft]
     other: dict[str, str]          # sha -> area (for the "other" bucket)
     stats: dict
+    cluster_map: dict[str, list[str]] = field(default_factory=dict)   # pre-cluster id -> shas
 
 
 def target_range(n_commits: int) -> tuple[int, int]:
@@ -66,16 +67,39 @@ _SYSTEM = ("你是 Triton 编译器上游变更的分析助手，擅长把零散
            "主题级特性。只输出 JSON。")
 
 
-def _prompt(label: str, n_commits: int, rendered: list[str], lo: int, hi: int,
-            project: str) -> str:
-    repo = "triton-ascend" if project == "triton-ascend" else "Triton 编译器"
-    return f"""下面是 {repo} 在区间 {label}（{n_commits} 个 commit）内按结构信号预分组的候选簇。簇只是预分组，边界不可信：同一特性的 commit 可能分散在多个簇，一个簇里也可能混入多个特性。
+def _links_block(links: dict, cmap: dict[str, clustering.Cluster] | None = None, limit: int = 80) -> str:
+    """Structural evidence shown to the model: file-sharing edges *between* clusters.
+    Ranked by the strongest single edge first (weight >= 1.3 means the two commits share
+    several files or a file and an issue -- the most reliable "same work" signal), then by
+    the number of edges.  These are clues, not constraints: the pairwise step after the
+    grouping asks again about the strongest of them."""
+    def rank(item):
+        (a, b), e = item
+        return (-round(e["max_weight"], 2), -e["edges"], a, b)
+    lines: list[str] = []
+    for (a, b), e in sorted(links.items(), key=rank)[:limit]:
+        hint = ""
+        if cmap is not None and not (cmap[a].cohesive and cmap[b].cohesive):
+            hint = "（含松散簇）"
+        lines.append(f"- 强边：{a}–{b}：{e['edges']} 条边，最强 {e['max_weight']:.2f}{hint}"
+                     + (f"，共享 {', '.join(e['files'][:2])}" if e["files"] else ""))
+    if not lines:
+        return ""
+    return ("跨簇强边（两个簇的成员共同改过同一个非测试、非枢纽文件；这是同一主题的重要线索，"
+            "但不是充分条件——同一后端里的不同功能也会碰同一个文件）：\n" + "\n".join(lines) + "\n\n")
 
-任务：
+
+def _prompt(label: str, n_commits: int, rendered: list[str], lo: int, hi: int,
+            project: str, links_text: str = "") -> str:
+    repo = "triton-ascend" if project == "triton-ascend" else "Triton 编译器"
+    return f"""下面是 {repo} 在区间 {label}（{n_commits} 个 commit）内按结构信号预分组的候选簇。**簇是原子的**：一个簇里的 commit 共同改动过同一个（非测试、非枢纽）文件，这是"同一件事"最硬的证据，必须整簇放进同一个特性或整簇放进 other，不能把一个簇拆到两个地方。
+
+{links_text}任务：
 1. 把属于同一主题的簇合并成一个“特性”。特性是主题级的——一个连贯的能力或改造（例如 “Gluon async_copy”“新的 attention backend”“TMA 支持”“某类 perf 系列优化”），而不是一个 PR，也不是某个模块的全部变更。
-2. 为每个特性起名：沿用上游术语，英文，简短可读。并写一句话定义（中文，不超过 40 字）：它是什么、解决了什么问题。
+2. 为每个特性起名：沿用上游术语，英文，简短可读，**只描述一个主题**——不要用 & 或逗号把两个主题拼进一个名称（如果你想在名称里写 “A & B”，这里通常应该是两个特性）。并写一句话定义（中文，不超过 40 字）：它是什么、解决了什么问题。
 3. 标出每个特性里构成主体的 commit（core，通常不超过 10 个）。配套的测试、文档、小修不需要标，也不要把整个簇的 commit 都列进 core。
 4. 明显零散、不成主题的簇放入 other_clusters。
+5. split_clusters：某个簇本身明显混了两个主题，可以申请把它拆开（写明理由，之后有专门的拆分步骤处理）。标了"松散"的簇只是同一目录、同一 area、时期相近的 commit，没有共同改过的文件，比其它簇更可能是几个主题的混合。
 
 约束：
 - 目标特性数：{lo}~{hi} 个。超过 {MAX_FEATURE_COMMITS} 个 commit 的特性必须拆开。
@@ -83,19 +107,16 @@ def _prompt(label: str, n_commits: int, rendered: list[str], lo: int, hi: int,
 - other 只留给真正无法归属任何主题的 commit（纯文档、CI、例行的依赖/版本号 bump、互不相关的零散小修），目标不超过总数的 15%。
 - 成系列的 commit 必须归为一个特性，不要因为每个 commit 很小就散进 other：同一个工具、分析 pass 或硬件能力的连续工作（例如同一个 area 标签下的多个 PR、同一个 sanitizer、同一个 pass 的多轮修复）就是一个特性。
 - 一个 commit 只有在属于该特性的同一主题时才归入它，包括它的配套测试、文档和后续修正；仅仅是同一模块或同一后端的其他修复不算，放到 other。
-- 每个簇只能出现在一个位置（某个特性的 clusters 列表，或 other_clusters）；每个 commit 必须且只能属于一个特性或 other。
+- 每个簇只能出现在一个位置（某个特性的 clusters 列表，或 other_clusters）。簇不能拆开：没有 moves，特性也没有 commits 字段。
+- 跨簇强边连接的两个簇，如果确实属于同一主题，必须放进同一个特性（不要一个放特性、一个放 other）。
 - kind 取值：{" | ".join(KINDS)}。
-- 如果某个簇的大部分 commit 属于特性 A、少数属于特性 B：把簇放在 A 的 clusters 里，再用 moves 把少数 commit 移到 B（to 为目标特性在 features 数组中的下标，-1 表示移到 other）。绝不要把同一个簇同时列在两个特性下。
 
 输出 JSON：
 {{"features": [{{"name": "...", "definition": "...", "kind": "...", "confidence": 0.0到1.0,
-                 "clusters": ["c001", ...],          // 整簇归入
-                 "commits": ["sha前12位", ...],       // 可选：只取某个已归入别处的簇中的少数 commit，不要重复 clusters 已包含的
+                 "clusters": ["c001", ...],
                  "core": ["sha前12位", ...]}}],
  "other_clusters": ["c031", ...],
- "moves": [{{"sha": "sha前12位", "to": 0}}]}}
-
-注意：一个簇只能整簇出现在一个特性的 clusters 里。若某簇大部分属于 A、少数属于 B：簇放 A，少数 commit 的 sha 写进 B 的 commits。
+ "split_clusters": [{{"cluster": "c012", "reason": "..."}}]}}
 
 候选簇：
 
@@ -125,26 +146,24 @@ def _selfcheck_prompt(items: list[str], candidates: list[tuple[int, int, str]] |
     big_list = "\n".join(f"- 下标 {i}（{n} 个 commit）" for i, n in enumerate(sizes or [])
                          if threshold is not None and n > threshold) or "（无）"
     if candidates:
-        cand = ("\n疑似重复的候选对（按共同目录自动检出，merge 只能用于这些对；其余即使看起来相似也不要合并）：\n"
-                + "\n".join(f"- ({i}, {j})：共同目录 {shared}" for i, j, shared in candidates) + "\n")
+        cand = ("\n疑似重复的候选对（按共同目录/强边自动检出，merge 只能用于这些对；其余即使看起来相似也不要合并）：\n"
+                + "\n".join(f"- ({i}, {j})：{shared}" for i, j, shared in candidates) + "\n")
     else:
         cand = "\n没有自动检出疑似重复对：本轮不要执行 merge。\n"
-    text = f"""下面是自动聚类得到的特性列表。请审查：哪些特性是重复的（同一主题被拆成两个）？哪些过粗（一个特性里混了多个不相干主题）？哪些命名不可读（是文件名或 PR 标题的堆砌）？
+    text = f"""下面是自动聚类得到的特性列表。请审查：哪些特性是重复的（同一主题被拆成两个）？哪些命名不可读（是文件名或 PR 标题的堆砌），或用 & / 逗号拼接了两个主题？
 
-逐个检查每一个超过 {BIG_FEATURE_REVIEW} 个 commit 的特性（下面已单独列出）：读它的 commit 列表，判断它是一个连贯的主题，还是把几条互不相干的工作线（例如不同 pass、不同硬件特性、版本号 bump 与功能修复）装在了一起。是混合的就 split 成子主题，不要因为"它们都在同一个后端目录下"就当成一个主题。
-原则：宁可保留两个小特性，也不要把它们合并成一个大杂烩。合并不相关的特性是最严重的错误。合并后超过 {MAX_FEATURE_COMMITS_HARD} 个 commit 的要格外谨慎，通常应该改用 split。
+原则：宁可保留两个小特性，也不要把它们合并成一个大杂烩。合并不相关的特性是最严重的错误。合并后超过 {MAX_FEATURE_COMMITS_HARD} 个 commit 的要格外谨慎。
+过粗的特性由单独的拆分步骤处理，这里不要 split；只做 merge 和 rename。
 只输出需要执行的修改；没有问题就输出 {{"ops": []}}。
 {cand}
 - merge：把 features 列表中的多个下标合并为一个，并给合并后的名称与定义。名称用英文（沿用上游术语），定义用中文。
-- split：把 feature 中的一个子集 commit 拆成新特性，commits 用 sha 前 12 位。名称英文，定义中文。
-- rename：重命名并重写定义。名称必须是英文（沿用上游术语，如 "TMA cache policy"），定义中文；不要把英文名称改成中文。
+- rename：重命名并重写定义。名称必须是英文（沿用上游术语，如 "TMA cache policy"），只描述一个主题，定义中文；不要把英文名称改成中文。
 
 输出 JSON：
 {{"ops": [{{"op": "merge", "features": [0, 2], "name": "...", "definition": "..."}},
-         {{"op": "split", "feature": 1, "commits": ["sha12", ...], "name": "...", "definition": "...", "kind": "..."}},
          {{"op": "rename", "feature": 3, "name": "...", "definition": "..."}}]}}
 
-需要逐个判断是否过粗的特性（超过 {BIG_FEATURE_REVIEW} 个 commit）：
+需要多看一眼的特性（超过 {BIG_FEATURE_REVIEW} 个 commit）：
 {big_list}
 
 特性列表：
@@ -191,21 +210,11 @@ def _validate_grouping(data: dict, cluster_ids: set[str], sha12: dict[str, str])
     unknown = set(seen) - cluster_ids
     if unknown:
         return f"unknown clusters: {sorted(unknown)[:10]}"
-    taken: set[str] = set()
     for i, f in enumerate(feats):
-        for c in f.get("commits") or []:
-            s12 = str(c)[:12]
-            if s12 not in sha12:
-                return f"feature #{i} commits references unknown sha {c}"
-            if s12 in taken:
-                return f"commit {s12} taken by more than one feature"
-            taken.add(s12)
-    for m in data.get("moves") or []:
-        if str(m.get("sha"))[:12] not in sha12:
-            return f"move references unknown sha {m.get('sha')}"
-        to = m.get("to")
-        if not isinstance(to, int) or not (-1 <= to < len(feats)):
-            return f"move has invalid target {to!r}"
+        if f.get("commits") or f.get("moves"):
+            return f"feature #{i}: clusters are atomic, commits/moves are not accepted"
+    if data.get("moves"):
+        return "clusters are atomic: moves are not accepted"
     return None
 
 
@@ -241,7 +250,11 @@ def _demote_grab_bags(data: dict, clusters: dict[str, clustering.Cluster],
         # A *structural* bucket (mostly unrelated singletons from all over the tree) is
         # not a feature: demote it now.  A feature that merely carries a catch-all *name*
         # may still contain real themes, so it is kept and forced into a split at the end.
-        is_bucket = len(shas) > 12 and singletons >= 0.6 * len(cls) and len(dirs) > 12
+        # A theme that spreads over the tree (a sanitizer inserting checks into many
+        # passes: ConSan / GSan / FpSan) also looks "unrelated" structurally, so a
+        # dominant non-common [Area] tag vetoes the bucket verdict (run H lost ConSan).
+        is_bucket = (len(shas) > 12 and singletons >= 0.6 * len(cls) and len(dirs) > 12
+                     and _area_share(recs, shas) < BUCKET_AREA_SHARE)
         if not is_bucket and _GRAB_BAG_NAME.search(name):
             notes.append(f"feature {name!r} ({len(shas)} commits) has a catch-all name -> "
                          f"will be split into sub-themes at the end")
@@ -267,15 +280,14 @@ def _demote_grab_bags(data: dict, clusters: dict[str, clustering.Cluster],
 
 
 def _repair_grouping(data: dict, cluster_ids: set[str], sha12: dict[str, str] | None = None) -> list[str]:
-    """Tolerate common LLM slips: a cluster listed in two features (first wins),
-    a cluster listed nowhere (-> other), unknown cluster ids (dropped).  Features
-    left without clusters are removed and their index-bearing moves remapped."""
+    """Tolerate common LLM slips: a cluster listed in two features (first wins), a cluster
+    listed nowhere (-> other), unknown cluster ids (dropped), commit-level ``commits`` /
+    ``moves`` (dropped: clusters are atomic).  Features left without clusters are removed.
+    ``split_clusters`` requests are kept only for known clusters."""
     notes: list[str] = []
     feats = [f for f in (data.get("features") or []) if isinstance(f, dict)]
     seen: set[str] = set()
-    taken_commits: set[str] = set()
     kept: list[dict] = []
-    remap: dict[int, int] = {}
     for i, f in enumerate(feats):
         cls = [str(c) for c in f.get("clusters", [])]
         unknown = [c for c in cls if c not in cluster_ids]
@@ -284,34 +296,24 @@ def _repair_grouping(data: dict, cluster_ids: set[str], sha12: dict[str, str] | 
             cls = [c for c in cls if c in cluster_ids]
         dup = [c for c in cls if c in seen]
         if dup:
-            notes.append(f"feature #{i} ({f.get('name')}): clusters already claimed elsewhere "
-                         f"{dup[:4]} -> first occurrence wins")
+            notes.append(f"feature #{i} ({f.get('name')}): clusters already claimed elsewhere {dup[:4]} -> first wins")
             cls = [c for c in cls if c not in seen]
         seen.update(cls)
-        commits = []
-        for c in f.get("commits") or []:
-            s12 = str(c)[:12]
-            if sha12 is not None and s12 not in sha12:
-                notes.append(f"feature #{i}: dropped unknown commit {s12}")
-                continue
-            if s12 in taken_commits:
-                notes.append(f"feature #{i} ({f.get('name')}): commit {s12} already taken -> first wins")
-                continue
-            taken_commits.add(s12)
-            commits.append(s12)
-        f["commits"] = commits
-        f["clusters"] = cls
-        if not cls and not commits:
+        if f.get("commits") or f.get("moves"):
+            notes.append(f"feature #{i} ({f.get('name')}): commit-level commits/moves dropped (clusters are atomic)")
+        f["commits"], f["clusters"] = [], cls
+        if not cls:
             notes.append(f"feature #{i} ({f.get('name')}): no clusters left -> removed")
             continue
-        remap[i] = len(kept)
         kept.append(f)
+    if data.get("moves"):
+        notes.append(f"{len(data['moves'])} moves dropped (clusters are atomic)")
     other = []
     for c in (data.get("other_clusters") or []):
         c = str(c)
         if c not in cluster_ids:
             continue
-        if c in seen:            # claimed by a feature as well -> feature wins
+        if c in seen:
             notes.append(f"other_clusters: {c} already in a feature -> removed from other")
             continue
         if c not in other:
@@ -320,16 +322,11 @@ def _repair_grouping(data: dict, cluster_ids: set[str], sha12: dict[str, str] | 
     if missing:
         notes.append(f"{len(missing)} unassigned clusters -> other")
         other += missing
-    moves = []
-    for m in data.get("moves") or []:
-        to = m.get("to")
-        if isinstance(to, int) and to >= 0:
-            if to not in remap:
-                notes.append(f"move of {m.get('sha')} to removed feature #{to} -> dropped")
-                continue
-            m = dict(m, to=remap[to])
-        moves.append(m)
-    new = {"features": kept, "other_clusters": other, "moves": moves}
+    splits = []
+    for req in data.get("split_clusters") or []:
+        if isinstance(req, dict) and str(req.get("cluster", "")) in cluster_ids:
+            splits.append({"cluster": str(req["cluster"]), "reason": str(req.get("reason", ""))[:300]})
+    new = {"features": kept, "other_clusters": other, "split_clusters": splits}
     data.clear()
     data.update(new)
     return notes
@@ -392,54 +389,85 @@ def _big_features(data: dict, clusters: dict[str, clustering.Cluster] | None) ->
             if sum(len(clusters[c].shas) for c in f.get("clusters", []) if c in clusters) > 50]
 
 
+def _badness(data: dict, count_range: tuple[int, int] | None,
+             clusters: dict[str, clustering.Cluster] | None) -> float:
+    """Lower is better: share of commits in other, plus the distance of the feature count
+    from its target range.  Used to keep the better of two grouping attempts."""
+    score = 0.0
+    if clusters:
+        total = sum(len(c.shas) for c in clusters.values())
+        n_other = sum(len(clusters[c].shas) for c in data.get("other_clusters") or [] if c in clusters)
+        score += n_other / total if total else 0.0
+    if count_range:
+        lo, hi = count_range
+        n = len(data.get("features") or [])
+        score += 0.01 * (lo - n if n < lo else n - hi if n > hi else 0)
+    return score
+
+
 def _group_with_retry(messages: list[dict], cluster_ids: set[str], sha12: dict[str, str],
                       max_tokens: int = 48000,
                       count_range: tuple[int, int] | None = None,
                       clusters: dict[str, clustering.Cluster] | None = None,
                       recs_by_sha: dict[str, dict] | None = None) -> tuple[dict, dict]:
+    """One grouping call; one retry with the validator's feedback.  When both attempts are
+    structurally valid the *better* one is kept (the retry used to be accepted blindly,
+    even when it raised the other ratio)."""
     recs_by_sha = recs_by_sha or {}
-    data, res = chat_json(messages, model=MODEL_PRO, max_tokens=max_tokens)
-    LAST_RAW.clear()
-    LAST_RAW.append(res.content)
-    notes = _repair_grouping(data, cluster_ids, sha12)  # type: ignore[arg-type]
-    if clusters:
-        notes += _demote_grab_bags(data, clusters, recs_by_sha)
-    if notes:
-        print("  [repair] " + " | ".join(notes[:6]) + (f" ... (+{len(notes) - 6} more)" if len(notes) > 6 else ""),
-              flush=True)
-    err = _validate_grouping(data, cluster_ids, sha12)  # type: ignore[arg-type]
-    if err is None:
-        err = _count_problem(data, count_range, clusters, recs_by_sha)
+
+    def attempt(msgs: list[dict]) -> tuple[dict, object, str | None, list[str]]:
+        data, res = chat_json(msgs, model=MODEL_PRO, max_tokens=max_tokens)
+        LAST_RAW.append(res.content)
+        notes = _repair_grouping(data, cluster_ids, sha12)  # type: ignore[arg-type]
+        if clusters:
+            notes += _demote_grab_bags(data, clusters, recs_by_sha)
+        if notes:
+            print("  [repair] " + " | ".join(notes[:6]) + (f" ... (+{len(notes) - 6} more)" if len(notes) > 6 else ""),
+                  flush=True)
+        err = _validate_grouping(data, cluster_ids, sha12)  # type: ignore[arg-type]
+        problem = None
         if err is None:
-            big = [b for b in _big_features(data, clusters)]
-            if big:
-                print(f"  [warn] large features (>50 commits): {big}", flush=True)
-            return data, {"prompt_tokens": res.usage.get("prompt_tokens", 0),
-                          "completion_tokens": res.usage.get("completion_tokens", 0), "retries": 0,
-                          "truncated": res.truncation_retries}
+            problem = _count_problem(data, count_range, clusters, recs_by_sha)
+        return data, res, err, notes if err is None else notes + [f"invalid: {err}"] + ([problem] if problem else [])
+
+    LAST_RAW.clear()
+    data, res, err, notes = attempt(messages)
+    usage = {"prompt_tokens": res.usage.get("prompt_tokens", 0),
+             "completion_tokens": res.usage.get("completion_tokens", 0),
+             "retries": 0, "truncated": res.truncation_retries}
+    problem = None
+    if err is None:
+        problem = _count_problem(data, count_range, clusters, recs_by_sha)
+        if problem is None:
+            return data, usage
+    feedback = err or problem
     fix = messages + [{"role": "assistant", "content": res.content},
-                      {"role": "user", "content": f"输出未通过校验：{err}。请修正并重新输出完整 JSON。"}]
-    first_usage, first_trunc = res.usage, res.truncation_retries
-    data, res = chat_json(fix, model=MODEL_PRO, max_tokens=max_tokens)
+                      {"role": "user", "content": f"输出未通过校验：{feedback}。请修正并重新输出完整 JSON。"}]
+    data2, res2, err2, _ = attempt(fix)
     for k in ("prompt_tokens", "completion_tokens"):
-        res.usage[k] = int(res.usage.get(k, 0)) + int(first_usage.get(k, 0))
-    res.truncation_retries += first_trunc
-    LAST_RAW.append(res.content)
-    notes = _repair_grouping(data, cluster_ids, sha12)  # type: ignore[arg-type]
-    if clusters:
-        notes += _demote_grab_bags(data, clusters, recs_by_sha)
-    if notes:
-        print("  [repair] " + " | ".join(notes[:6]) + (f" ... (+{len(notes) - 6} more)" if len(notes) > 6 else ""),
-              flush=True)
-    err = _validate_grouping(data, cluster_ids, sha12)  # type: ignore[arg-type]
-    if err is not None:
-        raise LLMError(f"clustering output invalid after retry: {err}")
-    cp = _count_problem(data, count_range, clusters, recs_by_sha)
+        usage[k] = int(usage.get(k, 0)) + int(res2.usage.get(k, 0))
+    usage["retries"], usage["truncated"] = 1, usage["truncated"] + res2.truncation_retries
+    if err2 is not None:
+        if err is None:
+            print(f"  [warn] retry invalid ({err2[:120]}); keeping the first attempt", flush=True)
+            if problem:
+                print(f"  [warn] {problem}", flush=True)
+            return data, usage
+        raise LLMError(f"clustering output invalid after retry: {err2}")
+    if err is None:
+        problem2 = _count_problem(data2, count_range, clusters, recs_by_sha)
+        if _badness(data, count_range, clusters) <= _badness(data2, count_range, clusters):
+            print("  [warn] retry was not better; keeping the first attempt", flush=True)
+            if problem:
+                print(f"  [warn] {problem}", flush=True)
+            return data, usage
+        if problem2:
+            print(f"  [warn] {problem2}", flush=True)
+        return data2, usage
+    cp = _count_problem(data2, count_range, clusters, recs_by_sha)
     if cp:
         print(f"  [warn] {cp}", flush=True)
-    return data, {"prompt_tokens": res.usage.get("prompt_tokens", 0),
-                  "completion_tokens": res.usage.get("completion_tokens", 0), "retries": 1,
-                  "truncated": res.truncation_retries}
+    return data2, usage
 
 
 def _fallback_core(shas: list[str], recs: dict[str, dict], frac: float = 1 / 3) -> set[str]:
@@ -501,15 +529,35 @@ def _to_drafts(data: dict, clusters: dict[str, clustering.Cluster], recs: dict[s
 def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
                     params: clustering.Params | None = None, selfcheck_rounds: int = 2
                     ) -> ClusterResult:
+    """Structure-first clustering (review round 4):
+
+    1. pre-clusters are atomic for the grouping model; a cluster declared mixed is split
+       explicitly.  (Communities are *not* kept together: on the benchmark range all
+       multi-cluster communities are loose confederations of several themes.)
+    2. linked cluster pairs the grouping separated are judged pairwise (bounded, strongest
+       evidence first) and joined when they are the same theme
+    3. self-check merges / renames only; pairwise de-duplication for the rest
+    4. deterministic clean-up: revert/reland follow, core audit, prune / re-home strays,
+       structural catch-all tests, stranded-series rescue
+    """
     recs = {r["sha"]: r for r in records}
     sha12 = _sha12_map(records)
     clusters, stats = clustering.precluster(records, params)
     cmap = {c.cluster_id: c for c in clusters}
+    cluster_of = {s: c.cluster_id for c in clusters for s in c.shas}
+    links = clustering.cluster_links(records, clusters, params)
     stats["target"] = target_range(len(records))
     lo, hi = stats["target"]
+    stats["communities_multi"] = sum(1 for g in {c.community for c in clusters}
+                                     if sum(1 for x in clusters if x.community == g) >= 2)
+    stats["cluster_links"] = len(links)
 
     rendered = [clustering.render_cluster(c, recs) for c in clusters]
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "retries": 0, "truncated": 0, "calls": 0}
+
+    def spend(u: dict) -> None:
+        usage["prompt_tokens"] += int(u.get("prompt_tokens", 0))
+        usage["completion_tokens"] += int(u.get("completion_tokens", 0))
 
     # 1. group (segmented if too long)
     segments: list[list[str]] = [[]]
@@ -519,16 +567,22 @@ def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
             segments.append([])
         segments[-1].append(text)
     segment_outputs: list[tuple[list[FeatureDraft], dict[str, str]]] = []
+    split_requests: list[dict] = []
     for si, seg in enumerate(segments, 1):
         seg_ids = {t.split("：", 1)[0].split()[-1] for t in seg}
         n_seg = sum(len(cmap[c].shas) for c in seg_ids)
+        seg_links = {k: e for k, e in links.items() if k[0] in seg_ids and k[1] in seg_ids}
         data, u = _group_with_retry(
             [{"role": "system", "content": _SYSTEM},
-             {"role": "user", "content": _prompt(label, n_seg, seg, *target_range(n_seg), cfg.name)}],
+             {"role": "user", "content": _prompt(label, n_seg, seg, *target_range(n_seg), cfg.name,
+                                                 _links_block(seg_links, cmap))}],
             seg_ids, sha12, count_range=target_range(n_seg), clusters=cmap, recs_by_sha=recs)
-        usage["prompt_tokens"] += u["prompt_tokens"]; usage["completion_tokens"] += u["completion_tokens"]
-        usage["retries"] += u["retries"]; usage["truncated"] += u.get("truncated", 0); usage["calls"] += 1
+        spend(u)
+        usage["retries"] += u["retries"]
+        usage["truncated"] += u.get("truncated", 0)
+        usage["calls"] += 1
         segment_outputs.append(_to_drafts(data, cmap, recs, sha12, id_prefix=f"s{si}-"))
+        split_requests += list(data.get("split_clusters") or [])
     drafts: list[FeatureDraft] = [d for ds, _ in segment_outputs for d in ds]
     other: dict[str, str] = {}
     for _, o in segment_outputs:
@@ -545,13 +599,23 @@ def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
             [{"role": "system", "content": _SYSTEM},
              {"role": "user", "content": _merge_prompt(label, [_render_draft(d, recs) for d in drafts], lo, hi)}],
             set(pseudo), sha12, count_range=(lo, hi))
-        usage["prompt_tokens"] += u["prompt_tokens"]; usage["completion_tokens"] += u["completion_tokens"]
+        spend(u)
         usage["truncated"] += u.get("truncated", 0)
         usage["calls"] += 1
         drafts, other2 = _to_drafts(data, pseudo, recs, sha12)
         other.update(other2)
 
-    # 3. self-check rounds
+    # 2b. pre-clusters are atomic; nothing is forced at community level
+    judged = {"judged": set()}
+    drafts = [d for d in drafts if d.shas]
+
+    # 2c. clusters the grouping declared mixed
+    n_cs, u, names = _apply_split_requests(cfg, split_requests, cmap, drafts, other, recs)
+    spend(u)
+    usage["calls"] += n_cs
+    stats["cluster_splits"] = names
+
+    # 3. self-check rounds: merge (gated) and rename only
     for _ in range(selfcheck_rounds):
         items = [_render_draft(d, recs) for d in drafts]
         if not items:
@@ -563,20 +627,23 @@ def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
                                        items, cands, [len(d.shas) for d in drafts], BIG_FEATURE_REVIEW)}],
                                   model=MODEL_PRO, max_tokens=16000)
         LAST_RAW.append(res.content)
-        usage["prompt_tokens"] += res.usage.get("prompt_tokens", 0)
-        usage["completion_tokens"] += res.usage.get("completion_tokens", 0)
+        spend(res.usage)
         usage["calls"] += 1
         ops = (ops_data or {}).get("ops") or []  # type: ignore[union-attr]
-        stats.setdefault("selfcheck_ops", []).append(len(ops))
+        stats["selfcheck_ops"] = stats.get("selfcheck_ops", []) + [len(ops)]
         if not ops:
             break
         drafts, other = _apply_ops(ops, drafts, other, recs, sha12)
 
-    # 3b. same name -> same feature (deterministic; the model sometimes leaves twins)
+    # 3b. same name -> same feature (deterministic)
     drafts = merge_same_name(drafts, recs)
-    # 3c. focused dedup: ask only "merge or keep" for the most similar pairs
+    # 3c. pairwise de-duplication: remaining structural pairs (not judged "different" in 2b),
+    # then the most similar pairs
+    judged_pairs = judged.get("judged", set())
+    stats["link_pairs"] = len(_link_pairs(drafts, cmap, links, judged_pairs))
     for _ in range(2):
-        pairs = top_similar_pairs(drafts, recs)
+        pairs = (_link_pairs(drafts, cmap, links, judged_pairs)
+                 + top_similar_pairs(drafts, recs, max_pairs=60))[:80]
         if not pairs:
             break
         merged = dedup_pass(cfg, drafts, recs, pairs)
@@ -588,54 +655,60 @@ def cluster_records(cfg: ProjectConfig, label: str, records: list[dict],
 
     # 3d. a revert / reland / reapply commit belongs where the commit it acts on belongs
     stats["revert_followed"] = follow_reverts(drafts, other, recs)
-    # 3e. "related" members with no structural link to the feature's core are strays
+    # 3e. core audit + strays with no structural link to the feature's core
     n_before = sum(len(d.shas) for d in drafts)
-    drafts = prune_unlinked_related(drafts, other, recs)
+    drafts, demoted = prune_unlinked_related(drafts, other, recs, cluster_of)
     stats["pruned_related"] = n_before - sum(len(d.shas) for d in drafts)
-    stats["revert_followed"] += follow_reverts(drafts, other, recs)   # a pruned original takes its revert along
+    stats["core_demoted"] = demoted
+    stats["revert_followed"] += follow_reverts(drafts, other, recs)
 
-    # 4. dedicated split for features that are too big, or catch-alls by name
+    # 4. structural tests: infra noise is not a feature; buckets / glued names / oversized -> split
+    common3 = _common_dirs(recs, depth=3)
+    hubs = clustering.hub_files(records, clustering.Params())
     final: list[FeatureDraft] = []
     for d in drafts:
-        named_bucket = bool(_GRAB_BAG_NAME.search(d.name))
-        if len(d.shas) > MAX_FEATURE_COMMITS_HARD or (named_bucket and len(d.shas) >= GRAB_BAG_MIN_SPLIT):
-            if named_bucket:
-                stats.setdefault("forced_splits", []).append(d.name)
-            parts, u, how = split_big(cfg, d, recs, other)
-            usage["prompt_tokens"] += u["prompt_tokens"]
-            usage["completion_tokens"] += u["completion_tokens"]
+        kind = bucket_kind(d, recs, common3, hubs)
+        # A glued name ("A & B") is reported (metrics.glued_names) but NOT split: on run F the
+        # pattern hit 13 of 29 features, most of them single themes the reviewer judged OK.
+        if kind == "infra":
+            for s in d.shas:
+                other[s] = recs[s].get("area") or "misc"
+            stats.setdefault("demoted_infra", []).append(f"{d.name} ({len(d.shas)})")
+            print(f"  [infra] {d.name!r} ({len(d.shas)}) is CI/version noise -> other", flush=True)
+        elif len(d.shas) > MAX_FEATURE_COMMITS_HARD or kind == "bucket":
+            reason = "too big" if len(d.shas) > MAX_FEATURE_COMMITS_HARD else kind
+            stats.setdefault("forced_splits", []).append(f"{d.name} ({reason})")
+            parts, u, how = split_big(cfg, d, recs, other, cluster_of)
+            spend(u)
             usage["calls"] += 1
             stats.setdefault("splits", []).append({"name": d.name, "size": len(d.shas),
-                                                   "parts": len(parts), "how": how})
+                                                   "parts": len(parts), "how": how, "why": reason})
             final.extend(parts)
-        elif named_bucket:
-            for s in d.shas:          # a small catch-all is not a feature
-                other[s] = recs[s].get("area") or "misc"
-            stats.setdefault("demoted", []).append(f"{d.name} ({len(d.shas)})")
         else:
             final.append(d)
 
-    # 5. split parts may still carry stray members or catch-all names
-    final = prune_unlinked_related([d for d in final if d.shas], other, recs)
+    # 5. split parts may still carry stray members
+    final, demoted = prune_unlinked_related([d for d in final if d.shas], other, recs, cluster_of)
+    stats["core_demoted"] += demoted
     stats["revert_followed"] += follow_reverts([d for d in final if d.shas], other, recs)
-    keep: list[FeatureDraft] = []
-    for d in final:
-        if _GRAB_BAG_NAME.search(d.name) and len(d.shas) < GRAB_BAG_MIN_SPLIT:
-            for s in d.shas:
-                other[s] = recs[s].get("area") or "misc"
-            stats.setdefault("demoted", []).append(f"{d.name} ({len(d.shas)})")
-        else:
-            keep.append(d)
-    drafts = [d for d in keep if d.shas]
+    drafts = [d for d in final if d.shas]
     drafts.sort(key=lambda d: (recs[d.shas[0]].get("committed_at", ""), d.shas[0]))
     # 6. a whole series that dropped into other gets one explicit decision
-    stats["rescued_series"] = rescue_stranded_series(cfg, drafts, other, recs)
-    usage["calls"] += len(stats["rescued_series"])
+    report, u = rescue_stranded_series(cfg, drafts, other, recs, cmap, common3, hubs)
+    spend(u)
+    usage["calls"] += len(report)
+    stats["rescued_series"] = report
     stats["revert_followed"] += follow_reverts([d for d in drafts if d.shas], other, recs)
     drafts = [d for d in drafts if d.shas]
     drafts.sort(key=lambda d: (recs[d.shas[0]].get("committed_at", ""), d.shas[0]))
-    stats.update({"features": len(drafts), "other_commits": len(other), **usage})
-    return ClusterResult(features=drafts, other=other, stats=stats)
+    drafts, micro = dissolve_micro_features(drafts, other, recs)
+    stats["micro_dissolved"] = micro
+    drafts = [d for d in drafts if d.shas]
+    drafts.sort(key=lambda d: (recs[d.shas[0]].get("committed_at", ""), d.shas[0]))
+    stats.update({"features": len(drafts), "other_commits": len(other),
+                  "final_other_ratio": round(len(other) / len(records), 3) if records else 0.0, **usage})
+    return ClusterResult(features=drafts, other=other, stats=stats,
+                         cluster_map={c.cluster_id: c.shas for c in clusters})
 
 
 def _common_areas(recs: dict[str, dict], frac: float = 0.12) -> set[str]:
@@ -772,13 +845,8 @@ def _apply_ops(ops: list[dict], drafts: list[FeatureDraft], other: dict[str, str
             if d and op.get("name"):
                 renames.append((d, str(op["name"]), str(op.get("definition") or d.definition)))
         elif kind == "split":
-            src = _d(op.get("feature"))
-            if src and op.get("name"):
-                shas = [sha12[s[:12]] for s in op.get("commits", []) if s[:12] in sha12]
-                shas = [s for s in shas if s in src.shas]
-                if 0 < len(shas) < len(src.shas):
-                    splits.append((src, shas, str(op["name"]), str(op.get("definition") or ""),
-                                   op.get("kind") if op.get("kind") in KINDS else src.kind))
+            print("  [selfcheck] split op ignored (splits go through split_clusters / split_big)",
+                  flush=True)
 
     for src, moving_list, name, definition, kind in splits:
         moving = set(moving_list)
@@ -900,49 +968,78 @@ GRAB_BAG_MIN_SPLIT = 6     # a catch-all smaller than this is demoted instead of
 BIG_FEATURE_REVIEW = 30     # the self-check must give an explicit verdict on every feature above this
 
 
+def _norm_title(t: str) -> str:
+    t = re.sub(r"\s*\(#\d+\)\s*$", "", (t or "").strip())
+    t = re.sub(r"^(?:\[[^\]]+\]\s*)+", "", t)
+    return re.sub(r"\s+", " ", t).lower()
+
+
+def revert_index(recs: dict[str, dict]) -> tuple[dict[int, str], dict[str, str]]:
+    """Indexes to find the commit a revert acts on: by its PR number and by its description."""
+    by_pr: dict[int, str] = {}
+    by_desc: dict[str, str] = {}
+    for sha, r in recs.items():
+        if r.get("pr"):
+            by_pr.setdefault(int(r["pr"]), sha)
+        k = _norm_title(r.get("desc") or r.get("title") or "")
+        if k:
+            by_desc.setdefault(k, sha)
+    return by_pr, by_desc
+
+
+def revert_target(rec: dict, by_pr: dict[int, str], by_desc: dict[str, str]) -> str | None:
+    """The commit a revert / reland / reapply acts on, or None.  Most upstream reverts quote
+    the original title (``Revert "[AMD] foo (#101)"``) instead of citing its PR number."""
+    title = rec.get("title") or ""
+    if not _REVERT_RE.match(title):
+        return None
+    refs = [int(x) for x in re.findall(r"#(\d+)", title) if int(x) != rec.get("pr")]
+    if refs and refs[0] in by_pr:
+        return by_pr[refs[0]]
+    for quoted in re.findall(r'"([^"]+)"', title):
+        k = _norm_title(quoted)
+        if k in by_desc and by_desc[k] != rec.get("sha"):      # never the revert itself
+            return by_desc[k]
+    return None
+
+
 def follow_reverts(drafts: list[FeatureDraft], other: dict[str, str], recs: dict[str, dict]) -> int:
-    """A revert / reland / reapply commit belongs where the commit it acts on belongs.
-    The acted-on commit is found through the PR number quoted in the title."""
+    """A revert / reland / reapply commit belongs where the commit it acts on belongs."""
     owner: dict[str, int | None] = {}
     for i, d in enumerate(drafts):
-        for s in d.shas:
-            owner[s] = i
-    for s in other:
-        owner.setdefault(s, None)
-    by_pr: dict[int, str] = {}
-    for s in owner:
-        pr = recs[s].get("pr")
-        if pr:
-            by_pr.setdefault(pr, s)
+        for sha in d.shas:
+            owner[sha] = i
+    for sha in other:
+        owner.setdefault(sha, None)
+    by_pr, by_desc = revert_index(recs)
     moved = 0
-    for s, r in recs.items():
-        if s not in owner or not _REVERT_RE.match(r.get("title") or ""):
+    for sha, r in recs.items():
+        if sha not in owner:
             continue
-        refs = [int(x) for x in re.findall(r"#(\d+)", r["title"]) if int(x) != r.get("pr")]
-        orig = by_pr.get(refs[0]) if refs else None
-        if not orig or orig == s or owner.get(orig) == owner[s]:
+        orig = revert_target(r, by_pr, by_desc)
+        if not orig or orig == sha or orig not in owner or owner[orig] == owner[sha]:
             continue
-        src = next((d for d in drafts if s in d.shas), None)
+        src = next((d for d in drafts if sha in d.shas), None)
         if src is not None:
-            src.shas = [x for x in src.shas if x != s]
-            src.core.discard(s[:12])
-        other.pop(s, None)
+            src.shas = [x for x in src.shas if x != sha]
+            src.core.discard(sha[:12])
+        other.pop(sha, None)
         target = owner[orig]
         if target is None:
-            other[s] = r.get("area") or "misc"
-            print(f"  [revert] {s[:12]} follows {orig[:12]} -> other", flush=True)
+            other[sha] = r.get("area") or "misc"
+            print(f"  [revert] {sha[:12]} follows {orig[:12]} -> other", flush=True)
         else:
             t = drafts[target]
-            t.shas = sorted(set(t.shas) | {s}, key=lambda x: (recs[x].get("committed_at", ""), x))
-            print(f"  [revert] {s[:12]} follows {orig[:12]} -> {t.name!r}", flush=True)
-        owner[s] = target
+            t.shas = sorted(set(t.shas) | {sha}, key=lambda x: (recs[x].get("committed_at", ""), x))
+            print(f"  [revert] {sha[:12]} follows {orig[:12]} -> {t.name!r}", flush=True)
+        owner[sha] = target
         moved += 1
     return moved
 
 
-def _core_sig(d: FeatureDraft, recs: dict[str, dict], common_a: set[str]):
-    """Signature of a feature's core: its commits, depth-3 directories, files and specific [Area] keys."""
-    core = [s for s in d.shas if s[:12] in d.core]
+def _core_sig(core: list[str], recs: dict[str, dict], common_a: set[str]):
+    """Signature of a set of commits (a feature's core): depth-3 directories, files and
+    specific [Area] keys."""
     cdirs: set[str] = set()
     cfiles: set[str] = set()
     careas: set[str] = set()
@@ -967,70 +1064,264 @@ def _link_score(sha: str, sig, recs: dict[str, dict], common: set[str], hubs: se
             + (1 if {area_key(r.get("area"))} & careas else 0))
 
 
+def _audit_core(d: FeatureDraft, recs: dict[str, dict], common: set[str], common_a: set[str],
+                hubs: set[str]) -> int:
+    """A core commit with no structural link to the *other* core commits is a stray the model
+    marked core (R03: tt.ptr address-space change inside an AMD LDS feature): demote it."""
+    core = [s for s in d.shas if s[:12] in d.core]
+    demoted = 0
+    if len(core) >= 3:
+        for s in core:
+            others = _core_sig([x for x in core if x != s], recs, common_a)
+            if _link_score(s, others, recs, common, hubs) == 0:
+                d.core.discard(s[:12])
+                demoted += 1
+                print(f"  [core] {d.name!r}: {s[:12]} shares nothing with the other core commits -> related",
+                      flush=True)
+    return demoted
+
+
 def unlinked_members(d: FeatureDraft, recs: dict[str, dict], common: set[str],
                      common_a: set[str], hubs: set[str]) -> list[str]:
     """Related members of ``d`` with no structural link to any core commit.  Revert/reland
     commits are exempt (they follow the commit they act on)."""
-    core, _, _, _ = _core_sig(d, recs, common_a)
+    core = [s for s in d.shas if s[:12] in d.core]
     if not core or len(core) == len(d.shas):
         return []
-    sig = _core_sig(d, recs, common_a)
+    sig = _core_sig(core, recs, common_a)
     return [s for s in d.shas
             if s not in core and not _REVERT_RE.match(recs[s].get("title") or "")
             and _link_score(s, sig, recs, common, hubs) == 0]
 
 
 def prune_unlinked_related(drafts: list[FeatureDraft], other: dict[str, str],
-                           recs: dict[str, dict]) -> list[FeatureDraft]:
+                           recs: dict[str, dict], cluster_of: dict[str, str] | None = None
+                           ) -> tuple[list[FeatureDraft], int]:
     """Strays the model parked on a feature (no structural link to its core) are re-homed
-    to the feature whose core they *are* linked to, or sent to other when none is."""
+    to the feature whose core they *are* linked to, or sent to other when none is.
+    Pre-clusters stay atomic (``cluster_of``: sha -> pre-cluster id): a member whose
+    cluster-mate stays in the feature stays too, and a dropped cluster moves as a unit.
+    Returns (drafts, number of core commits demoted to related)."""
     common = _common_dirs(recs, depth=3)
     common_a = _common_areas(recs)
     hubs = clustering.hub_files(list(recs.values()), clustering.Params())
-    sigs = [_core_sig(d, recs, common_a) for d in drafts]
+    demoted = sum(_audit_core(d, recs, common, common_a, hubs) for d in drafts)
+    sigs = [_core_sig([s for s in d.shas if s[:12] in d.core], recs, common_a) for d in drafts]
     order = lambda x: (recs[x].get("committed_at", ""), x)  # noqa: E731
+    mates: dict[str, list[str]] = defaultdict(list)
+    if cluster_of:
+        for s, cid in cluster_of.items():
+            mates[cid].append(s)
     out: list[FeatureDraft] = []
     for i, d in enumerate(drafts):
-        for s in unlinked_members(d, recs, common, common_a, hubs):
-            d.shas = [x for x in d.shas if x != s]
-            d.core.discard(s[:12])
-            scores = [(_link_score(s, sigs[j], recs, common, hubs), j) for j in range(len(drafts)) if j != i]
-            best_score, j = max(scores, default=(0, -1))
-            if best_score >= 2:                      # a shared specific dir or file, not just an area tag
-                drafts[j].shas = sorted(set(drafts[j].shas) | {s}, key=order)
-                print(f"  [prune] {d.name!r}: {s[:12]} re-homed -> {drafts[j].name!r}", flush=True)
+        drop = set(unlinked_members(d, recs, common, common_a, hubs))
+        if cluster_of:
+            # keep a member whose pre-cluster (mates inside this feature) is otherwise kept
+            for s in sorted(drop):
+                kept_mates = [x for x in mates[cluster_of[s]] if x != s and x in d.shas and x not in drop]
+                if kept_mates:
+                    drop.discard(s)
+        done: set[str] = set()
+        for s in sorted(drop):
+            if s in done:
+                continue
+            group = ([s] + [x for x in mates[cluster_of[s]] if x in drop and x != s]) if cluster_of else [s]
+            done.update(group)
+            scores = sorted(((_link_score(s, sigs[j], recs, common, hubs), j) for j in range(len(drafts)) if j != i),
+                            reverse=True)
+            # re-home only on a *file* link (score >= 3) and only when no second feature ties:
+            # "the same backend directory" is not a theme (runs G/H/I re-homed the same two
+            # commits to three different features)
+            best_score, j = scores[0] if scores else (0, -1)
+            tied = len(scores) >= 2 and scores[1][0] == best_score
+            if best_score >= 3 and not tied:
+                drafts[j].shas = sorted(set(drafts[j].shas) | set(group), key=order)
+                print(f"  [prune] {d.name!r}: {s[:12]} (+{len(group) - 1} cluster-mates) re-homed -> {drafts[j].name!r}",
+                      flush=True)
             else:
-                other[s] = recs[s].get("area") or "misc"
-                print(f"  [prune] {d.name!r}: {s[:12]} not linked to any feature core -> other", flush=True)
+                for x in group:
+                    other[x] = recs[x].get("area") or "misc"
+                print(f"  [prune] {d.name!r}: {s[:12]} (+{len(group) - 1} cluster-mates) not linked to any "
+                      f"feature core -> other", flush=True)
+        d.shas = [x for x in d.shas if x not in drop]
+        d.core -= {x[:12] for x in drop}
         if d.shas:
             out.append(d)
+    return out, demoted
+
+
+# --------------------------------------------------------------------------- structural tests
+
+_INFRA_PATH = re.compile(r"(^\.github/|^docs/|\.md$|\.rst$|^cmake/[^/]*(-info|-version)[^/]*\.json$"
+                         r"|(^|/)CMakeLists\.txt$|(^|/)VERSION$|\.ya?ml$)")
+_JOINT_NAME = re.compile(r"\s(?:&|,)\s")        # "A & B", "A, B": two themes glued in one name
+JOINT_NAME_MIN = 15                              # ... in a feature this large -> split
+
+
+_CI_TEST_ONLY = re.compile(r"^(\.github/|docs/|python/test/|test/|unittest/|benchmarks/|cmake/|bin/|"
+                           r"python/tutorials/|examples/|third_party/proton/test/)"
+                           r"|(^|/)(Makefile|conftest\.py|CMakeLists\.txt|VERSION)$|\.(md|rst|ya?ml|txt|json)$")
+
+
+def _ci_test_only(rec: dict) -> bool:
+    """Every file of the commit is CI, test, docs or build machinery."""
+    files = rec.get("files") or []
+    return all(_CI_TEST_ONLY.match(f["path"]) for f in files) if files else True
+
+
+def _infra_only(rec: dict) -> bool:
+    files = rec.get("files") or []
+    return bool(files) and all(_INFRA_PATH.search(f["path"]) or f["path"].endswith(".txt") for f in files)
+
+
+BUCKET_AREA_SHARE = 0.4      # this share of one non-common [Area] tag vetoes "bucket"
+
+
+def _area_share(recs: dict[str, dict], shas: list[str]) -> float:
+    """Largest share of commits carrying the same non-common [Area] key."""
+    common_a = _common_areas(recs)
+    counts: dict[str, int] = defaultdict(int)
+    for s in shas:
+        k = area_key(recs.get(s, {}).get("area"))
+        if k and k not in common_a:
+            counts[k] += 1
+    return max(counts.values(), default=0) / len(shas) if shas else 0.0
+
+
+def bucket_kind(d: FeatureDraft, recs: dict[str, dict], common: set[str], hubs: set[str]) -> str | None:
+    """Structural catch-all test (replaces the name blacklist of R02):
+    ``infra``  - at least half of the commits touch only CI / docs / version files: build
+                 noise, not a feature (R03 #08: eight llvm-build-info bumps, core 8/8);
+    ``bucket`` - at least 10 commits and under 10% of the commit pairs share a specific
+                 directory or a non-hub file: unrelated work piled up.  A dominant
+                 non-common [Area] tag (a sanitizer / tool series spread over the tree)
+                 vetoes the verdict."""
+    shas = d.shas
+    if len(shas) >= 4 and sum(1 for s in shas if _infra_only(recs[s])) >= 0.5 * len(shas):
+        return "infra"
+    if len(shas) >= 10:
+        sigs = [({clustering._weak_key(f["path"]) for f in recs[s].get("files", [])} - {None} - common,
+                 {f["path"] for f in recs[s].get("files", [])}) for s in shas]
+        linked = total = 0
+        for i in range(len(shas)):
+            for j in range(i + 1, len(shas)):
+                total += 1
+                if (sigs[i][0] & sigs[j][0]) or ((sigs[i][1] & sigs[j][1]) - hubs):
+                    linked += 1
+        if total and linked / total < 0.10 and _area_share(recs, shas) < BUCKET_AREA_SHARE:
+            return "bucket"
+    return None
+
+
+def _apply_split_requests(cfg: ProjectConfig, requests: list[dict], cmap: dict[str, clustering.Cluster],
+                          drafts: list[FeatureDraft], other: dict[str, str], recs: dict[str, dict]
+                          ) -> tuple[int, dict, list[str]]:
+    """A cluster the grouping declared mixed (``split_clusters`` + reason) is split into
+    sub-themes by the dedicated split call; the parts become features of their own (the
+    pairwise de-duplication may attach them to relatives)."""
+    done, usage, names = 0, {"prompt_tokens": 0, "completion_tokens": 0}, []
+    for req in requests:
+        cid = str(req.get("cluster", ""))
+        c = cmap.get(cid)
+        if c is None:
+            continue
+        di = next((i for i, d in enumerate(drafts) if cid in d.cluster_ids), None)
+        if di is None:
+            continue
+        src = drafts[di]
+        moving = [s for s in c.shas if s in src.shas]
+        if len(moving) < 4:
+            continue
+        tmp = FeatureDraft(name=f"{src.name} ({cid})", definition=src.definition, kind=src.kind,
+                           confidence=src.confidence, shas=moving,
+                           core={s[:12] for s in moving if s[:12] in src.core}, cluster_ids=[cid])
+        parts, u, how = split_big(cfg, tmp, recs, other, cluster_of=None, atomic=False)
+        usage["prompt_tokens"] += u["prompt_tokens"]
+        usage["completion_tokens"] += u["completion_tokens"]
+        mset = set(moving)
+        src.shas = [x for x in src.shas if x not in mset]
+        src.core -= {x[:12] for x in mset}
+        src.cluster_ids = [x for x in src.cluster_ids if x != cid]
+        for part in parts:
+            part.cluster_ids = [cid]
+            drafts.append(part)
+            names.append(f"{cid} -> {part.name} ({len(part.shas)})")
+        done += 1
+        print(f"  [cluster-split] {cid} ({len(moving)} commits, reason: {str(req.get('reason', ''))[:80]!r}) "
+              f"-> {len(parts)} parts ({how})", flush=True)
+    return done, usage, names
+
+
+def _link_pairs(drafts: list[FeatureDraft], cmap: dict[str, clustering.Cluster],
+                links: dict, skip: set[frozenset[str]] | None = None) -> list[tuple[int, int, float, str]]:
+    """Feature pairs that contain clusters joined by strong edges but ended up in different
+    features: evidence for the pairwise merge-or-keep judgment.  Pairs already judged
+    'different theme' in the linked-pair step are not asked again."""
+    counts: dict[str, int] = defaultdict(int)
+    for d in drafts:
+        for cid in d.cluster_ids:
+            counts[cid] += 1
+    holder = {cid: i for i, d in enumerate(drafts) for cid in d.cluster_ids}
+    out = []
+    seen: set[tuple[int, int]] = set()
+    for (a, b), e in sorted(links.items(), key=lambda kv: (-round(kv[1]["max_weight"], 2), -kv[1]["edges"], kv[0])):
+        if skip and frozenset((a, b)) in skip:
+            continue
+        if counts.get(a, 0) != 1 or counts.get(b, 0) != 1:
+            continue
+        ia, ib = holder.get(a), holder.get(b)
+        if ia is None or ib is None or ia == ib or (min(ia, ib), max(ia, ib)) in seen:
+            continue
+        seen.add((min(ia, ib), max(ia, ib)))
+        out.append((min(ia, ib), max(ia, ib), 3.0 + e["edges"],
+                    f"强边 {e['edges']} 条" + (f"（共享 {', '.join(e['files'][:2])}）" if e["files"] else "")))
     return out
 
 
 # --------------------------------------------------------------------------- stranded series
 
-STRANDED_SERIES_MIN = 8     # commits of one distinctive [Area] in other, with no feature covering it
+STRANDED_SERIES_MIN = 8     # commits of one series in other, with no feature covering it
+MAX_RESCUES = 6              # bound on rescue calls per range
 
 
-def _stranded_series(drafts: list[FeatureDraft], other: dict[str, str], recs: dict[str, dict]) -> list[list[str]]:
-    """Commits in ``other`` grouped by a distinctive [Area] tag that no feature's core carries."""
+def _stranded_series(drafts: list[FeatureDraft], other: dict[str, str],
+                     recs: dict[str, dict]) -> list[tuple[str, list[str]]]:
+    """Series in ``other`` that no feature covers: (a) a distinctive [Area] tag that no
+    feature core carries, (b) a specific depth-3 directory that no feature core touches
+    (R03: 19 NVIDIA-lowering commits sharing LoadStoreOpToLLVM.cpp sat in other while
+    'NVIDIA' itself was a covered tag).  Returns (label, commits)."""
     common_a = _common_areas(recs)
-    covered: set[str] = set()
+    common_d = _common_dirs(recs, depth=3)
+    covered_a: set[str] = set()
+    covered_d: set[str] = set()
     for d in drafts:
         for s in d.shas:
             if s[:12] in d.core:
-                covered.add(area_key(recs[s].get("area")))
-    groups: dict[str, list[str]] = defaultdict(list)
+                r = recs[s]
+                covered_a.add(area_key(r.get("area")))
+                covered_d |= {clustering._weak_key(f["path"]) for f in r.get("files", [])} - {None}
+    order = lambda x: (recs[x].get("committed_at", ""), x)  # noqa: E731
+    by_area: dict[str, list[str]] = defaultdict(list)
+    by_dir: dict[str, list[str]] = defaultdict(list)
     for s in other:
-        k = area_key(recs[s].get("area"))
+        r = recs[s]
+        k = area_key(r.get("area"))
         if k and k not in common_a:
-            groups[k].append(s)
-    out = [sorted(shas, key=lambda x: (recs[x].get("committed_at", ""), x))
-           for k, shas in groups.items() if k not in covered and len(shas) >= STRANDED_SERIES_MIN]
-    return sorted(out, key=lambda g: -len(g))
+            by_area[k].append(s)
+        for dk in {clustering._weak_key(f["path"]) for f in r.get("files", [])} - {None}:
+            if dk not in common_d:
+                by_dir[dk].append(s)
+    out: list[tuple[str, list[str]]] = []
+    for k, shas in by_area.items():
+        if k not in covered_a and len(shas) >= STRANDED_SERIES_MIN:
+            out.append((f"都带着 [{recs[shas[0]].get('area')}] 标签", sorted(set(shas), key=order)))
+    for dk, shas in by_dir.items():
+        if dk not in covered_d and len(set(shas)) >= STRANDED_SERIES_MIN:
+            out.append((f"都改动了目录 {dk}", sorted(set(shas), key=order)))
+    return sorted(out, key=lambda t: -len(t[1]))
 
 
-def _rescue_prompt(series: list[str], tag: str, drafts: list[FeatureDraft], recs: dict[str, dict]) -> str:
+def _rescue_prompt(series: list[str], why: str, drafts: list[FeatureDraft], recs: dict[str, dict]) -> str:
     cards = []
     for s in series:
         r = recs[s]
@@ -1040,7 +1331,7 @@ def _rescue_prompt(series: list[str], tag: str, drafts: list[FeatureDraft], recs
                      f"[{p1.get('category') or '-'}] {p1.get('intent') or r.get('desc') or r['title']}")
     catalog = [f"- #{i}  {d.name}：{d.definition[:120]}（{len(d.shas)} 个 commit）"
                for i, d in enumerate(drafts)]
-    return f"""下面这些 commit 都带着 [{tag}] 标签，当前没有被归入任何特性。请判断它们到底是什么。
+    return f"""下面这些 commit 的共同点是：{why}。它们当前都在 other 里，没有被归入任何特性。请判断它们到底是什么。
 
 commit 列表：
 {chr(10).join(cards)}
@@ -1049,10 +1340,10 @@ commit 列表：
 {chr(10).join(catalog) or "（空）"}
 
 任务：
-- 如果它们构成一个目录里没有的主题（例如某个工具/分析 pass/硬件能力的一条完整工作线），把它建成一个新特性：给出名称（英文，沿用上游术语）、一句话定义（中文）、kind，并把属于它的 commit 标为 "new"。
+- 如果它们构成一个目录里没有的主题（例如某个工具/分析 pass/硬件能力的一条完整工作线），把它建成一个新特性：给出名称（英文，沿用上游术语，只描述一个主题）、一句话定义（中文）、kind，并把属于它的 commit 标为 "new"。
 - 属于目录中某个已有特性主题的 commit，标为该特性的下标（如 3）。
-- 真正零散、不成主题的 commit 标为 "other"。
-- 每个 commit 必须且只能出现一次；不要因为 commit 都带同一个标签就机械地全部新建，按主题判断。
+- 纯 CI、测试基础设施、例行的版本号 bump 不是特性：这类 commit 标为 "other"。
+- 每个 commit 必须且只能出现一次；不要因为 commit 共享一个目录或标签就机械地全部新建，按主题判断。
 kind 取值：{" | ".join(KINDS)}。
 
 输出 JSON：
@@ -1061,22 +1352,35 @@ kind 取值：{" | ".join(KINDS)}。
 
 
 def _apply_rescue(data, series: list[str], drafts: list[FeatureDraft], other: dict[str, str],
-                  recs: dict[str, dict]) -> str:
-    """Apply one rescue answer.  Returns a short description for the log."""
+                  recs: dict[str, dict], cmap: dict[str, clustering.Cluster] | None = None) -> str:
+    """Apply one rescue answer.  Pre-clusters stay atomic: a commit the model moves out of
+    other takes its cluster-mates that still sit in other along (unless the model gave
+    them an explicit destination).  Returns a short description for the log."""
     new = data.get("new") or None
-    to_new: list[str] = []
-    moves: list[tuple[str, int]] = []
+    dest: dict[str, str | int] = {}
+    series12 = {x[:12]: x for x in series}
     for a in (data or {}).get("assignments") or []:  # type: ignore[union-attr]
-        s12 = str(a.get("sha", ""))[:12]
-        s = next((x for x in series if x[:12] == s12), None)
+        sha = series12.get(str(a.get("sha", ""))[:12])
         to = a.get("to")
-        if s is None:
+        if sha is None:
             continue
         if to == "new" and new and new.get("name"):
-            to_new.append(s)
+            dest[sha] = "new"
         elif isinstance(to, int) and 0 <= to < len(drafts):
-            moves.append((s, to))
+            dest[sha] = to
         # "other" or unusable target: stays in other
+    if cmap:
+        cluster_of = {s: c.cluster_id for c in cmap.values() for s in c.shas}
+        for sha, to in list(dest.items()):
+            cid = cluster_of.get(sha)
+            if cid is None:
+                continue
+            for mate in cmap[cid].shas:
+                if mate != sha and mate in other and mate not in dest:
+                    dest[mate] = to
+    to_new = [s for s, to in dest.items() if to == "new"]
+    moves = [(s, to) for s, to in dest.items() if to != "new"]
+    n_mates = sum(1 for s in dest if s[:12] not in series12)
     if to_new:
         shas = sorted(to_new, key=lambda x: (recs[x].get("committed_at", ""), x))
         core_in = {str(x)[:12] for x in (new.get("core") or [])} & {x[:12] for x in shas}
@@ -1084,34 +1388,84 @@ def _apply_rescue(data, series: list[str], drafts: list[FeatureDraft], other: di
                                    kind=new.get("kind") if new.get("kind") in KINDS else "improvement",
                                    confidence=0.7, shas=shas, core=core_in or _fallback_core(shas, recs),
                                    cluster_ids=["rescued"]))
-    for s in to_new:
-        other.pop(s, None)
+    for sha in to_new:
+        other.pop(sha, None)
     order = lambda x: (recs[x].get("committed_at", ""), x)  # noqa: E731
-    for s, j in moves:
+    for sha, j in moves:
         t = drafts[j]
-        if s in t.shas:
+        if sha in t.shas:
             continue
-        t.shas = sorted(set(t.shas) | {s}, key=order)
-        other.pop(s, None)
-    return f"{len(to_new)} -> new feature, {len(moves)} -> existing, {len(series) - len(to_new) - len(moves)} stay in other"
+        t.shas = sorted(set(t.shas) | {sha}, key=order)
+        other.pop(sha, None)
+    chosen = {s[:12] for s in dest}
+    return (f"{len(to_new)} -> new feature, {len(moves)} -> existing, "
+            f"{len(series) - sum(1 for x in series if x[:12] in chosen)} stay in other"
+            + (f", {n_mates} cluster-mates followed" if n_mates else ""))
 
 
 def rescue_stranded_series(cfg: ProjectConfig, drafts: list[FeatureDraft], other: dict[str, str],
-                           recs: dict[str, dict]) -> dict:
+                           recs: dict[str, dict], cmap: dict[str, clustering.Cluster] | None = None,
+                           common: set[str] | None = None, hubs: set[str] | None = None
+                           ) -> tuple[dict, dict]:
     """Deterministic guard against a whole series dropping into ``other`` (R02 run E lost
-    every [GSan] commit that way): for each stranded series ask the model once whether it is
-    a new theme, belongs to existing features, or is truly misc."""
+    every [GSan] commit, run F all NVIDIA load/store lowering): for each stranded series ask
+    the model once whether it is a new theme, belongs to existing features, or is misc.
+    A series the model turns into a "feature" that is pure CI / build noise is sent back to
+    other (R02 run F: "CI compile-warmup pytest session").  Returns (report, usage)."""
     report: dict[str, str] = {}
-    for series in _stranded_series(drafts, other, recs):
-        tag = recs[series[0]].get("area") or "-"
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    asked: set[str] = set()
+    for _ in range(MAX_RESCUES):
+        found = _stranded_series(drafts, other, recs)       # recomputed: a rescue changes `other`
+        if not found:
+            break
+        # a series the model already left in other is not asked again (it would stay
+        # stranded, and asking twice produced different answers in runs G/H/I)
+        fresh = [x for x in found if x[0] not in asked]
+        if not fresh:
+            break
+        why, series = fresh[0]
+        asked.add(why)
         data, res = chat_json([{"role": "system", "content": _SYSTEM},
-                               {"role": "user", "content": _rescue_prompt(series, tag, drafts, recs)}],
+                               {"role": "user", "content": _rescue_prompt(series, why, drafts, recs)}],
                               model=MODEL_PRO, max_tokens=6000)
         LAST_RAW.append(res.content)
-        desc = _apply_rescue(data, series, drafts, other, recs)
-        report[f"{tag} ({len(series)})"] = desc
-        print(f"  [rescue] series [{tag}] ({len(series)} commits): {desc}", flush=True)
-    return report
+        usage["prompt_tokens"] += res.usage.get("prompt_tokens", 0)
+        usage["completion_tokens"] += res.usage.get("completion_tokens", 0)
+        desc = _apply_rescue(data, series, drafts, other, recs, cmap)
+        if common is not None and hubs is not None:
+            for d in [x for x in drafts if x.cluster_ids == ["rescued"]]:
+                # a series pulled out of other must show real code: half of it CI/test/docs only is no theme
+                ci_share = sum(1 for s_ in d.shas if _ci_test_only(recs[s_])) / max(1, len(d.shas))
+                if bucket_kind(d, recs, common, hubs) == "infra" or ci_share >= 0.5:
+                    for s_ in d.shas:
+                        other[s_] = recs[s_].get("area") or "misc"
+                    drafts.remove(d)
+                    desc += f"; {d.name!r} is CI/test/build only -> back to other"
+                    print(f"  [infra] rescued {d.name!r} ({len(d.shas)}) is CI/test/build only -> other", flush=True)
+        report[f"{why} ({len(series)})"] = desc
+        print(f"  [rescue] series {why} ({len(series)} commits): {desc}", flush=True)
+    return report, usage
+
+
+MICRO_FEATURE_MAX = 2        # a feature of at most this many commits is a micro feature, not a theme
+
+
+def dissolve_micro_features(drafts: list[FeatureDraft], other: dict[str, str], recs: dict[str, dict],
+                            max_size: int = MICRO_FEATURE_MAX) -> tuple[list[FeatureDraft], list[str]]:
+    """R01 counted single-PR 'features' as a defect class (micro features).  Features that
+    ended up with at most ``max_size`` commits (typical source: parts of a requested
+    cluster split) go back to other."""
+    names = []
+    for d in drafts:
+        if d.shas and len(d.shas) <= max_size:
+            for s in d.shas:
+                other[s] = recs[s].get("area") or "misc"
+            d.shas, d.core = [], set()
+            names.append(d.name)
+    if names:
+        print(f"  [micro] {len(names)} feature(s) of <= {max_size} commits -> other: {names[:6]}", flush=True)
+    return [d for d in drafts if d.shas], names
 
 
 # --------------------------------------------------------------------------- oversized drafts
@@ -1219,13 +1573,42 @@ def _parts_from_split(data, d: FeatureDraft, sha12: dict[str, str], recs: dict[s
     return parts, leftovers
 
 
-def split_big(cfg: ProjectConfig, d: FeatureDraft, recs: dict[str, dict], other: dict[str, str]
+def _make_parts_atomic(parts: list[FeatureDraft], cluster_of: dict[str, str] | None) -> list[FeatureDraft]:
+    """Pre-clusters stay atomic across a split: members of one pre-cluster that the split
+    scattered over several parts are moved to the part holding most of them (ties: the
+    larger part).  A moved commit is *related* in its new part unless it was core there."""
+    if not cluster_of:
+        return parts
+    by_c: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for i, p in enumerate(parts):
+        for s in p.shas:
+            if s in cluster_of:
+                by_c[cluster_of[s]].append((s, i))
+    for members in by_c.values():
+        if len({i for _, i in members}) <= 1:
+            continue
+        counts: dict[int, int] = defaultdict(int)
+        for _, i in members:
+            counts[i] += 1
+        target = max(counts, key=lambda i: (counts[i], len(parts[i].shas), -i))
+        for s, i in members:
+            if i != target:
+                parts[i].shas.remove(s)
+                parts[i].core.discard(s[:12])
+                parts[target].shas.append(s)
+    return [p for p in parts if p.shas]
+
+
+def split_big(cfg: ProjectConfig, d: FeatureDraft, recs: dict[str, dict], other: dict[str, str],
+              cluster_of: dict[str, str] | None = None, atomic: bool = True
               ) -> tuple[list[FeatureDraft], dict, str]:
     """Break one oversized (or catch-all) draft into sub-theme drafts.
 
     Returns (parts, usage, how).  Commits the model sends to ``other`` and commits it
     leaves unassigned are strays, not members of the largest sub-theme: they go to
-    ``other``.  More than 15% unassigned makes the answer unacceptable (one retry)."""
+    ``other``.  More than 15% unassigned makes the answer unacceptable (one retry).
+    ``atomic``: pre-clusters are not scattered over the parts (False only when the split
+    *is* about one cluster the grouping declared mixed)."""
     size = len(d.shas)
     lo = max(2, -(-size // 40))
     hi = lo + 2
@@ -1248,7 +1631,7 @@ def split_big(cfg: ProjectConfig, d: FeatureDraft, recs: dict[str, dict], other:
                 other[s] = recs[s].get("area") or "misc"
             if leftover:
                 print(f"  [split] {d.name!r}: {len(leftover)} unassigned commits -> other", flush=True)
-            return parts, usage, "model"
+            return _make_parts_atomic(parts, cluster_of if atomic else None), usage, "model"
         messages = messages + [
             {"role": "assistant", "content": res.content},
             {"role": "user", "content": f"不符合要求：需要 {lo}~{hi} 个子主题、每个不超过 {max_each} 个 commit、"
@@ -1256,7 +1639,7 @@ def split_big(cfg: ProjectConfig, d: FeatureDraft, recs: dict[str, dict], other:
                                         f"（还有 {len(leftover)} 个未分配，例如 "
                                         f"{', '.join(s[:12] for s in leftover[:8])}）。请重新拆分。"}]
     print(f"  [split] model split of {d.name!r} ({size}) not acceptable -> directory fallback", flush=True)
-    return _fallback_split(d, recs, max_each), usage, "fallback"
+    return _make_parts_atomic(_fallback_split(d, recs, max_each), cluster_of if atomic else None), usage, "fallback"
 
 
 # --------------------------------------------------------------------------- materialise
@@ -1321,13 +1704,22 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
         features_out.append(rec)
 
     other_by_area: dict[str, int] = {}
+    # other ids use the normalised area key (F-021: other-Backend / other-BACKEND / other-BAKCEND
+    # were three buckets); the display label is the most common spelling of that key in the range
+    spelling: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for r in recs.values():
+        k = area_key(r.get("area"))
+        if k:
+            spelling[k][r.get("area") or "misc"] += 1
     for s, area in result.other.items():
         if s in seen:
             raise LLMError(f"commit {s[:12]} is both in a feature and in other")
         seen.add(s)
-        fid = f"other-{area or 'misc'}"
+        key = area_key(area) or "misc"
+        fid = f"other-{key}"
         assignments[s] = fid
-        other_by_area[area or "misc"] = other_by_area.get(area or "misc", 0) + 1
+        label = max(spelling[key], key=spelling[key].get) if spelling.get(key) else (area or "misc")
+        other_by_area[label] = other_by_area.get(label, 0) + 1
         recs[s]["feature_id"] = fid
 
     for s in assignments:
@@ -1351,8 +1743,10 @@ def materialize(cfg: ProjectConfig, label: str, from_sha: str, to_sha: str,
     }
     write_json(rdir / "index.json", index)
     write_json(rdir / "_clusters.json", {
-        "note": "structure-only candidate clusters used as LLM input",
+        "note": "structure-only candidate clusters used as LLM input (clusters are atomic: "
+                "metrics.cluster_integrity checks that none was split)",
         "stats": {k: v for k, v in result.stats.items() if not k.endswith("_tokens")},
+        "clusters": result.cluster_map,
     })
 
     # ledger
