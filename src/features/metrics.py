@@ -156,8 +156,10 @@ def range_metrics(cfg: ProjectConfig, label: str) -> dict:
     ids = {f.get("id") for f in feats}
     ghosts = sorted(k for k in ranges if k not in valid_keys)
     orphans = sorted(i for i in catalog if i.startswith(f"f-{cfg.name}-{label}-") and i not in ids)
+    empty = [f.get("id") for f in feats if not str(f.get("summary") or "").strip() or not str(f.get("name") or "").strip()]
     meta = {
         "index_range": idx.get("range"),
+        "features_without_summary": empty,
         "range_name_ok": idx.get("range") == label,
         "ledger_range_ok": bool(mine) and mine.get("features") == len(feats)
         and mine.get("other") == n_other and mine.get("total") == total,
@@ -166,7 +168,7 @@ def range_metrics(cfg: ProjectConfig, label: str) -> dict:
         "catalog_names_ok": all((catalog.get(f.get("id")) or {}).get("name") == f.get("name") for f in feats),
     }
     ledger_ok = ledger_ok and all(meta[k] for k in ("range_name_ok", "ledger_range_ok", "catalog_names_ok")) \
-        and not ghosts and not orphans
+        and not ghosts and not orphans and not empty
 
     # E5 cluster integrity: pre-clusters (>= 2 commits) whose commits all share one place
     cl_map = (read_json(rdir / "_clusters.json", {}) or {}).get("clusters", {}) or {}
@@ -222,7 +224,13 @@ def range_metrics(cfg: ProjectConfig, label: str) -> dict:
                                                   "core_demoted", "cluster_splits", "link_pairs",
                                                   "link_pairs_candidates", "link_pairs_judged",
                                                   "link_pairs_same", "link_joins", "link_moved_commits",
-                                                  "micro_dissolved",
+                                                  "small_features", "demoted_buckets", "groupings",
+                                                  "consensus_units", "consensus_ambiguous_pairs",
+                                                  "consensus_pairs_judged", "consensus_pairs_same",
+                                                  "consensus_clusters_other_in_all_runs",
+                                                  "consensus_clusters_dropped_by_vote",
+                                                  "consensus_split_majority", "consensus_names_refreshed",
+                                                  "consensus_target",
                                                   "rescued_series", "final_other_ratio", "communities_multi",
                                                   "cluster_links")},
         "cluster_integrity": integrity,

@@ -44,6 +44,8 @@ class Params:
     # are touched in passing by many different themes; they become hubs already at this
     # document frequency (R05 F-035: df 8..16 utility files glued unrelated PRs).
     generic_df_max: int = 4
+    big_commit_files: int = 35   # commits touching at least this many files bridge themes ...
+    big_commit_min_shared: int = 3   # ... so they need this many shared files to form an edge
     exclude_tests: bool = True      # test/doc paths never create edges
     exclude_registry: bool = True   # registration points (python/src/*.cc, ...) never create edges
     # Second-chance edges for commits that ended up with no edge at all (backend
@@ -61,7 +63,8 @@ _TEST_SEGMENTS = {"test", "tests", "unittest", "unit", "benchmarks", "tutorials"
 # Generic infrastructure by exact basename: shared by many themes, so sharing them says
 # nothing about "same piece of work" (unlike ConSanNVIDIA.cpp or AccelerateMatmul.cpp)
 _GENERIC_BASENAMES = {"Utility.cpp", "Utility.h", "TargetInfo.cpp", "TargetInfo.h", "TargetInfoBase.h",
-                      "TargetFeatures.cpp", "TargetFeatures.h", "Ops.cpp", "Dialect.cpp", "Dialect.h"}
+                      "TargetFeatures.cpp", "TargetFeatures.h", "Ops.cpp", "Dialect.cpp", "Dialect.h",
+                      "PipeliningUtility.cpp", "PipeliningUtility.h"}
 
 # Files every other PR seems to touch because that is where things get registered
 # (C++ bindings entry points, dialect registration, TableGen op definitions, build
@@ -185,8 +188,14 @@ def build_edges(records: list[dict], p: Params, with_stats: bool = False):
     # sorted: set iteration order depends on the process hash seed, and Louvain's result
     # depends on the edge insertion order -- the pre-clusters must be the same in every run
     edges: list[tuple[str, str, float]] = []
+    n_files = {sha: len(fs) for sha, fs in files.items()}
     for a, b in sorted(candidates):
         shared = len((files[a] & files[b]) - hubs)
+        # a huge commit (C++20 migration, a CI warmup change: 40+ files) touches everything;
+        # it must share several files with a commit to be "the same work" (R07 F-035 follow-up)
+        if (n_files[a] >= p.big_commit_files or n_files[b] >= p.big_commit_files) \
+                and shared < p.big_commit_min_shared and not (issues[a] & issues[b]):
+            continue
         file_term = min(1.0, shared / p.k_files) if shared else 0.0
         da, db = dirs[a], dirs[b]
         dir_term = (len(da & db) / len(da | db)) if (da and db) else 0.0
