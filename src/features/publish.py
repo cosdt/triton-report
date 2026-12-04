@@ -37,6 +37,18 @@ def build_view(cfg: ProjectConfig, label: str) -> dict:
     timeline.sort(key=lambda t: (t["first_seen"], t["id"]))
     total = index.get("total_commits", 0)
     other = index.get("other_bucket", {}).get("count", 0)
+    # commits that landed in the "other" bucket of this range (for review in the UI)
+    from .store import read_commit_records
+    other_commits = []
+    for r in read_commit_records(cfg.commits_dir).values():
+        fid = str(r.get("feature_id") or "")
+        if fid.startswith("other-") and r.get("first_seen_range") == label:
+            other_commits.append({"sha": r["sha"], "title": r.get("title"), "area": r.get("area"),
+                                  "date": r.get("date"),
+                                  "category": (r.get("phase1") or {}).get("category")})
+    other_commits.sort(key=lambda c: (c.get("date") or "", c["sha"]))
+    dates = [t["first_seen"] for t in timeline] + [t["last_seen"] for t in timeline]
+    dates = [d for d in dates if d]
     view = {
         "project": cfg.name, "range": label, "frozen": index.get("frozen", False),
         "generated_at": now_iso(),
@@ -56,6 +68,9 @@ def build_view(cfg: ProjectConfig, label: str) -> dict:
         },
         "timeline": timeline,
         "hot_areas": areas.most_common(12),
+        "from_date": min(dates) if dates else None,
+        "to_date": max(dates) if dates else None,
+        "other_commits": other_commits,
         "stats": index.get("stats", {}),
     }
     if cfg.name == "triton":
@@ -68,4 +83,35 @@ def publish_range(cfg: ProjectConfig, label: str) -> dict:
     out = VIEWS_DIR / cfg.name / f"{label}.json"
     from .store import write_json
     write_json(out, view)
-    return {"written": str(out), "kpi": view["kpi"]}
+    manifest = publish_manifest()
+    return {"written": str(out), "kpi": view["kpi"], "manifest": manifest["projects"].keys()}
+
+
+def publish_manifest() -> dict:
+    """data/views/manifest.json — which project/range views exist, for the dashboard's
+    switchers.  Default range per project: the latest closed (non-HEAD) range by
+    end date, else the latest range."""
+    projects: dict[str, dict] = {}
+    for path in sorted(VIEWS_DIR.glob("*/*.json")):
+        view = read_json(path)
+        if not view:
+            continue
+        label = view["range"]
+        entry = {"label": label, "frozen": bool(view.get("frozen")),
+                 "open": label.endswith("HEAD"), "features": view["kpi"]["features"],
+                 "total_commits": view["kpi"]["total_commits"], "other_commits": view["kpi"]["other_commits"],
+                 "from_date": view.get("from_date"), "to_date": view.get("to_date"),
+                 "generated_at": view.get("generated_at")}
+        proj = projects.setdefault(view["project"], {"ranges": []})
+        proj["ranges"] = [r for r in proj["ranges"] if r["label"] != label] + [entry]
+    manifest = {"generated_at": now_iso(), "projects": projects}
+    for name, proj in projects.items():
+        ranges = sorted(proj["ranges"], key=lambda r: (r.get("to_date") or "", r["label"]))
+        closed = [r for r in ranges if not r["open"]]
+        proj["ranges"] = ranges
+        proj["default_range"] = (closed[-1] if closed else ranges[-1])["label"] if ranges else None
+        proj["label"] = "Triton (upstream)" if name == "triton" else "triton-ascend"
+        proj["has_impact"] = name == "triton"
+    from .store import write_json
+    write_json(VIEWS_DIR / "manifest.json", manifest)
+    return manifest
