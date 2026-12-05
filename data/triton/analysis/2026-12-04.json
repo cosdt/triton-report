@@ -1,0 +1,196 @@
+{
+  "date": "2026-12-04",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-05T08:24:37.514271+08:00",
+  "daily_summary": "当日变更集中在 NVIDIA 平台的正确性修复与 Membar/ConSan/GSan 分析框架的精化：(1) 修正 int8 MMAv2 的累加语义，从 satfinite 改为 wrapped，与硬件实际行为及 wgmma 对齐；(2) Membar 重构以复用 cluster barrier 处理 paired TMEM deallocation，并区分 cross-CTA 内存访问与通知、把 worker 退出用单一 exitsWorker 标志表示；(3) 共享 subview offset/CTA mask 计算下沉到 TritonGPU 的 LinearLayoutConversions，供 Membar、TMA 验证与 lowering 共用；(4) ConSan 改为在所属 CTA 检查 cluster scratch 写入；(5) GSan 新增独立 async proxy vector clock 并暴露 fence_async_global；(6) 修复 CompiledKernel 在并发首次加载时的竞态；(7) AMD Gluon 增加基于 descriptor 的 buffer atomic RMW/CAS API。总体方向是提升多 CTA/异步代理场景下编译器分析与运行时的正确性，并扩充 Gluon 的原子操作能力。",
+  "ascend_impact_summary": "当日变更对 triton-ascend 的影响有限但需注意一处运行时改动：CompiledKernel._init_handles 及其加载钩子顺序的变更位于 python/triton/compiler/compiler.py，而该文件被 triton-ascend 的 triton-ascend-3.6.0.patch 修改，存在补丁冲突风险，需要同步更新补丁并验证 Ascend 的 NPULauncher 初始化路径。其余变更（int8 MMAv2、Membar/ConSan/GSan、共享 subview mask、AMD Gluon buffer atomic）均位于 NVIDIA/AMD 平台特定代码、TritonGPU layout 与 GPU lowering 路径或 python/test/gluon 等 Ascend 不使用的路径，不影响 triton-ascend 的编译流水线与运行时。",
+  "commits": [
+    {
+      "sha": "ee43bb0b26b294017ac1d9b849ad7c4dde495f2e",
+      "comment": "将 NVIDIA MMAv2 中 int8 dot 的累加模式从 .satfinite 改为 wrapped，使 mma.sync 的加法行为与 wgmma 及非 fold 路径一致，修复 CombineDotAddI 折叠累加器时在 sm_80/89 上饱和到 INT32_MAX 导致的结果错误（issue #12990）。改动位于 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp，仅将 intOverflow 设为 wrapped 并删除 DotI8Op 分支的重复设置；同时更新 test/Conversion/tritongpu_to_llvm.mlir 的 FileCheck 期望（int_overflow = wrapped）与 python/test/unit/language/test_core.py 中的 PTX 断言。变更小且语义明确，风险低；仅影响 NVIDIA MMAv2 int8 路径，且与硬件实际 wrap 行为一致。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Wrap int8 MMAv2 accumulation instead of saturating (#13026)\n\n<!---\nThe core Triton is a small number of people, and we receive many PRs\n(thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the\nfollowing\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]`\nwith\n`[x]` to indicate you have done them.\n-->\n\nmmav2 lowers int8 tl.dot to a mma.sync (.satfinite).\nCombineDotAddI folds the tl.dot's \"+ c\" into the dot's accumulator. on\nsm_80/89, the add saturates at INT32_MAX instead of wrapping. The\naddition wraps even when the fold doesnt apply and wgmma already emits\nint8 mma without .satfinite.\n\nCloses #12990.\n\nTested on A100s. I reproduced the issue, confirmed it was fixed and ran\na short benchmark & lit suite.\n\n<details>\n<summary>benchmark</summary>\n\n```python\nimport torch\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef matmul_i8(A, B, C, M, N, K, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):\n    rm = tl.program_id(0) * BM + tl.arange(0, BM)\n    rn = tl.program_id(1) * BN + tl.arange(0, BN)\n    rk = tl.arange(0, BK)\n    acc = tl.zeros((BM, BN), dtype=tl.int32)\n    for k in range(0, K, BK):\n        a = tl.load(A + rm[:, None] * K + (k + rk)[None, :])\n        b = tl.load(B + (k + rk)[:, None] * N + rn[None, :])\n        acc += tl.dot(a, b)\n    tl.store(C + rm[:, None] * N + rn[None, :], acc)\n\n\nM = N = K = 8192\na = torch.randint(-128, 128, (M, K), dtype=torch.int8, device=\"cuda\")\nb = torch.randint(-128, 128, (K, N), dtype=torch.int8, device=\"cuda\")\nc = torch.empty((M, N), dtype=torch.int32, device=\"cuda\")\nms = triton.testing.do_bench(lambda: matmul_i8[(M // 128, N // 128)](a, b, c, M, N, K, 128, 128, 64, num_warps=4, num_stages=4))\nprint(f\"{2 * M * N * K / ms / 1e9:.1f} TOPS\")\n```\n\n</details>\n\n### New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n- [x] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)\n    \ncc @Jokeren"
+    },
+    {
+      "sha": "8b6e31353c89f8d271b656a6435919b66b10795e",
+      "comment": "Membar 重构：为 paired TMEM deallocation 复用 cluster barrier。新增 SyncKind::ClusterTMemBarrier（覆盖 ClusterBarrier 并额外 drain native TMEM 传输），在 OpModel 中新增 mayObserveTMem 标记（MMA、TMEM 拷贝完成、wait_barrier、非纯 inline asm、非纯 extern 均视为可能观察到 TMEM），新增 discoverTMemExitDemands 在每条 kernel 退出路径上对两 CTA 场景插入强 cluster barrier，并移除此前在 placeClusterBarriers 中为每个 kernel return 无条件插入 cluster_barrier 的 hack 以及 freeTMAlloc 对多 CTA 已同步的假设。改动涉及 include/triton/Analysis/Membar/CFGBuilder.h、SmemModel.h、lib/Analysis/Membar/{CFGBuilder,Dependencies,Pass,SmemModel}.cpp 与 third_party/nvidia/lib/NVGPUToLLVM/NVGPUToLLVMPass.cpp，并新增两个 MLIR 测试（两条退出路径、late use 后 barrier）。这是 NVIDIA 多 CTA/TMEM 相关的分析框架演进，逻辑复杂但测试较充分；对 Ascend（不走 TTGIR/TMEM 路径）无直接影响，但 Analysis 头文件被共享代码引用，需注意包含关系变化。",
+      "tags": [
+        "bugfix",
+        "refactor",
+        "medium-risk",
+        "membar",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Reuse cluster barriers for paired TMEM deallocation (#13046)\n\nBoth CTAs must finish using TMEM before either can deallocate it.\nRequire a strong cluster barrier after the last possible TMEM access\nor wait on each path to a kernel exit. An existing barrier on that\npath can then cover both storage reuse and deallocation.\n\nStart at allocation on paths with no uses. Restart at helper and warp\nrole returns because a barrier inside them may join too few warps.\n\n### Example\n\n```diff\n finish_using_accumulator()\n cluster_barrier()           # both CTAs have finished using TMEM\n release_shared_buffers()\n invalidate_local_mbarriers()\n-cluster_barrier()\n deallocate_paired_tmem()\n```"
+    },
+    {
+      "sha": "353332d1011a2702f93d1fbd3188e7f2fa22f572",
+      "comment": "Membar 区分 cross-CTA 内存访问与跨 CTA 通知：删除 hasCrossCTAAsyncSharedAccess 与 hasCrossCTASharedAccess（返回 optional<bool>，unknown 默认 true），统一为 mayHaveCrossCTAAccess（仅对已知 CTA-local 访问返回 false，unknown 描述符用户视为可能 cross-CTA）。MMA 依据自身 two_ctas 决定（即使只读本地 accumulator 也能通知 peer CTA），TMEM copy 依据 module two-CTA 属性，TMA/TMA-gather 依据 multicast 或 subview block mask，LocalLoad/Store/Gather/Scatter/Atomic 走 isCrossCTALoadStore/GatherScatter（新增 numCTAs==1 早退）。这样单 CTA MMA 在 cluster 中可推迟到 MMA 读取 accumulator 之后再等 store。涉及 include/triton/Dialect/TritonNvidiaGPU/{IR/Dialect.h,Transforms/MBarrierUtilities.h}、lib/Analysis/Membar/SmemModel.cpp、lib/Dialect/TritonNvidiaGPU/{IR/Ops.cpp,Transforms/*}，新增两个 MLIR 测试。属于 NVIDIA cluster/TMEM 分析精化，逻辑改动较大但测试覆盖；对 Ascend 无功能影响。",
+      "tags": [
+        "refactor",
+        "bugfix",
+        "medium-risk",
+        "membar",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Separate cross-CTA memory accesses from notifications (#13050)\n\nAn MMA can notify a peer CTA while reading only its own accumulator.\nUse the same query for shared and tensor memory to determine which\nCTAs an instruction can access. Track completion mbarriers separately.\n\nThis lets a single-CTA MMA in a cluster defer the wait for an\naccumulator store until the MMA reads it. Treat unknown descriptor\nusers as potential cross-CTA accesses because they can forward the\ndescriptor.\n\n### Example\n\n```diff\n tmem_store(scales, values)\n ...\n-wait_tmem_stores()\n-region_barrier()\n prefetch_global(p)\n prefetch_global(q)\n+wait_tmem_stores()\n region_barrier()\n mma(cta_group=1, scales=scales)\n```"
+    },
+    {
+      "sha": "3e7d1782043fb2fb874ca48a2eba3dace1a94467",
+      "comment": "NFC 重构：把 Membar CFG 的三态 WarpEdge（None/EnterWorker/ExitWorker）替换为单一的 exitsWorker 布尔边标志，简化 follow() 判定为 !exitsWorker || exchange(mayExitWorker, false)。注释明确只有 worker 返回边需要特殊处理。涉及 include/triton/Analysis/Membar/CFGBuilder.h、lib/Analysis/Membar/CFGBuilder.cpp 与 unittest/Analysis/MembarCutTest.cpp。纯内部表示简化，不改变行为，风险低；属共享 Analysis 头文件但语义等价。",
+      "tags": [
+        "refactor",
+        "NFC",
+        "low-risk",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NFC][Membar] Track worker exits with a single edge flag (#13096)\n\nWhen Membar follows an effect through warp specialization, only the edge\nback from a worker needs special handling. A worker can carry its own\neffects to the continuation. Effects it inherited at launch reach the\ncontinuation through the default warps.\n\nReplace the three edge kinds with an `exitsWorker` flag that records\nexactly the transition the traversal checks."
+    },
+    {
+      "sha": "dcee7271bb195ad4796840a315b5e1cdecb10399",
+      "comment": "AMD Gluon 新增基于 buffer descriptor 的原子 RMW/CAS API：在 amd/_buffer.py 中抽出 _atomic_operands（统一广播不扩展 offsets 形状）、_atomic_rmw（按 op/dtype 校验并把 add→FADD、无符号 min/max→UMIN/UMAX，sem 默认 acq_rel、scope 限 cta/gpu）、_atomic_cas，暴露 atomic_add/min/max/and/or/xor/xchg/cas；cdna3/cdna4/cdna5/rdna4/gfx1250 的 buffer 模块导出这些函数，cdna5 另导出 atomic_load/atomic_store；cdna3/__init__.py 等指针版 API 标注 Deprecated；python/src/gluon_ir.cc 为 create_buffer_atomic_rmw 增加 soffset 参数并新增 create_buffer_atomic_cas。新增大量 gluon 测试（bounds/soffset、contended、packed half、invalid、target support、scalar operands）。这是 AMD 平台专用 Gluon 扩展，不影响 Ascend。",
+      "tags": [
+        "feature",
+        "low-risk",
+        "amd-backend",
+        "gluon",
+        "atomic"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][Gluon] Add descriptor-based buffer atomic RMW/CAS Gluon APIs (#13008)\n\nAdd `atomic_add`, `atomic_min`, `atomic_max`, `atomic_and`, `atomic_or`,\n`atomic_xor`, `atomic_xchg` and `atomic_cas` to the descriptor `buffer`\nmodules of CDNA3, CDNA4, CDNA5 (also `gfx1250.buffer`) and RDNA4, and\nexpose the existing `atomic_load`/`atomic_store` on CDNA5. This builds\non #12964, which taught `amdg.buffer_atomic_rmw` and\n`amdg.buffer_atomic_cas` to accept buffer descriptors and `soffset`.\n\nTriton can already select buffer atomics through ConvertToBufferOps, but\nGluon doesn't run that conversion, so there was no way to use them\ndirectly from Gluon. Following #12345, the new APIs take a buffer\ndescriptor rather than adding another pointer-based API family."
+    },
+    {
+      "sha": "31392b547eda91d4806f935fbb785a944688abfd",
+      "comment": "修复 CompiledKernel 首次并发加载竞态：原 _init_handles 先设置 self._run 再调用 load_binary 设置 function，第二线程可能读到 _run 并拿到 None function 传给 CUDA launcher（#13035 暴露该顺序问题）。改为 _run 为空时进入 RLock 双检，先把 launcher 暂存到 _launcher（供加载钩子内省），再 _load_handles()（内部创建 module、计算 function、共享内存/线程数校验），随后执行 kernel_load_end_hook，最后原子地发布 _run 并清空 _launcher；若 end hook 失败则保留 module 以便重试而不重复加载。run 属性改为 return self._init_handles()。新增 test_concurrent_kernel_load（用 kernel_load_start_hook 制造交错，断言两线程看到同一 launcher 与有效 function）与 test_kernel_load_end_hook_failure（断言 hook 失败可重试且 module 相同）。注意：compiler.py 在 triton-ascend 的 patch 影响映射中，且 Ascend 的 NPULauncher 由同一 launcher_cls 机制创建，需同步更新补丁并验证。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "compiler",
+        "runtime"
+      ],
+      "ascend_impact": {
+        "ascend_affected": true,
+        "functionality": "python/triton/compiler/compiler.py 的 CompiledKernel 是 Ascend 复用的核心类（NPULauncher 通过 driver.active.launcher_cls 创建）。此次改动：_init_handles 由 _run 检查改为 _run/_launcher 双检并加 RLock，初始化顺序变为先建 launcher 再 _load_handles 再执行 kernel_load_end_hook 再发布 _run；run 属性改为 return self._init_handles()。该文件同时被 triton-ascend-3.6.0.patch 修改，补丁需同步 rebase 以避免 git apply 失败；语义上 Ascend launcher 初始化也应遵循新的加载顺序（_launcher 暂存、end hook 在发布前执行）。",
+        "testing": "需要验证 Ascend 的 kernel 首次加载路径（含 kernel_load_start_hook/kernel_load_end_hook）在新初始化顺序下正常工作，并确认补丁应用后 Ascend 的 launcher 创建与共享内存元数据读取未受影响。",
+        "needs_test_update": true,
+        "suggested_test_areas": [
+          "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+          "third_party/ascend/backend/driver.py (NPULauncher/NPUDriver)",
+          "third_party/ascend/unittest/pytest_ut"
+        ]
+      },
+      "message": "[Runtime] Publish the kernel launcher after loading the binary (#13087)\n\nTwo threads launching the same cached `CompiledKernel` for the first\ntime can race. `_init_handles()` sets `_run` before `load_binary()` sets\n`function`. A second thread can then read `kernel.run` and pass `None`\nas the function handle to the CUDA launcher.\n\n#13035 exposed this ordering bug. Previously, even empty hook chains\ncaused `launch_metadata()` to call `_init_handles()` before the JIT read\n`kernel.run`. Now `launch_metadata()` returns immediately when both\nlaunch hook chains are empty, leaving `run` as the only initialization\ncheck.\n\nSerialize the first load per kernel and publish `_run` after the binary\nis loaded and the load hooks finish. Cached launches stay lock-free. A\ntwo-thread regression test checks that callers see the same launcher and\na valid function handle.\n\nThanks to @zupengwang for identifying this race in #11518. This change\nis scoped to concurrent initialization within a process.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": true,
+        "affected_interfaces": [
+          "python/triton/compiler/compiler.py::CompiledKernel.__init__",
+          "python/triton/compiler/compiler.py::CompiledKernel._init_handles",
+          "python/triton/compiler/compiler.py::CompiledKernel.run (property)",
+          "python/triton/compiler/compiler.py::CompiledKernel._load_handles (newly introduced)",
+          "third_party/ascend/patch/triton-ascend-3.6.0.patch (compiler.py hunks, lines ~1002-1068)",
+          "third_party/ascend/backend/driver.py::NPUUtils.load_binary / NPUDriver.launcher_cls (NPULauncher) — consumed by the reworked _load_handles"
+        ],
+        "adaptation_effort": "medium",
+        "adaptation_guide": "This commit rewrites CompiledKernel initialization in python/triton/compiler/compiler.py: it adds `self._init_lock = threading.RLock()` and `self._launcher` in __init__, splits `_init_handles` into a lock-guarded publisher plus a new `_load_handles()` that calls `driver.active.utils.load_binary(...)`, runs the `kernel_load_end_hook` after loading, and only then sets `self._run = self._launcher`; the `run` property now does `return self._init_handles()`. triton-ascend already patches these EXACT methods in third_party/ascend/patch/triton-ascend-3.6.0.patch (compiler.py section), adding its own `_initialization_lock_guard`/`_initialization_lock`/`_initialization_complete`/`_initialization_started`/`_load_hook_started` state, a rewritten `_init_handles`/`_init_handles_impl`/`_call_load_hook`, a `run` property gated on `_initialization_complete`, and — critically — an Ascend-specific `load_binary` call: `driver.active.utils.load_binary(self.metadata.kernel_name, self.kernel, self.metadata.shared, device, self.metadata.mix_mode)` (NPUUtils.load_binary takes a 5th `mix_mode` arg; NPULauncher reads `metadata.mix_mode`). Adaptation steps: (1) Rebase the compiler.py hunks of triton-ascend-3.6.0.patch against the new upstream `_init_handles`/`_load_handles` split — the existing patch hunks at offsets @@ -402,7 +478 @@, @@ -432,8 +510,33 @@, and @@ -459,20 +562,19 @@ will no longer apply. (2) Merge the two serialization schemes: either keep Ascend's `_initialization_complete`/raise-on-reentrant semantics folded into the upstream `_init_lock`+`_launcher` publisher, or adopt upstream's retry-on-end-hook-failure behavior, ensuring `_load_handles()` still passes `self.metadata.kernel_name` and `self.metadata.mix_mode` to `load_binary` (upstream passes `self.name`; Ascend must keep `kernel_name`). (3) Ensure the extracted `_load_handles` uses `self._launcher` for the `shared` lookup (upstream changed `self._run` -> `self._launcher`), and that `_call_load_hook`/`kernel_load_end_hook` ordering matches Ascend's mix_mode/kernel_name expectations. (4) Re-verify the Ascend fork's `run`/`__getitem__`/`launch_metadata` paths still initialize correctly under concurrency and that the end-hook failure test path (which now retries) does not break Ascend's non-retryable `_initialization_started` guard.",
+        "risk": "medium"
+      }
+    },
+    {
+      "sha": "13eeb4ccc8de37b472f42450d31f2168193f396b",
+      "comment": "把 shared-memory subview 的 offset/CTA mask 计算从多处重复实现收敛到 TritonGPU：在 LinearLayoutConversions.h 新增 SharedSubviewMasks 结构与 getSharedSubviewMasks(MemDescType)（用 toLinearLayoutIgnoringPadding 的伪逆，按 memdesc_subslice 的 2^k 对齐语义映射高维 bit 到 offset/block 掩码），删除 SharedMemoryObject::getMaskSpanOffsets/getMaskSpanOffsetsAndBlocks/isAffineSharedMemoryAccess 及 ttng::getTMASubviewCTAMask，改由 Membar（isCrossCTAGatherScatter、MBarrierUtilities）、TMA 验证、AMD/NVIDIA lowering（LoadStoreOpToLLVM、MemoryOpToLLVM、DirectToLds）统一调用。顺带修正 AsyncTMAStore 的验证顺序（先 verifyTMAEncoding 再检查 subview block）。属跨模块的共享逻辑收敛，涉及 AMD 与 NVIDIA lowering 的文件改动，但语义保持；对 Ascend 无功能影响（Ascend 不走 TritonGPU 布局路径），但需注意 include/triton/Conversion/TritonGPUToLLVM/Utility.h 与 TritonGPU/LinearLayoutConversions.h 为共享头文件。",
+      "tags": [
+        "refactor",
+        "medium-risk",
+        "tritongpu",
+        "lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[GPU] Share subview offset and CTA masks across Membar and lowering (#13068)\n\nUse the inverse allocation layout to compute which offset and CTA bits a\nshared-memory subview can change. Share that calculation across Membar,\nTMA verification, and lowering.\n\nGather and scatter already account for every possible index along the\nindexed axis. A CTA bit that only permutes local columns no longer\nforces a cluster barrier."
+    },
+    {
+      "sha": "8c4970c6e2e9334bf03f8ad7c90a8777f1e7d666",
+      "comment": "ConSan（并发安全检查器）修复：cluster reduction/layout conversion 复用 CTA 本地 scratch 时，写入可见性原先在 peer 存储上检查，导致在 intrinsic cluster barrier 之前误报 outstanding write（源于 #12871 的 per-observer load tracking）。改为 verifyWrite 对每个 CTA 使用其自身 effectCTAs（本地 scratch）检查冲突，peer mask 仍保留用于 proxy tracking；并把 getScratchReadCTAs 的调用下移到 proxy 分支。更新 test/TritonGPU/consan.mlir 的 FileCheck 期望与 python/test/gluon/test_consan.py，新增 Hopper+ 两 CTA 的 bulk load + reduction 回归测试。仅影响 TritonInstrument/ConSan 与 NVIDIA 测试路径，对 Ascend 无影响。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "consan",
+        "nvidia-backend",
+        "test"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[ConSan] Check cluster scratch writes in the owning CTA (#13070)\n\nEach CTA can wait for its own bulk or TMA load and reuse the same shared\nmemory for a cluster reduction. With the per-observer load tracking from\n#12871, ConSan reports outstanding writes because it checks peer storage\nbefore the reduction's internal cluster barrier.\n\nCheck for conflicting accesses to each CTA's local scratch before the\nbarrier. Keep the peer mask for proxy tracking, since reductions and\nlayout conversions can read peer scratch after the barrier.\n\nAdd a two-CTA regression that sums a completed bulk load."
+    },
+    {
+      "sha": "366be27ec5e90ed52652fe8952d8809919fdf518",
+      "comment": "GSan 新增独立 async proxy vector clock：此前 generic store 后接 TMA 访问即使缺少 proxy fence 也可能被判有序，且跨 CTA release/acquire 不使 generic store 对消费者 async proxy 可见。改动包括：(1) TritonInstrumentOps.td 新增 tti.experimental_gsan_fence_async_global；(2) TritonNvidiaGPUOps.td 新增 ttng.fence_async_global（sm_90+）；(3) GlobalSanitizer 把 ttng.FenceAsyncGlobalOp 映射为 GSan op；(4) GSanToLLVM 新增 lowering 调用 __triton_gsan_fence_async_global；(5) GSan.h 的 ScalarClock 新增 1-bit isTma（保持 4 字节不变），ThreadState 拆出 kNumLocalClocks=2（generic + async proxy）；(6) GSanLibrary.cu 实现 fenceAsyncGlobal（barrier + 写锁 + 拷贝 generic clock 到 async proxy + 推进 epoch）、clockHappensBefore 对 TMA 访问选用 async proxy clock、recordRead 区分 TMA/generic 读者、launch dependency 同时初始化两个 clock、完成等待不导入 acquired generic store；(7) gluon_ir.cc 新增 create_fence_async_global，Hopper/Blackwell/Rubin 导出 fence_async_global；(8) 大幅新增测试（PTX 检查、acquire/launch dependency/graph/pdl、pool layout）+ README 文档。仅影响 NVIDIA GSan 与 Gluon NVIDIA 前端，对 Ascend 无影响。",
+      "tags": [
+        "feature",
+        "bugfix",
+        "medium-risk",
+        "gsan",
+        "nvidia-backend",
+        "gluon"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[GSan] Track a separate async proxy vector clock (#12754)\n\nGSan can currently treat a generic store followed by a TMA access as\nordered even when the required proxy fence is missing. This also affects\nrelease/acquire handoffs between CTAs: acquiring the producer's generic\nstores does not make them visible to the consumer's async proxy.\n\nTrack a separate async proxy vector clock. Global async proxy fences\npublish the generic vector clock to it, while release/acquire operations\npropagate only the generic clock. Completed launch dependencies\ninitialize both clocks. Per-access proxy tags preserve distinct generic\nand async reader histories without increasing the shadow-cell size.\n\nAdd `fence_async_global()` to Gluon with matching IR and runtime\ninstrumentation. Regression tests cover missing and misplaced fences,\nconsumer-side fences after acquire, TMA loads/stores/reductions,\ncompletion and launch dependencies, and waits for unrelated TMA\noperations. Event dependencies use the existing explicit completion API.\n\nThis preserves GSan's current synchronous treatment of async operations;\ndetecting missing async waits remains separate work.\n\nTests that check diagnostic source locations explicitly enable line\ninformation in their subprocesses. Bulk-copy atomic handoff tests use\nthe instrumented global proxy fence, including a consumer-side fence\nafter acquire.\n\nRebased onto main (`41bda9f51e`) on December 3. The conflict resolution\npreserves the new im2col tests alongside the proxy-fence tests. `git\nrange-diff` confirms the four patches are preserved, and repository\npre-commit checks pass. Native and GPU tests were not rerun for this\nrebase; CI will validate the updated head (`9cd1c9eb6b`).\n\nPrior validation on November 23 (`ba8871fb60`):\n\n- Native build passed.\n- 753 GSan tests passed (28 skipped, 3 expected failures).\n- 51 focused async proxy cases and 14 bulk-copy GSan cases passed.\n- GPU regression runs used `TRITON_DISABLE_LINE_INFO=1` in the parent\nenvironment, matching CI.\n- Both affected GSan compiler FileCheck tests passed.\n- Direct checks for bulk-copy and global proxy fence exports passed.\n- Repository pre-commit checks passed, including lint, formatting, and\ntype checks."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

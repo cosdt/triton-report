@@ -1,0 +1,223 @@
+{
+  "date": "2026-12-04",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-05T08:26:36.201525+08:00",
+  "daily_summary": "当日变更集中在 DynamicCVPipeline/ssbuffer 的 CV 流水线与 compute block 合并逻辑（ELS tile 不合并、fill guard 在 CUBE/VECTOR 分裂后复制、未知 kernel 黑名单扩充）、BlockAuto 依赖打分补齐 scf.for 循环携带依赖、block batching 小 grid 直接比较 vector 上限并缓存启动策略、TLA copy_l1_to_l0 接口简化（去掉 k_part/m 等显式参数，改为 subview 表达 K 分段）、libdevice bitcode 更新，以及大量文档修正（autotune 示例可运行化、性能指南 UB 预算更正、AIDD 文档规范）。",
+  "test_impact_summary": "多数变更随附了针对性的 lit/pytest 用例（ELS 合并拒绝规则、fill guard 复制及 scope split、block batching 直连小 grid 新文件 test_block_batching_direct_compare.py 与多项 host 侧断言、TLA l12l0 契约测试），测试策略上呈现“规则边界显式覆盖”的趋势。需要关注的风险点：ELS/小 grid 拒绝规则和 fill guard 修复均依赖精确的 IR 形态匹配，若下游 IR 形态变化（例如新的 load 降级形式）现有用例可能失效但不会有回归告警；block batching 的 launch 策略改动触及 jit.py patch 与 backend.jit_run 生命周期，建议在端到端设备用例中保留既有 test_block_batching_e2e/small_grid 看护；TLA copy_l1_to_l0 去掉公开 K 分段参数属于接口破坏性改动，现有 tla_ut 已同步更新，但外部依赖者需迁移。libdevice bitcode 与纯文档变更无测试影响。",
+  "commits": [
+    {
+      "sha": "ce7a6cc3b2819b058b05a969a46ac97e69d37d98",
+      "comment": "为 MergeSmallBlockPass 新增 RejectELSToCubeStrategy：当一个 compute block 只含 ELS（extracted load/store）循环、无 tensor 计算、只有一个 to_tensor 结果、该 tile 仅被另一核（CUBE）消费且 tile 至少比本 block 从同 MLIR block 其他 block 获取的张量大 64 倍时，拒绝将其作为合并源，也拒绝作为合并目标。实现上抽出了 getValueBytes/isTilePatternOp/containsExtractedLoadOrStore 等工具，并把 UBOccupationStrategy 的私有静态方法提升为匿名命名空间函数，同时把候选过滤中的 llvm::remove_if（实际是 std::remove_if 包装、不删除元素）改为 llvm::erase_if，修复了原实现会留下被拒候选并重复存活候选的 bug——这是本 commit 的隐性正确性修复。风险点：规则基于固定 IR 形态（一个 to_tensor、单 fill 等），若上游 load 降级形态变化可能误判；kTileToDepRatio=64 为经验值。测试覆盖了拒绝、全 tile、同 block 依赖不过小保持合并、以及去 vector 仍合并四个边界。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "low-risk",
+        "dynamic-cv-pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 merge_small_block_els.mlir 覆盖新拒绝规则及两个边界，并借机修复 erase_if 缺陷；需确认该用例已在 lit 测试目录注册并被 CI 执行。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt/",
+          "third_party/ascend/lib/DynamicCVPipeline/ComputeBlockOpt/MergeSmallBlockPass.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) do not merge a tile copy block that hands its tile to another core (#3604)\n\nA block that holds an extracted load or store (ELS) loop and nothing but its\ndata movement hands its tile to another core, so the tile is materialised across\nthe core boundary either way and merging saves no UB. It only pulls the copy\ninto a compute block, where the copy buffer's lifetime then stretches over that\nwhole block and can overflow UB. Reject such a block in both directions: it is\nnot merged itself and it is not used as a merge target.\n\nThe rule is a fixed pattern:\n- the block carries an ELS loop and no tensor compute; the ops inside the loop\n  body are exempt, and every other op of the block must be an alloc, a\n  to_tensor, an extract or insert slice, or an op that produces no tensor;\n- the block hands forward exactly one tile: the only to_tensor result;\n- the tile, followed through its extract and insert slices, is consumed on\n  another core only;\n- the tile is at least kTileToDepRatio times larger than the tensor bytes the\n  block takes from other blocks of its own MLIR block, so the tile still\n  dominates the block. A block that also reduces a comparable tensor keeps\n  merging.\n\nThe candidate filter used llvm::remove_if, which is a std::remove_if wrapper: it\nreturns the new end and never erases, so a rejected candidate stayed in the\nvector and the surviving candidates were duplicated into the freed slots. Use\nllvm::erase_if instead.\n\n* [ssbuffer](test) cover the reject rule and its two boundaries\n\n  test_els_tile_to_cube_not_merged and test_els_full_tile_to_cube_not_merged\n  keep a copy block and its VECTOR neighbours on their own ids;\n  test_els_same_block_dep_not_small_merged keeps merging a block that also\n  reduces a tile-sized tensor of its own MLIR block;\n  test_els_tile_to_vector_merged keeps merging a tile that stays on the vector\n  core.\n\nSigned-off-by: chenwuyang <chenwuyang1@huawei.com>\n\nStage3-PR: 3604\nStage3-Original: 2d6f4ff23c2b93b11d783f002169a76722745a70\nStage3-Source-Replay: 739035c3316b75c94bd95747dc0aea1a06fd32c4\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "28e6eef9a188e9f417b5a4e80f2bc7c5fc208e32",
+      "comment": "在 BlockAuto/Analysis.cpp 的 ttirWork 中为 CV 场景建模循环携带依赖：collectPipelinedOps 识别父 op 为 tt.func、body 仅含非 volatile tt.load 与无 region 无副作用 op 的 scf.for，将不依赖 iter_arg 的 op 视为可流水发射；lastLoopIssue 只沿 iter_arg→yield 自回归路径计算循环总延迟并更新 nextLoopIssue；对可流水的 op 用 latency + (iterations-1)*throughput 替代 iterations*latency，并在 load/dot 上记录 0 延迟以桥接 memory/cube 对 vector 的依赖。改动方向正确（更贴近硬件流水），但启发式较强：跨 iter_arg 递归被有意忽略、循环串行估计作为保守回退。潜在风险是打分模型变化会影响 block 合并/划分决策，可能导致不同 kernel 的自动策略改变，需要端到端看护。",
+      "tags": [
+        "performance",
+        "bugfix",
+        "medium-risk",
+        "block-auto"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "打分逻辑变更会影响合并决策，现有单测（autotune_ut/costmodel_ut）未见针对该打分函数的覆盖；建议增加 scf.for 携带依赖的 IR 级单测或对典型 CV kernel 的编译/性能基线。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/autotune_ut/",
+          "third_party/ascend/unittest/costmodel_ut/",
+          "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+        ]
+      },
+      "message": "[Ascend](fix) Model loop-carried dependencies in CV block merge scoring (#3629)\n\n* [Ascend](fix) Account for serial loops in CV block merge scoring\n\n* [Ascend](fix) Score CV loop recurrences from TTIR dependencies\n\nStage3-PR: 3629\nStage3-Original: cdcf366025e655905284b7b465c0d844a1dcd21d\nStage3-Source-Replay: 8d80fe36d962a49adfee8990a396fb633c87f7c5\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "a87e12f71debcadde4b64bdc3915506f3122ffc3",
+      "comment": "在 AddControlFlowConditionPass 的 preload 黑名单中新增三个 kernel 名（_kernel_matmul_fp8_row_no_fast_acc、_hstu_attn_fwd、kernel_sdpa_bwd_q），这些 kernel 不走正常 preload 方案但跨核 pattern 仍被分析上报。属于低风险经验列表维护；按名字匹配意味着上游 kernel 重命名后规则可能失效。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "dynamic-cv-pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "纯黑名单字符串扩充，无逻辑分支变化，现有 pass 测试足以覆盖机制本身。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/"
+        ]
+      },
+      "message": "[ssbuffer](fix) add new unknown scenes (#3654)\n\nStage3-PR: 3654\nStage3-Original: 9eea481563ed9ef6de8074bcd9a948a8fda25ad0\nStage3-Source-Replay: d2f0b7d04271efeb3bd692565b2f3b246edf1920\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "7726b44d8fc3e3732af180c77c2afcd0e0e4943f",
+      "comment": "回退此前“将 no-op permute 降级为 reshape”的改动：删除 isNoOpPermutation 及其在 getTransposedValue 中的 collapse+expand 路径，同时删除 test_noop_permute.mlir 与 pytest_ut/test_permute.py 中的 test_permute_noop。回退理由未在消息中说明（可能该优化在特定场景引发问题），效果是恢复 no-op permute 走真实 linalg.transpose 的旧行为。风险在于：对仅移动 size-1 维的 permute，回到真实 cube transpose 可能重新引入 UB 压力/性能问题（原 commit 标题称避免 UB overflow），若原问题真实存在则属于回归；需确认回退动机与其他修复的关系。",
+      "tags": [
+        "bugfix",
+        "refactor",
+        "medium-risk",
+        "triton-to-linalg"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "删除了一组针对 no-op permute 的 lit 与 pytest 用例；若后续重新实现该优化，需同步恢复或新增等价用例，当前测试看护出现空档。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/TritonToLinalg/",
+          "third_party/ascend/unittest/pytest_ut/test_permute.py"
+        ]
+      },
+      "message": "Revert \"[Ascend](fix) lower no-op permute to reshape, avoid UB overflow (#164…\" (#3655)\n\nThis reverts commit 5fedac2af29cb7ff823061a23bc932d35f473e47.\n\nStage3-PR: 3655\nStage3-Original: c81ef1b58a0bf05a73577e94b8ab2d12f96dac98\nStage3-Source-Replay: a87825657809c64341da72e6b9aebba96120e696\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "9d0621f3084f65c87d507af4fef481bb67daf62f",
+      "comment": "重构 block batching 小 grid 判定：_available_vector_cores 不再按 NPU_DEVICE_LIMIT 变化刷新快照，而是与已初始化 launcher 一样在 JIT cache 生命周期内固定，清 cache 即重置；新增 _BatchLaunchCache（clear 时重置 backend.jit_run 绑定）与 _bind_small_grid_launch，在第一次自动启动时一次性解析 vector 上限，之后对任意新 tuple grid 直接比较上限而不再走 _prepare_launch/查询设备；对应修改 triton-ascend patch 中 python/triton/runtime/jit.py 的 create_binder，把 backend.jit_run 的绑定下移到 binder 阶段并支持 create_key_cache/bind。行为变化：环境变量 NPU_DEVICE_LIMIT 在 launcher 初始化后修改不再生效（需清 device cache），这是简化换来的语义收紧；测试新增 direct_compare.py 并以 Mock 禁止重复策略工作验证缓存化，规模较大但实现较为精细（对 list/callable grid、warmup、capture、launch 失败等均有覆盖）。",
+      "tags": [
+        "performance",
+        "refactor",
+        "medium-risk",
+        "block-batching"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_block_batching_direct_compare.py 并大幅改写 test_block_batching_small_grid.py 的 host 与绑定语义（device_caches 第二元素改为 _BatchLaunchCache、run 改为通过 backend.jit_run），原 test_device_limit_refresh 改名为 snapshot 语义并新增 clear 后刷新断言；这些测试直接锁定新契约，必须随代码合并。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_direct_compare.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_small_grid.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+        ]
+      },
+      "message": "[TritonToGraph](fix) compare small grids against a bound vector limit (#3658)\n\n* [TritonToGraph](fix) cache small-grid launch preparation\n\n* [TritonToGraph](chore) keep launch optimization scoped to code and tests\n\n* [TritonToGraph](fix) bind vector threshold for direct small-grid launches\n\nStage3-PR: 3658\nStage3-Original: fce9fc207afa9c66a49d1fff53f860c9ee40eb0d\nStage3-Source-Replay: d7a97332614e430f34a22c44aa9bcf3cd048c68a\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "6c14f0130250b3dfcf53a874c523e2809c31ca59",
+      "comment": "修复 GEN-1571：handleCubeAndVector 将 CUBE_AND_VECTOR 缓冲链拆成 CUBE 原缓冲与 VECTOR 克隆后，无结果的边界零填充 scf.if guard（内含单个 linalg.fill）仍为 CUBE_ONLY，导致 VECTOR 克隆从未零填充、越界区域读到未初始化数据。新增 Step 7.5 repairSplitFillGuards：只匹配“无结果 + CUBE_ONLY + 非预分类 + body 恰好一个 fill + fill 直接写缓冲 root + 常量填充值”的 guard，克隆整个 scf.if 与常量，将克隆 fill 重定向到 VECTOR 缓冲并打 VECTOR_ONLY 标记，条件共享不克隆，依赖下游 SeparateCVScope 按 scope 剪枝。保守跳过 subview outs、非常量、多 fill 等形态。实现上有防御性处理（克隆后找不到 fill 则 erase），但依赖下游 dead-shell 剪枝这一耦合值得注意；另外 fill 用 walk 查找克隆 fill 是合理简化。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "dynamic-cv-pipeline",
+        "op-classifier"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增两个 lit 用例：op-classifier 级（覆盖单 fill 修复与多 fill、subview、非常量三种负例）与 --op-classifier --separate-cv-scope 端到端级（验证克隆 guard 在 scope 拆分后存活、条件共享）；修复正确性高度依赖这些用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/PlanComputeBlock/",
+          "third_party/ascend/lib/DynamicCVPipeline/PlanComputeBlock/OpClassifier.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) Zero-fill the VECTOR-side buffer of split fill op (#3628)\n\n* [DynamicCVPipeline](fix) Zero-fill the VECTOR-side buffer of split fill guards (GEN-1571)\n\nA boundary-masked load lowers to an alloc + a result-less scf.if guard that\nzero-fills it, followed by a copy and to_tensor. When the tensor feeds both a\nCUBE consumer (linalg.matmul) and a VECTOR consumer (e.g. linalg.reduce),\nhandleCubeAndVector splits the buffer chain into a CUBE original and a VECTOR\nclone. The guard stays CUBE_ONLY (it is result-less, so it never lands on a\nvalue def chain; its fill is not the buffer's last writer), leaving the VECTOR\nclone never zero-filled: out-of-bounds reads of unaligned tiles return\nuninitialized memory (GEN-1571, e.g. 2D f32 (31,63) mismatches).\n\nFix (post-split, no change to the split logic itself): after\nhandleCubeAndVector, scan result-less CUBE guards whose body is exactly one\nlinalg.fill writing a split buffer, and emit an unguarded VECTOR fill on the\nVECTOR-side clone right before the guard (with a VECTOR-stamped clone of the\nscalar constant). For the zero-then-copy idiom this is equivalent to the\nguarded fill: full tiles are fully overwritten by the following copy, boundary\ntiles get their out-of-bounds region zeroed like the CUBE side. Richer shapes\n(multiple fills, non-empty else, subview outs) are conservatively left to the\nold behaviour. ~1/2 the code of the guard-duplication alternative and it\ntouches no split path.\n\nVerified: lit fill_guard PASS; full lit 301P/0F/81U; repro IR differs from\nmain-dev only by the two intended lines; real-kernel A/B on NPU 0 shows the\nGEN-1571 shape (31,63) f32 failing 13-14/31 on main-dev and 0/31 with this\nfix (3/3 runs each).\n\n* [ASCEND][DynamicCVPipeline] fix: clone the fill guard with its scf.if for the VECTOR side (GEN-1571)\n\nMotivation: the zero-pad guard (scf.if { linalg.fill }) of a boundary-masked\nload stays CUBE_ONLY after the CUBE_AND_VECTOR buffer split, so the VECTOR\nbuffer clone is never zero-filled and reads uninitialized out-of-bounds data\n(GEN-1571). The previous unguarded-fill fix changed the guarded semantics;\nthe agreed approach is to clone the guard itself.\n\nDesign: repairSplitFillGuards now clones the whole scf.if together with its\nfill for the VECTOR side. The cloned fill's buffer is redirected to the\nVECTOR clone and stamped VECTOR_ONLY; the condition is shared (not cloned).\nSeparateCVScope keeps one guard per scope (the scope-foreign shell is pruned\nas a dead shell), so each core zero-pads under the same condition.\n\nRisks: the cloned guard relies on downstream dead-shell pruning in\nSeparateCVScope; covered by a new end-to-end lit test driving\n--op-classifier --separate-cv-scope.\n\nAssisted-by: AI\n\n* [ASCEND][DynamicCVPipeline] refactor: use walk() to find the cloned VECTOR-side fill instead of nested loops\n\nStage3-PR: 3628\nStage3-Original: 8a73d524f746da02e17a53cbb6f687e82a79833e\nStage3-Source-Replay: 09dfb7bd203417b4651002799a553663c67dc8b4\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "e848f56998f9bc6d0b0691e6fa0731fb44873864",
+      "comment": "更新 third_party/ascend/backend/lib/libdevice.10.bc 与 libdevice.9201.bc 两个 LLVM bitcode（二进制文件，diff 为空）。属于底层数学函数库刷新，需与 CANN/LLVM 版本配套；风险在于 bitcode 与当前 LLVM 版本不匹配时编译期报错或行为改变，且无法通过 code review 审查内容。",
+      "tags": [
+        "chore",
+        "low-risk",
+        "backend"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "二进制升级，现有 libdevice 相关 pytest（如 cann/libdevice 数学函数正确性）可覆盖，无需新增用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/"
+        ]
+      },
+      "message": "[Libdevice](fix) Update libdevice bitcode files (#3647)\n\nStage3-PR: 3647\nStage3-Original: e5883bc79ebf34744d59873e69bdc98bb1950929\nStage3-Source-Replay: e246a626de2aabbb3875ee4512f86cc88719f56e\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "e794982994b579350bc4e7056e30490e1789ab43",
+      "comment": "简化 TLA copy_l1_to_l0 接口：CopyL1ToL0Params 去掉 actual_batch/k_part_idx/k_part/k_part_ceil/k_part_loop/k_part_actual/m，仅保留 is_transpose；C++ create_tla_l12l0 改为 (src,dst,is_transposed) 并校验 L1→L0A/L0B 地址空间、匹配的 f16/bf16/f32、静态 rank 2/4、rank-4 内层 (16,C0)（C0=256/bitwidth）、K 与 M/N 为 16 的倍数；Python 侧同步校验 dtype/rank/物理内层，K 分段改由 tla.subview 表达，原生 builder 从 dst 推导 k/m。这是破坏性接口变更（删字段会 TypeError），所有调用点已同步（mmad_l0 系列、mla.py），并新增大量 l12l0_view 用例（source/destination、pitch/end/one_fractal 边界、FP16/BF16 identity GEMM），测试对 IR 的 offset/stride/k_part 断言较严格，有利于锁定新契约。风险在于外部使用旧参数的用户需迁移；C++ 侧 throw 使用 py::value_error/type_error 语义清晰。",
+      "tags": [
+        "refactor",
+        "feature",
+        "medium-risk",
+        "tla"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "接口破坏性变更，多个 tla_ut 调用点更新，并新增 check_l12l0_contracts 与 l12l0_view 的 IR/运行用例覆盖新参数形态与错误路径（dtype 不匹配、非法 fractal、非 16 倍数等）。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/dma/copy.py",
+          "third_party/ascend/unittest/tla_ut/cube/mmad_l0_plain_extended.py",
+          "third_party/ascend/unittest/tla_ut/cube/mmad_l0.py",
+          "third_party/ascend/unittest/tla_ut/kernels/mla/mla.py"
+        ]
+      },
+      "message": "[TLA](feat) simplify copy_l1_to_l0 (#3284)\n\nCo-authored-by: qq_52736072 <qq_52736072@noreply.gitcode.com>\n\nStage3-PR: 3284\nStage3-Original: 6a4375b7fe0a92e3a124ee98c31680c906661f17\nStage3-Source-Replay: c2f3499a2ac84f64db255e624627bd2ffcdb6c76\nStage3-Main: 0a55fb82988bfeaa2971c7f9f144a4a700fc23d1"
+    },
+    {
+      "sha": "80caa6eca15cc1dc1c86e16b2cef3ae846731e6d",
+      "comment": "重写 autotune 文档示例使其可直接运行：中英文 06_autotune_example.md 删除大段内联注释式说明，改为完整可运行脚本（含 grid lambda、正确性断言、do_bench_npu 测延迟、打印 best_config），高级模式示例改为精简说明并指向 autotune_ut 目录；文档还修正了 3.6.0 版本中“num_warps/num_stages 不支持”的模糊表述与误导性示例。纯文档变更，不涉及代码。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "文档示例修订；示例本身可运行，但无仓库内自动化测试引用，不改变测试覆盖。",
+        "suggested_test_areas": []
+      },
+      "message": "[docs] Make the Ascend autotune examples runnable (#3691)"
+    },
+    {
+      "sha": "937214f568bd0533e87e7840cba200f02434bde5",
+      "comment": "修正中文性能指南：UB 容量按芯片澄清（A3 192KiB、A5 248KiB/混合执行 216KiB）、multibuffer 不再简单表述为“容量减半”而改为按实际副本数估算、L0C 容量 A3 128KiB/A5 256KiB；把若干不可运行的伪代码示例替换为可直接运行的 GELU 2D/1D、RMSNorm 非 2 的幂尾轴、RoPE 3D block_ptr、paged attention CANN slice、稀疏 attention 等示例，并修正 4.2/4.3/8.3/10.2/11.6 的表述。纯文档变更，但示例涉及 extension.insert_slice/extract_slice、tl.cat(can_reorder=True) 等接口细节，若后续接口变化需同步。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "文档与示例更新，未新增自动化测试；示例代码正确性依赖文档评审。",
+        "suggested_test_areas": []
+      },
+      "message": "[docs](fix) correct performance guide examples and UB budgets (#3695)"
+    },
+    {
+      "sha": "eafc8935cea6b3ddf56f2ecd2d18d6a497047665",
+      "comment": "AIDD 文档规范批量修正（27 个文件）：术语统一（Triton-Ascend → Triton Ascend、Triton-Ascend autotune → Triton Ascend Autotune）、标点与空格规范、列表结构修正（cv_fusion_operator 列表改编号）、锚点链接修复（index.md 中章节链接）、精度对比函数位置调整与示例补全（precision.md、triton_msdebug_user_guide.md 的 mask 与变量名 z→output）、环境变量表中 disable_line_info 默认值由 False 更正为 True、release_note 表格格式与 Python 版本区间连字符修正、DEBUG 示例补一行 n。其中 disable_line_info 默认值修正属于事实性文档修复，可能与实际行为一致性问题相关，值得核对代码默认值。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "文档规范与内容修正；disable_line_info 默认值更正建议与代码中的 knobs 实现核对，但通常已有环境变量测试或无需专门用例。",
+        "suggested_test_areas": [
+          "docs/zh/environment_variable_and_compiler_options_reference.md"
+        ]
+      },
+      "message": "[docs](fix) Modify the issues with documents by AIDD (#3567)\n\n* modify the AIDD issues in the document\n\n* modify document\n\n* modify document\n\n* modify document\n\n* modify document\n\n* modify document\n\n* modify review comments\n\n* modify review comments\n\n* modify review comments\n\n* modify document"
+    },
+    {
+      "sha": "c6924da05a2760bd826c72b75dfc461fb72dfb8d",
+      "comment": "文档内容错误修复：migrate_from_gpu.md 中把含伪代码的 ```diff 块改为合法 ```python 的 make_block_ptr 示例（中英文）、迁移指南索引补性能调优指南链接、SECURITYNOTE 中 SWR 地址去协议前缀、doc_updates 删除重复安全声明、codespell/url whitelist 增删条目、debugging 术语统一。均为文档/CI 白名单维护，无代码影响。",
+      "tags": [
+        "docs",
+        "ci",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "文档与 CI 白名单修改，不涉及运行时行为。",
+        "suggested_test_areas": []
+      },
+      "message": "[docs](fix) fix documentation content description errors (#3682)"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}

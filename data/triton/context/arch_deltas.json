@@ -73,6 +73,18 @@
       "interface_changes": "修复 static_range 循环的 else 子句语义。原实现把 else 块的每个语句放在展开循环的每次迭代内用 ast.NodeVisitor.generic_visit 处理，导致 else 体执行 N 次且赋值语句不会绑定目标（后续使用报 NameError）。新实现改为循环展开完成后调用一次 visit_compound_statement(node.orelse)，符合 Python 无 break 时 else 必执行一次的语义。修复正确、改动极小（2 行），并新增 FileCheck 测试验证“循环体 3 次 + else 1 次 + 赋值生效”。风险在于：该路径位于 python/triton/compiler/code_generator.py 的 visit_For，属于所有后端共享的前端翻译逻辑，任何后端的 static_range 内核行为都会改变；但语义向 Python 靠拢，属正向修正。",
       "change_summary": "[FRONTEND] Run the else clause of a static_range loop once, after the loop (#12920)",
       "ascend_impact": false
+    },
+    "31392b547eda91d4806f935fbb785a944688abfd": {
+      "date": "2026-12-04",
+      "affected_modules": [
+        "ascend_affected"
+      ],
+      "affected_interfaces": [
+        "ascend_affected"
+      ],
+      "interface_changes": "修复 CompiledKernel 首次并发加载竞态：原 _init_handles 先设置 self._run 再调用 load_binary 设置 function，第二线程可能读到 _run 并拿到 None function 传给 CUDA launcher（#13035 暴露该顺序问题）。改为 _run 为空时进入 RLock 双检，先把 launcher 暂存到 _launcher（供加载钩子内省），再 _load_handles()（内部创建 module、计算 function、共享内存/线程数校验），随后执行 kernel_load_end_hook，最后原子地发布 _run 并清空 _launcher；若 end hook 失败则保留 module 以便重试而不重复加载。run 属性改为 return self._init_handles()。新增 test_concurrent_kernel_load（用 kernel_load_start_hook 制造交错，断言两线程看到同一 launcher 与有效 function）与 test_kernel_load_e",
+      "change_summary": "[Runtime] Publish the kernel launcher after loading the binary (#13087)",
+      "ascend_impact": true
     }
   }
 }
