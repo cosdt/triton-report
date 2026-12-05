@@ -85,6 +85,78 @@
       "interface_changes": "修复 CompiledKernel 首次并发加载竞态：原 _init_handles 先设置 self._run 再调用 load_binary 设置 function，第二线程可能读到 _run 并拿到 None function 传给 CUDA launcher（#13035 暴露该顺序问题）。改为 _run 为空时进入 RLock 双检，先把 launcher 暂存到 _launcher（供加载钩子内省），再 _load_handles()（内部创建 module、计算 function、共享内存/线程数校验），随后执行 kernel_load_end_hook，最后原子地发布 _run 并清空 _launcher；若 end hook 失败则保留 module 以便重试而不重复加载。run 属性改为 return self._init_handles()。新增 test_concurrent_kernel_load（用 kernel_load_start_hook 制造交错，断言两线程看到同一 launcher 与有效 function）与 test_kernel_load_e",
       "change_summary": "[Runtime] Publish the kernel launcher after loading the binary (#13087)",
       "ascend_impact": true
+    },
+    "eaef3345cc072c92c423b9db717d6814475af1c0": {
+      "date": "2026-12-05",
+      "affected_modules": [
+        "ascend_affected"
+      ],
+      "affected_interfaces": [
+        "ascend_affected"
+      ],
+      "interface_changes": "Membar：重构 mayOverlap 的签名，把 AllocationOrigin 枚举替换为 ViewFilter（llvm::function_ref<bool(view,view)>）回调，并新增 sameAllocation 辅助函数；SMemAccess::conflict 改为返回 bool 的 conflicts(..., rebound)，sameWarp 增加 rebound 参数，移除 Conflict::{None,AfterRebind,Always} 枚举。核心意图是：store 与 load 经同一个 arith.select 结果时共享同一 binding，可以用 warp barrier 代替 CTA barrier；只有当回边或调用可能重绑定描述符时才退回更强屏障。Dependencies.cpp 的 walkEdges 用 trackRebind 局部 lambda 把 invalidatesIteration 的 rebind 状态传入 conflict 判定，替代原来的 state bit。这是跨 include/triton/Analysi",
+      "change_summary": "[Membar] Use a warp barrier when a store and load share a selected descriptor (#13101)",
+      "ascend_impact": false
+    },
+    "fbfa04e1442fb72c2349a4483028aae66d6498c4": {
+      "date": "2026-12-05",
+      "affected_modules": [
+        "ascend_affected"
+      ],
+      "affected_interfaces": [
+        "ascend_affected"
+      ],
+      "interface_changes": "BufferIndexAnalysis：将 getRelativeAddress 重写为单次遍历 descriptor 视图，同时收集 memdesc_index 槽位（BufferIndexExpr）和最近的 memdesc_subslice 坐标，替代原先 extractBufferIndex 单独抽 index、getRelativeAddress 单独取 subslice 的做法，解决嵌套视图（先 subslice 再 memdesc_index）丢失 subslice 边界导致的多插 barrier 问题。移除私有 getIndexExpr/extractBufferIndex，把 analyzeSlot 拆出。新增测试覆盖 indexed_slices_of_selected_pair。属精度提升，风险是遍历顺序下 index/subslice 只取第一个（!address.index / !address.subslice），需保证『最近』语义与原有比较一致。",
+      "change_summary": "[Membar] Keep slot and slice coordinates through nested views (#13119)",
+      "ascend_impact": false
+    },
+    "c5b16c7a8cd8b469549ff588bb2a083e5b554664": {
+      "date": "2026-12-05",
+      "affected_modules": [
+        "include/triton/Dialect/Triton/"
+      ],
+      "affected_interfaces": [
+        "include/triton/Dialect/Triton/"
+      ],
+      "interface_changes": "[Rubin][Gluon] 新增 TMA validity checking 支持，规模最大的一个 commit（31 文件，+1583/-52）。引入 ReportValidity 枚举（none/per_16B_fp32/fp16/fp8/fp4/per_elem_1B）到 TT 方言，给 AsyncTMACopyGlobalToLocalOp 加 reportValidity 属性与 verifier（禁止 two-CTA）；新增 TTNG.BarrierTestWaitReportOp（test_wait.parity 变体，返回 (done, reported) 并对完成做分区收敛规约）、MBarrierPhaseType 枚举（PRIMARY/CONDITIONAL）并给 WaitBarrierOp 加 phaseType；在 ConSan（TritonInstrument）中加入主/条件两列 barrier 状态跟踪、锁预留位（bit 63）、awaitReports 等机制；Gluon 侧新增 rubin.tma 模块（独立于 blackwell.tma）、rubin",
+      "change_summary": "[Rubin][Gluon] Add TMA validity checking support (#11085)",
+      "ascend_impact": false
+    },
+    "4b90eddea42a3029637ae9991644f5fa2b93c2b4": {
+      "date": "2026-12-05",
+      "affected_modules": [
+        "include/triton/Dialect/Triton/"
+      ],
+      "affected_interfaces": [
+        "include/triton/Dialect/Triton/"
+      ],
+      "interface_changes": "[LANG][Rubin] 为 tt.reduce 新增可选属性 in_thread_reduction（TREE 默认 / SEQUENTIAL）。新增 TT_InThreadReductionAttr 枚举；ReduceOp 的 arguments 增加 OptionalAttr，加 builder(ValueRange, int)；TritonToTritonGPU pass 传递该属性；ReduceOpToLLVM 在 in-thread 归约阶段按 sequential 走单累加器链而非 treeReduce，并在 commutative 时交换操作数以利于 LLVM 折叠 mixed-precision（fp32x2<-fp16x2）。python/src/ir.cc 的 create_reduce 增加 in_thread_reduction 参数（默认 'tree'）；Gluon _core.reduce 新增同名参数并转发 _semantic.reduction；GluonSemantic.reduction 签名加 in_thread_reduction 参数并传给",
+      "change_summary": "[LANG][Rubin] Allow specifying reduction-lowering strategy in reduce op (#12949)",
+      "ascend_impact": true
+    },
+    "e776d76bc39927bcf12e54b42e0f8d747f42c85e": {
+      "date": "2026-12-05",
+      "affected_modules": [
+        "ascend_affected"
+      ],
+      "affected_interfaces": [
+        "ascend_affected"
+      ],
+      "interface_changes": "[NFC] BufferIndexAnalysis：把槽位表达式缓存从 vector<unique_ptr> 改为 DenseMap<Value, unique_ptr>，以 memdesc_index 结果 SSA 值为 key，避免每次查询重算并扫描去重。analyzeLoopPhase 重构为 analyzeSlot(index, dominance)，返回 BufferIndexExpr 而非原地修改；删除 operator==。属纯内部重构（NFC），接口 getRelativeAddress 不变。风险低。",
+      "change_summary": "[NFC][Membar] Cache slot expressions by memdesc_index result (#13095)",
+      "ascend_impact": false
+    },
+    "5442af2af75119eaf31af173e410e9ff5a8aceb4": {
+      "date": "2026-12-05",
+      "affected_modules": [
+        "ascend_affected"
+      ],
+      "affected_interfaces": [
+        "ascend_affected"
+      ],
+      "interface_changes": "[BUGFIX][Membar] BufferRegionAnalysis 在 memdesc_reinterpret 处不再沿用旧 view 的坐标，而是以输入 view 的物理 baseOffset 通过新 helper getBaseView 重建视图（保留 allocation 身份），避免旧 CTA 偏移经 reinterpret 后被错误沿用导致误判 disjoint 而漏插 barrier。getAllocView(Value,...) 重构为 getBaseView(Operation*, MemDescType, ...)，local_alloc 与 tmem_alloc 及 reinterpret 均改用。新增 test_shared_reinterpret_resets_cta_offset 验证。属正确性修复，风险中等（改变 view 坐标语义）。",
+      "change_summary": "[BUGFIX][Membar] Reset view coordinates at memdesc_reinterpret (#13092)",
+      "ascend_impact": false
     }
   }
 }

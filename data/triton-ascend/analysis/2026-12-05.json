@@ -1,0 +1,225 @@
+{
+  "date": "2026-12-05",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-06T07:48:47.031602+08:00",
+  "daily_summary": "当日变更集中在 DynamicCVPipeline 流水线的正确性修复与能力扩展上：新增 TCB buffer reuse 黑名单回退、要求 Cube load 任务成对以启用 load buffer pool、修复 FixpipeOpt 多结果标量搬运导致的环、修正 one-hot gather 折叠前提条件、将 axis-discrete mask 识别从 2D broadcast 泛化到基于分解+轴不变性的 rank>=1 实现并新增纯离散 mask gather 的 SIMT 回退开关。同时修复了 Ascend 后端基础设施问题：共享存储上缓存工件重建时通过改名而非 replace 避免 inode 失效、Launcher 在 graph capture 池中分配 sync block lock、TritonToGraph 在 grid 变化时复用已编译 baseline 不再触发可选自动编译、默认 compile_mode 参与 alignment specialization。此外还有 TLA scalar GM 访问默认绕过 DCache 的语义变更和一次大规模文档修正。",
+  "test_impact_summary": "当日每个功能性 commit 均自带对应测试（MLIR lit 用例、pytest_ut 端到端用例），测试与实现同步演进：DynamicCVPipeline 相关修复通过新增/修改 mlir 用例锁定新的回退与守卫语义；axis-discrete mask 泛化同时新增 lit 与设备端 pytest，并修改既有测试以适配 A5/A6 限定与路由断言；launcher graph 分配、block batching 复用 baseline、alignment specialization 默认模式、one-hot gather 折叠条件均有针对性单测/回归测试。TLA scalar DCache 属于前端语义变更，现有 tla_ut 已覆盖标记与编译期校验。文档 commit 不影响测试。整体看护充分，但 day 内多次行为收紧（缓存语义、block batching 复用策略、gather 折叠）会改变既有测试断言，需要关注测试用例与新语义的一致性。",
+  "commits": [
+    {
+      "sha": "bb8f894347deba5d9bfe26dd45f1011ed8a14d16",
+      "comment": "在 DynamicCVPipeline 的 PreCheckAvailable 中新增 TcbBufferReuseBlacklistPass，通过模块级模式匹配（当前匹配 pre_process_bwd_kernel_merged 且所有 linalg.matmul 输出 N 维为 128）在检测到 TCB buffer 可能被复用时设置 fallback 属性（rc=2），从而跳过 DynamicCV 流水优化。实现采用可扩展的 ModulePatternMatcher 规则表，并复用了 hasFallbackAttr/setFallbackAttr 机制，风格与既有 PreCheck 一致。风险：模式匹配依赖 kernel 名称与 matmul 输出形状，属于启发式；规则表虽便于扩展但若匹配条件过宽会误回退（性能损失），过窄则漏检。新增 lit 用例覆盖正反例。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "third_party/ascend/lib/DynamicCVPipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 pass 需要测试覆盖正例（N=128 触发 fallback）与反例（N=64 不回退），commit 已添加对应 lit 用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/PreCheckAvailable"
+        ]
+      },
+      "message": "[ssbuffer](fix) add pass fallBack when tcbBuffer get reused (#3653)\n\n* [ssbuffer](fix) add pattern to rc=2 in AddControlflow\n\n* [ssbuffer](fix) code refactoring\n\n* Revert \"[ssbuffer](fix) code refactoring\"\n\nThis reverts commit 5c46f4d90690a0275b727cd782c51d0b02473935.\n\n* Revert \"[ssbuffer](fix) add pattern to rc=2 in AddControlflow\"\n\nThis reverts commit e07eeab3a0df20abb517709404abf6b60568f6b9.\n\n* [ssbuffer](fix) fallBack when tcb buffer reused\n\n* [ssbuffer](fix) use constexpr char\n\nStage3-PR: 3653\nStage3-Original: 9d29c355c4dcd3779cac96c23025febbecf90bab\nStage3-Source-Replay: b19fb6f3c2fd1c3c30b94366cd261aaa07e4ce9d\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "2f6f143cd7e1d49d828af5df69ca19400dc4cffd",
+      "comment": "修复 canEnableLoadBufferPool：原逻辑在 tasks 为空时 all_of 返回 true（空真），且 pair.size()==1 被允许，导致缺少 Cube load 任务时仍启用 load buffer pool。新逻辑要求 tasks 非空且每个 block 恰好两个候选任务、且交叉计数器检查不相等才允许 pooling。这是对跨任务计数器校验的收紧，防止缺失任务绕过配对检查。风险：会使更多算子不再启用 load buffer pool，可能带来性能回退，但正确性提升。测试用 split-input-file 新增单 Cube load 与无 Cube load 两个反例，并强化 CHECK-NOT 断言。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "third_party/ascend/lib/DynamicCVPipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "修改了 pooling 判定语义，需要补充 tasks 为空/单候选的场景，commit 已扩展 mlir 用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddDynamicCVPipeline/load_buffer_pool_no_cross_task_counter.mlir"
+        ]
+      },
+      "message": "[ssbuffer](fix) require paired Cube load tasks for buffer pooling (#3679)\n\n* [ssbuffer](fix) require paired Cube load tasks for buffer pooling\n\nSkip the load buffer pool when no Cube load tasks are found. Require\nexactly two candidates in each recorded block so a missing task cannot\nbypass the cross-task counter check.\n\nSigned-off-by: wuzw_05 <wuzhiwei37@huawei.com>\n\n* [ssbuffer](test) verify pooling requires paired Cube load tasks\n\nCheck that dynamic planning stays enabled and the load buffer pool\nattribute is absent when only QK copies from GM or neither task does.\nUse explicit CHECK-NOT directives for the case where neither guard\nchecks the other task's counter.\n\nSigned-off-by: wuzw_05 <wuzhiwei37@huawei.com>\n\n---------\n\nSigned-off-by: wuzw_05 <wuzhiwei37@huawei.com>\nCo-authored-by: wuzw_05 <wuzhiwei37@huawei.com>\n\nStage3-PR: 3679\nStage3-Original: cf7cddf2525d7805f0419d084f236e66f813fe6d\nStage3-Source-Replay: 1f1af43fb4075cda31a3a0b953e333c34d7b8479\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "0c815f98d9f3bdc31f556d40dc13d19b284d2788",
+      "comment": "在 FixpipeOptPass 合并 scalar ops 到目标 compute block 时，跳过 multi-result scalar 生产者，因为 cloneScalarOpsForCrossBlockUses 只克隆单结果 op，移动多结果 producer 可能因共享结果引入跨 block 环。改动小且保守（跳过而非修改克隆逻辑），代价是少合并部分标量 op。新增 lit 用例通过 scf.if 两个结果被不同 block 使用构造 5/12/14 块依赖，验证不产生环且 cast/store 仍被合并到 block 7。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "third_party/ascend/lib/DynamicCVPipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增了针对多结果标量生产者不被合并的回归用例，需要保证该行为稳定。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt"
+        ]
+      },
+      "message": "[ssbuffer](fix) Keep multi-result scalar out of FixpipeOpt merges (#3652)\n\n* Keep multi-result scalar producers out of FixpipeOpt merges\n\n* Test FixpipeOpt with a shared multi-result scalar producer\n\n* Match the file mode of other MLIR tests\n\n---------\n\nCo-authored-by: shaoyiyang <shaoyiyang1@huawei.com>\n\nStage3-PR: 3652\nStage3-Original: 5bca67f0d26489496c02f1197769d22a55109250\nStage3-Source-Replay: 601f2da448b4ab9e2459ff4496707d9ecc254f58\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "8dc2ed44e39ba3246addac6299a0873a139cd2ad",
+      "comment": "针对共享存储上缓存工件重建的问题：FileCacheManager.put() 使用 os.replace 替换旧条目会删除旧 inode，导致其他节点仍持有的 fd/mmap 失效。新增 _retire_npu_artifact，在缓存未命中且校验失败准备重建前，将旧条目 rename 为 .old-<uuid> 唯一名，使旧 inode 保持可读，再让 put() 发布新版本。改动限于默认 FileCacheManager 路径，自定义 manager 保持原 put 契约（通过 isinstance 判断已有），并用 try/except OSError 兼容无旧条目。测试覆盖有效条目复用（inode 不变）、无效条目保留旧 fd 可读、缺失条目构建、自定义 manager 契约四种场景，设计严谨。风险：会遗留 .old-* 文件占用磁盘，需依赖既有清理策略；uuid 名称在 cache 目录中积累。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "third_party/ascend/backend/utils.py"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "缓存文件生命周期语义变更，需要针对有效/无效/缺失条目及自定义 manager 分别覆盖，commit 已在 test_utils.py 中添加。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_utils.py"
+        ]
+      },
+      "message": "[so](fix) Fix issues caused by shared cache (#3689)\n\n* [so](fix) Fix issues caused by shared cache\n\n* format\n\nStage3-PR: 3689\nStage3-Original: 65d04fb215429ff9a406ff9196896d80576174ad\nStage3-Source-Replay: fbaa19d984d7596503dc3ccb2e9d2482e10b7569\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "3cec67c5d81267731647789bf60a8ec531441ae2",
+      "comment": "为 AxisDiscreteMask 且无连续 leaf 的 gather load 增加 keepPureDiscreteGatherOnSimt 开关：当 CANN 版本低于 9.2.0（即 bishengir 未开启 --enable-optimized-metaop）时，这类 load 的 SIMD rewrite 会退化为无守卫全量 load + select，性能不佳，因此改走 SIMT 模板路径（axisDiscreteMask=false, mixCompileDiscreteMask=true）。开关从 compiler.py 经 triton_ascend.cc 的 add_triton_to_unstructure 传入 pass option，改动面跨 Python 绑定、TableGen 选项、C++ pass 与测试，层次清晰。风险：逻辑依赖 mask 分解结果（decomposeAndMask 无 contMask）和 isStructured() 判定，若分析保守/激进会改变路径选择；CANN 版本门控是隐式契约。新增 lit 用例用 GATED/UNGATED 双 RUN 行验证选项生效与结构化指针不受影响。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "medium-risk",
+        "third_party/ascend/lib/TritonToUnstructure"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增编译选项并改变离散 mask gather 的 lowering 路由，需要 lit 覆盖 gated/ungated 两种模式及结构化负例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/950PR/TritonToUnstructure",
+          "third_party/ascend/backend/compiler.py"
+        ]
+      },
+      "message": "[bug](fix) skip SIMD rewrite for AxisDiscreteMask unstructured gather load (#3660)\n\nStage3-PR: 3660\nStage3-Original: 0f3c2973593c3941a4558c5ce315016cf563f9b9\nStage3-Source-Replay: d871d40ce78c0276f7cafc5a39d972019552a098\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "9b19b05a345fdf5b37484a2bcc4be1dc7a0329e4",
+      "comment": "将 axis-discrete mask 识别从 DiscreteMaskAccessConversionPass 中硬编码的 2D broadcast 判定，泛化为 TritonMemoryAccess 的 isAxisDiscreteMaskAccess：基于 decomposeAndMask 取 discMask，再用 isInvariantAlongAxis 递归判断离散部分在某个轴上不变（支持 splat/select/and/or/cmp/broadcast/expand_dims，未知 producer 视为 varying，标量与 size-1 轴视为 invariant），从而支持 rank>=1 与 AND 结合律/select 形式。新增 API 放入 LoadStoreMaskAnalysis.h，并在 LoadStoreMaskAnalysis.cpp 中实现，同时删除旧实现，属于跨 pass 的分析能力收敛。用户影响主要面向 A5/A6 的 simd_simt_template 路径。风险：isInvariantAlongAxis 的保守性直接影响优化覆盖率与 SIMD 选择；decomposeAndMask 在匹配时会插入临时 op 且失败路径依赖既有 erase 机制。测试层面新增 lit（rank-3、AND 左右结合、select 形式）与设备端 pytest（A5/A6 路由断言、负例回退 SIMT、rank-3 carve-out），覆盖充分。注意同一 release 内 3cec67c 已基于该新 API 扩展纯离散 gather 的 SIMT 回退。",
+      "tags": [
+        "feature",
+        "medium-risk",
+        "third_party/ascend/lib/TritonMemoryAccess",
+        "third_party/ascend/lib/DiscreteMaskAccessConversion"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "mask 识别范围扩展改变 SIMD/SIMT 路由，需要新增 lit 与设备端 pytest 覆盖 rank>=1、结合律、select 及负例；现有 pytest 也需调整以限定 A5/A6 并加入路由断言。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DiscreteMaskAccess/axis_discrete_load.mlir",
+          "third_party/ascend/unittest/pytest_ut/test_axis_discrete_mask_load.py"
+        ]
+      },
+      "message": "[DiscreteMask](feat) axis-discrete masks via decomposition + invariance (#3393)\n\n* [DiscreteMask](feat) generalize axis-discrete mask routing to rank >= 1\n\n* [DiscreteMask](test) cover rank-3, routing, and negative cases\n\n* [DiscreteMask](style) trim analysis comments\n\n* [DiscreteMask](test) align load tests with A5/A6 scope\n\n* [DiscreteMask](NFC) drop dead predicate branches and negative lit\n\n- tt.broadcast is rank-preserving; recurse directly without leading axes\n- drop the speculative arith.extsi branch; unknown producers stay varying\n- remove the unused contMask structured binding\n- drop negative.mlir from the load test set\n\nStage3-PR: 3393\nStage3-Original: 4c7f9025d2274432c7626f393898eff072f1f70b\nStage3-Source-Replay: 3b0b051944cdf124da7d8ef0d83dff35c1c4bc7b\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "5855f4d61e7d1659c394dda05f07d3e7495403cc",
+      "comment": "修复 sync block lock 在 graph capture 下丢失的问题：将 lock 从 BackendApi 的专用 triton_allocate_sync_block_lock / triton_release_retained_tensor 双入口改为统一走 stream-aware workspace 分配器（triton_allocate_workspace_on_stream），并在 enqueue 阶段（提交线程、graph capture pool 活跃时）预分配 workspace 与 lock，执行时通过 exchange 取走所有权并在框架重试时于同一 stream 重新分配。npu_utils.cpp 中删除 RetainedTensorHandle，改用 RetainedAllocation = variant<at::Tensor, StreamWorkspace>，并以 triton_allocate_workspace_on_stream + aclrtFree 管理 lock 生命周期。API 面收敛（移除 lock/release 两个符号），launcher_backend.h 同步简化。风险：launcher ABI 与 npu_utils 导出的符号约定改变，需确保外部 launcher 与 npu_utils 版本一致；CANN < 9.1 直接 launcher 同步行为由测试守卫。新增 pytest 在 taskqueue/direct 与 CANN 版本门控下验证 graph pool 归属与 replay 结果。",
+      "tags": [
+        "bugfix",
+        "high-risk",
+        "third_party/ascend/backend/launcher_src",
+        "third_party/ascend/backend/npu_utils.cpp"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "launcher 运行时分配与 ABI 改变，且涉及 graph capture 语义，需要设备端测试验证 pool 归属、replay 正确性与重试路径；commit 已添加对应用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_launcher_runtime.py"
+        ]
+      },
+      "message": "[Launcher](fix) keep sync block locks in the graph capture pool (#3663)\n\nAllocate synchronization locks on the submitting thread with the stream-aware workspace allocator so the captured graph retains their storage. Transfer ownership into each execution and reacquire the buffers on retry.\n\nCheck graph pool ownership and replay results for queued launches and for direct launches on CANN 9.1 and newer.\n\nStage3-PR: 3663\nStage3-Original: 0a45ecf9265c284f56118433075bba6d02388bbc\nStage3-Source-Replay: c50949b14a5e0a3a2ae9d4abf483b5e1b4ee7133\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "29c68b012083f342b06b7f4252053d10a2d497cd",
+      "comment": "TritonToGraph 的 block batching 修复：_available_vector_cores 不再缓存 (NPU_DEVICE_LIMIT, num_vectorcore) 二元组而只缓存设备属性 num_vectorcore，受环境变量限制的逻辑下移到调用方比较；_prepare_launch 在确定可用核数后增加检查——若存在已编译的 eager baseline（compute_cache_key 命中）且不存在 :block_auto 自动编译 bundle，则直接复用 baseline，不因 grid 增长而触发可选自动编译。这是对“预热过的 specialization 应服务后续 grid”的语义收敛。相关测试大量调整（预期 function 变为 False、增加 device_caches 清理、增加编译被禁止的断言）。风险：复用策略改变影响 block_auto 选择时机与现有 CV 自动 bundle 的 grid 相关策略，测试中已显式覆盖既有 bundle 保留选择的情形；_available_vector_cores 缓存 key 语义变化可能影响依赖旧快照的调用方。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "third_party/ascend/backend/block_batching.py"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "复用 baseline 的行为改变会直接改写多个 pytest 的期望（grid 切换是否重新编译/选择 block_auto），需要系统更新测试并增加“禁止重编译”守卫。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_small_grid.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_direct_compare.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_selection.py"
+        ]
+      },
+      "message": "[TritonToGraph](fix) reuse eager baseline across grid changes (#3667)\n\n* [TritonToGraph](fix) reuse eager baseline across grid changes\n\n* [TritonToGraph](test) guard JIT launch hooks during upgrades\n\n* [TritonToGraph](test) preserve primed CV baseline expectations\n\nStage3-PR: 3667\nStage3-Original: 603fe352400034eceafc63f1408e4cc83f46a9f9\nStage3-Source-Replay: 5255991eec907ab6c49bcfb286ec799b9c21df25\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "300d724eab0347d01869c2c511e54e94b1a3af29",
+      "comment": "修复 alignment specialization 在 launch 未显式传 compile_mode 时与显式传默认值不一致的问题：AscendBackend 的 use_alignment_specialization 在 binder 阶段读取 options 时改用 NPUOptions.compile_mode 默认值兜底，使隐式启动与显式传 simt_only 产生相同的参数属性（D 特化）与缓存键。改动一行，影响缓存键与特化，属于正确性修复。新增单测通过 monkeypatch 修改 NPUOptions.compile_mode 并验证隐式/explicit simt_only/simd 三种情况的 specialization 列表。风险：改动会影响既有缓存键（默认 compile_mode 非 simt_only 时行为不变，但 monkeypatch/派生默认族场景会变化）。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "third_party/ascend/backend/compiler.py"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "涉及 specialization 与缓存键，需要验证隐式默认与显式选项的一致性，commit 已添加单测。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_specialization_cache_unit.py"
+        ]
+      },
+      "message": "[runtime](fix) Honor the default compile mode for alignment specialization (#3572)\n\nUse the NPUOptions default when a launch omits compile_mode so that a simt_only default produces the same argument attributes as an explicit launch option. Cover both the implicit mode and an explicit SIMD override in the binder tests.\n\nSigned-off-by: CHNJZ <1242418613@qq.com>\n\nStage3-PR: 3572\nStage3-Original: 17050a24d792aa8df5fa7d969c362cfbeb779abd\nStage3-Source-Replay: f42d746ebc46e8cce16f6aeb5ebdd763b5c46c8a\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "a3318ed7f58429fa666bc22ef255e514ebfef163",
+      "comment": "收窄 FoldOneHotGatherAfterReduceWithIndex 的折叠前提：原实现仅检查 select 的 true/false 是否包含 logits，未限制 fill 值；当 fill 为有限值（如 0，issue #2585）时 argmax 可能选中被 mask 的 lane，折叠返回 masked 值而非原 logit。新增 matchMaxReplacesGather（无 select 或非 logits 侧必须是 -inf splat，含 linalg.fill 包装）与 matchUniqueIndexSource（index 必须来自带 tt.from_make_range 标记、size 匹配的 linalg.generic），并处理动态 extent。折叠收益（将 sum(logits*one_hot) 替换为 max_with_index 值）保留在安全场景。风险：收紧后更多 kernel 不再折叠，可能带来性能回退；-inf 判定只接受 splat constant/fill，其它等价形式不会折叠。测试新增正负例 lit 与端到端回归（0-fill、duplicated index、-inf fill），并在 ttadapter 中断言是否折叠。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "third_party/ascend/lib/TritonToLinalg"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "折叠条件改变直接影响生成 IR 与数值正确性，需要 lit 与端到端断言折叠是否触发。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/TritonToLinalg/fold_one_hot_gather_after_max_with_index.mlir",
+          "third_party/ascend/unittest/pytest_ut/test_one_hot_gather_fold.py"
+        ]
+      },
+      "message": "[TritonToLinalg](fix) narrow one-hot gather fold preconditions (#3551)\n\nThe fold of sum(logits * one_hot) into the max_with_index value assumed\nthat argmax cannot select a masked lane and that the comparison index is\na one-to-one mapping. A finite select fill (notably 0, issue #2585) can\nwin the argmax and make the fold return the masked value, while a\nduplicated index makes the gather sum several logits.\n\nOnly fold when the select fill is a -inf splat (arith.constant or\nlinalg.fill) and the index comes from a zero-based, unit-stride\ntt.make_range. The no-select form stays folded. Update the lit test with\npositive -inf and negative zero-fill/duplicated-index cases, and add an\nend-to-end regression test that also asserts whether folding fired.\n\nCo-authored-by: Wallace-ZhangLiang <Wallace-ZhangLiang@users.noreply.github.com>\n\nStage3-PR: 3551\nStage3-Original: 14fc027ec91bd28a13726176490b6bc40c8b553b\nStage3-Source-Replay: e72e6df3b25b7b75d890626b1c4068a81463b7de\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "8ca2369359cceb5fb4c8c5fd66be5b85f0866133",
+      "comment": "TLA 前端为 load_scalar/store_scalar 增加通用关键字参数 bypass_dcache（默认 True），前端用 _bypass_scalar_dcache 校验必须为编译期 bool 且仅在 GM buffer 上生效，UB 访问不受影响；C++ TLABuilder 的 create_tla_load_scalar/create_tla_store_scalar 增加 bool 入参，在需要时通过 hivm::kDisableDCacheAttr 设置 disableDCache 标记。这是对 scalar GM 访问默认绕过 Scalar DCache 的语义变更，影响 TLA kernel 的可见性/一致性行为。风险：默认行为改变（GM scalar 读写不再走 DCache）可能影响依赖缓存一致性假设的既有 kernel；API 变更为新增可选参数，向后兼容但函数签名变化需同步前端测试。测试覆盖默认/显式 True/False 三种情况对 memref.load/store 属性与 UB 不受影响的断言，以及非 constexpr bool 的拒绝。",
+      "tags": [
+        "feature",
+        "medium-risk",
+        "third_party/ascend/language/tla"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "前端内建签名与默认缓存语义改变，需要测试验证标记设置、UB 独立性和参数校验。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/scalar/scalar_frontend_contract.py"
+        ]
+      },
+      "message": "[TLA](fix) Control caching for scalar GM accesses (#3674)\n\nExpose bypass_dcache on scalar loads and stores and bypass DCache\nfor GM accesses by default. Keep UB accesses independent of the cache\npolicy and cover the marker and compile-time flag in frontend tests.\n\nAssisted-by: AI\n\nCo-authored-by: lbqg <songyaofei2@huawei.com>\n\nStage3-PR: 3674\nStage3-Original: c23e6fa319f7ba40272dbcf2754fb93ebdfd7780\nStage3-Source-Replay: 0d2212e7f9176c014a79bf62837fffe6b0dfea7c\nStage3-Main: ce7a6cc3b2819b058b05a969a46ac97e69d37d98"
+    },
+    {
+      "sha": "56d64bc964c8b875c96ffa7f79f989b099c99c4f",
+      "comment": "大规模文档修正（中英文 101 个文件）：修复示例代码（如 msdebug 示例改用 mask、fused attention 示例用 num_aicore 替换硬编码 20 并修正 K block_ptr 注释方向、max_autotune 示例引入 REPEATS constexpr、libdevice 示例改用 randint 并加断言）、修正导航与链接、统一术语（TorchNPU→torch_npu、Tiling/多缓冲/AI Core 表述）、补充 docstring 与图注、修正版本号/代码块语言标注等。属于纯文档改动，不触及编译/运行时实现，但示例的可执行性改善对用户价值较高。风险低；需注意个别示例语义变化（如 attention 线程步长改为 tl.num_programs(0)）与代码库实际行为保持一致。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "docs"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "纯文档与示例调整，不改变后端实现或测试契约；示例可选择在文档构建或教程 CI 中校验。",
+        "suggested_test_areas": [
+          "docs/en",
+          "docs/zh"
+        ]
+      },
+      "message": "[Docs](fix) correct examples and resolve Q4 usability findings (#3705)\n\n* [docs] Clarify installation, tuning references and API navigation\n\n* [docs] Correct community workflow and reference pages\n\n* [docs] Repair examples and clarify Ascend programming and debugging guides\n\n* [docs] Correct meetup links, notes and moderator instructions\n\n* [docs] Use the NVBit and Gmail names in meetup notes\n\n* [docs] Correct speaker attribution and recognize meetup terms\n\n* [docs] Keep community meeting materials outside the usability review\n\n* [Docs](fix) clarify mixed-kernel tuning and link migration guides\n\n(cherry picked from commit 55f415742a0a6c51d9e75788786c4caa97e9fdb4)\n\n* [Docs](style) translate example code comments into English\n\n* [Docs](fix) address review of Cube, Vector and debugging examples"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}

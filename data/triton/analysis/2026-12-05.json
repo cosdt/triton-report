@@ -1,0 +1,423 @@
+{
+  "date": "2026-12-05",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-06T07:39:45.930545+08:00",
+  "daily_summary": "当日变更主要集中在 Membar（内存屏障/同步分析）框架的连续精化上：多个 commit 围绕描述符（shared/tmem descriptor）跨分支、跨算子视图跟踪，warp barrier 的精化判定（同 warp 访问、选中描述符、peer shared memory），TMEM 发布点跟踪，以及 BufferRegion/BufferIndex 分析的视图坐标与槽位表达式缓存等做了大量 bugfix 和精度提升；同时回滚了一个导致 Blackwell attention backward 编译卡死的 cross-CTA 分离改动。另外两个方向是 NVIDIA Rubin（sm_107）新特性：TMA validity checking（reportValidity + conditional mbarrier phase + barrier_test_wait_report 新 op）和 reduce op 的 in_thread 归约策略（tree/sequential），以及 NVWS InsertAref 描述符加载融合的边界修复、单 warp 轮询循环的收敛性优化（ThreadScope→WarpScope）。这些改动都集中在 NVIDIA 专用路径与 Membar 通用分析层。",
+  "ascend_impact_summary": "当日对 triton-ascend 的直接影响有限但需关注两类路径：(1) 多个 commit 触及 lib/Analysis/Membar/* 与 include/triton/Analysis/*（BufferRegion.h、BufferIndexAnalysis.h、SmemModel.h），这些属于 Ascend 部分复用的通用分析层，其中 mayOverlap 签名从 AllocationOrigin 枚举改为 ViewFilter function_ref、SMemAccess::conflict 改为 conflicts、BufferRegionAnalysis::getAllocView 改名 getBaseView 等接口变化属于头文件层面的 API 变更，Ascend 若引用这些符号需同步；(2) ReduceOp 新增 in_thread_reduction 可选属性并修改 builder 签名，TT_ReduceOp 属于 tt 方言的必然影响范围，Ascend 消费 ttir 且 reduction 语义被复用，新增可选属性一般向后兼容，但 builder 参数变化会影响 Ascend 代码构造 ReduceOp 的路径。其余大量变更在 third_party/nvidia（TMA validity、Rubin TMA/mbarrier、ThreadScope/WarpScope、NVWS InsertAref、NVGPU→LLVM lowering）以及 test/ 的 NVIDIA/Python 测试，属于绝不影响的平台专用路径。python/src/ir.cc 的 REPORT_VALIDITY 枚举与 create_reduce 新增参数属于绑定层变化，Ascend 构建依赖这些绑定，但新增枚举/可选默认参数属增量扩展。",
+  "commits": [
+    {
+      "sha": "8e132888147966b7b4f66323c78207011554d0f4",
+      "comment": "Membar：让 usesStayLocal 沿 BranchOpInterface 的分支操作数跟进到后继 block argument，并把 worklist 从 SmallPtrSet+stack 改为 SmallSetVector 以便按索引迭代、去重且保持顺序。这修复了描述符经循环回边或辅助函数返回后，Membar 丢失对 warp-specialized 分区的跟踪，导致把私有 TMEM tile 误认为与 worker 共享，从而在无关 release 原子前多插入 store 等待的问题。实现上用 SetVector 一次访问每个 SSA 值，并在遇到分支时通过 getSuccessorBlockArgument 映射原始操作数到后继参数。风险点：新增的 BranchOpInterface 处理对 scf 分支与 cf 分支都适用，若分支映射返回空则保守返回 false（即视为不 local），这是安全方向。测试改为 rotate_tiles 引入 scf.for iter_args 的场景。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "compiler",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。该变更仅修改 lib/Analysis/Membar/SmemModel.cpp 内部静态函数 usesStayLocal 及 NVIDIA 测试，属于 NVIDIA warp-specialization/TMEM 相关 Membar 逻辑；Ascend 后端不走 TritonGPU/Membar 路径，由 bishengir 完成最终 codegen。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Follow descriptors through branch arguments (#13118)\n\nPassing a descriptor around a loop can make Membar lose track of which\nwarp-specialized partition uses it. If the analysis treats a private\nTMEM tile as shared with a worker, it waits for a store to that tile\nbefore an unrelated release atomic.\n\nFor example, a helper can swap two private tiles on each iteration and\nreturn one of them. Whichever tile it returns, the store can stay\npending across the release and a same-warp load.\n\n```mlir\nttng.tmem_store %values, %private, %true\ntt.atomic_rmw add, release, cta, %flag, %one\nttng.tmem_load %private\n...\nttng.tmem_wait store\nttg.warp_specialize\n```\n\n`usesStayLocal` now follows each branch operand to the corresponding\nsuccessor block argument. It visits each SSA value once, so it can\nfollow loop backedges and trace the returned descriptor into the caller.\nA tile captured by the worker still needs its store to finish before the\nrelease."
+    },
+    {
+      "sha": "eaef3345cc072c92c423b9db717d6814475af1c0",
+      "comment": "Membar：重构 mayOverlap 的签名，把 AllocationOrigin 枚举替换为 ViewFilter（llvm::function_ref<bool(view,view)>）回调，并新增 sameAllocation 辅助函数；SMemAccess::conflict 改为返回 bool 的 conflicts(..., rebound)，sameWarp 增加 rebound 参数，移除 Conflict::{None,AfterRebind,Always} 枚举。核心意图是：store 与 load 经同一个 arith.select 结果时共享同一 binding，可以用 warp barrier 代替 CTA barrier；只有当回边或调用可能重绑定描述符时才退回更强屏障。Dependencies.cpp 的 walkEdges 用 trackRebind 局部 lambda 把 invalidatesIteration 的 rebind 状态传入 conflict 判定，替代原来的 state bit。这是跨 include/triton/Analysis 与 lib/Analysis 的接口变更，AMD 侧 Membar.h 与 ConvertWarpPipeline.cpp 及 SmemModel.cpp 也同步改为调用 conflicts/rebound。风险：conflicts 逻辑改为 hasStorageHazard(sink) && (rebound || !relative.disjoint(...)) && !filter(...)，语义重排需仔细核对，但测试覆盖了 shifted origins 与 select 场景。",
+      "tags": [
+        "refactor",
+        "bugfix",
+        "medium-risk",
+        "compiler",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "include/triton/Analysis/BufferRegion.h（mayOverlap 签名从 AllocationOrigin 改为 ViewFilter 回调、新增 sameAllocation）与 include/triton/Analysis/Membar/SmemModel.h（SMemAccess::conflict→conflicts、sameWarp 增参、删 Conflict 枚举）属于 Ascend『可能影响』路径中的通用分析接口。Ascend 后端若直接引用 mayOverlap / SMemAccess::conflict / Conflict 枚举，会因签名和符号变更而编译失败，需同步改为 ViewFilter 与 conflicts。注意 Ascend 不走 GPU→LLVM lowering，可仅关注这些头文件是否被 Ascend C++ 代码引用。",
+        "testing": "Ascend 侧如有 Analysis 层引用需编译验证；NVIDIA/AMD 侧 lit 测试已同步更新，不涉及 Ascend。",
+        "needs_test_update": false,
+        "suggested_test_areas": [
+          "third_party/ascend/lib 中对 BufferRegion/SmemModel 的引用（如有）"
+        ]
+      },
+      "message": "[Membar] Use a warp barrier when a store and load share a selected descriptor (#13101)\n\nA store and a load through the same `arith.select` result use the same\nview. Membar currently compares every possible store origin with every\npossible load origin. If the two candidate views overlap at different\noffsets, it can require a CTA barrier for a pair of views that the two\naccesses can never select together.\n\nFor example, when the store and load assign each element to the same\nwarp, either choice of `%tile` gives the same ordering requirement.\n\n```diff\n %tile = arith.select %pred, %lo, %hi : !mem\n ttg.local_store %values, %tile : !tile -> !mem\n-ttg.barrier local\n+ttg.barrier warp local\n %v = ttg.local_load %tile : !mem -> tensor<128xi64, #lanes>\n```\n\nThe first commit lets `mayOverlap` filter pairs of views and passes the\npath's rebind flag into the conflict check. The second uses the shared\ndescriptor binding to prove warp ownership. If a loop backedge or a call\ncan rebind the descriptor, Membar checks all overlapping origins and\nkeeps any stronger barrier specific to those paths.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "672d2654894dbd3f8f789bcc88667eafb210174e",
+      "comment": "GPU 方言：新增 verifyLocalSharedSubview 辅助，用于校验 shared-memory 类型操作数的 subview origin 是否可能跨 CTA（num-ctas>1 且 getSharedSubviewMasks(memDesc).block 非零时拒绝）。应用于 async_copy_global_to_local、bulk load/store、SMEM→TMEM copy（tmem_copy）、WGMMA A/B 操作数、tc_gen5_mma 与 tc_gen5_mma_scaled 的 A/B。原先 async_tma_store 的校验改用统一 helper。属于 verifier 收紧，现有非法 IR 会被拒绝。风险：这是严格的 IR 合法性检查，若上层 pass 生成此类 IR 会被直接报错而非静默处理，需要 pass 生成端保持正确；对 Gluon auto_encoding 也做了覆盖。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "compiler",
+        "ir",
+        "verifier"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 lib/Dialect/TritonGPU/IR/Ops.cpp、lib/Dialect/TritonNvidiaGPU/IR/{Dialect,Ops}.cpp 的 verifier 与 include/triton/Dialect/TritonGPU/IR/Dialect.h 新增 helper，全部围绕 TritonGPU/TritonNvidiaGPU 方言与 two-CTA/cluster 校验。Ascend 跳过 TTGIR、不消费 TritonNvidiaGPU 方言，不使用该路径。",
+        "testing": "无影响。测试均为 test/TritonGPU 与 test/TritonNvidiaGPU 的 lit 用例。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[GPU] Reject remote shared subview origins in CTA-local operations (#13106)\n\nFollow-up to #13093.\n\nCheck the shared descriptor’s subview-origin block mask when verifying\n`async_copy_global_to_local`, linear bulk loads and stores, SMEM-to-TMEM\ncopies, and shared A/B operands of WGMMA and TCGen5 MMA."
+    },
+    {
+      "sha": "f5ca7222edbfe568d3a3a8dbea24954e9a03d8fc",
+      "comment": "Membar：将 WarpGroupDotWaitOp（非 warp-group-local 且 num-warps>4）的线程效果从 Completions 改为 SharedCompletion，使独立的全局 load 可以与其他 warp group 完成 shared reads 并行，不再被 WGMMA wait 阻塞；barrier 仍保留在 shared store 之前。改动很小，仅两行逻辑，测试更新为 verify load 出现在 barrier 之前。",
+      "tags": [
+        "performance",
+        "low-risk",
+        "compiler",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。仅涉及 lib/Analysis/Membar/SmemModel.cpp 中 WGMMA wait 的 NVIDIA 特有处理，Ascend 不消费 WGMMA/warp group 语义。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Let independent global loads overlap WGMMA completion (#13102)\n\nA WGMMA wait synchronizes the issuing warp group. Other warp groups may\nstill be reading their shared operands. Membar currently makes an\nindependent global load wait for those reads to finish.\n\nTrack the wait as `SharedCompletion`. This lets the load run while other\nwarp groups finish, and keeps the barrier before the shared store.\n\n```diff\n %result = ttng.warp_group_dot_wait %acc\n-ttg.barrier local\n %value = tt.load %src\n+ttg.barrier local\n ttg.local_store %result, %allocation\n```"
+    },
+    {
+      "sha": "83027d220fe2115b0b895bbb1f7869bcbd1794d5",
+      "comment": "Membar：移除 getWarpLayout 中 mayCrossCTA 的早退（原访问 peer shared memory 时直接返回 nullptr 放弃 warp ownership 分析），使跨 CTA peer shared memory 的 load/store 也能用 warp barrier 而非 CTA barrier。注释说明『在每个 issuing CTA 内，路由到 peer 存储保留拥有该元素的 warp』。同时 getWarpLayout 签名去掉 MemoryAccess 参数。这是性能优化（减少不必要 CTA barrier），风险在于跨 CTA 场景下 warp ownership 推论的可靠性，但目前集群 barrier 生命周期仍由 cluster_barrier 单独管理，测试覆盖了 shared_replica 与 cluster 场景。",
+      "tags": [
+        "performance",
+        "medium-risk",
+        "compiler",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。修改 lib/Analysis/Membar/SmemModel.cpp 的 getWarpLayout 与 include/triton/Analysis/Membar/SmemModel.h，是 NVIDIA cluster/peer shared memory 的 Membar warp ownership 分析。Ascend 不走该分析路径。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Allow warp barriers for accesses to peer shared memory (#13103)\n\nMembar currently requires a CTA barrier whenever a load or store can\naccess another CTA’s shared memory.\n\nConsider a `128x128` tensor distributed across two CTAs. The register\nlayouts are sharded along N and the shared memory layout is sharded\nalong M.\n\nFor example, CTA 0, warp 2 stores element `(65, 0)` into CTA 1’s shared\nmemory. The subsequent load reads the same element from CTA 1, also from\nCTA 0, warp 2.\n\nSince the same warp issues both accesses for every element, we can\nsynchronize at warp scope.\n\n```diff\n ttg.local_store\n-ttg.barrier local\n+ttg.barrier warp local\n ttg.local_load\n ttng.cluster_barrier\n tt.return\n```\n\nUse the existing warp ownership analysis even when accessing peer shared\nmemory. Cluster barrier placement handles the lifetime of the remote\nstorage separately."
+    },
+    {
+      "sha": "fbfa04e1442fb72c2349a4483028aae66d6498c4",
+      "comment": "BufferIndexAnalysis：将 getRelativeAddress 重写为单次遍历 descriptor 视图，同时收集 memdesc_index 槽位（BufferIndexExpr）和最近的 memdesc_subslice 坐标，替代原先 extractBufferIndex 单独抽 index、getRelativeAddress 单独取 subslice 的做法，解决嵌套视图（先 subslice 再 memdesc_index）丢失 subslice 边界导致的多插 barrier 问题。移除私有 getIndexExpr/extractBufferIndex，把 analyzeSlot 拆出。新增测试覆盖 indexed_slices_of_selected_pair。属精度提升，风险是遍历顺序下 index/subslice 只取第一个（!address.index / !address.subslice），需保证『最近』语义与原有比较一致。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "compiler",
+        "analysis"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "修改 include/triton/Analysis/BufferIndexAnalysis.h（getRelativeAddress 语义注释、移除 getIndexExpr 私有声明）与 lib/Analysis/BufferIndexAnalysis.cpp。这是 Ascend『可能影响』路径中部分复用的通用分析（BufferIndexAnalysis 属 lib/Analysis）。若 Ascend C++ 代码调用 BufferIndexAnalysis::getRelativeAddress，返回值结构未变（RelativeAddress），行为更精确；私有成员变化不影响外部。Header 注释变化不影响接口，但语义（最近的 subslice 与 slot）可能与 Ascend 依赖的旧行为有细微差异，需验证 Ascend 内存访问分析是否依赖此函数。",
+        "testing": "Ascend 若引用该分析，建议检查共享 buffer 索引判定相关用例。",
+        "needs_test_update": false,
+        "suggested_test_areas": [
+          "third_party/ascend/lib 中 BufferIndexAnalysis 引用（如有）"
+        ]
+      },
+      "message": "[Membar] Keep slot and slice coordinates through nested views (#13119)\n\nSuppose `%pair` selects either `ring[0:2]` or `ring[1:3]`. We store into\nthe first and second slots of that pair.\n\n```mlir\n%first = ttg.memdesc_subslice %pair [0, 0] : !pair -> !single\n%second = ttg.memdesc_subslice %pair [1, 0] : !pair -> !single\n%a = ttg.memdesc_index %first[%c0] : !single -> !tile\n%b = ttg.memdesc_index %second[%c0] : !single -> !tile\nttg.local_store %x, %a : !input -> !tile\nttg.local_store %y, %b : !input -> !tile\n```\n\nEither store can touch slot 1, but the two stores always hit distinct\nslots, either `(0, 1)` or `(1, 2)`. Membar used to lose the subslice\nbounds at `memdesc_index` and insert a barrier between the stores.\n\n`getRelativeAddress` now walks the descriptor views once and keeps both\nthe slot and the nearest subslice. This lets Membar compare the two\nslices relative to their common source, `%pair`, and issue the stores\nback to back.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "a7af0146148bc4e78e4aba18ed8ccf0ff7ceaae8",
+      "message": "Revert \"[Membar] Separate cross-CTA memory accesses from notifications\" (#13129)\n\nReverts #13050. I bisected a Blackwell attention backward compilation\nstall to that change. The same TTGIR lowers on its parent and stalls in\n`CutSolver::refine` after applying it.",
+      "comment": "回滚 #13050（『Separate cross-CTA memory accesses from notifications』）。该改动导致 Blackwell attention backward 编译在 CutSolver::refine 卡死。回滚恢复 mayHaveCrossCTAAccess 的布尔接口与「未知用户保守视为跨 CTA」的策略，并新增 hasCrossCTAAsyncSharedAccess 专门处理 async-proxy shared payload。删除 tests/TritonNvidiaGPU/membar-cluster.mlir 中三个与 paired MMA/commit 相关的 CHECK 用例。属高风险编译修复回滚，但方向是恢复稳定性。风险：回滚后部分跨 CTA 精度优化一并丢失（这些优化已被昨日/往后的 commit 用其他方式重建）。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "compiler",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更全部在 include/triton/Dialect/TritonNvidiaGPU/*、lib/Dialect/TritonNvidiaGPU/Transforms/MBarrierUtilities.cpp、lib/Analysis/Membar/SmemModel.cpp 及 NVIDIA test/TritonNvidiaGPU/membar-cluster.mlir，均属 NVIDIA 专有方言与 cluster/TMA/mbarrier 路径。Ascend 不消费 TritonNvidiaGPU 方言。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      }
+    },
+    {
+      "sha": "c5b16c7a8cd8b469549ff588bb2a083e5b554664",
+      "comment": "[Rubin][Gluon] 新增 TMA validity checking 支持，规模最大的一个 commit（31 文件，+1583/-52）。引入 ReportValidity 枚举（none/per_16B_fp32/fp16/fp8/fp4/per_elem_1B）到 TT 方言，给 AsyncTMACopyGlobalToLocalOp 加 reportValidity 属性与 verifier（禁止 two-CTA）；新增 TTNG.BarrierTestWaitReportOp（test_wait.parity 变体，返回 (done, reported) 并对完成做分区收敛规约）、MBarrierPhaseType 枚举（PRIMARY/CONDITIONAL）并给 WaitBarrierOp 加 phaseType；在 ConSan（TritonInstrument）中加入主/条件两列 barrier 状态跟踪、锁预留位（bit 63）、awaitReports 等机制；Gluon 侧新增 rubin.tma 模块（独立于 blackwell.tma）、rubin.mbarrier.test_wait_validity 与 wait(..., phase_type=...)；NVIDIA lowering 在 PTX 中生成 .mbarrier::report::validity::* 后缀与 mbarrier.test_wait.parity.phase_type::primary，并对单/多 warp 分别用 vote.sync 或 barrier.cta.red.and.pred 做 completion 规约。Membar/AsyncFenceModel 与 SmemModel 也需识别新 op。风险较高：新 PTX 特性仅 Rubin（sm_107）+ ptx>=93 支持，mbarrier v1 layout 有 9-bit init count 限制（511），conditional phase 要求 num_ctas==1，ConSan 双列模型复杂度大。属平台专有 feaature，但触及 TT 方言枚举、TTNG 方言 op 与 python/src 绑定。",
+      "tags": [
+        "feature",
+        "high-risk",
+        "compiler",
+        "ir",
+        "nvidia",
+        "rubin",
+        "gluon"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "新增内容主要落在 NVIDIA 专有路径（TritonNvidiaGPU 方言、third_party/nvidia lowering、TritonInstrument ConSan、Gluon rubin），Ascend 不使用。但有两处『可能影响』：（1）include/triton/Dialect/Triton/IR/TritonAttrEnums.td 新增 TT_ReportValidityAttr，属 tt 方言属性枚举的增量扩展，Ascend 消费 ttir 时若做属性白名单/序列化需识别新枚举，一般向后兼容；（2）python/triton/language/semantic.py 新增 _str_to_report_validity 方法，属 TritonSemantic 扩展，Ascend monkey-patch 若整体替换 semantic 不受影响，但需确认补丁不与之冲突。python/src/ir.cc/gluon_ir.cc 枚举绑定为增量，不影响 Ascend 构建。",
+        "testing": "Ascend 无需新增测试；建议关注 tt 方言属性枚举扩展后 Ascend 的 ttir 解析/打印用例是否受影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": [
+          "third_party/ascend 中对 tt 方言属性枚举的解析/序列化（如有白名单校验）"
+        ]
+      },
+      "message": "[Rubin][Gluon] Add TMA validity checking support (#11085)\n\nThis PR introduces a notion of \"validity checking\" during TMA, as\ndescribed in\nhttps://docs.nvidia.com/cuda/developer-preview/13.4/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-asynchronous-copy-report-mechanisms.\nThis lets the contents of global memory itself to signal data readiness\nbetween producer and consumer kernels, allowing thread-block level\nsynchronization between them.\n\nThe validity is queried against [the \"conditional\"\nphase](https://docs.nvidia.com/cuda/developer-preview/13.4/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-mbarrier-conditional-phase)\nof the mbarrier object with a new variant of the `test_wait` instruction\nreturning `reportPredicate`. The mbarrier API in gluon has been updated\naccordingly.",
+      "architecture_impact": {
+        "affects_architecture": true,
+        "affected_interfaces": [
+          "include/triton/Dialect/Triton/"
+        ],
+        "recommend_refresh": true
+      },
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "f81a7d962ff09653d6566046b8f05048d382345a",
+      "comment": "[NVIDIA] 重大重构：把 TTG 的 ThreadScopeOp/ThreadYieldOp 改名为 WarpScopeOp/WarpScopeYieldOp，ThreadDomainAttr 去掉 lane 参数（只保留 warp/block），ThreadHandoffOp 去掉 destination 参数、源域限制为 warp 零（或 CTA 零）。语义从『单线程 owner 执行、标量 lane 广播』变为『warp 零所有 lane 执行、标量访问由 lane 0 执行并 shuffle 广播』。OptimizeThreadRegions 相应简化：single-warp 分区不再包 scf.if guard、不产生 handoff；原子/shuffle/barrier 的判定改为基于 WarpScope。CUDA lowering 中 atomic_poll 在 warp-uniform 标量场景做 shuffle 广播 match 与 timeout。NVIDIA LoadOpConversion 添加 collectWarpUniformLoads 对 WarpScope 内标量 load 做 lane-0 读取 + shuffle 广播。Membar/Allocation/Utility 同步。这是架构性变更（IR op 重命名+语义变更），风险高，影响所有引用 ThreadScope/ThreadDomain 的 pass 与测试，但限于 NVIDIA GPU→LLVM 与 TTGIR 优化，不改 TT/TTGIR 布局核心。",
+      "tags": [
+        "refactor",
+        "performance",
+        "high-risk",
+        "compiler",
+        "ir",
+        "nvidia"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更集中于 include/triton/Dialect/TritonGPU/IR/{TritonGPUAttrDefs,TritonGPUOps}.td（ThreadDomainAttr/ThreadScopeOp 重命名与语义调整）、lib/Dialect/TritonGPU/Transforms/OptimizeThreadRegions.cpp、lib/Conversion/TritonGPUToLLVM/*、third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/*、lib/Analysis/{Allocation,Utility}.cpp。TritonGPU 方言与 GPU→LLVM lowering 是 Ascend『绝不使用』路径，Ascend 跳过 TTGIR 直接 TTIR→Linalg/HIVM。lib/Analysis/Allocation.cpp 与 Utility.cpp 虽属『可能影响』，但此处改动仅围绕 ThreadHandoff/ThreadScope（GPU 专有 op），Ascend 不构造这些 op。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Keep scalar polling loops converged in single-warp partitions (#13067)\n\n`OptimizeThreadRegions` can wrap an entire scalar polling loop in a\nsingle-thread region. Even with synchronization after the loop, ptxas\nmay be unable to prove that the lanes reconverge after taking different\npaths. This can lead to expensive guards and slow paths for subsequent\nwarp collectives.\n\nKeep the loop outside the single-thread region so one lane performs the\natomic and shares its result with the warp before the retry branch.\nApply the same policy when lowering scalar `atomic_poll` on CUDA.\nBroadcast the timeout decision as well, since lanes can read different\ntimer values.\n\nLimit this policy to single-warp partitions in larger CTAs with\n`num_ctas=1`. These partitions can share each decision with a warp\nshuffle. Applying the policy more broadly can introduce a CTA barrier on\nevery retry.\n\n---------\n\nCo-authored-by: Thomas Raoux <thomas.raoux@openai.com>"
+    },
+    {
+      "sha": "212d0894cc4aaa0dcc09a275be7aed2d14782c96",
+      "comment": "[NVWS] 修复 InsertAref 在描述符加载被多个分区内的 local_alloc 同时使用时的崩溃（'tt.descriptor_load op destroyed but still has uses'）。isDescLoadAndAlloc 增加检查：若 load 的某个使用位于 load 自身分区内（例如另一分支的 local_alloc），则放弃融合，走通用 local_alloc 路径保留 load。修复 scf.if 两分支各自 tl.dot 的典型场景。新增 insert_aref.mlir 用例。风险低，逻辑保守（跳过融合而非改变语义）。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "compiler",
+        "nvidia",
+        "nvws"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。修改 third_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp 与 test/NVWS/insert_aref.mlir，属 NVWS（warp specialization）NVIDIA 专有变换，Ascend 不参与。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVWS] Don't fuse descriptor loads with local-only users (#12592)\n\nA `tl.dot` in both branches of an `if` in a `warp_specialize=True` loop\ncrashes `NVWSInsertAref` on `cuda:100`:\n\n```python\nfor kk in tl.range(0, K, BK, warp_specialize=True):\n    a = a_d.load([om, kk])\n    b = b_d.load([on, kk])\n    if kk % (2 * BK) == 0:\n        acc = tl.dot(a, b.T, acc)\n    else:\n        acc = tl.dot(a, b.T, acc) * 0.5\n```\n\n```text\nerror: 'tt.descriptor_load' op operation destroyed but still has uses\n```\n\n`b` feeds a `local_alloc` in each branch. InsertAref fuses the first\nalloc with the load and erases it, but only rewires uses outside the\nload's partitions, so the second alloc keeps using the erased load.\nFusion is now skipped when another use lies entirely within the load's\npartitions; the allocs then keep the load and store its result into\ntheir arefs. A single alloc with register uses in other partitions still\nfuses.\n\nThe new `insert_aref.mlir` case checks that the load is kept and each\nbranch stores into its own aref; it crashes without the fix.\n\nValidation: full lit on 1ed999d6b2 passes (305 passed, 2 unsupported);\nthe reproducer compiles for `sm_100` and `sm_103`. On a B200 it matched\nan fp64 reference bit for bit with and without warp specialization (1–31\nK tiles, 2–3 stages, repeated launches). With warp specialization ConSan\nreports \"outstanding reads\", but so does a plain `acc = tl.dot(a, b.T,\nacc * 0.5)` loop that doesn't go through this change, so that looks like\na separate, pre-existing issue.\n\nCo-authored-by: masahi <masahi129@gmail.com>"
+    },
+    {
+      "sha": "4b90eddea42a3029637ae9991644f5fa2b93c2b4",
+      "comment": "[LANG][Rubin] 为 tt.reduce 新增可选属性 in_thread_reduction（TREE 默认 / SEQUENTIAL）。新增 TT_InThreadReductionAttr 枚举；ReduceOp 的 arguments 增加 OptionalAttr，加 builder(ValueRange, int)；TritonToTritonGPU pass 传递该属性；ReduceOpToLLVM 在 in-thread 归约阶段按 sequential 走单累加器链而非 treeReduce，并在 commutative 时交换操作数以利于 LLVM 折叠 mixed-precision（fp32x2<-fp16x2）。python/src/ir.cc 的 create_reduce 增加 in_thread_reduction 参数（默认 'tree'）；Gluon _core.reduce 新增同名参数并转发 _semantic.reduction；GluonSemantic.reduction 签名加 in_thread_reduction 参数并传给 create_reduce。新增 conversion/PTX 测试验证 Rubin 上 add.rn.f32x2.f16x2.f32x2 数量从 8 提升到 15。这是 tt 方言 reduce 的接口扩展，属 Ascend『必然影响』路径（include/triton/Dialect/Triton/ 与 lib/Dialect/Triton/），但为可选属性 + 默认 tree，向后兼容。",
+      "tags": [
+        "feature",
+        "performance",
+        "medium-risk",
+        "compiler",
+        "ir",
+        "nvidia",
+        "rubin",
+        "language"
+      ],
+      "ascend_impact": {
+        "ascend_affected": true,
+        "functionality": "include/triton/Dialect/Triton/IR/{TritonAttrDefs,TritonOps}.td 新增 TT_InThreadReductionAttr 并给 TT_ReduceOp 增加 OptionalAttr in_thread_reduction、修改 builder（新增 builder(ValueRange,int)），lib/Conversion/TritonToTritonGPU 透传，python/src/ir.cc create_reduce 新增参数，python/triton/language/semantic.py 的 reduction 路径（经 GluonSemantic）增加 in_thread_reduction。对 Ascend 的影响：TT_ReduceOp 属 tt 方言（必然影响），但新增属性可选、默认 tree 与原行为一致，Ascend 消费 ttir 时现有 reduce 不受影响；若 Ascend 有自己的 ReduceOp builder 调用（如 C++ 或 python 层构造 ReduceOp），需注意原 builder(ValueRange,int) 仍存在（新增了带 attr 的重载，旧 builder 保留），但 python create_reduce 的签名变为 (operands, axis, in_thread_reduction='tree')，Ascend 若 monkey-patch 或调用 create_reduce 需适配。Gluon 的 reduce 重写只在 experimental/gluon 中，Ascend 复用 core/semantic，其 reduction 方法签名新增带默认值参数，Ascend monkey-patch 需检查兼容。",
+        "testing": "建议 Ascend 验证现有 reduce kernel（softmax 行和等）行为不变（默认 tree），并检查是否有代码直接调用 ir.create_reduce 旧签名。",
+        "needs_test_update": false,
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_dot.py 等使用 reduce 的用例",
+          "third_party/ascend/patch 中对 semantic.py create_reduce 的引用"
+        ]
+      },
+      "message": "[LANG][Rubin] Allow specifying reduction-lowering strategy in reduce op (#12949)\n\nCurrently, `ReduceOp` is lowered as a tree reduction within a thread.\nRubin introduces mixed-precision packed instructions of the form `fp32x2\n<- fp16x2 op fp32x2`, which, when used in reduction, are most efficient\nwhen the elements are reduced sequentially. Sequential reduction gives\nabout 6% end-to-end speedup on the attention kernel in\nhttps://github.com/triton-lang/triton/pull/12313, where fp16 exp values\nare reduced into fp32 for softmax row sum. See `sm_107f` features under\nhttps://docs.nvidia.com/cuda/parallel-thread-execution/index.html#mixed-precision-floating-point-instructions\nfor the details on the available instructions and\nhttps://gist.github.com/masahi/7524cd7f2c9088c78a3765c5476df962 for a\nconcrete microbenchmark showing the advantage of sequential reduction on\nRubin.\n\nTo allow flexibility in how reduce ops are lowered, I'm proposing to add\na new parameter to Triton `reduce` op. Lit tests on Rubin verify that\nthe expected number of the target mixed-prec instruction,\n`add.rn.f32x2.f16x2.f32x2`, is emitted by NVPTX.",
+      "architecture_impact": {
+        "affects_architecture": true,
+        "affected_interfaces": [
+          "include/triton/Dialect/Triton/"
+        ],
+        "recommend_refresh": true
+      },
+      "deep_analysis": {
+        "ascend_affected_confirmed": true,
+        "affected_interfaces": [
+          "include/triton/Dialect/Triton/IR/TritonOps.td::TT_ReduceOp (tt.reduce op gains an optional `in_thread_reduction` attribute backed by the new TT_InThreadReductionAttr enum; consumed and recreated in ~40 sites of Ascend C++ lowering)",
+          "include/triton/Dialect/Triton/IR/TritonAttrDefs.td (new TT_InThreadReductionAttr inserted directly above TT_InputPrecisionAttr, which the triton-ascend-3.6.0.patch modifies -> adjacent-hunk conflict)",
+          "python/src/ir.cc::create_reduce pybind11 binding (signature changes from (operands, axis) to (operands, axis, in_thread_reduction=\"tree\"))",
+          "third_party/ascend/patch/triton-ascend-3.6.0.patch (hunks for TritonAttrDefs.td and python/src/ir.cc need offset regeneration on rebase)"
+        ],
+        "adaptation_effort": "low",
+        "adaptation_guide": "Functional impact on Ascend lowering is nil: Ascend does not use the TritonGPU→LLVM path (ReduceOpToLLVM.cpp), TritonToTritonGPU, or the Gluon frontend, and its kernels never set the new attribute (only Gluon's reduce() exposes `in_thread_reduction`; standard tl.reduce and Ascend's TLA frontend do not). The optional attribute defaults to empty/tree, so existing ttir is byte-for-byte unchanged. Adaptation is limited to: (1) Rebase/regenerate the hunks in third_party/ascend/patch/triton-ascend-3.6.0.patch that touch include/triton/Dialect/Triton/IR/TritonAttrDefs.td (the TT_InputPrecisionAttr / TT_RoundingModeAttr hunks at patch lines 368-392 now sit below the 10 new lines of TT_InThreadReductionAttr) and python/src/ir.cc (the create_reduce region at ir.cc line ~1895 shifts by +16/-3, offsetting the RoundingMode/InputPrecision/HiFloat8/auto_overflow_assert hunks). (2) Rebuild and confirm Ascend's `create<triton::ReduceOp>(loc, ValueRange, int axis)` call sites (e.g. third_party/ascend/lib/TritonToGraph/LegacyMemoryAccess/{ChunkCoalescing.cpp:507,RowCoalescing.cpp:413,StridedAxisCoalescing.cpp:495}, TritonToGraph/Rules/{IndependentAxisTensorizeRule.cpp:754,1690,PersistentTaskStripMiningRule.cpp:697,SelectedBlockScanBuild.cpp:117,LoadStoreTransposeRule.cpp:1759}, TritonToGraph/RowLifting.cpp:453, AutoBlockify/RewriteOperation.cpp:134) still compile against the preserved (ValueRange, int axis) builder that this commit explicitly re-adds. (3) Verify no Ascend pass that clones/rebuilds tt.reduce needs to forward the new attribute (it does not, since Ascend never sets it). No changes to Ascend's TritonToLinalg/TritonToHIVM reduce lowering are required.",
+        "risk": "Low. The change is purely additive and backward compatible: the new `in_thread_reduction` attribute is optional and defaults to the existing tree-based behavior, and the `create_reduce` pybind keeps a default `\"tree\"` argument plus an explicit (ValueRange, int axis) builder preserves all existing `ReduceOp::create` call sites. The only tangible risk is patch-application friction when triton-ascend rebases its monolithic triton-ascend-3.6.0.patch (adjacent context shifts in TritonAttrDefs.td and ir.cc) and a routine recompile to confirm the regenerated ReduceOp C++ interface (getInThreadReduction/getInThreadReductionAttr) does not disturb Ascend's reduce-op consumers."
+      }
+    },
+    {
+      "sha": "6803bf008577b7e4f46a436bee4a66933633b8cb",
+      "comment": "Membar：用 isOpaqueCall（ElementwiseInlineAsmOp/gpu::InlineAsmOp/ExternElementwiseOp 且非 memory-effect-free）统一替代原 isImpureInlineAsm，并简化 mayNotifyPeer 的 TypeSwitch 逻辑（atomic load/poll 返回 false，release 原子与 opaque call 返回 true，其余按 barrier 访问是否为 region-local 判定）。TMemModel 大幅简化：移除 getTMemBoundary 的复杂 TypeSwitch，改为显式识别 warp_specialize/warp_yield/warp_return 与非 relaxed cluster barrier 为 WaitAll，opaque call 与 release 原子为 WaitNonLocal，barrier 访问为 WaitNonLocal，其余保留 pending。使 ttg.thread_handoff 等未知效果操作不再强制 tmem wait，两个 tmem_store 可共享一次 wait。属精度优化，风险在于分类正确性（relaxed 原子/opaque call 的发布点判定），测试覆盖 peer_handoff 与双 store 共享 wait。",
+      "tags": [
+        "performance",
+        "medium-risk",
+        "compiler",
+        "membar",
+        "nvidia"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。修改 lib/Analysis/Membar/{CFGBuilder,SmemModel,TmemModel}.cpp 与 include/triton/Analysis/Membar/SmemModel.h 的 isImpureInlineAsm→isOpaqueCall 重命名，均针对 NVIDIA TMEM/mbarrier 访存模型。Ascend 不走 TMemModel/Membar 路径。需注意 include/triton/Analysis/Membar/SmemModel.h 中导出符号 isImpureInlineAsm 改名为 isOpaqueCall，若 Ascend 引用该符号需同步（但该符号为 NVIDIA 语义）。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Track the operations that can publish TMEM work (#13104)\n\nA thread handoff can distribute a scalar within a warp-specialized\npartition without publishing pending TMEM accesses to another partition.\n\nPreviously, we conservatively waited for nonlocal TMEM transfers before\noperations with unknown memory effects, including `ttg.thread_handoff`.\nThis could prevent two TMEM stores from sharing a wait.\n\nFor example, broadcasting the result of a relaxed atomic between two\nstores can now generate:\n\n```diff\n ttng.tmem_store\n ...\n-ttng.tmem_wait store\n ttg.thread_handoff\n ttng.tmem_store\n ttng.tmem_wait store\n ttg.barrier all\n ...\n tt.atomic_rmw exch, release\n```\n\nWe now track points directly through mbarrier effects, release atomics,\nand impure assembly or externs. Keep full completion at warp\nspecialization boundaries and strong cluster barriers."
+    },
+    {
+      "sha": "e776d76bc39927bcf12e54b42e0f8d747f42c85e",
+      "comment": "[NFC] BufferIndexAnalysis：把槽位表达式缓存从 vector<unique_ptr> 改为 DenseMap<Value, unique_ptr>，以 memdesc_index 结果 SSA 值为 key，避免每次查询重算并扫描去重。analyzeLoopPhase 重构为 analyzeSlot(index, dominance)，返回 BufferIndexExpr 而非原地修改；删除 operator==。属纯内部重构（NFC），接口 getRelativeAddress 不变。风险低。",
+      "tags": [
+        "refactor",
+        "low-risk",
+        "compiler",
+        "analysis"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "修改 include/triton/Analysis/BufferIndexAnalysis.h 私有成员（expressions 类型 vector→DenseMap，移除 <vector> 与 getIndexExpr 声明）与 lib/Analysis/BufferIndexAnalysis.cpp。属 Ascend『可能影响』路径的通用分析内部重构，公有接口 getRelativeAddress 与 isBackedgeSuccessor 未变，Ascend 外部使用不受影响；仅私有成员变化，若无友元/子类依赖则无功能影响。",
+        "testing": "无影响（接口未变）。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NFC][Membar] Cache slot expressions by memdesc_index result (#13095)\n\nEach `ttg.memdesc_index` result has one slot expression. Views of that\nresult can reuse the expression directly, but each lookup currently\nrecomputes it and scans the expressions seen so far.\n\nCache the expression by SSA result on first use. Membar already compares\nthe fields when proving two slots disjoint, so equivalent expressions\nfrom different results can have separate cache entries.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "31f2a046f581b31697075643a5b592f38d89b313",
+      "comment": "[BUGFIX][GPU] 修复 shared subview 跨 CTA 定址：当下标 origin 可改变目标 CTA（例如 slice 翻转低位 CTA bit，使 issuing CTA 映射到 peer CTA）时，computeBlockLocalOffsets/lowerLdSt 的 crossCTA 判定加入 getSharedSubviewMasks(memDescTy).block，且 blockId 采用 maskSpanAffineBlock || !reps.isTrivialOver(kBlock) 才取 cluster CTA id。同步修改 MBarrierUtilities::isCrossCTALoadStore 加入 subview masks，使 Membar 保持 peer 存储存活。测试增加 skewed shared layout（SharedLinearLayout 翻转 CTA 位）与 cluster barrier 校验。属正确性修复，风险中等（涉及多 CTA 地址计算与内存生命周期）。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "compiler",
+        "ir",
+        "nvidia"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。修改 lib/Conversion/TritonGPUToLLVM/Utility.cpp（GPU→LLVM lowering，Ascend 不使用）、lib/Dialect/TritonNvidiaGPU/Transforms/MBarrierUtilities.cpp（NVIDIA 专有）与 python/test/gluon/test_core.py。全部为 NVIDIA GPU→LLVM / TTNG 路径，Ascend 由 bishengir codegen，不经此路径。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[BUGFIX][GPU] Account for the subview origin when selecting the target CTA (#13093)\n\nA shared subview can access a peer even when the layout maps each\nelement to the issuing CTA within the tile. For example, a slice that\nflips the low CTA bit maps CTA 0 to CTA 1 and CTA 1 to CTA 0.\n\nKeep the issuing CTA in the address calculation whenever the subview\norigin can change the target. Use the same mask in Membar so the peer’s\nstorage stays live until the access finishes."
+    },
+    {
+      "sha": "5442af2af75119eaf31af173e410e9ff5a8aceb4",
+      "comment": "[BUGFIX][Membar] BufferRegionAnalysis 在 memdesc_reinterpret 处不再沿用旧 view 的坐标，而是以输入 view 的物理 baseOffset 通过新 helper getBaseView 重建视图（保留 allocation 身份），避免旧 CTA 偏移经 reinterpret 后被错误沿用导致误判 disjoint 而漏插 barrier。getAllocView(Value,...) 重构为 getBaseView(Operation*, MemDescType, ...)，local_alloc 与 tmem_alloc 及 reinterpret 均改用。新增 test_shared_reinterpret_resets_cta_offset 验证。属正确性修复，风险中等（改变 view 坐标语义）。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "compiler",
+        "analysis",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "修改 include/triton/Analysis/BufferRegion.h（私有 getAllocView 改为 getBaseView(Operation*, MemDescType, ...)，签名变更）与 lib/Analysis/BufferRegion.cpp。这是 Ascend『可能影响』路径的通用分析接口（BufferRegion 属 lib/Analysis 部分复用）。getBaseView 为私有成员，外部一般不直接调用，但 BufferRegionAnalysis 的行为（memdesc_reinterpret 重置 CTA 偏移）可能影响 Ascend 若复用该分析判断共享内存重叠的结果。仅 Ascend 引用 BufferRegionAnalysis 时需关注。",
+        "testing": "Ascend 若复用 BufferRegionAnalysis，建议检查 reinterpret/slice 相关内存重叠用例。",
+        "needs_test_update": false,
+        "suggested_test_areas": [
+          "third_party/ascend/lib 中 BufferRegionAnalysis 引用（如有）"
+        ]
+      },
+      "message": "[BUGFIX][Membar] Reset view coordinates at memdesc_reinterpret (#13092)\n\nTwo views can access the same shared memory through different layouts.\nIf Membar carries the old CTA offset through `ttg.memdesc_reinterpret`,\nit can place a later slice in the wrong CTA, conclude that the views are\ndisjoint, and omit a required barrier.\n\nStart the new layout at the input view’s physical base. Keep the\nallocation identity so Membar can still detect overlap with views of the\noriginal descriptor.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "d6a3f7210c627c0612402cf18bd6101bc3b9624b",
+      "comment": "该提交修正 Membar 分析中『mbarrier wait 之后的 arrive/expect 是否需要 CTA 级 barrier』的判定逻辑。原实现仅在 signal 的 alloc 与 wait 的 alloc 为同一 SSA 描述符（且无 fromCTA）时才跳过 barrier，遇到可能别名的 memdesc_index 时会保守插入 CTA barrier。提交说明论证了线程序（thread ordering）本身已覆盖存储风险：标量 arrive 使全区先同步，per-warp arrive 使每个 warp 先完成 wait 再贡献；因此把跳过条件泛化为『after 为 ArriveBarrierOp/BarrierExpectOp 且 before 为 WaitBarrierOp』即返回 true（warp 级 barrier 即可），但对 cp.async.mbarrier.arrive 的 increment 语义仍保留存储风险（increment 必须在最后贡献完成前注册）。实现上删除了 signalsCompletion 与 contributesDirectly 逻辑、删除了对 TMAUtilities.h 的 include，改为简洁的 isa 判断 + doesNotIncrement 检查，并重写了 membara.mlir 中的多个用例（将 disjoint slot / routed / multicast / broadcast 场景合并重构为 indexed arrival 与 routed expectation 两个场景）。潜在风险：判定从严格的 SSA 描述符同一性放宽为基于『操作类型』的判断，依赖对 Nvidia 硬件 mbarrier 语义的正确理解；若存在某个 ArriveBarrierOp 的 fromCTA 路由指向『当前 CTA 不参与』的情形，则仅 warp 级 barrier 可能不足（提交注释也明确跨 CTA 需额外 handoff）。由于全部改动位于 NVIDIA 专属 lowering 与 lit 测试，风险被隔离在 CUDA 后端。",
+      "tags": [
+        "bugfix",
+        "refactor",
+        "medium-risk",
+        "membar",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更文件 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Membar.cpp 与 test/TritonNvidiaGPU/membar.mlir 均位于 Ascend 绝不使用的 NVIDIA 专属路径（membar 分析在 Ascend 中由自有分析/降级路径承担，不走 TritonGPUToLLVM 的 Nvidia TargetInfo）。",
+        "testing": "无影响。相关 lit 测试位于 test/TritonNvidiaGPU/，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Use thread ordering for signals after mbarrier waits (#13091)\n\nMembar can require synchronization between a wait and a subsequent\narrival for two independent reasons.\n\n- **Thread ordering.** The arrival must publish the work of every\nparticipating thread, including its preceding wait.\n- **Storage hazard.** The wait and arrival may access the same mbarrier.\nCompleting the next phase before every thread has observed the previous\none can cause a thread to miss its wait.\n\nThread ordering already covers the storage hazard in both cases.\n\n- With a scalar arrival, the whole region synchronizes before one thread\nperforms the arrival. All threads have finished waiting by then.\n- With per-warp arrivals, each warp synchronizes before contributing its\nshare. The next phase cannot complete until every contributing warp has\narrived, which implies they have all finished waiting.\n\nPreviously, we only skipped the storage hazard for direct signals on the\nsame SSA descriptor. For example, when `%selected` could alias `%first`,\nthe storage hazard forced a CTA barrier even though per-warp arrivals\nwere sufficient.\n\n```diff\n ttng.wait_barrier %first, %phase\n-ttg.barrier local\n-ttng.arrive_barrier %selected, 1\n+ttg.barrier warp local\n+ttng.arrive_barrier %selected, 4 {per_warp}\n```\n\nGeneralize the skip to arrivals and expectations regardless of\ndescriptor identity or CTA routing. If a CTA does not contribute to a\nrouted signal, ordering its wait with another CTA's signal requires a\nseparate cross-CTA handoff.\n\nKeep the storage hazard for incrementing `cp.async.mbarrier.arrive`,\nwhich must register its increment before the last contribution completes\nthe phase."
+    },
+    {
+      "sha": "53805001eb92879aa889341c3f6051a1eec4ba7d",
+      "comment": "该提交为 NFC 重构：把 BufferIndexAnalysis 中两处重复的『arith.addi 一侧为常量』识别逻辑提取为共享的 matchConstantAdd(Value) -> optional<pair<Value,int64_t>>，并重写 matchModuloPattern 与 analyzeBufferIndex 的调用点。配套改动：删除本地 getConstantIntValue，改用 mlir/Dialect/Utils/StaticValueUtils.h 提供的版本（其返回 APInt 的 SExtValue，与原本地实现语义一致）；新增 <utility> 与 StaticValueUtils.h。modulo 模式匹配被重写为更简洁的『先取 wrap=真值、next=假值，再按 slt 交换』形式，并把区间证明内联为 inRange lambda，与原 isBaseProvablyBounded 的归纳证明（seed 常量在 [-1, N) 或 incoming 等于 select 自身）语义等价；同时把 wrap 判定从『getConstantIntValue(wrapVal)==0』改为 matchPattern(m_Zero())。注意提交声称 NFC，但结构差异较大，若 getConstantIntValue 从自定义实现改为 MLIR 版本，需确认对非 ConstantOp（如通过 pattern 可匹配的常量）的行为差异是否一致；从 patch 看两者都基于 m_ConstantInt，风险较低。影响面限于 lib/Analysis/BufferIndexAnalysis.cpp，主要用于 pipeliner buffer index 的别名/环形缓冲区识别。",
+      "tags": [
+        "refactor",
+        "low-risk",
+        "analysis",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 lib/Analysis/BufferIndexAnalysis.cpp，属上游通用分析（可能影响 pipeliner 缓冲区索引推断），但为 NFC 行为保持重构；Ascend 后端不走 TritonGPU pipeliner 路径，其 lowering 与环路/缓冲分析由 third_party/ascend 自有 pass 承担，不依赖该分析的语义变化。",
+        "testing": "无影响。该重构由上游现有分析测试/用例覆盖，Ascend 侧无对应测试。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NFC][Membar] Share the constant-add matcher for buffer indices (#13094)\n\nBuffer index analysis looks for a constant on either side of\n`arith.addi` both when tracking slot offsets and when recognizing the\npipeliner’s wrap at `N`.\n\nUse one matcher for both cases. Keep the range check next to the wrap\npattern so it is clear when the select computes `(base + 1) % N`."
+    },
+    {
+      "sha": "66a13103bbcfb6e5b241ab2650145868b7c26b69",
+      "comment": "该提交修复 FuseNestedLoops 在合并嵌套循环时只复制少数属性（如 tt.num_stages、tt.disallow_acc_multi_buffer）而丢弃 llvm.loop_annotation 的问题。背景是 tl.range(..., disable_licm=True) 会以 llvm.loop_annotation<licm=<disable=true>> 形式标注循环；合并后新循环未继承该属性，导致 LICM 照旧把 load 提升到循环外，破坏了用户意图。修复在 fused->setAttr(kDisallowAccMultiBufferAttrName, ...) 之后增加：先复制 outer 循环的 LoopAnnotationAttr，再遍历 innerLoops 复制其 LoopAnnotationAttr（后写覆盖先写），并新增一条 lit CHECK 断言 llvm.loop_annotation 出现在合并结果上。风险点：仅按属性名复制，若 outer 与多个 inner 循环注解不一致（例如部分内层禁用 LICM、部分未禁用），后写覆盖方式会使语义不确定；但考虑到 disable_licm 通常是整段 range 的语义，属可接受的简化。改动位于 TritonGPU Transforms，仅影响 CUDA/AMD 的循环融合流水线。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "tritongpu",
+        "loop-transform"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更文件 lib/Dialect/TritonGPU/Transforms/FuseNestedLoops.cpp 属 TritonGPU 布局/循环融合 pass，Ascend 后端从 TTIR 直接走 Linalg/HIVM lowering，不进入 TritonGPU 阶段，不消费该 pass 及其输出（llvm.loop_annotation 属性由 GPU 后端流水线消费）。",
+        "testing": "无影响。新增/修改的 test/TritonGPU/fuse-nested-loops.mlir 属 TritonGPU lit 测试，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[tritongpu] keep loop annotations when flattening loops (#13105)\n\nwhen you write tl.range(..., disable_licm=True), the loop is marked. if\nthe loop nest is flattened, the pass responsible for merging the loops\ncreates a new loop and only copies a few attrs to it. the licm marker\ngets dropped when it shouldn't, which causes licm hoists the loads\nanyway.\n\nCloses #13099.\n\nTested via reproducing the bug and verifying the fix works using the\nreproduction details from the issue.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n- [x] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)\n    \n\ncc @Jokeren"
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}
