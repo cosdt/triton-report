@@ -1,0 +1,123 @@
+{
+  "date": "2026-12-06",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-07T07:46:50.347686+08:00",
+  "daily_summary": "当日变更集中在 Ascend 后端的 TritonToGraph/BlockBatching 自动选择与 DynamicCVPipeline（ssbuffer）预检查两条链路上：一方面为 VV（vector-lanes v1）自动批量选择增加分组标量存储（grouped scalar stores）的排除规则，并把确定性的静态拒绝结果缓存复用，避免重复的 launch 准备开销；另一方面通过黑名单/白名单方式为若干真实 kernel（paged decode、KDA、HSTU 等）收窄 buffer 重用与流水线控制流方案，规避已知不安全的自动优化；同时新增 MarkRedundantReduceIndex pass，把零基一维 reduction index 标记为冗余，为后续 HIVM lowering 提供优化线索。整体属于多个针对特定模型/kernel 的自动优化策略修正与一处新的 IR 标注能力，风险集中在自动调优决策缓存正确性与特定 kernel 的编译路径上。",
+  "test_impact_summary": "当日变更普遍带有明确的测试配套：MarkRedundantReduceIndex 是唯一引入新编译 pass 的变更，已附带 lit 测试（redundant_reduce_index.mlir）并在 test_compiler_layout_memory_contract.py 中补齐 pass 序列桩；BlockBatching 静态拒绝复用新增了 decline_reuse 单测与 e2e 用例，覆盖 binding 复用、hook 透传、warmup 与 capture 路径；VV grouped scalar stores 与 ssbuffer 黑名单则依赖已有 pytest_ut 与 DynamicCVPipeline diff 测试的回归看护。整体看护策略：新 pass 的 IR 标注语义已有正向/反向用例覆盖（非零起始、广播、外部 index、被变换的 index 均不标记），但黑名单类变更（kernel 名字符串匹配）缺乏专门的单元测试，仅靠端到端算子测试间接验证，若 kernel 命名或 IR 形态变化容易静默失效，建议后续为 PreCheck 黑名单与 AddControlFlowCondition 白名单补充最小化 MLIR 触发用例。",
+  "commits": [
+    {
+      "sha": "ebc2fcd4508a98d1e883b18e1ca4367c98774044",
+      "comment": "在 block_auto.py 中为自动批量选择增加 VV grouped scalar store 的排除策略：新增 _has_grouped_scalar_stores 通过对比 guard.accesses 的 write/shape 与 layout.accesses 的 original_shape/rewritten 来识别同一写域下的相邻标量字段被拆成不同 lane 写入的情形，命中后以 AUTO_POLICY_EXCLUDED 状态拒绝该 factor 并继续下一个候选；同时把 AUTO_POLICY_EXCLUDED 加入 _cacheable_candidate 的可缓存状态集合，使其可被静态拒绝复用路径消费。该变更是策略层面的正确性修复——当多个 tt.store 共享同一非标量写域但 layout 未合并时，向量化会导致每个 lane 写不同 record 从而破坏语义。风险点在于 _has_grouped_scalar_stores 依赖 report 中 guard/layout 的结构与 operations 计数，若上游 report 字段（如 accesses 索引对不上）发生变化会静默漏判；另外以 AUTO_POLICY_EXCLUDED 明确表达“策略拒绝”而非编译失败，需要与后续 commit 的静态拒绝复用逻辑协同。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "block-batching",
+        "auto-tuning"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增了 VV grouped scalar stores 的排除判定，属于自动选择策略行为变化，需要用例覆盖命中排除与不命中排除两种情形（例如间接 scatter 行、连续字段存储），并验证 AUTO_POLICY_EXCLUDED 能被 _cacheable_candidate 识别。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_decline_reuse.py"
+        ]
+      },
+      "message": "[BlockAuto](fix) Skip VV merging for grouped scalar stores (#3709)\n\n* [TritonToGraph](fix) Guard marginal VV x2 field-store selections\n\n* [BlockAuto] Price VV x2 strided stores using partial-wave occupancy\n\n* [TritonToGraph](fix) Skip automatic VV batching for grouped scalar stores\n\n---------\n\nCo-authored-by: popeyesxs <popeyesxs@users.noreply.github.com>\n\nStage3-PR: 3709\nStage3-Original: 92d724b3225b46e429cccb2ada6d1cd6b6168115\nStage3-Source-Replay: 49f23027c4171db8e4506db5df469f18e23b070d\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16"
+    },
+    {
+      "sha": "f1263ce32d7123edf6bb8fd1afbd99372b88eb44",
+      "comment": "在 DynamicCVPipeline 的 TcbBufferReuseBlacklist 中新增 matchesPaddedKdaBwdIntra 匹配器：定位 func 'chunk_kda_bwd_kernel_intra'，先排除含 i32/i64 memref 参数的 varlen 变体，再用 memref::ReinterpretCastOp 的 static sizes/strides 联合匹配 Q/K tile（block=32、headDim=64/128、stride=heads*headDim、f16/bf16）与 dA tile（f32、stride=heads*chunk=64）三组形状（4/64/f16、32/128/bf16、96/128/bf16）。目的是把该 kernel 的 TCB 重用踢出自动优化，防止已知不安全的 buffer 复用。风险在于这是基于具体 kernel 名字+IR 形态的模式匹配黑名单，对新变体或 IR 微调（如 shape 常量变化）不具备泛化性，且硬编码 stride 计算假设了特定 layout，若上游 kernel 生成方式变化会静默失配。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "ssbuffer",
+        "dynamic-cv-pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增了新的黑名单匹配器与对应的 kernel 特征，需要 MLIR diff 用例覆盖其命中（padded KDA bwd intra 三种 shape）与不命中（含整数 index 的 varlen 变体、其他 kernel）路径，避免模式匹配失效。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/DynamicCVPipeline_ut/"
+        ]
+      },
+      "message": "[ssbuffer](fix) Rollback tcb reuse (#3260)\n\nCo-authored-by: shaoyiyang <shaoyiyang1@huawei.com>\n\nStage3-PR: 3260\nStage3-Original: 1865b07c2e2f6b792d506b7909b2e4c23221d456\nStage3-Source-Replay: 335f1f2125ab20d2e0174cb09dcccb34eafd24f4\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16"
+    },
+    {
+      "sha": "d052a3e2e5a5a4d0fb7d63241573f346822a1c29",
+      "comment": "在 AddControlFlowConditionPass 的 kernel 名单中追加 _kernel_matmul_fp8_row 与 simplicial_bwd_kv2q_kernel，使这两个 kernel 走普通 preload 方案而非交叉核控制流方案。变动极小（1 增 1 改），本质是经验性豁免名单更新，属于对特定模型 kernel 编译正确性/稳定性的修补。风险是此类名单维护成本高、依赖命名约定，name 拼写或上游改名会静默失效；同时名单语义（哪个方向是 blacklist）依赖注释，代码可读性一般。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "ssbuffer",
+        "dynamic-cv-pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅为豁免名单追加两个 kernel 名，无新逻辑分支，现有 DynamicCVPipeline diff 测试及对应端到端算子测试可覆盖；如需加固可为新 kernel 增加最小触发用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/DynamicCVPipeline_ut/"
+        ]
+      },
+      "message": "[ssbuffer](fix) add unknown scenes (#3678)\n\nCo-authored-by: sxm <sunxianmiao@h-partners.com>\n\nStage3-PR: 3678\nStage3-Original: 95530352e81df9625a63b78451f86e99ab30273d\nStage3-Source-Replay: 24fcc2dbc61e5a40acc901faaa14421e387072bb\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16"
+    },
+    {
+      "sha": "2d7a9fe98fbb1c898389e840fc54a8b8426e510b",
+      "comment": "将 _swa_paged_decode_kernel 与 paged_decode_fd_kernel 加入 PreCheckDisablePreload 的黑名单，使这两个 paged decode kernel 最多使用双缓冲（两个核内 buffer + 一个核间 buffer），禁止三缓冲。原因是 paged decode 场景下多 buffer 与大流水可能带来资源/正确性问题。变更仅填充已有空名单，逻辑无改动，风险低；但同样属于名称硬编码，kernel 重命名会失效。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "ssbuffer",
+        "dynamic-cv-pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅填充已有黑名单常量，无新增分支逻辑；paged decode 相关 pytest_ut 端到端用例可作为回归看护。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/",
+          "third_party/ascend/unittest/DynamicCVPipeline_ut/"
+        ]
+      },
+      "message": "[ssbuffer](fix) limit paged decode kernels to double buffering (#2779)\n\nDisable triple buffering for _swa_paged_decode_kernel and\npaged_decode_fd_kernel. Use two intra-core buffers and one inter-core\nbuffer for these kernels.\n\nSigned-off-by: wuzw_05 <wuzhiwei37@huawei.com>\nCo-authored-by: wuzw_05 <wuzhiwei37@huawei.com>\n\nStage3-PR: 2779\nStage3-Original: af579394b3ae9a29434a0c58382c9e31c0705c48\nStage3-Source-Replay: ff73a2db8768c02d9c073007216a233f112f4c24\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16"
+    },
+    {
+      "sha": "dcda79dd43329cd04e64138ee5b4169497161e01",
+      "comment": "新增 MarkRedundantReduceIndex pass（Passes.td 定义 mark-redundant-reduce-index，ModuleOp 级），在 TritonToLinalg 之前运行：识别 tt.reduce 且恰好两个操作数/结果、axis=0、第二操作数为 rank-1 i32 tensor、且由 start=0/end=shape[0] 的 tt.make_range 直接产生、并确认为 indexed reduction（getReduceWithIndexParams 的 withIndexType != None）时，打上 hivm.redundant_reduce_index 属性；该属性在 ArgMinMaxConverter 与 TritonOpConverter::ReduceConverter 中被原样搬运到生成的 linalg op 上，输入与结果值保持不变，仅描述“index 输入等价于归约位置”这一事实供下游 HIVM 优化。实现上选择在转 Linalg 前运行以保留 range producer，判定条件严格（非零起始、广播、外部输入、被 addi 变换的 index 均不标记），设计稳健。已在 compiler.py 的 ttir_to_linalg 流水线中插入该 pass、在 triton_ascend.cc 暴露 add_mark_redundant_reduce_index Python 绑定，并补充了 CMakeLists 与 Passes.h 引用。潜在风险：pass 插入改变了 ttir_to_linalg 的 pass 序列，且 test_compiler_layout_memory_contract.py 中对该序列做了桩断言，未来任何 pass 序列变更需同步；属性搬运依赖 ArgMinMaxConverter/ReduceConverter 两条路径，若今后新增 indexed reduction 的 lowering 分支需同步搬运，否则属性会丢失（仅丢失优化机会，不影响正确性）。",
+      "tags": [
+        "feature",
+        "low-risk",
+        "triton-to-linalg",
+        "compiler"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "引入了新 pass 与新 IR 属性，已附带 lit 测试覆盖 argmax/argmin 正向标记及非零起始、广播、外部 index、被变换 index、range 作为数据、双操作数非 indexed reduction 等反向用例；同时 test_compiler_layout_memory_contract.py 已同步补齐 add_mark_redundant_reduce_index 桩以避免 pass 序列断言失败。后续如新增 indexed reduction lowering 路径需同步扩展测试。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/TritonToLinalg/redundant_reduce_index.mlir",
+          "third_party/ascend/unittest/pytest_ut/test_compiler_layout_memory_contract.py"
+        ]
+      },
+      "message": "[TritonToLinalg](feat) mark redundant reduction indices (#3690)\n\nStage3-PR: 3690\nStage3-Original: 69b5bbd09c1edbbaf73cb0754359ed5ac53c9aab\nStage3-Source-Replay: 8d9e663fde618e1ea174f2b5a4bc866c1fddb817\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16"
+    },
+    {
+      "sha": "45be25c8df4cd6d33b3f1cec958868d5e536446e",
+      "comment": "为 BlockBatching 增加“静态自动拒绝结果复用”：在 initialize_auto_kernel 初始化成功后计算 _block_auto_static_decline 并挂到 kernel 上，_static_auto_decline 仅在候选完整、selected_factor==1、无 candidate、无 failure_kind/compile_rejections/block_auto_cache_grid、候选 cv 全为 False、且 planned 与 rejected 集合完全一致且全部可缓存（_cacheable_decline）时返回 True；_prepare_launch 中若命中静态拒绝则直接写入 binding['prepared'] 并返回 baseline()，跳过 _argument 构造与 JSON 契约生成；同时把 baseline_key 提前计算并存入 binding，_BatchLaunchHandler 改为复用该值而非重复 compute_cache_key，并把 prepared 透传给 jit_tail。变更是纯性能优化（避免重复 launch 准备），但依赖精确的判定条件——条件过宽会跳过必要的特殊化/布局契约造成错误，条件过窄只损失性能。测试中明确覆盖了 partial/score/resource/failure/cv/empty/compile 等不应触发复用的变体，以及 warmup、capture、specialization 变化与清缓存后必须重新分析，说明作者对判定边界有清晰认识。风险点在于 _static_auto_decline 依赖 block_auto_selection 的多个内部键名（candidate_plan/candidates/declines 等），若 worker 侧报告结构变化会静默失效（退化为无优化，非正确性问题）。",
+      "tags": [
+        "performance",
+        "medium-risk",
+        "block-batching",
+        "auto-tuning"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增了静态拒绝复用的判定逻辑与 launch 准备短路路径，并已在 test_block_batching_decline_reuse.py 中系统覆盖正例（复用 binding、hook 透传、grid 类型多样性）与反例（七种不应复用情形）、warmup/capture/specialization/清缓存；test_block_batching_e2e.py 增加了 indirect_scatter_rows 端到端用例验证静态拒绝后布局契约与结果正确性。后续若 block_auto_selection 结构变化需同步维护这些用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_decline_reuse.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py"
+        ]
+      },
+      "message": "[TritonToGraph](fix) reuse static auto declines before launch preparation (#3697)\n\nStage3-PR: 3697\nStage3-Original: c4afa2a2f9a8071d97cd63f2a7bdf3a7b3d2a93b\nStage3-Source-Replay: f454deecb8d795f2343b1683a93dca0345d182b8\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}

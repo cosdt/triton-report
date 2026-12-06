@@ -1,0 +1,167 @@
+{
+  "date": "2026-12-06",
+  "repo": "triton-lang/triton",
+  "branch": "main",
+  "commits": [
+    {
+      "sha": "66f6923cd4f8121d00c5bfd8958c8ad245c5f8b2",
+      "author": {
+        "name": "Weiwen He",
+        "email": "he.weiwen@outlook.com"
+      },
+      "date": "2026-12-06T10:22:12+08:00",
+      "message": "[BACKEND] Relax index layout condition for warp-local gather (#13139)\n\nCurrently `isWarpLocal` requires both the source and index layouts to\nhave zero block/warp bases on the gather axis. The index part is not\nnecessary: a thread only uses its own index elements, and which source\nelement to read depends only on the index value and its position on the\nother dimensions.\n\nRemoving this condition also allows the gather path of\n`OptimizeThreadLocality` to use `src_size / threadsPerWarp` instead of\n`max(src_size, idx_size) / threadsPerWarp` for `sizePerThread` on the\ngather axis. As far as I can tell from #10838, the `std::max` was only\nadded to avoid tripping this condition (@Jokeren).\n\nAllocating more registers per thread than necessary makes the warp-local\ngather slower: `emitWarpLocalGather` emits one shuffle+select for every\npair of (index register, source register on the gather axis) per thread,\nand taking the max increases both. For example, with src `[2,64]` and\nidx `[2,256]` on 4 warps, upstream emits 8 × 8 = 64 shuffles per thread\nand with this PR 4 × 2 = 8.\n\nThe tradeoff is more delicate when taking the max makes the layout\nthread local (selects only, no shuffles), but the benchmarks still\nfavour this change in the overwhelming majority of those cases(see\nbelow). It's possible to cost model this but i'm not sure if there's any\npractical necessity.\n\n<details>\n<summary>benchmark results:</summary>\n\n```py\n# Measured on RTX 4090/B200 with int32 data\n# Time per iteration = (t(1000 iterations) - t(200 iterations)) / 800,\n# each t the median of 11 launches with grid=(128,).\n# The 1-D kernel is the same without the second dimension.\n\n@triton.jit\ndef test_gather(s_ptr, i_ptr, o_ptr, iters, S0: tl.constexpr, S1: tl.constexpr,\n                I0: tl.constexpr, I1: tl.constexpr, AXIS: tl.constexpr):\n    so = tl.arange(0, S0)[:, None] * S1 + tl.arange(0, S1)[None, :]\n    io = tl.arange(0, I0)[:, None] * I1 + tl.arange(0, I1)[None, :]\n    base = tl.program_id(0) * I0 * I1\n    for i in range(iters):\n        src = tl.load(s_ptr + so)\n        idx = tl.load(i_ptr + io)\n        tl.store(o_ptr + base + io, tl.gather(src, idx, AXIS))\n```\n\nTested exhaustively over all power-of-two shapes within the following\nranges:\n\n1d: both src/idx shapes ≤ 2048\n\n2d: gather axis: src ≤ 256, idx ≤ 2048, other axis: both ≤ 128, total\nelements ≤ 16384\n\n`num_warps` = [1,2,4,8]\n\n1d (commit 1 changes the IR in 90 of 484 cases, commit 2 none):\n\nthese gathers move from the shared memory path to the warp-local path\nbecause of the removed index check alone (`OptimizeThreadLocality` bails\nat `rank == 1`). In practice it happens when `src_size ≤ 32 < idx_size`\nand `num_warps ≥ 2`.\n\n2d (commits 1+2 change the IR in 2641\\* of 4936 cases; commit 1 alone\nnone):\n\nthese are shapes with `src_size < idx_size` on the gather axis that\nalready take the warp-local path upstream, and removing the `std::max`\nonly changes the layout assigned by `OptimizeThreadLocality`.\n\n\\*excluding 55 cases where local compilation takes > 20s.\n\nSpeedup on RTX 4090:\n\n| speedup | 1d (commit 1) | 2d (commit 1 + 2) |\n| --- | --- | --- |\n| total | 90 | 2641 |\n| > 10x | 0 | 343 (13%) |\n| 3x – 10x | 0 | 645 (24%) |\n| 1.5x – 3x | 20 | 731 (28%) |\n| 1.05x – 1.5x | 35 | 541 (20%) |\n| 0.95x – 1.05x | 30 | 185 (7%) |\n| 0.8x – 0.95x | 5 | 137 (5%) |\n| &lt; 0.8x | 0 | 59 (2%)\\*\\* |\n| median | 1.15x | 2.10x |\n| min – max | 0.91x – 1.88x | 0.45x – 1417x |\n\nOn B200 (up to 8 cases sampled from each band of the 4090 table):\n\n| speedup on 4090 | 1d: 4090 → B200 (median) | 2d: 4090 → B200 (median)\n|\n| --- | --- | --- |\n| > 10x | — | 35.9x → 70.1x |\n| 3x – 10x | — | 4.14x → 4.50x |\n| 1.5x – 3x | 1.77x → 1.45x | 1.77x → 2.55x |\n| 1.05x – 1.5x | 1.26x → 1.26x | 1.30x → 1.42x |\n| 0.95x – 1.05x | 1.00x → 1.04x | 1.01x → 1.15x |\n| 0.8x – 0.95x | 0.92x → 1.04x | 0.87x → 1.13x |\n| &lt; 0.8x | — | 0.74x → 0.90x |\n\nThe 2d cases are overall more favourable on B200. In 1d the range\nnarrows: the largest gains are smaller, and none of the sampled cases\nare slower.\n\n\\*\\*2d cases can get slower for 2 reasons:\n\n1. upstream happens to need fewer layout conversions. This is hard to\npredict and goes both ways: the PR have fewer layout conversions in 401\ncases and more in 139.\n\n2. the upstream version’s layout is thread local, while the PR’s is not.\nThis is common (1576 of the 2641 cases), but only 136 of them (9%) are\nslower on the 4090. The 38 with speedup ≤ 0.8 all have <= 8 elements (34\nof which only 2 or 4) on the source gather axis, where it’s probably\nmore natural & performant to write `tl.where` chains instead of a\ngather.\n\n</details>",
+      "parents": [
+        "933da0f08816ea2cbf8e5ff3594afe3e8c0990de"
+      ],
+      "stats": {
+        "total_additions": 36,
+        "total_deletions": 8,
+        "files_changed": 4
+      },
+      "files": [
+        {
+          "filename": "lib/Analysis/Utility.cpp",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 3,
+          "patch": "@@ -1053,7 +1053,7 @@ unsigned GatherLoweringHelper::getScratchSizeInBytes() {\n \n bool GatherLoweringHelper::isWarpLocal() {\n   // The gather is warp-local if for each column along the gather axis in the\n-  // source and index tensors, all the elements are owned by the same warp.\n+  // source tensor, all the elements are owned by the same warp.\n   RankedTensorType srcType = gatherOp.getSrc().getType();\n   RankedTensorType idxType = gatherOp.getIndices().getType();\n   LinearLayout srcLayout = toLinearLayout(srcType);\n@@ -1083,8 +1083,7 @@ bool GatherLoweringHelper::isWarpLocal() {\n   //\n   // Which implies that changing the warp will not change the gather dimension.\n   // And since there is no swizzling, this applies to all warps.\n-  if (!srcLayout.sublayoutIsZero({kBlock, kWarp}, kGatherDim) ||\n-      !idxLayout.sublayoutIsZero({kBlock, kWarp}, kGatherDim))\n+  if (!srcLayout.sublayoutIsZero({kBlock, kWarp}, kGatherDim))\n     return false;\n \n   SmallVector<StringAttr> otherDims;"
+        },
+        {
+          "filename": "lib/Dialect/TritonGPU/Transforms/OptimizeThreadLocality.cpp",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 5,
+          "patch": "@@ -108,12 +108,9 @@ static LogicalResult setOptimizedGatherLayout(GatherOp op, RewriterBase &b) {\n \n   // Just set `sizePerThread` to 1 along other dimensions and let broadcasting\n   // handle it. This also means we can use the same layout between the source\n-  // and index tensors for simplicity. Along the gather axis, make sure the\n-  // layout covers both tensors, which may have different dimension sizes.\n+  // and index tensors for simplicity.\n   SmallVector<unsigned> sizePerThread(rank, 1);\n-  sizePerThread[axis] =\n-      std::max(srcType.getDimSize(axis), idxType.getDimSize(axis)) /\n-      threadsPerWarp[axis];\n+  sizePerThread[axis] = srcType.getDimSize(axis) / threadsPerWarp[axis];\n \n   // Overflow by broadcasting along the gather axis since this is the most\n   // predictable."
+        },
+        {
+          "filename": "test/Conversion/tritongpu_to_llvm.mlir",
+          "status": "modified",
+          "additions": 15,
+          "deletions": 0,
+          "patch": "@@ -3460,6 +3460,21 @@ tt.func private @gather_thread_local(%idx: tensor<32x1xi32, #gather_thread_local\n \n // -----\n \n+#gather_warp_local_1d = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>\n+\n+module attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32, ttg.target = \"cuda:90\", \"ttg.threads-per-warp\" = 32 : i32} {\n+\n+tt.func private @gather_warp_local_indices_across_warps(%idx: tensor<128xi32, #gather_warp_local_1d>, %src: tensor<32xf32, #gather_warp_local_1d>) -> tensor<128xf32, #gather_warp_local_1d> {\n+  // CHECK-LABEL: gather_warp_local_indices_across_warps\n+  // CHECK: nvvm.shfl.sync idx\n+  %0 = tt.gather %src[%idx] {axis = 0 : i32} : (tensor<32xf32, #gather_warp_local_1d>, tensor<128xi32, #gather_warp_local_1d>) -> tensor<128xf32, #gather_warp_local_1d>\n+  tt.return %0 : tensor<128xf32, #gather_warp_local_1d>\n+}\n+\n+}\n+\n+// -----\n+\n #blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [8, 4], warpsPerCTA = [4, 1], order = [1, 0]}>\n #blocked1 = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [16, 2], warpsPerCTA = [4, 1], order = [1, 0]}>\n "
+        },
+        {
+          "filename": "test/TritonGPU/optimize-locality.mlir",
+          "status": "modified",
+          "additions": 17,
+          "deletions": 0,
+          "patch": "@@ -854,6 +854,23 @@ tt.func @set_warp_shuffle_layout_large_source(%arg0: tensor<256x256xf32, #blocke\n }\n \n \n+// -----\n+\n+#blocked = #ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [16, 2], warpsPerCTA = [2, 2], order = [1, 0]}>\n+\n+// CHECK: [[LAYOUT:#.*]] = #ttg.blocked<{sizePerThread = [1, 2], threadsPerWarp = [1, 32], warpsPerCTA = [2, 2], order = [1, 0]}>\n+\n+module attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32} {\n+\n+// CHECK: set_warp_shuffle_layout_long_indices\n+tt.func @set_warp_shuffle_layout_long_indices(%arg0: tensor<2x64xf32, #blocked>, %arg1: tensor<2x256xi32, #blocked>) -> tensor<2x256xf32, #blocked> {\n+  // CHECK: tt.gather {{.*}} (tensor<2x64xf32, [[LAYOUT]]>, tensor<2x256xi32, [[LAYOUT]]>) -> tensor<2x256xf32, [[LAYOUT]]>\n+  %0 = tt.gather %arg0[%arg1] {axis = 1 : i32} : (tensor<2x64xf32, #blocked>, tensor<2x256xi32, #blocked>) -> tensor<2x256xf32, #blocked>\n+  tt.return %0 : tensor<2x256xf32, #blocked>\n+}\n+\n+}\n+\n // -----\n \n #blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>\n"
+        }
+      ]
+    },
+    {
+      "sha": "933da0f08816ea2cbf8e5ff3594afe3e8c0990de",
+      "author": {
+        "name": "Yueyang Zhong",
+        "email": "landy.zhong1004@gmail.com"
+      },
+      "date": "2026-12-06T10:21:53+08:00",
+      "message": "[triton_kernels] Fix bench_dense_matmul --profile-dir with non-persistent matmul (#13140)\n\n`bench_dense_matmul.py --profile-dir` reads the matmul time back from\nthe Proton profile, but `read_proton_matmul_avg_ms` only looks for\n`_p_matmul` frames. `matmul` launches `_matmul` instead whenever\n`opt_flags` picks `is_persistent=False`, so the script fails with\n\n```\nRuntimeError: No matmul kernel found in Proton profile ...\n```\n\nThis happens with the default arguments on any pre-Hopper GPU (no TMA),\nand on Hopper and newer for shapes with fewer than two tiles per SM,\ne.g. `--m 512 --n 512`.\n\nThis PR accepts frames from either kernel. Both carry the same metrics,\nso the rest of the function is unchanged.\n\nChecked by running the script with and without `--profile-dir`, before\nand after the change:\n\n| GPU | args | before | after (`--profile-dir`) | cuda_graph |\n| --- | --- | --- | --- | --- |\n| RTX A5000 (sm_86) | defaults (8192³) | RuntimeError | 14.305 ms / 76.9\nTFLOPS | 14.379 ms |\n| RTX A5000 (sm_86) | `--m 512 --n 512` | RuntimeError | 0.073 ms |\n0.083 ms |\n| RTX 5060 Laptop (sm_120) | `--m 512 --n 512` | RuntimeError | 0.153 ms\n| 0.153 ms |\n| RTX 5060 Laptop (sm_120) | defaults (`_p_matmul`) | 29.892 ms | 29.874\nms | 29.916 ms |\n\nNumbers are for `transpose_w=False`. The A5000 runs used the 3.9.0 wheel\nwith `triton_kernels` from `v3.9.0` plus this patch; the benchmark\nscript is identical there and on main. The Proton number for `--m 512\n--n 512` on the A5000 is lower than cuda_graph because the profile path\nonly reports the matmul kernel, not the split-k `_reduce_forward` that\nfollows it; that is existing behaviour.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n- [x] This PR does not need a test because `it only changes how a\nbenchmark script parses its Proton profile; the scripts under\npython/triton_kernels/bench are not covered by the test suite, and the\nfix was checked by running the script on sm_86 and sm_120`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)\n\nCo-authored-by: and-landy <197693930+and-landy@users.noreply.github.com>",
+      "parents": [
+        "1a440b52a6da12e98f6d9545c71f4ac132615dce"
+      ],
+      "stats": {
+        "total_additions": 2,
+        "total_deletions": 1,
+        "files_changed": 1
+      },
+      "files": [
+        {
+          "filename": "python/triton_kernels/bench/bench_dense_matmul.py",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -92,7 +92,8 @@ def read_proton_matmul_avg_ms(profile_path: Path) -> float:\n     def collect(node: dict) -> None:\n         frame = node.get(\"frame\", {})\n         metrics = node.get(\"metrics\", {})\n-        if \"_p_matmul\" in frame.get(\"name\", \"\"):\n+        # matmul dispatches to _p_matmul (persistent) or _matmul depending on opt_flags.\n+        if frame.get(\"name\", \"\").startswith((\"_p_matmul\", \"_matmul\")):\n             candidates.append(metrics)\n         for child in node.get(\"children\", []):\n             collect(child)\n"
+        }
+      ]
+    },
+    {
+      "sha": "1a440b52a6da12e98f6d9545c71f4ac132615dce",
+      "author": {
+        "name": "Keren Zhou",
+        "email": "kerenzhou@openai.com"
+      },
+      "date": "2026-12-06T10:21:37+08:00",
+      "message": "[Membar] Follow descriptors through warp group dot waits (#13126)\n\nStacked on #13118.\n\n`ttng.warp_group_dot_wait` forwards each descriptor operand to the\nresult at the same index. Membar currently stops its locality walk at\nthe wait, so a descriptor used only by its owning CTA can trigger an\nextra cluster barrier.\n\nClassify the wait itself as CTA-local and follow each forwarded\ndescriptor to its users. This lets Membar distinguish a local arrival\nfrom a routed arrival even when both descriptors pass through the same\nwait.\n\nThe regression checks that the two remote mbarrier initializations share\none init fence and relaxed cluster barrier before the first routed\narrival. Without the fix, Membar emits another fence and relaxed cluster\nbarrier before the local arrival.",
+      "parents": [
+        "bd1dbdb1e149df99a036da964c72e2bab2494696"
+      ],
+      "stats": {
+        "total_additions": 36,
+        "total_deletions": 3,
+        "files_changed": 3
+      },
+      "files": [
+        {
+          "filename": "lib/Analysis/Membar/SmemModel.cpp",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 2,
+          "patch": "@@ -132,8 +132,8 @@ uint8_t publicationIssuer(Operation *op) {\n \n } // namespace\n \n-// Follow views, selects and branch arguments within this region. For calls,\n-// record which results carry each descriptor argument back to the caller.\n+// Follow a descriptor through its uses in this region. For calls, record\n+// which results carry each descriptor argument back to the caller.\n static bool\n usesStayLocal(Value root,\n               DenseMap<Value, SmallVector<unsigned>> &calleeReturns) {\n@@ -150,6 +150,10 @@ usesStayLocal(Value root,\n       }\n       if (user->getParentRegion() != root.getParentRegion())\n         return false;\n+      if (auto wait = dyn_cast<ttng::WarpGroupDotWaitOp>(user)) {\n+        worklist.insert(wait.getResult(use.getOperandNumber()));\n+        continue;\n+      }\n       if (auto branch = dyn_cast<BranchOpInterface>(user)) {\n         auto arg = branch.getSuccessorBlockArgument(use.getOperandNumber());\n         if (!arg)"
+        },
+        {
+          "filename": "lib/Dialect/TritonNvidiaGPU/Transforms/MBarrierUtilities.cpp",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 1,
+          "patch": "@@ -53,7 +53,7 @@ std::optional<bool> hasCrossCTASharedAccess(Operation *op) {\n   if (auto transfer = ttg::LocalLoadStore::create(op))\n     return isCrossCTALoadStore(transfer->memTy, transfer->regTy,\n                                transfer->isStore);\n-  if (isa<ttg::LocalAllocOp>(op))\n+  if (isa<ttg::LocalAllocOp, ttng::WarpGroupDotWaitOp>(op))\n     return false;\n   if (auto gather = dyn_cast<ttg::LocalGatherOp>(op))\n     return isCrossCTAGatherScatter(gather.getSrc().getType(), gather.getType(),"
+        },
+        {
+          "filename": "test/TritonNvidiaGPU/membar-cluster.mlir",
+          "status": "modified",
+          "additions": 29,
+          "deletions": 0,
+          "patch": "@@ -1530,6 +1530,8 @@ module attributes {\"ttg.num-ctas\" = 2 : i32, \"ttg.num-warps\" = 4 : i32, ttg.targ\n // -----\n \n #barrierFromCTA = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0], CGALayout = [[1]]}>\n+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = [[0]]}>\n+!acc = tensor<128xf32, #blocked>\n #smem = #ttg.shared_memory\n !counter = !ttg.memdesc<2xi64, #barrierFromCTA, #smem, mutable>\n \n@@ -1563,6 +1565,33 @@ module attributes {\"ttg.num-ctas\" = 2 : i32, \"ttg.num-warps\" = 4 : i32, ttg.targ\n     tt.return\n   }\n \n+  // Result #1 is used only within its CTA. Both remote counter inits can\n+  // share one cluster barrier before the routed arrival through result #2.\n+  // CHECK-LABEL: @dot_wait_forwards_descriptors\n+  // CHECK: %[[WAIT:[0-9]+]]:3 = ttng.warp_group_dot_wait\n+  // CHECK-NOT: ttng.cluster_barrier\n+  // CHECK: ttng.arrive_barrier %[[WAIT]]#1,\n+  // CHECK-NOT: ttng.cluster_barrier\n+  // CHECK: ttng.init_barrier\n+  // CHECK: ttng.fence_mbarrier_init_release_cluster\n+  // CHECK-NEXT: ttng.cluster_barrier {relaxed = true}\n+  // CHECK: ttng.arrive_barrier %[[WAIT]]#2, {{.*}}fromCTA\n+  // CHECK-NOT: ttng.cluster_barrier\n+  // CHECK: ttng.arrive_barrier {{.*}}fromCTA\n+  tt.func @dot_wait_forwards_descriptors(%acc: !acc) {\n+    %local = ttg.local_alloc : () -> !counter\n+    %first = ttg.local_alloc : () -> !counter\n+    %second = ttg.local_alloc : () -> !counter\n+    %waited:3 = ttng.warp_group_dot_wait %acc, %local, %first {pendings = 0 : i32} : !acc, !counter, !counter\n+    ttng.init_barrier %local, 1 : !counter\n+    ttng.init_barrier %first, 1 : !counter\n+    ttng.arrive_barrier %waited#1, 1 : !counter\n+    ttng.init_barrier %second, 1 : !counter\n+    ttng.arrive_barrier %waited#2, 1 {fromCTA = 0 : i32} : !counter\n+    ttng.arrive_barrier %second, 1 {fromCTA = 0 : i32} : !counter\n+    tt.return\n+  }\n+\n   // A remote arrival can signal a per-CTA barrier before its peer has\n   // completed initialization, so initialization requires cluster sync.\n   // CHECK-LABEL: @cluster_fromCTA_with_per_cta_barrier\n"
+        }
+      ]
+    },
+    {
+      "sha": "bd1dbdb1e149df99a036da964c72e2bab2494696",
+      "author": {
+        "name": "Thomas Raoux",
+        "email": "thomas.raoux@openai.com"
+      },
+      "date": "2026-12-06T06:21:50+08:00",
+      "message": "[BAKCEND] Preserve warp uniformity in thread predicates (#13137)\n\nEvery lane in a warp takes the same branch into a warp scope, but ptxas\ncan lose track of that when the branch condition is computed from the\nthread ID. Preserve the warp ID’s uniformity hint when lowering\n`ttg.thread_predicate` so ptxas can recognize the branch as uniform.\n\nThe regression test checks that the branch consumes the hinted warp ID.\nAll 89 conversion tests passed locally. On SM90, the generated PTX\nbroadcasts the warp ID from lane 0 before testing the warp mask.",
+      "parents": [
+        "8e132888147966b7b4f66323c78207011554d0f4"
+      ],
+      "stats": {
+        "total_additions": 16,
+        "total_deletions": 9,
+        "files_changed": 4
+      },
+      "files": [
+        {
+          "filename": "include/triton/Conversion/TritonGPUToLLVM/Utility.h",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 2,
+          "patch": "@@ -397,7 +397,7 @@ Value matrixVectorProd(TritonLLVMOpBuilder &b, const LinearLayout &A, Value x);\n Value emitRedundantThreadPredicate(\n     const llvm::MapVector<StringAttr, int32_t> &freeVarMasks,\n     ConversionPatternRewriter &rewriter, Location loc,\n-    const TargetInfoBase &targetInfo);\n+    const TargetInfoBase &targetInfo, bool omitUniformHint = true);\n \n // Inside a warp scope, only redundant lanes and CTAs need a predicate.\n // An empty value means all participating threads can execute the operation.\n@@ -599,7 +599,8 @@ Value getThreadId(OpBuilder &rewriter, Location loc);\n Value getLaneId(OpBuilder &rewriter, Location loc);\n \n // Get the lane ID and warp ID.\n-std::pair<Value, Value> getLaneAndWarpId(OpBuilder &rewriter, Location loc);\n+std::pair<Value, Value> getLaneAndWarpId(OpBuilder &rewriter, Location loc,\n+                                         bool omitUniformHint = true);\n \n // -----------------------------------------------------------------------\n // Shared memory utilities"
+        },
+        {
+          "filename": "lib/Conversion/TritonGPUToLLVM/MemoryOpToLLVM.cpp",
+          "status": "modified",
+          "additions": 3,
+          "deletions": 1,
+          "patch": "@@ -274,7 +274,9 @@ struct ThreadPredicateOpConversion\n     masks[str_attr(\"warp\")] = op.getDomain().getWarp();\n     masks[str_attr(\"block\")] = op.getDomain().getBlock();\n     auto loc = op.getLoc();\n-    Value pred = emitRedundantThreadPredicate(masks, rewriter, loc, targetInfo);\n+    // Let ptxas see that all lanes take the same branch into the warp scope.\n+    Value pred = emitRedundantThreadPredicate(masks, rewriter, loc, targetInfo,\n+                                              /*omitUniformHint=*/false);\n     rewriter.replaceOp(\n         op, pred ? pred : TritonLLVMOpBuilder(loc, rewriter).true_val());\n     return success();"
+        },
+        {
+          "filename": "lib/Conversion/TritonGPUToLLVM/Utility.cpp",
+          "status": "modified",
+          "additions": 6,
+          "deletions": 5,
+          "patch": "@@ -283,7 +283,7 @@ Value maybeAnd(OpBuilder &builder, Location loc, Value a, Value b) {\n Value emitRedundantThreadPredicate(\n     const llvm::MapVector<StringAttr, int32_t> &freeVarMasks,\n     ConversionPatternRewriter &rewriter, Location loc,\n-    const TargetInfoBase &targetInfo) {\n+    const TargetInfoBase &targetInfo, bool omitUniformHint) {\n   auto b = TritonLLVMOpBuilder(loc, rewriter);\n   auto ctx = rewriter.getContext();\n   auto kLane = str_attr(\"lane\");\n@@ -293,7 +293,7 @@ Value emitRedundantThreadPredicate(\n   Value zero = b.i32_val(0);\n   Value laneId = zero, warpId = zero;\n   if (freeVarMasks.lookup(kLane) || freeVarMasks.lookup(kWarp))\n-    std::tie(laneId, warpId) = getLaneAndWarpId(rewriter, loc);\n+    std::tie(laneId, warpId) = getLaneAndWarpId(rewriter, loc, omitUniformHint);\n   Value blockId = freeVarMasks.lookup(kBlock) == 0\n                       ? zero\n                       : targetInfo.getClusterCTAId(rewriter, loc);\n@@ -457,7 +457,8 @@ Value getThreadId(OpBuilder &rewriter, Location loc) {\n   return tid;\n }\n \n-std::pair<Value, Value> getLaneAndWarpId(OpBuilder &rewriter, Location loc) {\n+std::pair<Value, Value> getLaneAndWarpId(OpBuilder &rewriter, Location loc,\n+                                         bool omitUniformHint) {\n   TritonLLVMOpBuilder b(loc, rewriter);\n   Value tid = getThreadId(rewriter, loc);\n   int threadsPerWarp = triton::gpu::lookupThreadsPerWarp(rewriter);\n@@ -472,8 +473,8 @@ std::pair<Value, Value> getLaneAndWarpId(OpBuilder &rewriter, Location loc) {\n     warpId = b.i32_val(0);\n   } else {\n     laneId = b.urem(tid, warpSizeVal);\n-    warpId = mlir::triton::gpu::WarpIdOp::create(rewriter, loc,\n-                                                 /*omitUniformHint=*/true);\n+    warpId =\n+        mlir::triton::gpu::WarpIdOp::create(rewriter, loc, omitUniformHint);\n   }\n \n   return {laneId, warpId};"
+        },
+        {
+          "filename": "test/Conversion/tritongpu_to_llvm.mlir",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 1,
+          "patch": "@@ -4426,7 +4426,10 @@ module attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 1 : i32, \"ttg.thr\n \n module attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32} {\n   // CHECK-LABEL: @memory_ops_in_warp_scope\n-  // CHECK: llvm.cond_br\n+  // CHECK: %[[WARP:.*]] = ttg.warp_id{{$}}\n+  // CHECK: %[[MASKED:.*]] = llvm.and %[[WARP]],\n+  // CHECK: %[[OWNER:.*]] = llvm.icmp \"eq\" %[[MASKED]],\n+  // CHECK: llvm.cond_br %[[OWNER]],\n   // CHECK: %[[PLAIN:.*]] = llvm.inline_asm {{.*}}@$2 ld.global.b32\n   // CHECK: nvvm.shfl.sync idx %{{.*}}, %[[PLAIN]],\n   // CHECK: %[[LOAD:.*]] = llvm.inline_asm {{.*}}@$2 ld.relaxed.gpu.global.b32\n"
+        }
+      ]
+    }
+  ]
+}

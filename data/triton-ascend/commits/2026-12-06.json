@@ -1,0 +1,247 @@
+{
+  "date": "2026-12-06",
+  "repo": "triton-lang/triton-ascend",
+  "branch": "main",
+  "commits": [
+    {
+      "sha": "ebc2fcd4508a98d1e883b18e1ca4367c98774044",
+      "author": {
+        "name": "Popeyesxs",
+        "email": "65565461+Popeyesxs@users.noreply.github.com"
+      },
+      "date": "2026-12-05T21:11:58+08:00",
+      "message": "[BlockAuto](fix) Skip VV merging for grouped scalar stores (#3709)\n\n* [TritonToGraph](fix) Guard marginal VV x2 field-store selections\n\n* [BlockAuto] Price VV x2 strided stores using partial-wave occupancy\n\n* [TritonToGraph](fix) Skip automatic VV batching for grouped scalar stores\n\n---------\n\nCo-authored-by: popeyesxs <popeyesxs@users.noreply.github.com>\n\nStage3-PR: 3709\nStage3-Original: 92d724b3225b46e429cccb2ada6d1cd6b6168115\nStage3-Source-Replay: 49f23027c4171db8e4506db5df469f18e23b070d\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16",
+      "parents": [
+        "f1263ce32d7123edf6bb8fd1afbd99372b88eb44"
+      ],
+      "stats": {
+        "total_additions": 19,
+        "total_deletions": 1,
+        "files_changed": 1
+      },
+      "files": [
+        {
+          "filename": "third_party/ascend/backend/block_auto.py",
+          "status": "modified",
+          "additions": 19,
+          "deletions": 1,
+          "patch": "@@ -18,7 +18,7 @@ def _cacheable_candidate(row):\n     \"\"\"Whether this candidate reaches the same outcome on the same inputs.\"\"\"\n     from .block_batching_worker import _CACHEABLE_DECLINES, _DETERMINISTIC_MODEL_LIMITS\n     status = row.get(\"status\")\n-    if status == \"TTIR_COST_ESTIMATED\":\n+    if status in (\"TTIR_COST_ESTIMATED\", \"AUTO_POLICY_EXCLUDED\"):\n         return True\n     # _NotApplicable carries a modeled decline reason, never a frontend crash.\n     if status == \"COMPILE_REJECTED\":\n@@ -117,6 +117,19 @@ def candidate_plan(contract, *, probe, axis=-1):\n     return _native(\"plan\", contract, axis=axis, reports=reports)\n \n \n+def _has_grouped_scalar_stores(report):\n+    if report.get(\"vv_lowering\") != \"vector_lanes_v1\" or report[\"operations\"].get(\"tt.store\", 0) < 2:\n+        return False\n+    # jointScalarStoreEffects gives adjacent scalar fields one non-scalar write\n+    # domain. If the layout kept the stores separate, each lane writes a different record.\n+    effects = report[\"guard\"][\"accesses\"]\n+    for layout in report[\"layout\"][\"accesses\"]:\n+        effect = effects[layout[\"access_id\"]]\n+        if effect[\"write\"] and effect[\"shape\"] and not layout[\"original_shape\"] and not layout[\"rewritten\"]:\n+            return True\n+    return False\n+\n+\n def _select_ttir(backend, frozen, options, env_vars, contract, scalar_arguments, output):\n     \"\"\"Child-only frontend work. Retain the winner's exact TTIR for compilation.\"\"\"\n     from triton import knobs\n@@ -180,6 +193,11 @@ def _select_ttir(backend, frozen, options, env_vars, contract, scalar_arguments,\n             continue\n         module, metadata, _ = frontends[requested_axis, factor]\n         selected_axis = report.get(\"selected_axis\", -1)\n+        if _has_grouped_scalar_stores(report):\n+            rows.append(\n+                dict(factor=factor, axis=selected_axis, requested_axis=requested_axis, status=\"AUTO_POLICY_EXCLUDED\",\n+                     reason=\"VV_GROUPED_SCALAR_STORES\"))\n+            continue\n         merge_kind = spec.get(\"merge_kind\", \"unmerged\" if factor == 1 else \"vv\")\n         config = dict(contract=contract, scalar_arguments=scalar_arguments, factor=factor, axis=selected_axis, cv=cv,\n                       arch=arch, cores=cores, merge_kind=merge_kind,\n"
+        }
+      ]
+    },
+    {
+      "sha": "f1263ce32d7123edf6bb8fd1afbd99372b88eb44",
+      "author": {
+        "name": "Shao Yiyang",
+        "email": "57837045+Hsyy04@users.noreply.github.com"
+      },
+      "date": "2026-12-05T19:08:27+08:00",
+      "message": "[ssbuffer](fix) Rollback tcb reuse (#3260)\n\nCo-authored-by: shaoyiyang <shaoyiyang1@huawei.com>\n\nStage3-PR: 3260\nStage3-Original: 1865b07c2e2f6b792d506b7909b2e4c23221d456\nStage3-Source-Replay: 335f1f2125ab20d2e0174cb09dcccb34eafd24f4\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16",
+      "parents": [
+        "d052a3e2e5a5a4d0fb7d63241573f346822a1c29"
+      ],
+      "stats": {
+        "total_additions": 43,
+        "total_deletions": 0,
+        "files_changed": 1
+      },
+      "files": [
+        {
+          "filename": "third_party/ascend/lib/DynamicCVPipeline/PreCheckAvailable/TcbBufferReuseBlacklist.cpp",
+          "status": "modified",
+          "additions": 43,
+          "deletions": 0,
+          "patch": "@@ -26,6 +26,7 @@\n \n #include \"mlir/Dialect/Func/IR/FuncOps.h\"\n #include \"mlir/Dialect/Linalg/IR/Linalg.h\"\n+#include \"mlir/Dialect/MemRef/IR/MemRef.h\"\n #include \"mlir/IR/BuiltinOps.h\"\n #include \"mlir/IR/BuiltinTypes.h\"\n \n@@ -87,10 +88,52 @@ static bool matchesPreProcessBwdKernelMerged(ModuleOp module) {\n   return hasMatmul && !result.wasInterrupted();\n }\n \n+// Padded KDA (H == HV, K, dtype): shape2 (4, 64, f16),\n+// shape4 (32, 128, bf16) and shape5 (96, 128, bf16).\n+// B and T are runtime values. Match the Q/K and dA tile strides together;\n+// varlen kernels have the same tiles but also take integer index buffers.\n+static bool matchesPaddedKdaBwdIntra(ModuleOp module) {\n+  auto func = module.lookupSymbol<func::FuncOp>(\"chunk_kda_bwd_kernel_intra\");\n+  if (!func)\n+    return false;\n+\n+  for (Type type : func.getArgumentTypes()) {\n+    auto memref = dyn_cast<MemRefType>(type);\n+    if (memref && (memref.getElementType().isInteger(32) ||\n+                   memref.getElementType().isInteger(64)))\n+      return false;\n+  }\n+\n+  constexpr int64_t kBlockSize = 32;\n+  constexpr int64_t kChunkSize = 64;\n+  auto matchesLayout = [&](int64_t heads, int64_t headDim, Type qkType) {\n+    bool hasQK = false;\n+    bool hasDA = false;\n+    func.walk([&](memref::ReinterpretCastOp castOp) {\n+      auto sizes = castOp.getStaticSizes();\n+      auto strides = castOp.getStaticStrides();\n+      if (sizes.size() != 2 || sizes[0] != kBlockSize || strides[1] != 1)\n+        return;\n+      Type element = castOp.getType().getElementType();\n+      hasQK |= element == qkType && sizes[1] == headDim &&\n+               strides[0] == heads * headDim;\n+      hasDA |= element.isF32() && sizes[1] == kBlockSize &&\n+               strides[0] == heads * kChunkSize;\n+    });\n+    return hasQK && hasDA;\n+  };\n+\n+  auto *ctx = module.getContext();\n+  return matchesLayout(4, 64, Float16Type::get(ctx)) ||\n+         matchesLayout(32, 128, BFloat16Type::get(ctx)) ||\n+         matchesLayout(96, 128, BFloat16Type::get(ctx));\n+}\n+\n // Add new module patterns here. Each matcher should be a small static helper\n // function above this table.\n static const llvm::SmallVector<ModulePatternMatcher> kRules = {\n     matchesPreProcessBwdKernelMerged,\n+    matchesPaddedKdaBwdIntra,\n };\n \n } // namespace\n"
+        }
+      ]
+    },
+    {
+      "sha": "d052a3e2e5a5a4d0fb7d63241573f346822a1c29",
+      "author": {
+        "name": "sxm-ai",
+        "email": "sxm2019917@163.com"
+      },
+      "date": "2026-12-05T17:10:29+08:00",
+      "message": "[ssbuffer](fix) add unknown scenes (#3678)\n\nCo-authored-by: sxm <sunxianmiao@h-partners.com>\n\nStage3-PR: 3678\nStage3-Original: 95530352e81df9625a63b78451f86e99ab30273d\nStage3-Source-Replay: 24fcc2dbc61e5a40acc901faaa14421e387072bb\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16",
+      "parents": [
+        "2d7a9fe98fbb1c898389e840fc54a8b8426e510b"
+      ],
+      "stats": {
+        "total_additions": 2,
+        "total_deletions": 1,
+        "files_changed": 1
+      },
+      "files": [
+        {
+          "filename": "third_party/ascend/lib/DynamicCVPipeline/AddControlFlowCondition.cpp",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -409,7 +409,8 @@ void AddControlFlowConditionPass::runOnOperation() {\n       \"_kernel_matmul_fp8_row_no_fast_acc\",\n       \"_hstu_attn_fwd\",\n       \"kernel_sdpa_bwd_q\",\n-  };\n+      \"_kernel_matmul_fp8_row\",\n+      \"simplicial_bwd_kv2q_kernel\"};\n   // The normal preload scheme is enabled for every kernel that is not\n   // blacklisted. The cross core pattern is still analyzed and reported, but\n   // it no longer gates the choice of the control flow scheme: it only\n"
+        }
+      ]
+    },
+    {
+      "sha": "2d7a9fe98fbb1c898389e840fc54a8b8426e510b",
+      "author": {
+        "name": "wuzw_05",
+        "email": "48195036+wzw2019@users.noreply.github.com"
+      },
+      "date": "2026-12-05T17:10:23+08:00",
+      "message": "[ssbuffer](fix) limit paged decode kernels to double buffering (#2779)\n\nDisable triple buffering for _swa_paged_decode_kernel and\npaged_decode_fd_kernel. Use two intra-core buffers and one inter-core\nbuffer for these kernels.\n\nSigned-off-by: wuzw_05 <wuzhiwei37@huawei.com>\nCo-authored-by: wuzw_05 <wuzhiwei37@huawei.com>\n\nStage3-PR: 2779\nStage3-Original: af579394b3ae9a29434a0c58382c9e31c0705c48\nStage3-Source-Replay: ff73a2db8768c02d9c073007216a233f112f4c24\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16",
+      "parents": [
+        "dcda79dd43329cd04e64138ee5b4169497161e01"
+      ],
+      "stats": {
+        "total_additions": 2,
+        "total_deletions": 1,
+        "files_changed": 1
+      },
+      "files": [
+        {
+          "filename": "third_party/ascend/lib/DynamicCVPipeline/PreCheckAvailable/PreCheckDisablePreload.cpp",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -36,7 +36,8 @@ using namespace mlir;\n using namespace triton;\n \n // Functions that should use at most double buffering.\n-static const llvm::SmallVector<llvm::StringRef> kBlacklistFuncNames = {};\n+static const llvm::SmallVector<llvm::StringRef> kBlacklistFuncNames = {\n+    \"_swa_paged_decode_kernel\", \"paged_decode_fd_kernel\"};\n \n static constexpr const char *DEBUG_TYPE = \"pre-check-disable-preload\";\n #define DBGS() (llvm::dbgs() << '[' << DEBUG_TYPE << \"] \")\n"
+        }
+      ]
+    },
+    {
+      "sha": "dcda79dd43329cd04e64138ee5b4169497161e01",
+      "author": {
+        "name": "elstainniles",
+        "email": "86865808+elstainniles@users.noreply.github.com"
+      },
+      "date": "2026-12-05T16:20:38+08:00",
+      "message": "[TritonToLinalg](feat) mark redundant reduction indices (#3690)\n\nStage3-PR: 3690\nStage3-Original: 69b5bbd09c1edbbaf73cb0754359ed5ac53c9aab\nStage3-Source-Replay: 8d9e663fde618e1ea174f2b5a4bc866c1fddb817\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16",
+      "parents": [
+        "45be25c8df4cd6d33b3f1cec958868d5e536446e"
+      ],
+      "stats": {
+        "total_additions": 307,
+        "total_deletions": 0,
+        "files_changed": 11
+      },
+      "files": [
+        {
+          "filename": "third_party/ascend/backend/compiler.py",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -604,6 +604,7 @@ def ttir_to_linalg(mod, metadata, opt, *, named_ops=True):\n         ascend.passes.ttir.add_triton_to_llvm(pm)\n         ascend.passes.ttir.add_bubble_up_operation(pm, compile_on_910_95)\n         ascend.passes.ttir.add_triton_to_structure(pm, False, False, compile_on_910_95, force_explicit_load_transpose)\n+        ascend.passes.ttir.add_mark_redundant_reduce_index(pm)\n         ascend.passes.ttir.add_triton_to_linalg(pm, False, named_ops, False, enable_select_analysis, compile_on_910_95,\n                                                 compile_mode)\n         # MergeConcatLoadBuffer is A5-only; A6 must not be enabled by its register-based flag."
+        },
+        {
+          "filename": "third_party/ascend/include/TritonToLinalg/ArgMinMaxConverter.h",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 0,
+          "patch": "@@ -24,6 +24,7 @@\n #define TRITON_ADAPTER_ARGMINMAXCONVERTER_H\n \n #include \"ConversionPatterns.h\"\n+#include \"MarkRedundantReduceIndexPass.h\"\n #include \"ascend/include/Utils/Utils.h\"\n \n #include \"triton/Dialect/Triton/IR/Dialect.h\"\n@@ -303,6 +304,9 @@ public:\n       addReduceWithIndexAttr(*reduceWithIndexParams, rewriter, linalgOp);\n     }\n \n+    if (auto attr = op->getAttr(kRedundantReduceIndexAttr))\n+      linalgOp->setAttr(kRedundantReduceIndexAttr, attr);\n+\n     if (isScalarReduce) {\n       SmallVector<Value> reduceResults{\n           rewriter.create<tensor::ExtractOp>("
+        },
+        {
+          "filename": "third_party/ascend/include/TritonToLinalg/MarkRedundantReduceIndexPass.h",
+          "status": "added",
+          "additions": 40,
+          "deletions": 0,
+          "patch": "new file mode 100644\n@@ -0,0 +1,40 @@\n+/*\n+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.\n+ *\n+ * Permission is hereby granted, free of charge, to any person obtaining a copy\n+ * of this software and associated documentation files (the \"Software\"), to deal\n+ * in the Software without restriction, including without limitation the rights\n+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n+ * copies of the Software, and to permit persons to whom the Software is\n+ * furnished to do so, subject to the following conditions:\n+ *\n+ * The above copyright notice and this permission notice shall be included in\n+ * all copies or substantial portions of the Software.\n+ *\n+ * THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\n+ * THE SOFTWARE.\n+ */\n+\n+#ifndef TRITON_ASCEND_MARK_REDUNDANT_REDUCE_INDEX_PASS_H\n+#define TRITON_ASCEND_MARK_REDUNDANT_REDUCE_INDEX_PASS_H\n+\n+#include \"mlir/Pass/Pass.h\"\n+#include \"llvm/ADT/StringRef.h\"\n+\n+namespace mlir::triton {\n+\n+// The index input equals the position along the reduction axis. The index\n+// result is still required; this attribute only describes the input.\n+inline constexpr llvm::StringLiteral kRedundantReduceIndexAttr =\n+    \"hivm.redundant_reduce_index\";\n+\n+std::unique_ptr<Pass> createMarkRedundantReduceIndexPass();\n+\n+} // namespace mlir::triton\n+\n+#endif // TRITON_ASCEND_MARK_REDUNDANT_REDUCE_INDEX_PASS_H"
+        },
+        {
+          "filename": "third_party/ascend/include/TritonToLinalg/Passes.h",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -24,6 +24,7 @@\n #define TRITON_ADAPTER_TRITON_TO_LINALG_CONVERSION_PASSES_H\n \n #include \"DeduplicateDebugNopsPass.h\"\n+#include \"MarkRedundantReduceIndexPass.h\"\n #include \"MarkTensorKindPass.h\"\n #include \"TritonToLinalgPass.h\"\n "
+        },
+        {
+          "filename": "third_party/ascend/include/TritonToLinalg/Passes.td",
+          "status": "modified",
+          "additions": 11,
+          "deletions": 0,
+          "patch": "@@ -28,6 +28,17 @@ def TritonToLinalg : Pass<\"triton-to-linalg\", \"mlir::ModuleOp\"> {\n     ];\n }\n \n+def MarkRedundantReduceIndex : Pass<\"mark-redundant-reduce-index\", \"mlir::ModuleOp\"> {\n+    let summary = \"Mark zero-based one-dimensional reduction index inputs as redundant\";\n+    let description = [{\n+        Annotates indexed min/max reductions whose index input is directly\n+        produced by a one-dimensional tt.make_range starting at zero with\n+        hivm.redundant_reduce_index. Run before TritonToLinalg so the range\n+        producer is still available. The input and result values are preserved.\n+    }];\n+    let constructor = \"triton::createMarkRedundantReduceIndexPass()\";\n+}\n+\n def MarkTensorKind : Pass<\"mark-tensor-kind\", \"mlir::ModuleOp\"> {\n     let summary = \"Mark tensor kind (INPUT/OUTPUT/INPUT_OUTPUT) on Triton function arguments\";\n     let constructor = \"triton::createMarkTensorKindPass()\";"
+        },
+        {
+          "filename": "third_party/ascend/lib/TritonToLinalg/CMakeLists.txt",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "patch": "@@ -12,6 +12,7 @@ add_triton_library(TritonToLinalg\n         HoistBroadcast.cpp\n         BlockPtrAnalysis.cpp\n         DescriptorConverter.cpp\n+        MarkRedundantReduceIndexPass.cpp\n         MarkTensorKindPass.cpp\n         DevicePrintRewrite.cpp\n         DeduplicateDebugNopsPass.cpp"
+        },
+        {
+          "filename": "third_party/ascend/lib/TritonToLinalg/MarkRedundantReduceIndexPass.cpp",
+          "status": "added",
+          "additions": 75,
+          "deletions": 0,
+          "patch": "new file mode 100644\n@@ -0,0 +1,75 @@\n+/*\n+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.\n+ *\n+ * Permission is hereby granted, free of charge, to any person obtaining a copy\n+ * of this software and associated documentation files (the \"Software\"), to deal\n+ * in the Software without restriction, including without limitation the rights\n+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n+ * copies of the Software, and to permit persons to whom the Software is\n+ * furnished to do so, subject to the following conditions:\n+ *\n+ * The above copyright notice and this permission notice shall be included in\n+ * all copies or substantial portions of the Software.\n+ *\n+ * THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\n+ * THE SOFTWARE.\n+ */\n+\n+#include \"TritonToLinalg/MarkRedundantReduceIndexPass.h\"\n+#include \"Utils/Utils.h\"\n+\n+#include \"mlir/IR/BuiltinOps.h\"\n+#include \"triton/Dialect/Triton/IR/Dialect.h\"\n+\n+namespace mlir::triton {\n+\n+#define GEN_PASS_DEF_MARKREDUNDANTREDUCEINDEX\n+#include \"ascend/include/TritonToLinalg/Passes.h.inc\"\n+\n+namespace {\n+\n+static bool hasRedundantIndex(ReduceOp op) {\n+  if (op.getNumOperands() != 2 || op.getNumResults() != 2 || op.getAxis() != 0)\n+    return false;\n+\n+  Value index = op.getOperand(1);\n+  auto indexType = dyn_cast<RankedTensorType>(index.getType());\n+  if (!indexType || indexType.getRank() != 1 ||\n+      !indexType.getElementType().isInteger(32))\n+    return false;\n+\n+  // Match the full, zero-based sequence directly. An offset, slice or\n+  // transformed index is not necessarily equal to the reduction position.\n+  auto range = index.getDefiningOp<MakeRangeOp>();\n+  if (!range || range.getStart() != 0 ||\n+      range.getEnd() != indexType.getShape()[0])\n+    return false;\n+\n+  // A second integer operand alone does not make this an indexed reduction.\n+  auto params = getReduceWithIndexParams(op);\n+  return succeeded(params) &&\n+         params->withIndexType != ReduceWithIndexType::None;\n+}\n+\n+struct MarkRedundantReduceIndexPass\n+    : impl::MarkRedundantReduceIndexBase<MarkRedundantReduceIndexPass> {\n+  void runOnOperation() override {\n+    getOperation().walk([](ReduceOp op) {\n+      if (hasRedundantIndex(op))\n+        op->setAttr(kRedundantReduceIndexAttr, UnitAttr::get(op.getContext()));\n+    });\n+  }\n+};\n+\n+} // namespace\n+\n+std::unique_ptr<Pass> createMarkRedundantReduceIndexPass() {\n+  return std::make_unique<MarkRedundantReduceIndexPass>();\n+}\n+\n+} // namespace mlir::triton"
+        },
+        {
+          "filename": "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 0,
+          "patch": "@@ -24,6 +24,7 @@\n #include \"ascend/include/TritonToLinalg/TritonOpConverter.h\"\n #include \"ascend/include/TritonMemoryAccess/MemoryAccessTags.h\"\n #include \"ascend/include/TritonToGraph/BlockBatching/ElementwiseModels.h\"\n+#include \"ascend/include/TritonToLinalg/MarkRedundantReduceIndexPass.h\"\n #include \"ascend/include/TritonToLinalg/MaskAnalysis.h\"\n #include \"ascend/include/TritonToLinalg/TritonToLinalgPass.h\"\n #include \"ascend/include/Utils/DebugUtils.h\"\n@@ -1641,6 +1642,9 @@ LogicalResult ReduceConverter::convertToTargetOpExtended(\n     addReduceWithIndexAttr(*params, rewriter, linalgOp);\n   }\n \n+  if (auto attr = op->getAttr(kRedundantReduceIndexAttr))\n+    linalgOp->setAttr(kRedundantReduceIndexAttr, attr);\n+\n   insertDebugNop(loc, rewriter);\n   if (isScalarReduce) {\n     SmallVector<Value> reduceResults;"
+        },
+        {
+          "filename": "third_party/ascend/triton_ascend.cc",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 0,
+          "patch": "@@ -245,6 +245,10 @@ void init_triton_ascend_passes_ttir(py::module &&m) {\n     pm.addPass(mlir::triton::createTritonToAnnotationPass());\n   });\n \n+  m.def(\"add_mark_redundant_reduce_index\", [](mlir::PassManager &pm) {\n+    pm.addPass(mlir::triton::createMarkRedundantReduceIndexPass());\n+  });\n+\n   m.def(\"add_triton_to_linalg\",\n         [](mlir::PassManager &pm, bool globalKernel, bool namedOps,\n            bool enableNd2nzOnVector, bool enableSelectAnalysis,"
+        },
+        {
+          "filename": "third_party/ascend/unittest/Conversion/General/TritonToLinalg/redundant_reduce_index.mlir",
+          "status": "added",
+          "additions": 164,
+          "deletions": 0,
+          "patch": "new file mode 100644\n@@ -0,0 +1,164 @@\n+// RUN: split-file %s %t\n+// RUN: triton-opt --mark-redundant-reduce-index %t/indexed.mlir | FileCheck %t/indexed.mlir --check-prefix=MARK\n+// RUN: triton-opt --mark-redundant-reduce-index --triton-to-linalg --canonicalize --cse %t/indexed.mlir | FileCheck %t/indexed.mlir --check-prefix=LOWER\n+// RUN: triton-opt --mark-redundant-reduce-index --triton-to-linalg=\"compile-on-910-95=true\" --canonicalize --cse %t/indexed.mlir | FileCheck %t/indexed.mlir --check-prefix=LOWER\n+// RUN: triton-opt --mark-redundant-reduce-index %t/not_indexed.mlir | FileCheck %t/not_indexed.mlir\n+\n+//--- indexed.mlir\n+\n+// Explicit tie breaking exercises ArgMaxConverter.\n+// MARK-LABEL: func.func @argmax\n+// MARK: tt.make_range {end = 16 : i32, start = 0 : i32}\n+// MARK: \"tt.reduce\"\n+// MARK: hivm.redundant_reduce_index\n+// LOWER-LABEL: func.func @argmax\n+// LOWER: %[[MAX:.*]]:2 = linalg.reduce\n+// LOWER-SAME: hivm.redundant_reduce_index\n+// LOWER-SAME: reduce_mode = \"max_with_index\"\n+// LOWER: %[[VALUE:.*]] = tensor.extract %[[MAX]]#0[]\n+// LOWER: %[[INDEX:.*]] = tensor.extract %[[MAX]]#1[]\n+// LOWER: {{^ *return}} %[[VALUE]], %[[INDEX]] : f32, i32\n+func.func @argmax(%values: tensor<16xf32>) -> (f32, i32) {\n+  %indices = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>\n+  %result:2 = \"tt.reduce\"(%values, %indices) <{axis = 0 : i32}> ({\n+  ^bb0(%lhs: f32, %li: i32, %rhs: f32, %ri: i32):\n+    %equal = arith.cmpf oeq, %lhs, %rhs : f32\n+    %left = arith.cmpi slt, %li, %ri : i32\n+    %tie = arith.andi %equal, %left : i1\n+    %greater = arith.cmpf ogt, %lhs, %rhs : f32\n+    %choose = arith.ori %greater, %tie : i1\n+    %value = arith.select %choose, %lhs, %rhs : f32\n+    %index = arith.select %choose, %li, %ri : i32\n+    tt.reduce.return %value, %index : f32, i32\n+  }) : (tensor<16xf32>, tensor<16xi32>) -> (f32, i32)\n+  return %result#0, %result#1 : f32, i32\n+}\n+\n+// A simple comparison exercises the extended ReduceConverter path.\n+// MARK-LABEL: func.func @argmin\n+// MARK: \"tt.reduce\"\n+// MARK: hivm.redundant_reduce_index\n+// LOWER-LABEL: func.func @argmin\n+// LOWER: %[[MIN:.*]]:2 = linalg.reduce\n+// LOWER-SAME: hivm.redundant_reduce_index\n+// LOWER-SAME: reduce_mode = \"min_with_index\"\n+// LOWER: %[[VALUE:.*]] = tensor.extract %[[MIN]]#0[]\n+// LOWER: %[[INDEX:.*]] = tensor.extract %[[MIN]]#1[]\n+// LOWER: {{^ *return}} %[[VALUE]], %[[INDEX]] : i32, i32\n+func.func @argmin(%values: tensor<16xi32>) -> (i32, i32) {\n+  %indices = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>\n+  %result:2 = \"tt.reduce\"(%values, %indices) <{axis = 0 : i32}> ({\n+  ^bb0(%lhs: i32, %li: i32, %rhs: i32, %ri: i32):\n+    %less = arith.cmpi slt, %lhs, %rhs : i32\n+    %value = arith.select %less, %lhs, %rhs : i32\n+    %index = arith.select %less, %li, %ri : i32\n+    tt.reduce.return %value, %index : i32, i32\n+  }) : (tensor<16xi32>, tensor<16xi32>) -> (i32, i32)\n+  return %result#0, %result#1 : i32, i32\n+}\n+\n+// MARK-LABEL: func.func @nonzero_start\n+// MARK-NOT: hivm.redundant_reduce_index\n+// MARK: {{^ *return}}\n+// LOWER-LABEL: func.func @nonzero_start\n+// LOWER-NOT: hivm.redundant_reduce_index\n+// LOWER: {{^ *return}}\n+func.func @nonzero_start(%values: tensor<16xf32>) -> (f32, i32) {\n+  %indices = tt.make_range {end = 32 : i32, start = 16 : i32} : tensor<16xi32>\n+  %result:2 = \"tt.reduce\"(%values, %indices) <{axis = 0 : i32}> ({\n+  ^bb0(%lhs: f32, %li: i32, %rhs: f32, %ri: i32):\n+    %greater = arith.cmpf ogt, %lhs, %rhs : f32\n+    %value = arith.select %greater, %lhs, %rhs : f32\n+    %index = arith.select %greater, %li, %ri : i32\n+    tt.reduce.return %value, %index : f32, i32\n+  }) : (tensor<16xf32>, tensor<16xi32>) -> (f32, i32)\n+  return %result#0, %result#1 : f32, i32\n+}\n+\n+// Only rank-one index inputs are in scope, even for a broadcasted range.\n+// MARK-LABEL: func.func @broadcast_index\n+// MARK-NOT: hivm.redundant_reduce_index\n+// MARK: {{^ *return}}\n+// LOWER-LABEL: func.func @broadcast_index\n+// LOWER-NOT: hivm.redundant_reduce_index\n+// LOWER: {{^ *return}}\n+func.func @broadcast_index(%values: tensor<2x16xf32>) -> (tensor<2xf32>, tensor<2xi32>) {\n+  %range = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>\n+  %expanded = tt.expand_dims %range {axis = 0 : i32} : tensor<16xi32> -> tensor<1x16xi32>\n+  %indices = tt.broadcast %expanded : tensor<1x16xi32> -> tensor<2x16xi32>\n+  %result:2 = \"tt.reduce\"(%values, %indices) <{axis = 1 : i32}> ({\n+  ^bb0(%lhs: f32, %li: i32, %rhs: f32, %ri: i32):\n+    %greater = arith.cmpf ogt, %lhs, %rhs : f32\n+    %value = arith.select %greater, %lhs, %rhs : f32\n+    %index = arith.select %greater, %li, %ri : i32\n+    tt.reduce.return %value, %index : f32, i32\n+  }) : (tensor<2x16xf32>, tensor<2x16xi32>) -> (tensor<2xf32>, tensor<2xi32>)\n+  return %result#0, %result#1 : tensor<2xf32>, tensor<2xi32>\n+}\n+\n+// MARK-LABEL: func.func @external_index\n+// MARK-NOT: hivm.redundant_reduce_index\n+// MARK: {{^ *return}}\n+// LOWER-LABEL: func.func @external_index\n+// LOWER-NOT: hivm.redundant_reduce_index\n+// LOWER: {{^ *return}}\n+func.func @external_index(%values: tensor<16xf32>, %indices: tensor<16xi32>) -> (f32, i32) {\n+  %result:2 = \"tt.reduce\"(%values, %indices) <{axis = 0 : i32}> ({\n+  ^bb0(%lhs: f32, %li: i32, %rhs: f32, %ri: i32):\n+    %greater = arith.cmpf ogt, %lhs, %rhs : f32\n+    %value = arith.select %greater, %lhs, %rhs : f32\n+    %index = arith.select %greater, %li, %ri : i32\n+    tt.reduce.return %value, %index : f32, i32\n+  }) : (tensor<16xf32>, tensor<16xi32>) -> (f32, i32)\n+  return %result#0, %result#1 : f32, i32\n+}\n+\n+// MARK-LABEL: func.func @transformed_index\n+// MARK-NOT: hivm.redundant_reduce_index\n+// MARK: {{^ *return}}\n+// LOWER-LABEL: func.func @transformed_index\n+// LOWER-NOT: hivm.redundant_reduce_index\n+// LOWER: {{^ *return}}\n+func.func @transformed_index(%values: tensor<16xf32>, %offset: tensor<16xi32>) -> (f32, i32) {\n+  %range = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>\n+  %indices = arith.addi %range, %offset : tensor<16xi32>\n+  %result:2 = \"tt.reduce\"(%values, %indices) <{axis = 0 : i32}> ({\n+  ^bb0(%lhs: f32, %li: i32, %rhs: f32, %ri: i32):\n+    %greater = arith.cmpf ogt, %lhs, %rhs : f32\n+    %value = arith.select %greater, %lhs, %rhs : f32\n+    %index = arith.select %greater, %li, %ri : i32\n+    tt.reduce.return %value, %index : f32, i32\n+  }) : (tensor<16xf32>, tensor<16xi32>) -> (f32, i32)\n+  return %result#0, %result#1 : f32, i32\n+}\n+\n+//--- not_indexed.mlir\n+\n+// A range reduced as data is not an index input.\n+// CHECK-LABEL: func.func @sum_range\n+// CHECK-NOT: hivm.redundant_reduce_index\n+// CHECK: {{^ *return}}\n+func.func @sum_range() -> i32 {\n+  %range = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>\n+  %result = \"tt.reduce\"(%range) <{axis = 0 : i32}> ({\n+  ^bb0(%lhs: i32, %rhs: i32):\n+    %sum = arith.addi %lhs, %rhs : i32\n+    tt.reduce.return %sum : i32\n+  }) : (tensor<16xi32>) -> i32\n+  return %result : i32\n+}\n+\n+// Two operands alone do not imply an indexed reduction.\n+// CHECK-LABEL: func.func @pair_sum\n+// CHECK-NOT: hivm.redundant_reduce_index\n+// CHECK: {{^ *return}}\n+func.func @pair_sum(%values: tensor<16xf32>) -> (f32, i32) {\n+  %range = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>\n+  %result:2 = \"tt.reduce\"(%values, %range) <{axis = 0 : i32}> ({\n+  ^bb0(%lhs: f32, %li: i32, %rhs: f32, %ri: i32):\n+    %value = arith.addf %lhs, %rhs : f32\n+    %sum = arith.addi %li, %ri : i32\n+    tt.reduce.return %value, %sum : f32, i32\n+  }) : (tensor<16xf32>, tensor<16xi32>) -> (f32, i32)\n+  return %result#0, %result#1 : f32, i32\n+}"
+        },
+        {
+          "filename": "third_party/ascend/unittest/pytest_ut/test_compiler_layout_memory_contract.py",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 0,
+          "patch": "@@ -1048,6 +1048,7 @@ def test_ttir_to_linalg_merge_concat_load_buffer_is_a5_only(\n         add_triton_to_hfusion=noop,\n         add_triton_to_llvm=noop,\n         add_bubble_up_operation=noop,\n+        add_mark_redundant_reduce_index=noop,\n         add_triton_to_linalg=noop,\n         add_merge_concat_load_buffer=lambda _pm: merge_calls.append(arch),\n     )\n@@ -1119,6 +1120,7 @@ def test_ttir_to_linalg_dynamic_cv_pipeline_is_a5_only(\n         add_triton_to_hfusion=noop,\n         add_triton_to_llvm=noop,\n         add_bubble_up_operation=noop,\n+        add_mark_redundant_reduce_index=noop,\n         add_triton_to_linalg=noop,\n         add_merge_concat_load_buffer=noop,\n         set_enable_buffer_insert_optimization=noop,\n"
+        }
+      ]
+    },
+    {
+      "sha": "45be25c8df4cd6d33b3f1cec958868d5e536446e",
+      "author": {
+        "name": "elstainniles",
+        "email": "86865808+elstainniles@users.noreply.github.com"
+      },
+      "date": "2026-12-05T16:20:19+08:00",
+      "message": "[TritonToGraph](fix) reuse static auto declines before launch preparation (#3697)\n\nStage3-PR: 3697\nStage3-Original: c4afa2a2f9a8071d97cd63f2a7bdf3a7b3d2a93b\nStage3-Source-Replay: f454deecb8d795f2343b1683a93dca0345d182b8\nStage3-Main: bb8f894347deba5d9bfe26dd45f1011ed8a14d16",
+      "parents": [
+        "bb8f894347deba5d9bfe26dd45f1011ed8a14d16"
+      ],
+      "stats": {
+        "total_additions": 199,
+        "total_deletions": 6,
+        "files_changed": 3
+      },
+      "files": [
+        {
+          "filename": "third_party/ascend/backend/block_batching.py",
+          "status": "modified",
+          "additions": 34,
+          "deletions": 6,
+          "patch": "@@ -182,11 +182,19 @@ def _prepare_launch(fn, args, kwargs, grid, warmup, device, backend, binding=Non\n     from triton.runtime.jit import compute_cache_key\n     kernels, key_cache = fn.device_caches[device][:2]\n     baseline_key = compute_cache_key(key_cache, specialization, _baseline_options(raw_options))\n+    kernel = kernels.get(baseline_key + \":block_auto\")\n     # A plain eager specialization also serves later grids. Do not trigger\n     # optional auto compilation merely because a warmed grid grows; existing\n     # automatic bundles retain their selection and grid-dependent CV policy.\n-    if kernels.get(baseline_key) is not None and kernels.get(baseline_key + \":block_auto\") is None:\n+    if kernels.get(baseline_key) is not None and kernel is None:\n         return baseline()\n+    if binding is not None:\n+        binding[\"baseline_key\"] = baseline_key\n+        if not warmup and getattr(kernel, \"_block_auto_static_decline\", False):\n+            # A TTIR refusal needs no new tensor-layout or JSON contract.\n+            # Keep the bundle itself for launch hooks and public diagnostics.\n+            binding[\"prepared\"] = kernel\n+            return baseline()\n     arguments = {\n         name: _argument(value)\n         for (name, value), spec in zip(bound.items(), specialization)\n@@ -357,7 +365,8 @@ class _BatchLaunchHandler:\n         kwargs, grid, family = _prepare_launch(fn, args, kwargs, grid, warmup, device, backend, binding=binding)\n         if binding and kwargs.get(\"block_batching_factor\", 1) == 1:\n             return jit_tail(args, kwargs, grid, warmup, device, stream, bound=binding[\"bound\"],\n-                            specialization=binding[\"specialization\"], raw_options=_baseline_options(binding[\"options\"]))\n+                            specialization=binding[\"specialization\"], raw_options=_baseline_options(binding[\"options\"]),\n+                            prepared=binding.get(\"prepared\"))\n         # Preserve pre-run hooks, cache identity and single callback evaluation\n         # without adding a hook to the common JIT frontend.\n         bind = None if warmup else lambda: fn.device_caches[device][4](*args, **kwargs)[0]\n@@ -381,10 +390,7 @@ class _BatchLaunchHandler:\n             baseline_key = None\n             grid_key = None\n             if binding:\n-                from triton.runtime.jit import compute_cache_key\n-\n-                baseline_key = compute_cache_key(fn.device_caches[device][1], binding[\"specialization\"],\n-                                                 _baseline_options(binding[\"options\"]))\n+                baseline_key = binding[\"baseline_key\"]\n                 # Ordinary kernels and automatic bundles must never shadow each\n                 # other when the same specialization crosses the core boundary.\n                 memory_key = baseline_key + \":block_auto\"\n@@ -418,6 +424,27 @@ def get_launch_handler():\n     return _launch_handler\n \n \n+def _static_auto_decline(kernel):\n+    \"\"\"Only complete, deterministic VV refusals can skip launch preparation.\"\"\"\n+    from .block_batching_worker import _cacheable_decline\n+\n+    selection = kernel.block_auto_selection\n+    plan = selection.get(\"candidate_plan\", {})\n+    candidates, declines = plan.get(\"candidates\", ()), plan.get(\"declines\", ())\n+    if (not candidates or selection.get(\"selected_factor\") != 1 or kernel.candidate is not None\n+            or selection.get(\"failure_kind\") or selection.get(\"compile_rejections\")\n+            or hasattr(kernel, \"block_auto_cache_grid\")\n+            or any(row.get(\"cv\") for row in selection.get(\"candidates\", {}).values())):\n+        return False\n+    planned = {(p[\"axis\"], p[\"factor\"]) for p in candidates}\n+    rejected = {(p[\"axis\"], p[\"factor\"]) for p in declines}\n+    return planned == rejected and all(\n+        _cacheable_decline({k: v\n+                            for k, v in p.items()\n+                            if k not in (\"axis\", \"factor\")})\n+        for p in declines)\n+\n+\n def initialize_auto_kernel(cache, kernel):\n     \"\"\"Share identical automatic decisions within the native per-device cache.\n \n@@ -434,6 +461,7 @@ def initialize_auto_kernel(cache, kernel):\n         key = (\"block_auto_kernel\", kernel.hash, repr(kernel.block_batching), repr(kernel.block_auto_selection))\n         kernel = cache.setdefault(key, kernel)\n         kernel._init_handles()\n+        kernel._block_auto_static_decline = _static_auto_decline(kernel)\n         # Initialization may fail or replace a candidate with its baseline.\n         # Remember the resolved object only after initialization succeeds.\n         cache[initialized_key] = kernel"
+        },
+        {
+          "filename": "third_party/ascend/unittest/pytest_ut/test_block_batching_decline_reuse.py",
+          "status": "added",
+          "additions": 128,
+          "deletions": 0,
+          "patch": "new file mode 100644\n@@ -0,0 +1,128 @@\n+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.\n+\"\"\"Reuse deterministic refusals without losing the JIT/bundle launch contract.\"\"\"\n+from collections import namedtuple\n+from copy import deepcopy\n+from unittest.mock import Mock\n+\n+import pytest\n+from test_block_batching_small_grid import host, jit_source, assign_npu  # noqa: F401\n+\n+\n+@pytest.fixture\n+def declined(host, monkeypatch):\n+    selection = dict(\n+        selected_factor=1, candidates={\"unmerged\": dict(cv=False)}, compile_rejections=[], candidate_plan=dict(\n+            candidates=[dict(axis=-1, factor=f) for f in (2, 4)],\n+            declines=[dict(axis=-1, factor=f, stage=\"ttir\", reason=\"UNSUPPORTED_ADDRESS_EXPRESSION\") for f in (2, 4)]))\n+    compile_kernel = host.fn._do_compile\n+\n+    def compile_bundle(*args):\n+        base = compile_kernel(*args)\n+        if not hasattr(base, \"baseline\"):\n+            return base\n+        base = base.baseline\n+        base.metadata = namedtuple(\"Metadata\", [\"mix_mode\"])(\"aiv\")\n+        base.hash = args[0]\n+        base._init_handles = lambda: None\n+        base.run = lambda *a: host.events.append((\"launch\", False, a[:3], a[7:9]))\n+        report = dict(compile_status=\"DISABLED\", requested_factor=1, applied_factor=1, reason=\"LOWEST_TTIR_SCORE\")\n+        kernel = host.batching.BatchKernel(base, None, host.batching.BatchRequest(), report, [], publish_manifest=False)\n+        kernel.block_auto_selection = deepcopy(selection)\n+        host.fn.device_caches[args[2]][0][args[0]] = kernel\n+        return kernel\n+\n+    monkeypatch.setattr(host.fn, \"_do_compile\", compile_bundle)\n+    host.selection = selection\n+    return host\n+\n+\n+@pytest.mark.parametrize(\"explicit_auto\", [False, True])\n+def test_declined_bundle_reuses_binding_and_preserves_launch_interface(declined, monkeypatch, explicit_auto):\n+    env = declined\n+    options = dict(block_batching_factor=\"auto\") if explicit_auto else {}\n+    first = env.run((128, ), **options)\n+    forbidden = Mock(side_effect=AssertionError(\"repeated auto preparation\"))\n+    monkeypatch.setattr(env.batching, \"_argument\", forbidden)\n+    monkeypatch.setattr(env.batching.json, \"dumps\", forbidden)\n+    monkeypatch.setattr(env.fn, \"_do_compile\", forbidden)\n+    env.backend.prepare_block_compile_options.side_effect = forbidden\n+    knobs = env.namespace[\"knobs\"].runtime\n+    knobs.launch_enter_hook, knobs.launch_exit_hook = object(), object()\n+    env.tensor.shape = (32768, )\n+    for grid in ((256, ), [256], Mock(return_value=(256, ))):\n+        env.events.clear()\n+        assert env.run(grid, **options) is first\n+        assert env.events.count(\"bind\") == 1\n+        assert (\"launch\", False, (256, 1, 1), (knobs.launch_enter_hook, knobs.launch_exit_hook)) in env.events\n+        assert first.last_launch[\"applied_factor\"] == 1\n+        assert first.last_launch[\"original_grid\"] == (256, 1, 1)\n+        assert first.block_auto_selection == env.selection\n+        if isinstance(grid, Mock):\n+            grid.assert_called_once()\n+    forbidden.assert_not_called()\n+\n+\n+@pytest.mark.parametrize(\"change\", [\"partial\", \"score\", \"resource\", \"failure\", \"cv\", \"empty\", \"compile\"])\n+def test_other_f1_decisions_still_prepare_contract(declined, monkeypatch, change):\n+    selection = declined.selection\n+    plan = selection[\"candidate_plan\"]\n+    if change == \"partial\":\n+        plan[\"declines\"].pop()\n+    elif change == \"score\":\n+        plan[\"declines\"] = []\n+    elif change == \"resource\":\n+        plan[\"declines\"][0][\"reason\"] = \"RESOURCE_LIMIT\"\n+    elif change == \"failure\":\n+        selection[\"failure_kind\"] = \"Timeout\"\n+    elif change == \"cv\":\n+        selection[\"candidates\"][\"unmerged\"][\"cv\"] = True\n+    elif change == \"empty\":\n+        plan.update(candidates=[], declines=[])\n+    else:\n+        selection[\"compile_rejections\"] = [dict(reason=\"OutOfResources\")]\n+    first = declined.run((128, ))\n+    assert not first._block_auto_static_decline\n+    inspect = Mock(wraps=declined.batching._argument)\n+    monkeypatch.setattr(declined.batching, \"_argument\", inspect)\n+    assert declined.run((128, )) is first\n+    assert inspect.call_count > 0\n+\n+\n+def test_specializations_devices_and_cleared_caches_analyze_again(declined, monkeypatch):\n+    env = declined\n+    first = env.run((128, ))\n+    inspect = Mock(wraps=env.batching._argument)\n+    monkeypatch.setattr(env.batching, \"_argument\", inspect)\n+    for options in (dict(enable_hivm_batch_matmul=True), dict(device=1)):\n+        inspect.reset_mock()\n+        assert env.run((128, ), **options) is not first\n+        assert inspect.call_count > 0\n+    bind = env.fn.device_caches[0][4]\n+\n+    def changed_specialization(*args, **kwargs):\n+        bound, specs, options = bind(*args, **kwargs)\n+        return bound, [(\"*fp16\", None), *specs[1:]], options\n+\n+    env.fn.device_caches[0][4] = changed_specialization\n+    inspect.reset_mock()\n+    assert env.run((128, )) is not first\n+    assert inspect.call_count > 0\n+    env.fn.device_caches[0][0].clear()\n+    env.fn.device_caches[0][1].clear()\n+    inspect.reset_mock()\n+    assert env.run((128, )) is not first\n+    assert inspect.call_count > 0\n+\n+\n+def test_warmup_and_capture_keep_existing_lifecycle(declined, monkeypatch):\n+    env = declined\n+    first = env.run((128, ), warmup=True)\n+    assert first.last_launch[\"runtime_status\"] == \"NOT_LAUNCHED\"\n+    assert not getattr(first, \"_block_auto_static_decline\", False)\n+    assert env.run((128, )) is first\n+    assert first._block_auto_static_decline\n+    env.events.clear()\n+    assert env.run((128, ), warmup=True) is first\n+    assert not any(isinstance(e, tuple) and e[0] == \"launch\" for e in env.events)\n+    monkeypatch.setattr(env.batching, \"_capture_state\", lambda: True)\n+    assert env.run((128, )) is first.baseline"
+        },
+        {
+          "filename": "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "status": "modified",
+          "additions": 37,
+          "deletions": 0,
+          "patch": "@@ -17,6 +17,43 @@ def pointwise(X, Y, N: tl.constexpr, B: tl.constexpr):\n     tl.store(Y + i, x * 2 + 1, i < N)\n \n \n+@triton.jit\n+def indirect_scatter_rows(X, Rows, Y, B: tl.constexpr):\n+    rows = tl.program_id(0) * 2 + tl.arange(0, 2)\n+    col = tl.arange(0, B)\n+    x = tl.load(X + rows[:, None] * B + col[None, :])\n+    for k in range(2):\n+        dst = tl.load(Rows + rows * 2 + k)\n+        tl.store(Y + dst[:, None] * B + col[None, :], x)\n+\n+\n+def test_static_decline_reuses_bundle_without_launch_preparation(monkeypatch):\n+    require_batching_target(monkeypatch)\n+    from triton.backends.ascend import block_batching\n+\n+    indirect_scatter_rows.device_caches.clear()\n+    x = torch.randn((512, 32), device=\"npu\")\n+    rows = torch.randperm(1024, device=\"npu\", dtype=torch.int32)\n+    y = torch.empty((1024, 32), device=\"npu\")\n+    first = indirect_scatter_rows[(128, )](x, rows, y, B=32)\n+    assert first._block_auto_static_decline\n+    torch.testing.assert_close(y[rows[:512].long()], x[:256].repeat_interleave(2, dim=0), rtol=0, atol=0)\n+\n+    def forbidden(*args, **kwargs):\n+        raise AssertionError(\"static refusal repeated automatic launch preparation\")\n+\n+    monkeypatch.setattr(block_batching, \"_argument\", forbidden)\n+    monkeypatch.setattr(block_batching.json, \"dumps\", forbidden)\n+    monkeypatch.setattr(indirect_scatter_rows, \"_do_compile\", forbidden)\n+    rows = torch.randperm(1024, device=\"npu\", dtype=torch.int32)\n+    for grid in ((256, ), [256], lambda _: (256, )):\n+        result = indirect_scatter_rows[grid](x, rows, y, B=32)\n+        assert result is first\n+        assert result.last_launch[\"applied_factor\"] == 1\n+        assert result.last_launch[\"original_grid\"] == (256, 1, 1)\n+        torch.testing.assert_close(y[rows.long()], x.repeat_interleave(2, dim=0), rtol=0, atol=0)\n+\n+\n @triton.jit\n def grid_values(Y):\n     x, y, z = tl.program_id(0), tl.program_id(1), tl.program_id(2)\n"
+        }
+      ]
+    }
+  ]
+}

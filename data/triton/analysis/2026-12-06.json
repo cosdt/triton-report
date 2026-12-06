@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-06",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-07T07:46:35.873398+08:00",
+  "daily_summary": "当日变更聚焦于 Triton GPU 后端的 gather 布局优化（放宽 warp-local gather 条件并改进 OptimizeThreadLocality 的 sizePerThread 策略）、Membar 分析对 warp_group_dot_wait 描述符前向追踪以消除多余 cluster barrier、线程谓词 lowering 保留 warp ID 一致性提示以帮助 ptxas 生成 uniform 分支，以及 triton_kernels 基准脚本对非持久化 matmul 的 Proton profile 解析修复。核心代码改动集中在 TritonGPU 布局/优化与 NVIDIA 专属的 Membar 与 lowering 路径。",
+  "ascend_impact_summary": "当日四个 commit 对 triton-ascend 均无实质影响：gather 布局优化涉及 TritonGPU 布局与 OptimizeThreadLocality pass（Ascend 不走 TTGIR 路径）；Membar 与 M2Barrier/Lowering 变更位于 NVIDIA 专属方言与 ptxas 提示相关代码；bench_dense_matmul 仅为 triton_kernels 基准脚本修复。全部未命中 Ascend 的必然/可能影响路径，无需更新 triton-ascend 测试。",
+  "commits": [
+    {
+      "sha": "66f6923cd4f8121d00c5bfd8958c8ad245c5f8b2",
+      "comment": "放宽 warp-local gather 判定：GatherLoweringHelper::isWarpLocal 不再要求索引张量在 gather 轴上的 block/warp 基为零（索引元素由线程自身持有，源元素位置仅取决于索引值与其他维度位置），同时 OptimizeThreadLocality 的 setOptimizedGatherLayout 将 gather 轴的 sizePerThread 从 max(src,idx)/threadsPerWarp 改为 src/threadsPerWarp，避免为索引维过度分配寄存器，使 emitWarpLocalGather 的 shuffle+select 数量大幅减少。修改涉及 TritonGPU 布局分析与 OptimizeThreadLocality，附带 lit 测试（tritongpu_to_llvm、optimize-locality）。潜在风险：layout 选择属启发式，少数线程局部（无 shuffle）场景可能变慢（PR 数据显示约 9% 的 2d warp-local 场景变慢），且可能改变 layout 转换数量；但整体基准显著改善。",
+      "tags": [
+        "performance",
+        "refactor",
+        "medium-risk",
+        "tritongpu"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 lib/Analysis/Utility.cpp（GatherLoweringHelper）、lib/Dialect/TritonGPU/Transforms/OptimizeThreadLocality.cpp 及对应 lit 测试，属 Ascend 不使用的 TritonGPU 布局分析与 GPU lowering 路径（Ascend 跳过 TTGIR，直接 TTIR→Linalg/HIVM）。",
+        "testing": "无影响。测试文件为 test/Conversion/tritongpu_to_llvm.mlir 与 test/TritonGPU/optimize-locality.mlir，均为 TritonGPU/NVIDIA 路径的 lit 测试，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[BACKEND] Relax index layout condition for warp-local gather (#13139)\n\nCurrently `isWarpLocal` requires both the source and index layouts to\nhave zero block/warp bases on the gather axis. The index part is not\nnecessary: a thread only uses its own index elements, and which source\nelement to read depends only on the index value and its position on the\nother dimensions.\n\nRemoving this condition also allows the gather path of\n`OptimizeThreadLocality` to use `src_size / threadsPerWarp` instead of\n`max(src_size, idx_size) / threadsPerWarp` for `sizePerThread` on the\ngather axis. As far as I can tell from #10838, the `std::max` was only\nadded to avoid tripping this condition (@Jokeren).\n\nAllocating more registers per thread than necessary makes the warp-local\ngather slower: `emitWarpLocalGather` emits one shuffle+select for every\npair of (index register, source register on the gather axis) per thread,\nand taking the max increases both. For example, with src `[2,64]` and\nidx `[2,256]` on 4 warps, upstream emits 8 × 8 = 64 shuffles per thread\nand with this PR 4 × 2 = 8.\n\nThe tradeoff is more delicate when taking the max makes the layout\nthread local (selects only, no shuffles), but the benchmarks still\nfavour this change in the overwhelming majority of those cases(see\nbelow). It's possible to cost model this but i'm not sure if there's any\npractical necessity.\n\n<details>\n<summary>benchmark results:</summary>\n\n```py\n# Measured on RTX 4090/B200 with int32 data\n# Time per iteration = (t(1000 iterations) - t(200 iterations)) / 800,\n# each t the median of 11 launches with grid=(128,).\n# The 1-D kernel is the same without the second dimension.\n\n@triton.jit\ndef test_gather(s_ptr, i_ptr, o_ptr, iters, S0: tl.constexpr, S1: tl.constexpr,\n                I0: tl.constexpr, I1: tl.constexpr, AXIS: tl.constexpr):\n    so = tl.arange(0, S0)[:, None] * S1 + tl.arange(0, S1)[None, :]\n    io = tl.arange(0, I0)[:, None] * I1 + tl.arange(0, I1)[None, :]\n    base = tl.program_id(0) * I0 * I1\n    for i in range(iters):\n        src = tl.load(s_ptr + so)\n        idx = tl.load(i_ptr + io)\n        tl.store(o_ptr + base + io, tl.gather(src, idx, AXIS))\n```\n\nTested exhaustively over all power-of-two shapes within the following\nranges:\n\n1d: both src/idx shapes ≤ 2048\n\n2d: gather axis: src ≤ 256, idx ≤ 2048, other axis: both ≤ 128, total\nelements ≤ 16384\n\n`num_warps` = [1,2,4,8]\n\n1d (commit 1 changes the IR in 90 of 484 cases, commit 2 none):\n\nthese gathers move from the shared memory path to the warp-local path\nbecause of the removed index check alone (`OptimizeThreadLocality` bails\nat `rank == 1`). In practice it happens when `src_size ≤ 32 < idx_size`\nand `num_warps ≥ 2`.\n\n2d (commits 1+2 change the IR in 2641\\* of 4936 cases; commit 1 alone\nnone):\n\nthese are shapes with `src_size < idx_size` on the gather axis that\nalready take the warp-local path upstream, and removing the `std::max`\nonly changes the layout assigned by `OptimizeThreadLocality`.\n\n\\*excluding 55 cases where local compilation takes > 20s.\n\nSpeedup on RTX 4090:\n\n| speedup | 1d (commit 1) | 2d (commit 1 + 2) |\n| --- | --- | --- |\n| total | 90 | 2641 |\n| > 10x | 0 | 343 (13%) |\n| 3x – 10x | 0 | 645 (24%) |\n| 1.5x – 3x | 20 | 731 (28%) |\n| 1.05x – 1.5x | 35 | 541 (20%) |\n| 0.95x – 1.05x | 30 | 185 (7%) |\n| 0.8x – 0.95x | 5 | 137 (5%) |\n| &lt; 0.8x | 0 | 59 (2%)\\*\\* |\n| median | 1.15x | 2.10x |\n| min – max | 0.91x – 1.88x | 0.45x – 1417x |\n\nOn B200 (up to 8 cases sampled from each band of the 4090 table):\n\n| speedup on 4090 | 1d: 4090 → B200 (median) | 2d: 4090 → B200 (median)\n|\n| --- | --- | --- |\n| > 10x | — | 35.9x → 70.1x |\n| 3x – 10x | — | 4.14x → 4.50x |\n| 1.5x – 3x | 1.77x → 1.45x | 1.77x → 2.55x |\n| 1.05x – 1.5x | 1.26x → 1.26x | 1.30x → 1.42x |\n| 0.95x – 1.05x | 1.00x → 1.04x | 1.01x → 1.15x |\n| 0.8x – 0.95x | 0.92x → 1.04x | 0.87x → 1.13x |\n| &lt; 0.8x | — | 0.74x → 0.90x |\n\nThe 2d cases are overall more favourable on B200. In 1d the range\nnarrows: the largest gains are smaller, and none of the sampled cases\nare slower.\n\n\\*\\*2d cases can get slower for 2 reasons:\n\n1. upstream happens to need fewer layout conversions. This is hard to\npredict and goes both ways: the PR have fewer layout conversions in 401\ncases and more in 139.\n\n2. the upstream version’s layout is thread local, while the PR’s is not.\nThis is common (1576 of the 2641 cases), but only 136 of them (9%) are\nslower on the 4090. The 38 with speedup ≤ 0.8 all have <= 8 elements (34\nof which only 2 or 4) on the source gather axis, where it’s probably\nmore natural & performant to write `tl.where` chains instead of a\ngather.\n\n</details>"
+    },
+    {
+      "sha": "933da0f08816ea2cbf8e5ff3594afe3e8c0990de",
+      "comment": "修复 triton_kernels 的 bench_dense_matmul.py 在 --profile-dir 下读取 Proton profile 失败的问题：read_proton_matmul_avg_ms 原先只匹配 _p_matmul 帧，而 opt_flags 选择 is_persistent=False 时实际启动的是 _matmul，导致默认参数（无 TMA 的 pre-Hopper）或每 SM 少于两 tile 的形状抛 RuntimeError。改为 startswith((\"_p_matmul\", \"_matmul\")) 同时接受两种帧，指标一致故其余逻辑不变。纯基准脚本修复，无测试，属 triton_kernels 目录。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "tooling"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更仅位于 python/triton_kernels/bench/bench_dense_matmul.py，是 CUDA 侧基准脚本对 Proton profile 的解析逻辑，不涉及 Ascend 后端、编译流水线或驱动接口。",
+        "testing": "无影响。该脚本不在测试套件覆盖范围，变更不涉及任何 Ascend 相关测试。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[triton_kernels] Fix bench_dense_matmul --profile-dir with non-persistent matmul (#13140)\n\n`bench_dense_matmul.py --profile-dir` reads the matmul time back from\nthe Proton profile, but `read_proton_matmul_avg_ms` only looks for\n`_p_matmul` frames. `matmul` launches `_matmul` instead whenever\n`opt_flags` picks `is_persistent=False`, so the script fails with\n\n```\nRuntimeError: No matmul kernel found in Proton profile ...\n```\n\nThis happens with the default arguments on any pre-Hopper GPU (no TMA),\nand on Hopper and newer for shapes with fewer than two tiles per SM,\ne.g. `--m 512 --n 512`.\n\nThis PR accepts frames from either kernel. Both carry the same metrics,\nso the rest of the function is unchanged.\n\nChecked by running the script with and without `--profile-dir`, before\nand after the change:\n\n| GPU | args | before | after (`--profile-dir`) | cuda_graph |\n| --- | --- | --- | --- | --- |\n| RTX A5000 (sm_86) | defaults (8192³) | RuntimeError | 14.305 ms / 76.9\nTFLOPS | 14.379 ms |\n| RTX A5000 (sm_86) | `--m 512 --n 512` | RuntimeError | 0.073 ms |\n0.083 ms |\n| RTX 5060 Laptop (sm_120) | `--m 512 --n 512` | RuntimeError | 0.153 ms\n| 0.153 ms |\n| RTX 5060 Laptop (sm_120) | defaults (`_p_matmul`) | 29.892 ms | 29.874\nms | 29.916 ms |\n\nNumbers are for `transpose_w=False`. The A5000 runs used the 3.9.0 wheel\nwith `triton_kernels` from `v3.9.0` plus this patch; the benchmark\nscript is identical there and on main. The Proton number for `--m 512\n--n 512` on the A5000 is lower than cuda_graph because the profile path\nonly reports the matmul kernel, not the split-k `_reduce_forward` that\nfollows it; that is existing behaviour.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n- [x] This PR does not need a test because `it only changes how a\nbenchmark script parses its Proton profile; the scripts under\npython/triton_kernels/bench are not covered by the test suite, and the\nfix was checked by running the script on sm_86 and sm_120`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)\n\nCo-authored-by: and-landy <197693930+and-landy@users.noreply.github.com>"
+    },
+    {
+      "sha": "1a440b52a6da12e98f6d9545c71f4ac132615dce",
+      "comment": "Membar 分析增强：ttng.warp_group_dot_wait 会把各描述符操作数按相同索引前向到结果，Membar 原先在 wait 处终止局部性遍历，导致仅由其所属 CTA 使用的描述符也触发额外 cluster barrier。SmemModel.cpp 的 usesStayLocal 现在识别 WarpGroupDotWaitOp 并将 use 对应的结果加入 worklist 继续追踪；MBarrierUtilities.cpp 的 hasCrossCTASharedAccess 将 WarpGroupDotWaitOp 归为 CTA-local（返回 false），从而区分本地到达与路由到达。新增 test/TritonNvidiaGPU/membar-cluster.mlir 回归测试。影响限定在 TritonNvidiaGPU 方言的 barrier 分析，修复可减少多余 fence/cluster_barrier。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "nvidia",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 lib/Analysis/Membar/SmemModel.cpp 与 lib/Dialect/TritonNvidiaGPU/Transforms/MBarrierUtilities.cpp，均针对 NVIDIA 专属的 ttng.warp_group_dot_wait 与 cluster barrier 分析；Ascend 不使用 TritonNvidiaGPU 方言与 mbarrier 路径。",
+        "testing": "无影响。新增测试为 test/TritonNvidiaGPU/membar-cluster.mlir，属 NVIDIA 专属 lit 测试，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Follow descriptors through warp group dot waits (#13126)\n\nStacked on #13118.\n\n`ttng.warp_group_dot_wait` forwards each descriptor operand to the\nresult at the same index. Membar currently stops its locality walk at\nthe wait, so a descriptor used only by its owning CTA can trigger an\nextra cluster barrier.\n\nClassify the wait itself as CTA-local and follow each forwarded\ndescriptor to its users. This lets Membar distinguish a local arrival\nfrom a routed arrival even when both descriptors pass through the same\nwait.\n\nThe regression checks that the two remote mbarrier initializations share\none init fence and relaxed cluster barrier before the first routed\narrival. Without the fix, Membar emits another fence and relaxed cluster\nbarrier before the local arrival."
+    },
+    {
+      "sha": "bd1dbdb1e149df99a036da964c72e2bab2494696",
+      "comment": "线程谓词 lowering 保留 warp 一致性：在降低 ttg.thread_predicate 时传递 omitUniformHint=false，使 getLaneAndWarpId/emitRedundantThreadPredicate 生成的 WarpIdOp 携带 warp ID 一致性提示，帮助 ptxas 识别进入 warp scope 的分支是 uniform 的（原先由 thread ID 计算的条件在 SM90 上会从 lane 0 广播 warp ID）。修改涉及 include/triton/Conversion/TritonGPUToLLVM/Utility.h、MemoryOpToLLVM.cpp、Utility.cpp 及 conversions lit 测试；为公共工具函数新增带默认值的参数，向后兼容，其他调用点不受影响。风险较低，主要影响 NVIDIA PTX 质量。",
+      "tags": [
+        "performance",
+        "low-risk",
+        "nvidia",
+        "llvm-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 lib/Conversion/TritonGPUToLLVM/ 与 include/triton/Conversion/TritonGPUToLLVM/Utility.h，属 GPU→LLVM 通用 lowering 框架中的 NVIDIA 相关线程谓词生成路径；Ascend 由 bishengir 完成最终 codegen，不使用该 lowering 路径。",
+        "testing": "无影响。测试变更位于 test/Conversion/tritongpu_to_llvm.mlir 的 memory_ops_in_warp_scope 用例，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[BAKCEND] Preserve warp uniformity in thread predicates (#13137)\n\nEvery lane in a warp takes the same branch into a warp scope, but ptxas\ncan lose track of that when the branch condition is computed from the\nthread ID. Preserve the warp ID’s uniformity hint when lowering\n`ttg.thread_predicate` so ptxas can recognize the branch as uniform.\n\nThe regression test checks that the branch consumes the hinted warp ID.\nAll 89 conversion tests passed locally. On SM90, the generated PTX\nbroadcasts the warp ID from lane 0 before testing the warp mask."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}
