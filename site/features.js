@@ -1,13 +1,14 @@
 /* Feature dashboard — hash-routed single page, static JSON only.
  * Routes:
- *   #/{project}/{range}                 the range: KPI, two views of one feature list
- *                                       (the triton features by size / Ascend adaptation by verdict),
- *                                       attempts the release reverted, and changes outside every feature
- *   #/{project}/{range}/ascend          the same page, Ascend view
+ *   #/{project}/{range}[?tab=...&mode=...&adapt=...&cat=...&layer=...&q=...]
+ *       the range: KPI, unified GitHub-style filter bar, "产品代码变更" (two sub-tabs:
+ *       明确特性 / 小特性与单点变更, each switchable between list & Ascend-reason grouping),
+ *       reverted attempts, and collapsed non-product commits
+ *   #/{project}/{range}/ascend          alias for ?tab=features&mode=ascend
  *   #/{project}/{range}/features/{id}   feature detail
  *   #/{project}/{range}/commits/{sha}   commit detail
  * Data: data/projects/{project}/features/_ranges.json,
- *       .../features/ranges/{range}/index.json, the feature and commit records.
+ *       .../features/ranges/{range}/index.json, feature & commit records.
  * All dynamic text is HTML-escaped and templates are parsed into an inert
  * document (DOMParser) and stripped of scripts / event handlers before being
  * adopted into the page, because commit titles are third-party content.
@@ -15,11 +16,10 @@
 (function () {
   'use strict';
 
-  const REPOS = { triton: 'triton-lang/triton', 'triton-ascend': 'triton-lang/triton-ascend' };
-  const PROJECT_NAMES = ['triton', 'triton-ascend'];
+  const REPOS = { triton: 'triton-lang/triton' };
+  const PROJECT_NAMES = ['triton'];
   const RANGE_FORMAT = 2;                       // index.json written by the card pipeline
-  // A verdict is a category with one fixed colour (blue and orange are the first two slots of
-  // the reference palette, validated for this light surface); "irrelevant" is the de-emphasis gray.
+  // Verdict palette: orange (#eb6834) & blue (#2a78d6) validated for white surface; gray (#898781) de-emphasised.
   const VERDICT_COLOR = { '需要适配': '#eb6834', '不需要': '#2a78d6', '与昇腾无关': '#898781' };
   const VERDICT_ORDER = ['需要适配', '不需要', '与昇腾无关'];
   const VERDICT_DEF = {
@@ -27,7 +27,11 @@
     '不需要': '改动落在昇腾用得到的代码里，合入后无需改昇腾代码，至多做验证',
     '与昇腾无关': '改动落在昇腾用不到的代码里（NVIDIA / AMD 后端、昇腾不运行的 pass、Gluon、上游 sanitizer 等）',
   };
-  // Fallback mirroring src/features/vocab.py; the range index carries the exact table the model chose from.
+  const SUBTAB_DEF = {
+    features: '围绕同一能力、pass、子系统或重大变更聚成一条主线的改动（含明确的单 PR 能力、接口或依赖变更），每条含「做了什么 / 分了几步 / 适配方案」',
+    other: '未聚入大型主线特性的独立产品代码 PR（单点修复、小功能增强、NFC 清理、独立破坏性校验等），逐条分析并支持全部字段筛选',
+  };
+  // Fallback mirroring src/features/vocab.py; each range index carries the exact table the model chose from.
   const DEFAULT_VOCAB = {
     category: {
       new: { label: '新功能', definition: '新增的能力：新的算子、API、语言特性、后端能力' },
@@ -49,7 +53,7 @@
     reason_order: ['op', 'interface', 'behavior', 'patch', 'deps'],
   };
   const LEVEL_LABEL = { high: '高', medium: '中', low: '低' };
-  const RANK = { high: 0, medium: 1, low: 2 };   // the Ascend view lists the highest impact first
+  const RANK = { high: 0, medium: 1, low: 2 };
   const EFFORT_LABEL = { S: 'S · 一人日以内', M: 'M · 数人到两周', L: 'L · 更多' };
   const NO_CARD = '非产品代码';
   const LAYER_LABEL = { language: '前端语言', ir: 'IR 定义', passes: '编译 pass', nvidia: 'NVIDIA 后端', amd: 'AMD 后端', gluon: 'Gluon',
@@ -57,17 +61,20 @@
   const app = document.getElementById('app');
   const cache = new Map();
   let BASE = null;
-  let filters = { q: '', cat: '', layer: '' };      // per range: reset when the project or range changes
-  let filterKey = '';
+  let ui = { tab: 'features', mode: 'list', q: '', adapt: '', cat: '', layer: '' };
+  let rangeKey = '';
 
   // ---------------------------------------------------------------- helpers
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ghCommit = (p, sha) => `https://github.com/${REPOS[p] || REPOS.triton}/commit/${sha}`;
   const ghPR = (p, n) => (n ? `https://github.com/${REPOS[p] || REPOS.triton}/pull/${n}` : null);
   const prLink = (p, n) => (n ? `<a href="${ghPR(p, n)}" target="_blank" rel="noopener">#${esc(n)}</a>` : '<span class="muted">无 PR 号</span>');
-  const count = (list, key) => list.reduce((m, x) => { m[x[key]] = (m[x[key]] || 0) + 1; return m; }, {});
+  const countBy = (list, fn) => list.reduce((m, x) => { const k = fn(x); m[k] = (m[k] || 0) + 1; return m; }, {});
   const maxOf = (list, f) => list.reduce((m, x) => Math.max(m, f(x)), 0);
   const vocabOf = (index) => (index && index.vocab && index.vocab.category && index.vocab.reason ? index.vocab : DEFAULT_VOCAB);
+  const isProductPR = (p) => (typeof p.product === 'boolean' ? p.product : p.layer !== NO_CARD);
+  const layersOf = (item, isFeat) => (isFeat ? (item.layers || []) : (item.layers && item.layers.length ? item.layers : (item.layer && item.layer !== NO_CARD ? [item.layer] : [])));
+  const reasonOf = (item, isFeat) => (isFeat ? item.adapt_reason : item.reason);
 
   /** Parse a template into an inert document, strip anything executable, adopt into `node`. */
   function setHTML(node, html) {
@@ -91,8 +98,7 @@
     return data;
   }
 
-  /** Where the data directory is, relative to the page.  The dev server serves the repository
-   *  (site/ next to data/); GitHub Pages serves site/* next to data/ (…/triton-report/features.html). */
+  /** Where the data directory is, relative to the page. */
   const dataBase = () => {
     const dir = location.pathname.replace(/[^/]*$/, '');
     return dir.endsWith('/site/') ? dir + '../data/' : dir + 'data/';
@@ -101,15 +107,40 @@
   const INDEX_OF = (p, r) => `projects/${p}/features/ranges/${r}/index.json`;
 
   function parseHash() {
-    const [project, range, page, id] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+    const raw = location.hash.replace(/^#\/?/, '');
+    const qPos = raw.indexOf('?');
+    const pathPart = qPos >= 0 ? raw.slice(0, qPos) : raw;
+    const params = new URLSearchParams(qPos >= 0 ? raw.slice(qPos + 1) : '');
+    const [project, range, page, id] = pathPart.split('/').filter(Boolean);
     if (page === 'features' && id) return { project, range, page: 'feature', id };
     if (page === 'commits' && id) return { project, range, page: 'commit', id };
-    return { project, range, page: 'range', view: page === 'ascend' ? 'ascend' : 'investment' };
+    return {
+      project, range, page: 'range',
+      tab: params.get('tab') === 'other' ? 'other' : 'features',
+      mode: (page === 'ascend' || params.get('mode') === 'ascend') ? 'ascend' : 'list',
+      adapt: params.get('adapt') || '',
+      cat: params.get('cat') || '',
+      layer: params.get('layer') || '',
+      q: params.get('q') || '',
+      hasQuery: qPos >= 0 || page === 'ascend',
+    };
   }
   const href = (p, r, tail) => `#/${esc(p)}/${esc(r)}${tail ? '/' + esc(tail) : ''}`;
   function nav(p, r, tail) { location.hash = `#/${p}/${r || ''}${tail ? '/' + tail : ''}`; }
+  function syncRangeUrl(project, range) {
+    const params = new URLSearchParams();
+    if (ui.tab !== 'features') params.set('tab', ui.tab);
+    if (ui.mode !== 'list') params.set('mode', ui.mode);
+    if (ui.adapt) params.set('adapt', ui.adapt);
+    if (ui.cat) params.set('cat', ui.cat);
+    if (ui.layer) params.set('layer', ui.layer);
+    if (ui.q.trim()) params.set('q', ui.q.trim());
+    const qs = params.toString();
+    const target = `#/${project}/${range}${qs ? '?' + qs : ''}`;
+    if (location.hash !== target) history.replaceState(null, '', target);
+  }
 
-  /** A verdict as a swatch next to plain text: the text never wears the series colour. */
+  /** Verdict & tag components: swatch carries colour, text stays in ink tokens. */
   const verdictTag = (v) => `<span class="vt"><span class="swatch" style="background:${VERDICT_COLOR[v] || '#b8c0cc'}"></span>${esc(v || '未分析')}</span>`;
   const solidVerdict = (v) => `<span class="vchip" style="background:${VERDICT_COLOR[v] || '#b8c0cc'}">${esc(v || '未分析')}</span>`;
   const levelTag = (l) => (l ? `<span class="tag ${esc(l)}">影响 ${esc(LEVEL_LABEL[l] || l)}</span>` : '');
@@ -117,19 +148,16 @@
   const breakingTag = () => '<span class="tag breaking">破坏性变更</span>';
   const effortShort = (e) => (e ? `<span class="tag">工作量 ${esc(e)}</span>` : '');
   const featureLink = (p, r, f) => `<a class="feat-name" href="${href(p, r, 'features/' + f.id)}">${esc(f.name)}</a>`;
-  /** "是", or a "是" with a remark, passes; anything else is shown as a hint and never acted on. */
   const oneThing = (s) => !s || String(s).startsWith('是');
 
-  /** Category pill placed in front of a feature; hovering shows the definition the model chose from. */
   function categoryTag(code, vocab) {
     const info = code && vocab.category[code];
     if (!info) return '';
     return `<span class="tag cat tip" data-tip="${esc(info.label + '：' + info.definition)}" tabindex="0">${esc(info.label)}</span>`;
   }
 
-  /** Ascend adaptation pill shown beside a triton feature: names the adaptation reason when needed. */
   function ascendTag(verdict, reasonCode, vocab) {
-    if (!verdict) return '';
+    if (!verdict) return '<span class="tag">未分析</span>';
     const swatch = `<span class="swatch" style="background:${VERDICT_COLOR[verdict] || '#b8c0cc'}"></span>`;
     if (verdict === '需要适配') {
       const info = reasonCode && vocab.reason[reasonCode];
@@ -143,21 +171,63 @@
     return `<span class="tag verdict-none tip" data-tip="${esc(VERDICT_DEF['与昇腾无关'])}" tabindex="0">${swatch}与昇腾无关</span>`;
   }
 
-  /** Reason pill for places where the solid verdict chip is already shown (detail / flagged PR). */
   function reasonTag(code, vocab) {
     const info = code && vocab.reason[code];
     if (!info) return '';
     return `<span class="tag adapt tip" data-tip="${esc(info.label + '：' + info.definition)}" tabindex="0">昇腾适配：${esc(info.label)}</span>`;
   }
 
+  function adaptLabel(code, vocab) {
+    if (!code) return '';
+    if (code === 'need') return '需要适配（全部）';
+    if (code === 'substantive') return '实质适配（非仅 patch）';
+    if (code === 'none') return '不需要';
+    if (code === 'irrelevant') return '与昇腾无关';
+    return (vocab.reason[code] && `需要适配 · ${vocab.reason[code].label}`) || code;
+  }
+
+  // ---------------------------------------------------------------- filtering
+  function matchAdapt(item, isFeat, adapt) {
+    if (!adapt) return true;
+    const v = item.verdict;
+    const r = reasonOf(item, isFeat);
+    if (adapt === 'need') return v === '需要适配';
+    if (adapt === 'substantive') return v === '需要适配' && r !== 'patch';
+    if (adapt === 'none') return v === '不需要';
+    if (adapt === 'irrelevant') return v === '与昇腾无关';
+    return v === '需要适配' && r === adapt;
+  }
+
+  function matchItem(item, isFeat, f, vocab) {
+    if (!matchAdapt(item, isFeat, f.adapt)) return false;
+    if (f.cat && item.category !== f.cat) return false;
+    if (f.layer && !layersOf(item, isFeat).includes(f.layer)) return false;
+    const q = (f.q || '').trim().toLowerCase();
+    if (!q) return true;
+    const catLabel = (item.category && vocab.category[item.category] && vocab.category[item.category].label) || '';
+    const rCode = reasonOf(item, isFeat);
+    const reasonLabel = (rCode && vocab.reason[rCode] && vocab.reason[rCode].label) || '';
+    const hay = isFeat
+      ? `${item.name} ${item.what || ''} ${item.verdict_reason || ''} ${catLabel} ${reasonLabel} ${item.verdict || ''} ${(item.layers || []).join(' ')}`
+      : `#${item.pr || ''} ${item.title || ''} ${item.summary || ''} ${item.verdict_reason || ''} ${catLabel} ${reasonLabel} ${item.verdict || ''} ${layersOf(item, false).join(' ')}`;
+    return hay.toLowerCase().includes(q);
+  }
+
   // ---------------------------------------------------------------- top bar
   function renderTopbar(st, ranges) {
     const project = st.project;
-    setHTML(document.getElementById('project-tabs'), PROJECT_NAMES.map((name) =>
-      `<button data-project="${esc(name)}" class="${name === project ? 'active' : ''}">${esc(name)}</button>`).join(''));
-    document.querySelectorAll('#project-tabs button').forEach((b) => {
-      b.onclick = async () => { const rs = await loadRanges(b.dataset.project); nav(b.dataset.project, rs.length ? rs[0].label : ''); };
-    });
+    const tabs = document.getElementById('project-tabs');
+    if (tabs) {
+      if (PROJECT_NAMES.length > 1) {
+        setHTML(tabs, PROJECT_NAMES.map((name) =>
+          `<button data-project="${esc(name)}" class="${name === project ? 'active' : ''}">${esc(name)}</button>`).join(''));
+        tabs.querySelectorAll('button').forEach((b) => {
+          b.onclick = async () => { const rs = await loadRanges(b.dataset.project); nav(b.dataset.project, rs.length ? rs[0].label : ''); };
+        });
+      } else {
+        tabs.replaceChildren();
+      }
+    }
     const sel = document.getElementById('range-select');
     setHTML(sel, ranges.map((r) =>
       `<option value="${esc(r.label)}" ${r.label === st.range ? 'selected' : ''}>${esc(r.label)} · ${r.features} 个特性${r.format !== RANGE_FORMAT ? ' · 旧数据' : ''}</option>`).join(''));
@@ -173,13 +243,12 @@
     return m.ranges || [];
   }
   function setFooter(text) { document.getElementById('footer-meta').textContent = text; }
-  /** Whether the range is closed for good; the detail pages do not load the index, the manifest is cached. */
   async function rangeFrozen(st) {
     const r = (await loadRanges(st.project)).find((x) => x.label === st.range);
     return !!(r && r.frozen);
   }
 
-  // ---------------------------------------------------------------- the range
+  // ---------------------------------------------------------------- the range page
   function renderRange(index, st, refocusQ) {
     const project = index.project, range = index.range;
     const triton = project === 'triton';
@@ -188,62 +257,228 @@
     const reverted = index.reverted || [];
     const other = index.other_bucket || {};
     const stats = index.stats || {};
-    const others = other.prs || [];
-    const withCard = others.filter((p) => p.layer !== NO_CARD).length;          // unassigned, but product code
-    const noCard = others.length - withCard;                                     // tests / docs / CI only
+    const allOthers = other.prs || [];
+    const otherProd = allOthers.filter(isProductPR);
+    const otherNonProd = allOthers.filter((p) => !isProductPR(p));
     const inFeatures = feats.reduce((n, f) => n + (f.commit_count || 0), 0);
     const inReverted = reverted.reduce((n, f) => n + (f.commit_count || 0), 0);
+    const maxN = Math.max(1, maxOf(feats, (f) => f.commit_count || 0));
     const dates = feats.map((f) => f.first_seen).filter(Boolean).sort();
     const last = feats.map((f) => f.last_seen).filter(Boolean).sort();
-    const verdicts = count(feats, 'verdict');
-    const patchOnly = feats.filter((f) => f.verdict === '需要适配' && f.adapt_reason === 'patch').length;
-    const maxN = Math.max(1, maxOf(feats, (f) => f.commit_count || 0));
-    const layers = [...new Set(feats.flatMap((f) => f.layers || []))].sort();
-    const catPresent = new Set(feats.map((f) => f.category).filter(Boolean));
-    const catOrder = (vocab.category_order || Object.keys(vocab.category)).filter((c) => catPresent.has(c));
-    const rows = filterRows(feats, vocab);
-    const opt = (list, cur, all) => `<option value="">${all}</option>` + list.map((v) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(v)}</option>`).join('');
-    const catOpt = `<option value="">类别：全部</option>` + catOrder.map((c) =>
-      `<option value="${esc(c)}" ${filters.cat === c ? 'selected' : ''}>${esc(vocab.category[c].label)}</option>`).join('');
+    const flaggedCount = otherProd.filter((p) => p.breaking).length;
+
+    const featMatched = feats.filter((f) => matchItem(f, true, ui, vocab));
+    const otherMatched = otherProd.filter((p) => matchItem(p, false, ui, vocab));
+    const isFeatTab = ui.tab === 'features';
+    const activePool = isFeatTab ? feats : otherProd;
+    const activeMatched = isFeatTab ? featMatched : otherMatched;
+    const hasFilter = !!(ui.q.trim() || ui.adapt || ui.cat || ui.layer);
+
+    // KPI verdict card follows the active sub-tab and names the sibling sub-tab's need count in the subtitle
+    const curVerdicts = countBy(activePool, (x) => x.verdict || '');
+    const curPatch = activePool.filter((x) => x.verdict === '需要适配' && reasonOf(x, isFeatTab) === 'patch').length;
+    const sibPool = isFeatTab ? otherProd : feats;
+    const sibNeed = sibPool.filter((x) => x.verdict === '需要适配').length;
+    const sibSub = sibPool.filter((x) => x.verdict === '需要适配' && reasonOf(x, !isFeatTab) !== 'patch').length;
+
+    // Faceted counts for dropdowns & quick bar on the active sub-tab
+    const noAdapt = activePool.filter((x) => matchItem(x, isFeatTab, { ...ui, adapt: '' }, vocab));
+    const noCat = activePool.filter((x) => matchItem(x, isFeatTab, { ...ui, cat: '' }, vocab));
+    const noLayer = activePool.filter((x) => matchItem(x, isFeatTab, { ...ui, layer: '' }, vocab));
+
+    const allLayers = [...new Set([...feats.flatMap((f) => f.layers || []), ...otherProd.flatMap((p) => layersOf(p, false))])].sort();
+    const catOrder = vocab.category_order || Object.keys(vocab.category);
+    const reasonOrder = vocab.reason_order || Object.keys(vocab.reason);
+
     setBadge(range.endsWith('HEAD'), index.frozen);
+    syncRangeUrl(project, range);
 
     setHTML(app, `
       <div class="page-head"><h1>${esc(project)} · ${esc(range)}</h1>
         <span class="muted">${dates.length ? `${esc(dates[0])} ~ ${esc(last[last.length - 1] || dates[0])}` : ''}
           ${triton && index.ascend ? ` · 昇腾基线：triton-ascend main${index.ascend.commit_date ? `（${esc(index.ascend.commit_date)} 的代码）` : ''} 对应上游 ${esc(index.ascend.baseline)}` : ''}</span></div>
       <div class="kpi-grid${triton ? ' with-verdict' : ''}">
-        <div class="kpi"><div class="label">特性</div><div class="value">${feats.length}</div>
-          <div class="sub">最大的特性 ${maxN} 个 PR${reverted.length ? ` · 另有 ${reverted.length} 个已回退` : ''}</div></div>
-        <div class="kpi"><div class="label">改了产品代码的 PR</div><div class="value">${inFeatures + inReverted + withCard}</div>
-          <div class="sub">归入特性 ${inFeatures}${inReverted ? ` · 已回退 ${inReverted}` : ''} · 不归属 ${withCard}</div></div>
-        <div class="kpi"><div class="label">区间的 commit</div><div class="value">${stats.total_commits || 0}</div>
-          <div class="sub">其中非产品代码 ${noCard}（测试 / 文档 / CI）</div></div>
-        ${triton ? `<div class="kpi"><div class="label">昇腾结论</div>${segmented(VERDICT_ORDER.map((v) => [v, verdicts[v] || 0]))}
-          <div class="chips" style="margin-top:8px">${VERDICT_ORDER.map((v) => `<span class="chip">${verdictTag(v)} <b>${verdicts[v] || 0}</b></span>`).join('')}</div>
-          <div class="sub">需要适配的里有 ${patchOnly} 个仅 patch 冲突</div></div>` : ''}
+        <div class="kpi"><div class="label">明确特性</div><div class="value">${feats.length}</div>
+          <div class="sub">最大 ${maxN} 个 PR（共 ${inFeatures} 个 PR）${reverted.length ? ` · 另有 ${reverted.length} 个已回退` : ''}</div></div>
+        <div class="kpi"><div class="label">小特性与单点变更</div><div class="value">${otherProd.length}</div>
+          <div class="sub">未归入主线的产品 PR${flaggedCount ? ` · 含 ${flaggedCount} 个破坏性` : ''}</div></div>
+        <div class="kpi"><div class="label">区间的 commit</div><div class="value">${stats.total_commits || (inFeatures + inReverted + allOthers.length)}</div>
+          <div class="sub">产品代码 ${inFeatures + inReverted + otherProd.length} · 非产品代码 ${otherNonProd.length}</div></div>
+        ${triton ? `<div class="kpi"><div class="label">昇腾结论 · ${isFeatTab ? '明确特性' : '小特性与单点变更'}</div>
+          ${segmented(VERDICT_ORDER.map((v) => [v, curVerdicts[v] || 0]))}
+          <div class="chips" style="margin-top:8px">${VERDICT_ORDER.map((v) => `<span class="chip">${verdictTag(v)} <b>${curVerdicts[v] || 0}</b></span>`).join('')}</div>
+          <div class="sub">其中 ${curPatch} 个仅 patch 冲突 · 另「${isFeatTab ? '小特性与单点变更' : '明确特性'}」有 ${sibNeed} 个需适配（${sibSub} 个非仅 patch）</div></div>` : ''}
       </div>
-      <div class="filters">
-        <input type="text" id="f-q" placeholder="搜索名称 / 做了什么 / 结论理由 / 标签" value="${esc(filters.q)}">
-        ${catOrder.length ? `<select id="f-cat">${catOpt}</select>` : ''}
-        <select id="f-layer">${opt(layers, filters.layer, '层：全部')}</select>
-        ${triton ? `<span class="view-switch"><a href="${href(project, range)}" class="${st.view !== 'ascend' ? 'active' : ''}">triton 特性 · 按规模</a>
-          <a href="${href(project, range, 'ascend')}" class="${st.view === 'ascend' ? 'active' : ''}">昇腾适配 · 按结论</a></span>` : ''}
-        <span class="muted">${rows.length} / ${feats.length} 个特性</span>
-      </div>
-      ${st.view === 'ascend' && triton ? ascendView(rows, vocab, project, range) : featuresView(rows, maxN, triton, vocab, project, range)}
+
+      ${filterBar(triton, vocab, isFeatTab, noAdapt, noCat, noLayer, catOrder, reasonOrder, allLayers)}
+
+      <section class="panel">
+        <div class="panel-head-bar">
+          <div class="panel-head-left">
+            <h2>产品代码变更</h2>
+            <div class="subtabs" role="tablist">
+              <button type="button" class="subtab tip${isFeatTab ? ' active' : ''}" data-subtab="features" data-tip="${esc(SUBTAB_DEF.features)}" role="tab" aria-selected="${isFeatTab}">
+                明确特性 <span class="tab-num">${hasFilter ? `${featMatched.length}/${feats.length}` : feats.length}</span><span class="help-q">?</span>
+              </button>
+              <button type="button" class="subtab tip${!isFeatTab ? ' active' : ''}" data-subtab="other" data-tip="${esc(SUBTAB_DEF.other)}" role="tab" aria-selected="${!isFeatTab}">
+                小特性与单点变更 <span class="tab-num">${hasFilter ? `${otherMatched.length}/${otherProd.length}` : otherProd.length}</span><span class="help-q">?</span>
+              </button>
+            </div>
+          </div>
+          ${triton ? `<div class="mode-switch" role="group" aria-label="展示方式">
+            <button type="button" data-mode="list" class="${ui.mode !== 'ascend' ? 'active' : ''}">${isFeatTab ? '按规模列表' : '按列表'}</button>
+            <button type="button" data-mode="ascend" class="${ui.mode === 'ascend' ? 'active' : ''}">按昇腾原因分组</button>
+          </div>` : ''}
+        </div>
+        ${renderProductBody(isFeatTab, activeMatched, maxN, triton, vocab, project, range)}
+      </section>
+
       ${revertedSection(reverted, vocab, project, range)}
-      ${otherSection(other, vocab, project, range)}
-      <div class="note">特性数据生成于 ${esc(index.generated_at || '?')}${index.analysis_updated_at ? `，逐特性分析于 ${esc(index.analysis_updated_at)}` : ''}。</div>`);
-    const bind = (id, key, keepFocus) => {
-      const el = document.getElementById(id);
-      if (el) { el.oninput = el.onchange = () => { filters[key] = el.value; renderRange(index, st, keepFocus); }; }
-    };
-    bind('f-q', 'q', true); bind('f-cat', 'cat', false); bind('f-layer', 'layer', false);
-    if (refocusQ) { const q = document.getElementById('f-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
+      ${nonProductSection(otherNonProd, project, range)}
+      <div class="note">特性数据生成于 ${esc(index.generated_at || '?')}${index.analysis_updated_at ? `，逐特性与单点分析于 ${esc(index.analysis_updated_at)}` : ''}。</div>`);
+
+    bindRangeEvents(index, st, refocusQ);
     setFooter(`${project} · ${range}`);
   }
 
-  /** One whole split into its parts: 8px, no text -- the chips under it carry the figures. */
+  /** GitHub PR style filter bar (Option B): plain keyword box + custom counted dropdowns + quick pills + active removable chips. */
+  function filterBar(triton, vocab, isFeatTab, noAdapt, noCat, noLayer, catOrder, reasonOrder, allLayers) {
+    const adaptCount = (code) => noAdapt.filter((x) => matchAdapt(x, isFeatTab, code)).length;
+    const catCount = (code) => noCat.filter((x) => x.category === code).length;
+    const layerCount = (name) => noLayer.filter((x) => layersOf(x, isFeatTab).includes(name)).length;
+
+    const ddItem = (kind, val, title, desc, num, selected, swatchColor) => `
+      <button type="button" class="dd-item${selected ? ' selected' : ''}" data-pick="${esc(kind)}" data-val="${esc(val)}">
+        <span class="dd-item-main">
+          <span class="dd-item-title"><span class="dd-check">${selected ? '✓' : ''}</span>${swatchColor ? `<span class="swatch" style="background:${swatchColor}"></span>` : ''}${esc(title)}</span>
+          ${desc ? `<span class="dd-desc">${esc(desc)}</span>` : ''}
+        </span>
+        <span class="dd-count">${num}</span>
+      </button>`;
+
+    const adaptMenu = !triton ? '' : `
+      <div class="dd" data-dd="adapt">
+        <button type="button" class="dd-btn${ui.adapt ? ' active' : ''}" data-dd-toggle="adapt">
+          ${ui.adapt ? `昇腾适配：${esc(adaptLabel(ui.adapt, vocab))}` : '昇腾适配'} <span class="dd-caret">▾</span>
+        </button>
+        <div class="dd-menu">
+          ${ddItem('adapt', '', '全部结论', '', noAdapt.length, !ui.adapt)}
+          <div class="dd-head">需要适配</div>
+          ${ddItem('adapt', 'need', '需要适配（全部）', '', adaptCount('need'), ui.adapt === 'need', VERDICT_COLOR['需要适配'])}
+          ${ddItem('adapt', 'substantive', '实质适配（非仅 patch）', '排除纯 patch 冲突，只看 op / 接口 / 行为 / 依赖', adaptCount('substantive'), ui.adapt === 'substantive', VERDICT_COLOR['需要适配'])}
+          ${reasonOrder.map((code) => {
+            const info = vocab.reason[code];
+            return ddItem('adapt', code, info.label, info.definition, adaptCount(code), ui.adapt === code);
+          }).join('')}
+          <div class="dd-head">其他结论</div>
+          ${ddItem('adapt', 'none', '不需要', VERDICT_DEF['不需要'], adaptCount('none'), ui.adapt === 'none', VERDICT_COLOR['不需要'])}
+          ${ddItem('adapt', 'irrelevant', '与昇腾无关', VERDICT_DEF['与昇腾无关'], adaptCount('irrelevant'), ui.adapt === 'irrelevant', VERDICT_COLOR['与昇腾无关'])}
+        </div>
+      </div>`;
+
+    const catLabelCur = ui.cat && vocab.category[ui.cat] ? vocab.category[ui.cat].label : '';
+    const catMenu = `
+      <div class="dd" data-dd="cat">
+        <button type="button" class="dd-btn${ui.cat ? ' active' : ''}" data-dd-toggle="cat">
+          ${catLabelCur ? `类别：${esc(catLabelCur)}` : '类别'} <span class="dd-caret">▾</span>
+        </button>
+        <div class="dd-menu">
+          ${ddItem('cat', '', '全部类别', '', noCat.length, !ui.cat)}
+          ${catOrder.map((code) => {
+            const info = vocab.category[code];
+            return ddItem('cat', code, info.label, info.definition, catCount(code), ui.cat === code);
+          }).join('')}
+        </div>
+      </div>`;
+
+    const layerMenu = `
+      <div class="dd" data-dd="layer">
+        <button type="button" class="dd-btn${ui.layer ? ' active' : ''}" data-dd-toggle="layer">
+          ${ui.layer ? `层：${esc(ui.layer)}` : '层'} <span class="dd-caret">▾</span>
+        </button>
+        <div class="dd-menu">
+          ${ddItem('layer', '', '全部层', '', noLayer.length, !ui.layer)}
+          ${allLayers.map((name) => ddItem('layer', name, name, '', layerCount(name), ui.layer === name)).join('')}
+        </div>
+      </div>`;
+
+    const quickPills = !triton ? '' : [
+      ['', '全部', noAdapt.length, null],
+      ['need', '需要适配', adaptCount('need'), VERDICT_COLOR['需要适配']],
+      ['substantive', '实质适配（非仅 patch）', adaptCount('substantive'), VERDICT_COLOR['需要适配']],
+      ['none', '不需要', adaptCount('none'), VERDICT_COLOR['不需要']],
+      ['irrelevant', '与昇腾无关', adaptCount('irrelevant'), VERDICT_COLOR['与昇腾无关']],
+    ].map(([val, label, num, color]) => `
+      <button type="button" class="qpill${ui.adapt === val ? ' active' : ''}" data-pick="adapt" data-val="${esc(val)}">
+        ${color ? `<span class="swatch" style="background:${color}"></span>` : ''}${esc(label)} <span class="qnum">${num}</span>
+      </button>`).join('');
+
+    const activeChips = [];
+    if (ui.q.trim()) activeChips.push(['q', `关键词：${ui.q.trim()}`]);
+    if (ui.adapt) activeChips.push(['adapt', `昇腾适配：${adaptLabel(ui.adapt, vocab)}`]);
+    if (ui.cat && catLabelCur) activeChips.push(['cat', `类别：${catLabelCur}`]);
+    if (ui.layer) activeChips.push(['layer', `层：${ui.layer}`]);
+
+    return `<div class="filter-box">
+      <div class="filter-row">
+        <div class="search-wrap">
+          <svg class="search-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7" cy="7" r="5"/><path d="M11 11l3.5 3.5" stroke-linecap="round"/></svg>
+          <input type="text" id="f-q" placeholder="搜索名称 / 标题 / 概要 / 结论理由 / #PR 号" value="${esc(ui.q)}">
+          ${ui.q ? '<button type="button" class="search-clear" id="f-q-clear" title="清空搜索">×</button>' : ''}
+        </div>
+        ${adaptMenu}${catMenu}${layerMenu}
+      </div>
+      ${triton ? `<div class="quick-bar"><span class="muted" style="font-size:12px">快捷筛选：</span>${quickPills}</div>` : ''}
+      ${activeChips.length ? `<div class="active-chips"><span class="muted">已选条件：</span>
+        ${activeChips.map(([k, txt]) => `<button type="button" class="fchip" data-clear="${esc(k)}" title="点击移除">${esc(txt)} <span class="fchip-x">×</span></button>`).join('')}
+        <button type="button" class="clear-all" id="f-clear-all">清空全部</button>
+      </div>` : ''}
+    </div>`;
+  }
+
+  function bindRangeEvents(index, st, refocusQ) {
+    const q = document.getElementById('f-q');
+    if (q) {
+      q.oninput = () => { ui.q = q.value; renderRange(index, st, true); };
+      if (refocusQ) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+    }
+    const qClear = document.getElementById('f-q-clear');
+    if (qClear) qClear.onclick = () => { ui.q = ''; renderRange(index, st, true); };
+
+    app.querySelectorAll('[data-dd-toggle]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const box = btn.closest('.dd');
+        const wasOpen = box.classList.contains('open');
+        closeDropdowns();
+        if (!wasOpen) box.classList.add('open');
+      };
+    });
+    app.querySelectorAll('[data-pick]').forEach((btn) => {
+      btn.onclick = () => {
+        const k = btn.dataset.pick, v = btn.dataset.val;
+        ui[k] = (btn.classList.contains('qpill') && ui[k] === v && v !== '') ? '' : v;
+        renderRange(index, st, false);
+      };
+    });
+    app.querySelectorAll('[data-clear]').forEach((btn) => {
+      btn.onclick = () => { ui[btn.dataset.clear] = ''; renderRange(index, st, false); };
+    });
+    const clearAll = document.getElementById('f-clear-all');
+    if (clearAll) clearAll.onclick = () => { ui.q = ''; ui.adapt = ''; ui.cat = ''; ui.layer = ''; renderRange(index, st, false); };
+
+    app.querySelectorAll('[data-subtab]').forEach((btn) => {
+      btn.onclick = () => { ui.tab = btn.dataset.subtab; renderRange(index, st, false); };
+    });
+    app.querySelectorAll('[data-mode]').forEach((btn) => {
+      btn.onclick = () => { ui.mode = btn.dataset.mode; renderRange(index, st, false); };
+    });
+  }
+
+  function closeDropdowns() {
+    document.querySelectorAll('.dd.open').forEach((el) => el.classList.remove('open'));
+  }
+
   function segmented(parts) {
     const shown = parts.filter(([, n]) => n > 0);
     const label = shown.map(([v, n]) => `${v} ${n}`).join('，');
@@ -253,51 +488,96 @@
       '</div>';
   }
 
-  /** The triton features: every feature as a row, with its category and Ascend adaptation tags. */
-  function featuresView(rows, maxN, triton, vocab, project, range) {
-    const sorted = rows.slice().sort((a, b) => (b.commit_count - a.commit_count) || String(a.first_seen).localeCompare(String(b.first_seen)));
-    return `<section class="panel">
-      <h2>triton 特性 <span class="muted head-note">按规模：条形长度 = PR 数；鼠标悬浮标签看含义</span></h2>
-      <ul class="feat-list">${sorted.map((f) => `
-        <li class="feat-row">
-          <div class="feat-main">
-            <div class="feat-head">${categoryTag(f.category, vocab)}${featureLink(project, range, f)}${triton ? ascendTag(f.verdict, f.adapt_reason, vocab) : ''}</div>
-            <div class="what muted" title="${esc(f.what || '')}">${esc(f.what || '（还没有分析）')}</div></div>
-          <div class="size" title="${esc(f.name)}：${f.commit_count} 个 PR，${esc(f.first_seen)} ~ ${esc(f.last_seen)}">
-            <div class="bar-track"><div class="bar-fill" style="width:${(100 * f.commit_count / maxN).toFixed(1)}%"></div></div><span class="num">${f.commit_count}</span></div>
-          <div class="feat-side"><span class="chips">${(f.layers || []).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join('')}</span>
-            <span class="muted">${esc(f.first_seen)} ~ ${esc(f.last_seen)}</span></div>
-        </li>`).join('') || '<li class="muted">没有匹配的特性</li>'}</ul></section>`;
+  // ---------------------------------------------------------------- product-changes body
+  function renderProductBody(isFeatTab, rows, maxN, triton, vocab, project, range) {
+    if (!rows.length) {
+      return '<div class="empty-hint">当前筛选条件下没有匹配的条目，试试放宽条件或切换到另一个子标签查看。</div>';
+    }
+    if (ui.mode === 'ascend' && triton) {
+      return isFeatTab ? ascendGroupView(rows, true, vocab, project, range) : ascendGroupView(rows, false, vocab, project, range);
+    }
+    return isFeatTab ? featuresListView(rows, maxN, triton, vocab, project, range) : otherListView(rows, triton, vocab, project, range);
   }
 
-  /** Ascend adaptation: the same features grouped by verdict; "needs adaptation" by adaptation reason. */
-  function ascendView(rows, vocab, project, range) {
-    const need = rows.filter((f) => f.verdict === '需要适配');
+  /** Sub-tab 1 (list): main features ordered by PR count with size bars. */
+  function featuresListView(rows, maxN, triton, vocab, project, range) {
+    const sorted = rows.slice().sort((a, b) => (b.commit_count - a.commit_count) || String(a.first_seen).localeCompare(String(b.first_seen)));
+    return `<ul class="feat-list">${sorted.map((f) => `
+      <li class="feat-row">
+        <div class="feat-main">
+          <div class="feat-head">${categoryTag(f.category, vocab)}${featureLink(project, range, f)}${triton ? ascendTag(f.verdict, f.adapt_reason, vocab) : ''}</div>
+          <div class="what muted" title="${esc(f.what || '')}">${esc(f.what || '（还没有分析）')}</div></div>
+        <div class="size" title="${esc(f.name)}：${f.commit_count} 个 PR，${esc(f.first_seen)} ~ ${esc(f.last_seen)}">
+          <div class="bar-track"><div class="bar-fill" style="width:${(100 * f.commit_count / maxN).toFixed(1)}%"></div></div><span class="num">${f.commit_count}</span></div>
+        <div class="feat-side"><span class="chips">${(f.layers || []).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join('')}</span>
+          <span class="muted">${esc(f.first_seen)} ~ ${esc(f.last_seen)}</span></div>
+      </li>`).join('')}</ul>`;
+  }
+
+  /** Sub-tab 2 (list): unassigned product PRs ordered by adaptation priority -> breaking -> newest. */
+  function otherListView(rows, triton, vocab, project, range) {
+    const prio = (p) => {
+      if (p.verdict === '需要适配') return p.reason && p.reason !== 'patch' ? 0 : 1;
+      if (p.verdict === '不需要') return 2;
+      if (p.verdict === '与昇腾无关') return 3;
+      return 4;
+    };
+    const sorted = rows.slice().sort((a, b) => (prio(a) - prio(b))
+      || ((b.breaking ? 1 : 0) - (a.breaking ? 1 : 0))
+      || String(b.date || '').localeCompare(String(a.date || ''))
+      || ((b.pr || 0) - (a.pr || 0)));
+    const showWhy = (p) => p.verdict_reason && (p.verdict === '需要适配' || ui.adapt);
+    return `<ul class="feat-list">${sorted.map((p) => `
+      <li class="feat-row nosize">
+        <div class="feat-main">
+          <div class="feat-head">
+            ${categoryTag(p.category, vocab)}
+            <span class="pr-num">${p.pr ? `#${esc(p.pr)}` : ''}</span>
+            <a class="feat-name" href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a>
+            ${p.breaking ? breakingTag() : ''}
+            ${triton ? ascendTag(p.verdict, p.reason, vocab) : ''}
+          </div>
+          ${p.summary ? `<div class="what muted" title="${esc(p.summary)}">${esc(p.summary)}</div>` : ''}
+          ${showWhy(p) ? `<div class="revert-note" title="${esc(p.verdict_reason)}">昇腾判断：${esc(p.verdict_reason)}</div>` : ''}
+        </div>
+        <div class="feat-side">
+          <span class="chips">${layersOf(p, false).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join('')}</span>
+          <span class="muted">${esc(p.date || '')}${p.pr ? ` · <a href="${ghPR(project, p.pr)}" target="_blank" rel="noopener">GitHub #${esc(p.pr)} ↗</a>` : ''}</span>
+        </div>
+      </li>`).join('')}</ul>`;
+  }
+
+  /** Ascend-reason grouped view: works identically for both 明确特性 and 小特性与单点变更. */
+  function ascendGroupView(rows, isFeat, vocab, project, range) {
+    const need = rows.filter((x) => x.verdict === '需要适配');
     const reasonOrder = vocab.reason_order || Object.keys(vocab.reason);
-    const byReason = reasonOrder.map((r) => [r, need.filter((f) => f.adapt_reason === r)]).filter(([, l]) => l.length);
-    const unreasoned = need.filter((f) => !reasonOrder.includes(f.adapt_reason));
-    const notNeeded = rows.filter((f) => f.verdict === '不需要');
-    const irrelevant = rows.filter((f) => f.verdict === '与昇腾无关');
-    const unanalysed = rows.filter((f) => !f.verdict);
-    const order = (l) => l.slice().sort((a, b) => ((RANK[a.adapt_level] ?? 9) - (RANK[b.adapt_level] ?? 9)) || (b.commit_count - a.commit_count));
+    const byReason = reasonOrder.map((r) => [r, need.filter((x) => reasonOf(x, isFeat) === r)]).filter(([, l]) => l.length);
+    const unreasoned = need.filter((x) => !reasonOrder.includes(reasonOf(x, isFeat)));
+    const notNeeded = rows.filter((x) => x.verdict === '不需要');
+    const irrelevant = rows.filter((x) => x.verdict === '与昇腾无关');
+    const unanalysed = rows.filter((x) => !x.verdict);
+    const order = (l) => (isFeat
+      ? l.slice().sort((a, b) => ((RANK[a.adapt_level] ?? 9) - (RANK[b.adapt_level] ?? 9)) || (b.commit_count - a.commit_count))
+      : l.slice().sort((a, b) => ((b.breaking ? 1 : 0) - (a.breaking ? 1 : 0)) || String(b.date || '').localeCompare(String(a.date || ''))));
+    const renderRow = isFeat ? ascendFeatureRow(project, range, vocab) : ascendOtherRow(project, range, vocab);
     const group = (title, list, note) => (list.length ? `<div class="vgroup"><h3>${title} <span class="muted">${list.length}</span>${note ? ` <span class="muted head-note">${esc(note)}</span>` : ''}</h3>
-      <ul class="feat-list">${order(list).map(ascendRow(project, range, vocab)).join('')}</ul></div>` : '');
-    return `<section class="panel">
-      <h2>昇腾适配 <span class="muted head-note">按结论：三选一；需要适配的再按适配原因分组</span></h2>
-      ${byReason.map(([r, l]) => {
-        const info = vocab.reason[r] || { label: r, definition: '' };
-        return group(`${verdictTag('需要适配')} · ${esc(info.label)}`, l, info.definition);
-      }).join('')}
+      <ul class="feat-list">${order(list).map(renderRow).join('')}</ul></div>` : '');
+    const openIrrel = ui.adapt === 'irrelevant' || (!need.length && !notNeeded.length) ? ' open' : '';
+    const compactItem = isFeat
+      ? (f) => `<li>${categoryTag(f.category, vocab)}${featureLink(project, range, f)}<span class="muted">${f.commit_count} 个 PR</span></li>`
+      : (p) => `<li>${categoryTag(p.category, vocab)}<span class="pr-num">${p.pr ? `#${esc(p.pr)}` : ''}</span><a href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a>${p.breaking ? breakingTag() : ''}<span class="muted">${esc(p.date || '')}</span></li>`;
+    return `${byReason.map(([r, l]) => {
+      const info = vocab.reason[r] || { label: r, definition: '' };
+      return group(`${verdictTag('需要适配')} · ${esc(info.label)}`, l, info.definition);
+    }).join('')}
       ${unreasoned.length ? group(verdictTag('需要适配'), unreasoned) : ''}
       ${group(verdictTag('不需要'), notNeeded, VERDICT_DEF['不需要'])}
-      ${irrelevant.length ? `<details class="vgroup"><summary>${verdictTag('与昇腾无关')} <span class="muted">${irrelevant.length}</span></summary>
-        <ul class="feat-list compact">${irrelevant.map((f) => `<li>${categoryTag(f.category, vocab)} ${featureLink(project, range, f)} <span class="muted">${f.commit_count} 个 PR</span></li>`).join('')}</ul></details>` : ''}
-      ${unanalysed.length ? `<div class="notice">${unanalysed.length} 个特性还没有结论。</div>` : ''}
-    </section>`;
+      ${irrelevant.length ? `<details class="vgroup"${openIrrel}><summary>${verdictTag('与昇腾无关')} <span class="muted">${irrelevant.length}</span></summary>
+        <ul class="feat-list compact">${order(irrelevant).map(compactItem).join('')}</ul></details>` : ''}
+      ${unanalysed.length ? `<div class="notice">${unanalysed.length} 条还没有昇腾结论。</div>` : ''}`;
   }
 
-  /** One feature of the Ascend view; its group heading already names the verdict and adaptation reason. */
-  const ascendRow = (project, range, vocab) => (f) => `<li class="feat-row nosize">
+  const ascendFeatureRow = (project, range, vocab) => (f) => `<li class="feat-row nosize">
       <div class="feat-main">
         <div class="feat-head">${categoryTag(f.category, vocab)}${featureLink(project, range, f)}${oneThing(f.one_thing) ? '' : `<span class="tag warn tip" data-tip="${esc(f.one_thing)}" tabindex="0">可能不是一件事</span>`}</div>
         <div class="what" title="${esc(f.verdict_reason || '')}">${esc(f.verdict_reason || '（没有理由）')}</div></div>
@@ -305,7 +585,16 @@
         <span class="muted">${f.commit_count} 个 PR · ${esc(f.first_seen)} ~ ${esc(f.last_seen)}</span></div>
     </li>`;
 
-  /** Attempts whose changes were all reverted before the range ended: listed apart from the kept features. */
+  const ascendOtherRow = (project, range, vocab) => (p) => `<li class="feat-row nosize">
+      <div class="feat-main">
+        <div class="feat-head">${categoryTag(p.category, vocab)}<span class="pr-num">${p.pr ? `#${esc(p.pr)}` : ''}</span>
+          <a class="feat-name" href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a>${p.breaking ? breakingTag() : ''}</div>
+        <div class="what" title="${esc(p.verdict_reason || '')}">${esc(p.verdict_reason || p.summary || '（没有理由）')}</div></div>
+      <div class="feat-side"><span class="chips">${layersOf(p, false).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join('')}</span>
+        <span class="muted">${esc(p.date || '')}${p.pr ? ` · <a href="${ghPR(project, p.pr)}" target="_blank" rel="noopener">GitHub #${esc(p.pr)} ↗</a>` : ''}</span></div>
+    </li>`;
+
+  // ---------------------------------------------------------------- reverted & non-product footer sections
   function revertedSection(reverted, vocab, project, range) {
     if (!reverted.length) return '';
     return `<section class="panel reverted-panel">
@@ -321,40 +610,13 @@
         </li>`).join('')}</ul></section>`;
   }
 
-  function filterRows(feats, vocab) {
-    const q = filters.q.trim().toLowerCase();
-    return feats.filter((f) => {
-      if (filters.cat && f.category !== filters.cat) return false;
-      if (filters.layer && !(f.layers || []).includes(filters.layer)) return false;
-      if (!q) return true;
-      const catLabel = (f.category && vocab.category[f.category] && vocab.category[f.category].label) || '';
-      const reasonLabel = (f.adapt_reason && vocab.reason[f.adapt_reason] && vocab.reason[f.adapt_reason].label) || '';
-      return `${f.name} ${f.what || ''} ${f.verdict_reason || ''} ${catLabel} ${reasonLabel} ${f.verdict || ''}`.toLowerCase().includes(q);
-    });
-  }
-
-  /** The commits of the range that belong to no feature, by layer; the breaking ones first. */
-  function otherSection(other, vocab, project, range) {
-    const others = other.prs || [];
-    if (!others.length) return '';
-    const byLayer = {};
-    others.forEach((p) => { (byLayer[p.layer || '其他'] = byLayer[p.layer || '其他'] || []).push(p); });
-    const layers = Object.entries(byLayer).sort((a, b) => b[1].length - a[1].length);
-    const product = layers.filter(([l]) => l !== NO_CARD);
-    const flagged = others.filter((p) => p.breaking);
-    const item = (p, withVerdict) => `<li><span class="muted date">${esc(p.date)}</span> ${prLink(project, p.pr)}
-      <a href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a>${p.breaking ? ' ' + breakingTag() : ''}
-      ${withVerdict && p.verdict ? ` ${ascendTag(p.verdict, p.reason, vocab)} <span class="muted reason" title="${esc(p.verdict_reason || '')}">${esc(p.verdict_reason || '')}</span>` : ''}</li>`;
-    return `<section class="panel"><h2>不属于任何特性的改动 <span class="muted head-note">${other.count} 个</span></h2>
-      ${flagged.length ? `<div class="vgroup"><h3>带破坏性变更、且不在任何特性里 <span class="muted">${flagged.length}</span> <span class="muted head-note">也各有昇腾结论</span></h3>
-        <ul class="other-list wide">${flagged.map((p) => item(p, true)).join('')}</ul></div>` : ''}
-      ${product.length ? `<div class="chips" style="margin-bottom:6px">${product.map(([l, list]) => `<span class="chip">${esc(l)} <b>${list.length}</b></span>`).join('')}</div>` : ''}
-      <details><summary>看列表 <span class="muted">按层</span></summary>
-        ${product.map(([layer, list]) => `<h3>${esc(layer)} <span class="muted">${list.length}</span></h3><ul class="other-list">${list.map((p) => item(p, false)).join('')}</ul>`).join('')}
-      </details>
-      ${byLayer[NO_CARD] ? `<details><summary>${NO_CARD} <span class="muted">${byLayer[NO_CARD].length} 个：测试 / 文档 / CI，不做卡片</span></summary>
-        <ul class="other-list">${byLayer[NO_CARD].map((p) => item(p, false)).join('')}</ul></details>` : ''}
-    </section>`;
+  function nonProductSection(nonProd, project, range) {
+    if (!nonProd.length) return '';
+    return `<section class="panel nonprod-panel">
+      <details><summary>非产品代码 · ${nonProd.length} 个 <span class="muted head-note">纯测试 / 文档 / CI / 打包脚本，不做卡片与昇腾分析</span></summary>
+        <ul class="other-list">${nonProd.map((p) => `<li><span class="muted date">${esc(p.date)}</span> ${prLink(project, p.pr)}
+          <a href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a></li>`).join('')}</ul>
+      </details></section>`;
   }
 
   function renderOldRange(index, st) {
@@ -400,7 +662,7 @@
         </details></div>`;
     const hint = oneThing(f.one_thing) ? '' : `<span class="tag warn tip" data-tip="${esc(f.one_thing)}" tabindex="0">可能不是一件事</span>`;
     setHTML(app, `
-      <div class="crumb"><a href="${href(st.project, st.range)}">← ${esc(st.project)} · ${esc(st.range)}</a></div>
+      <div class="crumb"><a href="${href(st.project, st.range)}">← ${esc(st.project)} · ${esc(st.range)}</a> › <span class="muted">明确特性</span></div>
       <div class="panel">
         <div class="title-row">${categoryTag(f.category, vocab)}<h1>${esc(f.name)}</h1>
           ${f.reverted ? '<span class="tag reverted">已被上游回退</span>'
@@ -430,17 +692,26 @@
     const owner = (c.feature_id && c.feature_id !== 'other') ? c.feature_id : null;
     const pre = (title, body) => body ? `<details style="margin-top:6px"><summary>${esc(title)}</summary><pre class="muted" style="white-space:pre-wrap;font-size:12px">${esc(body)}</pre></details>` : '';
     setBadge(st.range.endsWith('HEAD'), await rangeFrozen(st));
-    // A breaking PR that belongs to no feature carries its own Ascend verdict, kept in the range index.
-    const index = (!owner && st.project === 'triton') ? await fetchJSON(INDEX_OF(st.project, st.range)).catch(() => null) : null;
+    const index = !owner ? await fetchJSON(INDEX_OF(st.project, st.range)).catch(() => null) : null;
     const vocab = vocabOf(index);
     const bucket = (index && index.other_bucket) || {};
-    const flagged = (bucket.prs || []).find((p) => p.sha === c.sha && p.verdict);
-    const verdictBlock = !flagged ? '' : `<div class="panel"><h2>对昇腾意味着什么 <span class="muted head-note">不在任何特性里的破坏性变更，单独判定</span></h2>
-      <p class="summary">${solidVerdict(flagged.verdict)} ${flagged.reason ? reasonTag(flagged.reason, vocab) + ' ' : ''}${esc(flagged.verdict_reason || '')}</p></div>`;
+    const entry = (bucket.prs || []).find((p) => p.sha === c.sha);
+    const isProdOther = entry && isProductPR(entry);
+    const hits = (entry && entry.patch_hits) || [];
+    const verdictBlock = !(entry && entry.verdict) ? '' : `<div class="panel">
+      <h2>对昇腾意味着什么 <span class="muted head-note">小特性与单点变更，逐 PR 判定</span></h2>
+      <p class="summary">${solidVerdict(entry.verdict)} ${entry.reason ? reasonTag(entry.reason, vocab) + ' ' : ''}${esc(entry.verdict_reason || '')}</p>
+      ${hits.length ? `<h3>改动了被 Ascend patch 修改的上游文件</h3><ul class="list">${hits.map((h) => `<li><code>${esc(h.path)}</code> ← ${h.patches.map(esc).join('、')}</li>`).join('')}</ul>` : ''}
+    </div>`;
+    const crumbTail = owner
+      ? `<a href="${href(st.project, st.range, 'features/' + owner)}">${esc(owner)}</a>`
+      : isProdOther
+        ? `<a href="#/${esc(st.project)}/${esc(st.range)}?tab=other">小特性与单点变更</a>`
+        : '<span class="muted">非产品代码</span>';
     setHTML(app, `
-      <div class="crumb"><a href="${href(st.project, st.range)}">← ${esc(st.project)} · ${esc(st.range)}</a>${owner ? ` › <a href="${href(st.project, st.range, 'features/' + owner)}">${esc(owner)}</a>` : ' › <span class="muted">不属于任何特性</span>'}</div>
+      <div class="crumb"><a href="${href(st.project, st.range)}">← ${esc(st.project)} · ${esc(st.range)}</a> › ${crumbTail}</div>
       <div class="panel">
-        <h1 style="font-size:17px;margin:0 0 6px">${esc(c.title)}</h1>
+        <div class="title-row">${entry && entry.category ? categoryTag(entry.category, vocab) : ''}<h1 style="font-size:17px;margin:0">${esc(c.title)}</h1></div>
         <div class="meta"><span><a href="${ghCommit(st.project, c.sha)}" target="_blank" rel="noopener">${esc(c.sha.slice(0, 12))} ↗</a></span><span>${esc(c.date)}</span>
           <span>${c.pr ? `<a href="${ghPR(st.project, c.pr)}" target="_blank" rel="noopener">PR #${esc(c.pr)} ↗</a>` : '无 PR 号'}</span>
           <span>${files.length} 文件 <span class="add">+${esc(c.diff_stat?.additions ?? 0)}</span> <span class="del">-${esc(c.diff_stat?.deletions ?? 0)}</span></span>
@@ -464,7 +735,12 @@
     const st = parseHash();
     if (!st.project || !REPOS[st.project]) { st.project = 'triton'; }
     const key = `${st.project}/${st.range}`;
-    if (key !== filterKey) { filters = { q: '', cat: '', layer: '' }; filterKey = key; }
+    if (st.page === 'range') {
+      if (key !== rangeKey || st.hasQuery) {
+        ui = { tab: st.tab, mode: st.mode, q: st.q, adapt: st.adapt, cat: st.cat, layer: st.layer };
+        rangeKey = key;
+      }
+    }
     let ranges;
     try { ranges = await loadRanges(st.project); } catch (e) {
       setHTML(app, `<div class="error">无法加载 <code>data/${esc(MANIFEST_OF(st.project))}</code>：${esc(e.message)}</div>`);
@@ -489,6 +765,8 @@
 
   (async function init() {
     BASE = dataBase();
+    document.addEventListener('click', (e) => { if (!e.target.closest('.dd')) closeDropdowns(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDropdowns(); });
     window.addEventListener('hashchange', render);
     await render();
   })();
