@@ -3,18 +3,19 @@
  "project": "triton",
  "name": "ConSan 并发 sanitizer 持续演进",
  "definition": "持续增强 ConcurrencySanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写与可见性，并多轮优化插桩编译与运行开销。包含 ConSan 分析、插桩代码生成、优化与相关 revert/reland；不包含 GSan/FpSan 与编译器 membar 分析的改动。",
- "what": "持续增强上游 ConSan 并发 sanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写可见性，并多轮优化插桩编译与运行开销。",
+ "what": "持续增强上游并发 sanitizer（ConSan）：基于 linear layout 的细粒度别名分析，建模 mbarrier/cp.async/TMA/cluster barrier/proxy fence/编译器 scratch 的读写与可见性，并多轮优化插桩的编译与运行开销。",
  "steps": [
-  "建模扩展第一批：proxy fence 建模与 local gather/scatter/atomic scatter 支持（#10668、#10736、#10784）",
-  "cluster 可见性限定到 warp 分区，并首次尝试追踪编译器 scratch 后因回归回滚（#10864、#10879、#10970）",
-  "同步多 CTA cluster barrier 相位快照，并用 linear layout 重做细粒度别名分析（#11010、#10948）",
-  "强制 warp shuffle 改为逐 convert_layout 属性，融合 helper 函数优化，拒绝重叠无序 TMA，修复 st.async lowering（#11134、#11138、#11162、#11175）",
-  "追踪多播 barrier 接收者、区分读者与 peer 观察者、清除过期读者可见性、精简 helper 特化 key、追踪 barrier 存储生命周期与按 phase 发布（#11202、#11200、#11216、#11229、#11244、#11310）",
-  "插桩时禁用 setmaxnreg，跨函数调用追踪 scratch，检测非原子 scatter 冲突写，同步复制型 scratch load（#11354、#11268、#11436、#11459）",
-  "临时禁用 op-local scratch 插桩，并追踪经 mbarrier 完成的 cp.async（#11533、#11626）",
-  "一批编译/运行开销优化：流式清零大表、收窄掩码位宽、masked store 写 scratch、按证明索引切片更新、仅加载发起观察者视图（#11452、#11451、#11447、#11446、#11448、#11450、#11642、#11449）"
+  "建模更多硬件行为：proxy fence 建模（#10668）、local gather/scatter 与 atomic scatter RMW（#10736、#10784）、cluster 可见性限定到 warp 分区（#10864）、多 CTA cluster barrier 相位同步（#11010）",
+  "编译器 scratch 追踪首次尝试（#10879）因 no-inline 回归被回退（#10970），后续以逐 op force_warp_shuffle（#11134）和跨函数调用追踪（#11268）重新落地，中途又临时禁用 operation-local 检查（#11533）并带 workaround 恢复（#11857）",
+  "别名分析重做与正确性增强：基于 linear layout 的细粒度别名分析（#10948）、拒绝重叠的无序 TMA（#11162）、区分读者与 peer 观察者（#11200）、清除过期读可见性（#11216）、追踪 multicast 接收者（#11202）、barrier 存储生命周期（#11244）、按 phase 追踪 mbarrier 发布（#11310）、非原子 scatter 写冲突检测（#11436）、cp.async 经 mbarrier 完成（#11626）、read/read 不误报 proxy fence（#11852）",
+  "st.async lowering 与 ConSan 对齐（#11175），ws 区域禁用 setmaxnreg（#11354），同步复制型 scratch load（#11459）",
+  "插桩编译与运行开销优化：融合 helper 函数（#11138）、精简特化 key（#11229）、流式清零大表（#11452、#11451）、窄掩码（#11447）、masked store 替代读改写（#11446）、按证明索引切片视图（#11448、#11450、#11642、#11449）",
+  "将 ConSan 与 membar 从 TritonGPUToLLVM 解耦，改为各后端 pipeline 显式调度（#11597）"
  ],
  "one_thing": "是",
+ "category": "tooling",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
@@ -27,8 +28,8 @@
    }
   ],
   "level": "medium",
-  "kind": "patch",
-  "rationale": "全部改动落在 ConSan/TritonInstrument dialect 与插桩、TritonGPUToLLVM/TritonInstrumentToLLVM lowering、上游 Allocation/Membar 分析以及 NVIDIA/AMD 后端 compiler.py 调度上；昇腾不接入上游 sanitizer，没有 ttgir 阶段、不走这些 lowering 和分析，本特性未触及被 patch 修改的 bin/RegisterTritonDialects.h，也不改昇腾依赖的 AxisInfo/Utility.h 接口。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "reason": "patch",
+  "rationale": "改动集中在 lib/Dialect/TritonInstrument、ConcurrencySanitizer pass、TritonInstrumentToLLVM lowering、Allocation/Membar 分析与 NVIDIA/AMD 后端 pipeline，昇腾不接入上游 sanitizer（ConSan/GSan/FpSan），也没有 ttgir 阶段；#11134 为 ConvertLayoutOp 新增的 force_warp_shuffle 属性只是新增参数，昇腾唯一包含 TritonGPU dialect 头的文件不受影响。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -364,13 +365,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a98750ee775b",
-  "analyzed_at": "2026-12-08T07:29:09Z",
+  "analyzed_at": "2026-12-08T09:14:45Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

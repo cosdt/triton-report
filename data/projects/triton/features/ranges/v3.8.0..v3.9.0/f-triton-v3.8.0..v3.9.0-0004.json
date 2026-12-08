@@ -3,36 +3,41 @@
  "project": "triton",
  "name": "Proton Profiler 改进",
  "definition": "改进 Proton profiler：事件级异步操作插桩、CPU-GPU 时间戳对齐、HIP graph 与 pcsampling 支持、周期性 flush 重构及退出阶段稳定性修复。只含 Proton 相关改动。",
- "what": "在 v3.8.0 到 v3.9.0 之间集中改进 Proton profiler：补齐 AMD ROCprofiler 后端（外部相关性、HIP graph、pcsampling）、对齐 CPU/GPU 时间戳、增加 kernel 内异步事件插桩与跨 warp flow，并修复退出阶段的稳定性问题。",
+ "what": "对 Proton profiler 做一批改进与修复：新增 kernel 内异步事件插桩（pl.allocate_event/start_event/end_event）、CPU-GPU 时间戳对齐、Chrome trace 导出 baseTimeNanoseconds 与 Python scope ID、ROCprof-SDK 侧的 HIP graph 归因/元数据/周期性 flush、PC sampling 与源码归因，以及退出阶段若干崩溃/死锁修复与 profiler 代码去重重构。",
  "steps": [
-  "AMD ROCprofiler 后端补能力：external_correlation 接口（#10845）、HIP graph replay 归因（#10506）、gfx1250 时钟指令（#10813）",
-  "时间戳与 trace 输出改进：chrome trace 写入 baseTimeNanoseconds（#10949）、CPU/GPU 时间戳对齐并重构 TraceData 的时间处理（#10954）、导出 Python scope ID（#10969）",
-  "稳定性修复：退出回调顺序修复（#11008）、profile_scratch_size 为 0 的除零保护（#10899）、rocprofsdk finalization 递归死锁（#11009）、增大 flush 重试（#11510）、进程退出前 finalize client（#11559）、HIP metric buffer 提前释放（#11824）",
-  "周期性 flush 与 cudagraph：重构 DataPhases 与 phase 跟踪（#10999）、启用 cudagraph 元数据 profiling（#10989）、任务完成跟踪并启用全部 cudagraph 测试（#11042）",
-  "kernel 内异步事件：新增 pl.allocate_event/start_event/end_event 与 ProtonGPU dialect op、动态 scope id、两端 lowering（#11122），跨 warp 异步事件配对与 flow 输出（#11142）",
-  "清理与 PCsampling：Rocprof/Cupti 去重并上移公共逻辑到 GPUProfiler（#11388）、AMD pcsampling 与源码归因（#11040）、Proton lowering 移到 warp specialization 之前（#11523）"
+  "补齐 AMD ROCprof-SDK 的 API 基础：external_correlation 头文件与外部相关性 ID 请求服务（#10845），以及 HIP graph replay 的归因回调（#10506）",
+  "改进 trace 输出与时间：Chrome trace 增加 baseTimeNanoseconds（#10949）、导出 Python scope ID（#10969）、新增 TimestampAlignmentInterface 对齐 CPU 与 GPU 时间戳（#10954）",
+  "修退出回调顺序、除零崩溃、finalization 递归死锁等稳定性问题，并支持 gfx1250 时钟指令（#11008、#10899、#11009、#10813）",
+  "补 HIP graph / cudagraph 相关能力：启用 cudagraph 元数据 profiling（#10989）、重构周期性 profiling 的 DataPhases 管理（#10999）、按任务完成情况刷新并启用全部 cudagraph 测试（#11042）",
+  "新增 kernel 内异步事件插桩：ProtonOps 新增 allocate_event/event op，CircularStoreOp 支持动态 scope id，两端 lowering 跟进（#11122），并进一步支持跨 warp 异步事件配对输出为 flow（#11142）",
+  "新增 AMD ROCProfiler PC sampling 与源码归因（#11040），增大 dispatch flush 重试（#11510）",
+  "把 Cupti/RocprofSDK/Roctracer 的公共逻辑上移到 GPUProfiler 基类并重构 correlation 与 graph 数据结构（#11388），将 Proton lowering 移到 warp specialization 之前（#11523）",
+  "收尾退出阶段的稳定性：先 finalize ROCprofiler client 再销毁状态（#11559），HIP teardown 前释放 metric buffer（#11824）"
  ],
  "one_thing": "是",
+ "category": "tooling",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "特性改动的 Proton.cpp、Metric.h、TraceData.cpp、TraceWriter.h/.cpp、CircularLayoutParser.cpp、InstrumentationProfiler.cpp、Session.cpp、profile.py、instrumentation.py、proton/CMakeLists.txt 与 Profiler/CMakeLists.txt 都在 proton_patch.patch 直接修改的文件清单内，rebase 到 3.9.0 时必然冲突；且 #11122/#11142 改了 Proton/ProtonGPU dialect（新增 op、CircularStoreOp 增加动态 scope id、Metric/tag 位布局），昇腾的 ProtonToHIVM pass 和 Ascend 侧的 metric 解码需要跟上。",
+ "verdict_reason": "本特性修改的 third_party/proton 下 CMakeLists.txt、TraceWriter.h/.cpp、CircularLayoutParser.cpp、Proton.cpp、Metric.h、TraceData.cpp、InstrumentationProfiler.cpp、Session.cpp、instrumentation.py、profile.py 共 12 个文件都被 proton_patch.patch 直接修改，需 rebase；其中 Metric.h 新增 IsAsync/EndUnitId 指标、tag 新增异步标志位、CircularLayoutParser/TraceWriter 的 async flow 配对逻辑改动，还会影响昇腾 ProtonToHIVM 生成的设备侧记录与 InstrumentationHook（backend/compiler.py 中有调用点）之间的解析一致性。",
  "impact": {
   "level": "high",
-  "rationale": "proton_patch.patch 修改 37 个 Proton 文件接入 MSPTI/CANN，本特性大量改写其中十余个文件（GPUProfiler 基类重构 #11388、flush/phase 重构 #10999/#11042、时间戳接口 #10954），patch 必然大面积 rebase；#11142 改 tag 位布局与 Metric.h，昇腾 ProtonToHIVM 与 proton_patch 中的设备侧 hook 要同步。",
-  "kind": "patch",
+  "rationale": "proton_patch.patch 修改的 12 个上游文件在本区间全部有改动，rebase 时不只是文本冲突：#11142 给 tag 增加异步标志位并在 Metric.h/EntryDecoder/CircularLayoutParser/TraceWriter 中加入 async event 配对与 flow 输出，昇腾 ProtonToHIVM 写出的记录格式与 hook/解析侧需保持一致；#11388 重构了 GPUProfiler 基类与 graph/correlation 数据结构，patch 中的 MSPTI/CANN 驱动接入代码要随之调整。",
+  "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/proton_patch.patch",
    "third_party/ascend/lib/ProtonToHIVM",
-   "third_party/ascend/include/ProtonToHIVM"
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "Profiler::TimestampAlignmentInterface / computeTimestampOffsetNs（#10954）",
-   "GPUProfiler 基类接口（DataPhases、numSubmittedTasks、doSetMode 上移，#10999/#11042/#11388）",
-   "Proton dialect：PT_AllocateEventOp / PT_EventOp、CircularStoreOp.dynamicScopeId（#11122）",
-   "tag 异步标志位（1u<<22）、Metric.h IsAsync/EndUnitId/StalledWaitcnt（#11142/#11040）",
-   "TraceWriter/CircularLayoutParser 接口（nextFlowId、pairAsyncEvents，#11142）"
+   "Metric.h（IsAsync/EndUnitId 指标、tag 异步标志位）",
+   "CircularLayoutParser（AsyncEndpoint/pairAsyncEvents）",
+   "TraceWriter（nextFlowId 跨 warp flow）",
+   "InstrumentationHook / instrumentation.py（backend/compiler.py 中的调用点）",
+   "GPUProfiler 基类重构（#11388）"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾基线 3.6.0，proton_patch.patch 是针对 3.6.0 的 Proton 源码做的 37 文件 patch；本特性几乎重写了 RocprofSDK/Cupti/GPUProfiler 的公共骨架，rebase 时应把昇腾的 MSPTI profiler 尽量改为独立文件而非继续 patch 公共类，以降低后续冲突。",
+  "context_note": "昇腾基线对应上游 3.6.0，proton_patch.patch 修改 37 个 Proton 文件，本次 12 个被 patch 的文件在上游 3.8→3.9 区间均有改动。",
   "patch_hits": [
    {
     "path": "third_party/proton/CMakeLists.txt",
@@ -112,47 +117,38 @@
   "effort": "L",
   "steps": [
    {
-    "title": "rebase proton_patch.patch 到 3.9.0 的 Proton 源码",
-    "files": [
-     "third_party/ascend/patch/proton_patch.patch",
-     "third_party/ascend/build/setup_patch.py"
-    ],
-    "detail": "逐文件重新应用 MSPTI/CANN 驱动与插桩 hook 的 patch；GPUProfiler 基类（timestamp 校准、doSetMode、DataPhases、任务计数）已被 #10954/#10999/#11042/#11388 重构，昇腾 profiler 的公共逻辑要改为调用新的基类接口；评估把 MSPTI profiler 从 patch 改为独立实现以减少冲突。"
-   },
-   {
-    "title": "ProtonToHIVM 适配新 dialect 变化",
-    "files": [
-     "third_party/ascend/lib/ProtonToHIVM",
-     "third_party/ascend/include/ProtonToHIVM"
-    ],
-    "detail": "#11122 给 CircularStoreOp 增加 dynamicScopeId 操作数并新增 allocate_event/event op；检查昇腾 ProtonToHIVM 是否 pattern 匹配 CircularStoreOp 的操作数位置，按需支持动态 scope id 或显式报错不支持异步事件 API。"
-   },
-   {
-    "title": "同步设备侧 trace 编码与 Metric 定义",
-    "files": [
-     "third_party/ascend/patch/proton_patch.patch",
-     "third_party/ascend/lib/ProtonToHIVM"
-    ],
-    "detail": "#11142 改了 tag 位布局（新增异步位 1u<<22）、Metric.h 新增 IsAsync/EndUnitId，#11040 新增 stall 指标；核对昇腾设备侧 hook 写入的 tag/metric 布局与上游解码器一致。"
-   },
-   {
-    "title": "接入时间戳对齐与 chrome trace 新字段",
+    "title": "rebase proton_patch.patch",
     "files": [
      "third_party/ascend/patch/proton_patch.patch"
     ],
-    "detail": "昇腾的 MSPTI profiler 若已有自己的 TraceData 构造路径，需按 #10954 提供 TimestampOffsetProvider 以免时间戳错位；确认 profile.py 的 rocprofiler 选项等新增枚举不影响昇腾入口。"
+    "detail": "逐个解决 12 个被 patch 的 Proton 文件与 #10954/#10999/#11388/#11042/#11142 等改动的冲突，特别注意 #11388 把各 profiler 公共逻辑上移到 GPUProfiler 基类、构造函数私有化，patch 中的昇腾驱动/MSPTI 接入代码要按新的基类结构改写。"
+   },
+   {
+    "title": "对齐设备侧记录格式与解析",
+    "files": [
+     "third_party/ascend/lib/ProtonToHIVM",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认 ProtonToHIVM 写出的 tag/layout 与上游 EntryDecoder、CircularLayoutParser、Metric.h 的新格式（异步标志位、新指标字段）一致，按需在昇腾侧实现异步事件配对或明确不支持时保证不解析出错；验证 backend/compiler.py 中 InstrumentationHook 的调用（profile_scratch_size 为 0 的除零修复 #10899 也会生效）。"
+   },
+   {
+    "title": "评估是否跟随 pl.allocate_event/start_event/end_event",
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/lib/ProtonToHIVM"
+    ],
+    "detail": "#11122 新增 ProtonOps 与动态 scope id，若昇腾要支持 kernel 内异步事件插桩需在 ProtonToHIVM 中补实现，否则保证含这些 op 的 kernel 在昇腾上给出明确报错而非误编译。"
    }
   ],
   "tests": [
-   "python/test/proton 或 proton 的 test_profile.py 在昇腾上跑一遍（proton.hello 级别用例）",
-   "third_party/ascend/unittest 中 ProtonToHIVM 相关 lit 用例，覆盖 instrument 开/关的 kernel",
-   "MSPTI 端到端 profiling：生成 chrome trace，检查时间戳与 scope id、无 proton.finalize() 直接退出不崩溃",
-   "未开 --enable-proton 时编译零回归（TritonToHIVM 全量回归用例）"
+   "third_party/ascend/untest 下 Proton 相关用例（ProtonToHIVM 相关 lit/pytest）",
+   "python tutorials 下 01-vector-add/02-fused-softmax 开启 --enable-sanitizer 无关的 proton profiling 冒烟",
+   "proton.profile 多 session、finalize 后退出（对应 #11559/#11824 场景）在昇腾上的稳定性"
   ],
   "risks": [
-   "patch 冲突面大，GPUProfiler 基类重构后昇腾 MSPTI 代码若仍 patch 在公共文件内会持续高维护成本",
-   "tag/Metric 布局不一致会导致昇腾 trace 解码错位，属于静默错误，不易被测试发现",
-   "#11122 的异步事件 API 若昇腾未实现，用户在昇腾上调用 pl.allocate_event 会得到不清晰的报错"
+   "patch 涉及文件多、上游重构幅度大（基类上移、数据结构改名），rebase 后 MSPTI/CANN hook 可能行为漂移",
+   "设备侧记录格式若未同步，async 事件可能被解析为普通事件或产生错误 flow",
+   "昇腾 hook 与上游 instrumentation.py 行为差异导致 trace 丢失"
   ]
  },
  "range": {
@@ -348,13 +344,13 @@
  ],
  "confidence": 0.98,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "5e472844031c",
-  "analyzed_at": "2026-12-08T07:29:44Z",
+  "analyzed_at": "2026-12-08T09:15:08Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

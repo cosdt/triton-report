@@ -3,37 +3,39 @@
  "project": "triton",
  "name": "IR 规范化与折叠增强",
  "definition": "增强 canonicalize：join/split 往返折叠与布局约束放宽、false 谓词操作擦除、BroadcastOp 布局约束放宽及 broadcast-reduce 与 dot 的 combine 泛化。不含 RemoveLayoutConversions 改动。",
- "what": "增强 Triton IR 层的 canonicalize 与 combine：折叠 join/split 往返、擦除 false 谓词操作、放宽 BroadcastOp 和 split/join 的布局约束、泛化 broadcast-reduce 与 dot 的 combine。",
+ "what": "增强 ttir 层 canonicalize/combine：join/split 往返折叠与布局约束放宽、false 谓词操作擦除、BroadcastOp 布局约束放宽及 broadcast-reduce 与 dot 的 combine 泛化",
  "steps": [
-  "泛化 broadcast-reduce 与 dot 的 combine，用 ReshapeOp 替代对 ExpandDimsOp 的硬性要求，并在 Ops.cpp 新增 reshape 折回 ExpandDimsOp 的 canonicalization（#10545）",
-  "放宽 split/join 的布局校验：verifyLayoutsAreEqual 新增 ignoreRegBroadcast 参数，SplitOp 允许 layout 不完全等价，并修复 Gluon 前端 split verifier 失败（#10749）",
-  "为 tt.join/tt.split 增加 fold，使 split(join(a,b)) 与 join(split(x)) 往返在 canonicalize 时折叠，新增 canonicalize.mlir 测试（#10766）",
-  "修复多结果 tl.reduce 在 CombineBroadcastMulReducePattern 中被错误折叠为 DotOp 导致的崩溃，新增 getSingleCombiner 检查（#11683）",
-  "为 false 谓词的 store 及 NVIDIA barrier/TMA/tensor-memory 操作添加 canonicalize 擦除，并在 Gluon 规范化中注册（#11695）",
-  "放宽 BroadcastOp 布局约束：去掉 SameOperandsAndResultEncoding，新增 verifyBroadcastOpEncoding dialect 虚接口并要求各 dialect 实现（#11759）"
+  "#10545 泛化 broadcast-reduce 与 dot 的 combine，不再要求操作数来自 ExpandDimsOp，并新增 reshape 折回 ExpandDims 的 canonicalization（#10545）",
+  "#10749 放宽 split/join 的布局校验，verifyLayoutsAreEqual 增加 ignoreRegBroadcast，SplitOp 允许布局不完全等价（#10749）",
+  "#10766 为 JoinOp/SplitOp 增加 folder，折叠 split(join(a,b)) 与 join(split(x)) 往返（#10766）",
+  "#11683 修复多结果 tl.reduce 被错误折叠为 DotOp 的崩溃，引入 ReduceOp::getSingleCombiner（#11683）",
+  "#11695 为 false 谓词的 store 及 NVIDIA barrier/TMA/TMEM 操作添加擦除规范化（#11695）",
+  "#11759 放宽 BroadcastOp 布局约束，去掉 SameOperandsAndResultEncoding，新增 verifyBroadcastOpEncoding 接口（#11759）"
  ],
  "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#11759 在 Triton Dialect 接口（Dialect.h）新增 verifyBroadcastOpEncoding 虚接口并让 BroadcastOp 的校验依赖该接口，昇腾 C++ 在 136 个文件中包含该头文件、有自己的 Triton dialect 实现，必须补实现，否则 BroadcastOp 校验行为与上游不一致或编译失败；#11695 改了昇腾直接依赖的 OpInterfaces.h；且 Ops.cpp、Combine.cpp 被 triton-ascend-3.6.0.patch 直接修改，combine 是昇腾 make_ttir 实际运行的 ttir pass，需要 rebase patch 并验证新折叠规则对昇腾 ttir 层的影响。",
+ "verdict_reason": "Combine.cpp 和 Ops.cpp 被 triton-ascend-3.6.0.patch 直接修改，且 Combine.cpp 是昇腾 make_ttir 运行的 ttir pass，需要 rebase；BroadcastOp 去掉 SameOperandsAndResultEncoding、SplitOp 布局校验放宽、新增 PredicatedOpInterface/verifyBroadcastOpEncoding 等接口涉及昇腾 136 个文件包含的 Triton Dialect.h，昇腾各 TritonTo* pass 对 BroadcastOp/SplitOp/JoinOp 的布局假设需要验证同步。",
  "impact": {
   "level": "medium",
-  "rationale": "BroadcastOp 布局约束从 trait 改为 dialect 虚接口 verifyBroadcastOpEncoding，昇腾必须在自己的 Triton dialect 实现中补该接口；Ops.cpp/Combine.cpp 被 patch 修改需 rebase；combine pass 是昇腾 make_ttir 实际运行的 pass，新增/泛化的模式会改变昇腾 ttir 层输出，需要验证后续 TritonToStructured 等昇腾 pass 能正确处理 ReshapeOp 和新的 DotOp 形态。",
-  "kind": "interface",
+  "rationale": "Ops.cpp 与 Combine.cpp 被 Ascend patch 直接修改，必须 rebase；同时 BroadcastOp 不再保证操作数与结果编码一致、SplitOp 允许不等价布局，昇腾消费这些 op 的 passes（TritonToLinalg/TritonToStructured/Unstructure 等）若假设编码相同会出错。",
+  "reason": "patch",
   "affected_components": [
-   "third_party/ascend/lib/Dialect",
-   "third_party/ascend/include/Dialect",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg",
    "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/lib/TritonToUnstructure"
   ],
   "upstream_interfaces": [
-   "TritonDialect::verifyBroadcastOpEncoding（Dialect.h 新增虚接口）",
-   "BroadcastOp verifier（去掉 SameOperandsAndResultEncoding）",
-   "eraseIfPredicateIsFalse / PredicatedOpInterface（OpInterfaces.h/OpInterfaces.cpp）",
-   "ReduceOp::getSingleCombiner",
-   "Combine.cpp 的 broadcast-reduce-dot 与 broadcast-mul-reduce 模式"
+   "BroadcastOp 的 SameOperandsAndResultEncoding 约束移除 / verifyBroadcastOpEncoding",
+   "SplitOp::isCompatibleReturnTypes",
+   "JoinOp/SplitOp::fold",
+   "ReduceOp::getSingleCombiner"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，合入 3.8/3.9 时需整体迁移 triton-ascend-3.6.0.patch；Gluon 与 ttng（NVIDIA）部分的改动昇腾不接入，可忽略。",
+  "context_note": "昇腾基线对应上游 3.6.0，这批改动落在 3.8–3.9，随上游升级一起 rebase",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -53,40 +55,39 @@
   "effort": "M",
   "steps": [
    {
-    "title": "在昇腾 Triton dialect 实现中补 verifyBroadcastOpEncoding",
+    "title": "rebase triton-ascend patch",
     "files": [
-     "third_party/ascend/lib/Dialect",
-     "third_party/ascend/include/Dialect"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "按 TritonGPU 实现的思路（或按昇腾 layout 语义）实现虚接口，决定 BroadcastOp 在昇腾下允许何种源/目的布局差异；接口不实现则 C++ 编译失败。"
+    "detail": "重新生成针对新 Ops.cpp / Combine.cpp 的 patch，确认昇腾在 Combine.cpp 上的自定义 combine 规则与新的 broadcast-reduce-dot 泛化、getSingleCombiner 检查不冲突。"
    },
    {
-    "title": "rebase triton-ascend patch 到 Ops.cpp / Combine.cpp",
+    "title": "审查昇腾对 BroadcastOp / SplitOp / JoinOp 的编码假设",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp",
+     "third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp"
     ],
-    "detail": "上游在 Ops.cpp 新增了 SplitOp/JoinOp fold 与 reshape 折回 ExpandDimsOp 的 canonicalization，在 Combine.cpp 泛化了 broadcast-reduce-dot 模式并新增 getSingleCombiner 检查；把昇腾 patch 对这两个文件的改动迁移到新版本上。"
+    "detail": "BroadcastOp 不再保证输入输出布局相同、SplitOp 允许布局不等价，检查这些 converter 是否直接拷贝操作数编码作为结果编码，必要时按广播语义推导。"
    },
    {
-    "title": "评估新增 fold/combine 对昇腾 ttir 层的影响",
+    "title": "为新 folder/擦除行为做回归验证",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/lib/TritonToStructured"
+     "third_party/ascend/unittest",
+     "python/test/ascend"
     ],
-    "detail": "昇腾 make_ttir 实际运行上游 combine 与 canonicalize：确认 join/split 往返折叠、false 谓词擦除、CombineBroadcastMulReducePattern 产生的 ReshapeOp/DotOp 形态在昇腾后续 pass（TritonToStructured/HFusion 等）中被正确处理；如昇腾有自己的 PredicatedOp 实现，评估是否注册 eraseIfPredicateIsFalse。"
+    "detail": "join/split 往返折叠与 false 谓词擦除改变 canonicalize 后的 IR 形态，跑既有 lit/pytest 确认昇腾 passes 对折叠后的 IR 仍正确。"
    }
   ],
   "tests": [
-   "跑 third_party/ascend/unittest 下的 lit 单测（Conversion/、Analysis/ 等）",
-   "跑 tutorials 下 01~10 示例端到端",
-   "针对含 tl.join/tl.split、broadcast+reduce+dot 组合的算子补回归测试（如 06-fused-attention、09-persistent-matmul 相关路径）",
-   "对 broadcast 明显的 kernel 比较合入前后 ttir 输出，确认无崩溃且数值正确"
+   "third_party/ascend/unittest 下的 lit 测试（Conversion/、Analysis/）",
+   "python/test/ascend 语言与单元测试",
+   "tutorials/ 下示例端到端跑通并比对输出"
   ],
   "risks": [
-   "verifyBroadcastOpEncoding 若实现不当（过宽或过严），昇腾 ttir 校验会误报或放过非法 IR",
-   "泛化的 broadcast-reduce-dot combine 生成带 ReshapeOp 的 DotOp，昇腾后续 pass 可能不支持该形态导致编译失败或错误融合",
-   "false 谓词擦除若昇腾有自定义带谓词 op 且实现不当，可能误删有副作用的操作",
-   "patch 与上游 Ops.cpp/Combine.cpp 冲突，rebase 时昇腾自己的 combine 规则可能被覆盖或遗漏"
+   "SplitOp 放宽布局等价校验后，昇腾 MemOpConverter 等按 getOutLHS/getOutRHS 取编码的地方可能拿到与输入不一致的布局",
+   "join/split 折叠改变 IR 形态，昇腾自定义 pattern（如 SplitOp 相关规则）匹配可能失效"
   ]
  },
  "range": {
@@ -168,13 +169,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "41fd63bd4280",
-  "analyzed_at": "2026-12-08T07:38:29Z",
+  "analyzed_at": "2026-12-08T09:18:47Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

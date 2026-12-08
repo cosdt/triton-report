@@ -3,14 +3,17 @@
  "project": "triton",
  "name": "AMD gfx1250 warp specialization 支持",
  "definition": "为 AMD gfx1250 引入 warp specialization lowering：把 NVIDIA 的 WS lowering 公共工具抽到通用层复用，新增 pass 将 ttg.warp_specialize lower 到 LLVM 并接入流水线，配套 persistent WS GEMM 变体。不包含 NVIDIA WS 本身的调度改进，也不包含 cluster barrier op。",
- "what": "为 AMD gfx1250 引入 warp specialization lowering：把 NVIDIA 的 WS lowering 公共工具抽到通用层，新增 pass 将 ttg.warp_specialize lower 到 LLVM 并接入流水线，配套 persistent WS f16 GEMM 变体。",
+ "what": "为 AMD gfx1250 引入 warp specialization lowering：把 NVIDIA WS lowering 公共工具抽到通用层，新增 AMD pass 将 ttg.warp_specialize lower 到 LLVM 并接入流水线，配套 persistent WS GEMM 示例。",
  "steps": [
-  "NFC 重构：把 WS lowering 公共工具从 NVIDIA 后端抽到通用 TritonGPUToLLVM（WarpSpecializeUtility.h/.cpp 等），合入 #8914",
-  "NFC 准备：暴露 getWarpGroupStartWarpId、把 AMD 类型转换器移到独立头文件以便复用，合入 #8968",
-  "AMD gfx1250 主体支持：新增 TritonAMDGPUConvertWarpSpecializeToLLVM pass 并接入 compiler.py，合入 #8947",
-  "配套 persistent 变体：给 async_tdm_copy_local_to_global 增加 mbarrier 参数及 Gluon 接口与示例，合入 #8990"
+  "#8914 把 NVIDIA 的 WS lowering 公共工具抽到通用 TritonGPUToLLVM（WarpSpecializeUtility），Gluon warp_specialize 的 worker_num_regs 改为可选",
+  "#8968 为 AMD 暴露 getWarpGroupStartWarpId 等工具函数并抽出 TritonAMDGPUToLLVMTypeConverter",
+  "#8947 新增 TritonAMDGPUConvertWarpSpecializeToLLVM pass 并接入 AMD 流水线，处理 barrier phase 与 warp id 计算",
+  "#8990 给 async_tdm_copy_local_to_global 加可选 mbarrier 操作数，新增 gfx1250 persistent WS f16 GEMM 示例"
  ],
  "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
@@ -23,8 +26,8 @@
    }
   ],
   "level": "medium",
-  "kind": "patch",
-  "rationale": "改动集中在 third_party/amd 的 TritonAMDGPUToLLVM、NVIDIA 后端 lowering、lib/Conversion 下的 TritonGPUToLLVM lowering 与 Gluon warp_specialize/tdm 接口；昇腾不走上游 TritonGPUToLLVM lowering，也不接入 Gluon。未触及被 Ascend patch 修改的 RegisterTritonDialects.h。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "reason": "patch",
+  "rationale": "改动集中在 AMD/NVIDIA 专属的 TritonGPUToLLVM lowering、Gluon 和 AMD 示例，昇腾不走 ttgir 层也不接入 Gluon；diff 中出现的昇腾同名符号（convertType、addLegalOp 等）是昇腾自己 pass 里的通用 MLIR API，不是本次改动的接口；RegisterTritonDialects.h 未被本特性修改。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -113,13 +116,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:38:41Z",
+  "built_at": "2026-12-08T09:10:28Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1e31c817bb81",
-  "analyzed_at": "2026-12-08T07:39:03Z",
+  "analyzed_at": "2026-12-08T09:10:48Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

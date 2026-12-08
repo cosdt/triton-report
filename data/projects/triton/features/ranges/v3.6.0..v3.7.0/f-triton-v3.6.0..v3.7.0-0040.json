@@ -3,33 +3,35 @@
  "project": "triton",
  "name": "JIT preload 与异步编译改进",
  "definition": "完善 JIT 预加载机制：增加目标校验避免加载不匹配缓存、支持 JITFunction 类型的 constexpr 参数、尝试后回退可选 device 参数、修复 constexpr 参数属性设置；并在异步编译模式下提前向 kernel_cache 放入 FutureKernel 占位符避免重复编译。不包含其他 runtime 改动。",
- "what": "完善 JIT preload/缓存机制：支持 JITFunction constexpr、序列化加入 target 校验、修复 constexpr attr 设置、异步编译提前放 FutureKernel 占位符。",
+ "what": "完善 JIT preload 机制：支持 JITFunction constexpr 参数、增加 target 校验、异步编译下用占位符防重复编译，并修复 constexpr 参数属性设置（device 参数引入后被回退）。",
  "steps": [
-  "#8951 为 preload 增加可选 device 参数，#8952 又回退该改动（恢复为当前设备）",
-  "#9053 修复 jit.py 中 constexpr 参数被当作属性设置的问题",
-  "#8794 让 preload 支持 JITFunction 类型的 constexpr 参数，引入常量序列化/反序列化与 JITFunction 注册表",
-  "#9234 序列化数据加入 target，jit_cache_hook/jit_post_compile_hook 签名加 target 参数，防止加载不匹配目标的缓存",
-  "#9251 异步编译时提前向 kernel_cache 放入 FutureKernel 占位符，避免重复编译"
+  "#8794：让 preload 支持 JITFunction 类型的 constexpr 参数，引入序列化/反序列化与 _triton_jit_function_registry。",
+  "#8951 为 preload 加可选 device 参数，随即被 #8952 回退，恢复为固定取当前设备。",
+  "#9053：修复 specialization 中 constexpr 参数被当作属性写入 func-op 的问题。",
+  "#9234：为 preload 增加 target 校验，serialize_specialization_data 与 jit_cache_hook / jit_post_compile_hook 签名加 target 参数。",
+  "#9251：异步编译时提前向 kernel_cache 放 FutureKernel 占位符避免重复编译。"
  ],
- "one_thing": "是",
+ "one_thing": "是（都围绕 runtime/jit.py 的 preload/缓存编译路径，device 参数虽被回退但属于同一机制的尝试与撤回）",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "所有改动都落在 python/triton/runtime/jit.py，该文件被 triton-ascend-3.6.0.patch 直接修改，必须 rebase patch；且 jit_cache_hook/jit_post_compile_hook 签名新增 target 参数、preload 签名变化，昇腾 driver/runtime 若使用这些钩子需跟着改。",
+ "verdict_reason": "jit.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；且 #9234 给 jit_cache_hook 与 jit_post_compile_hook 的调用加了 target 参数，昇腾 third_party/ascend/backend/reuse/context.py 里实现这两个 hook，签名要跟着改。",
  "impact": {
   "level": "medium",
-  "rationale": "jit.py 被 Ascend patch 直接修改，上游对 preload、serialize_specialization_data、hook 签名的改动需在 patch rebase 时核对并保持昇腾行为一致。",
-  "kind": "patch",
+  "rationale": "改动集中在上游 jit.py，该文件被 Ascend patch 修改；同时 jit_cache_hook/jit_post_compile_hook 的调用签名新增 target 参数，昇腾 reuse/context.py 有真实实现点。",
+  "reason": "interface",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/runtime/",
-   "third_party/ascend/backend/driver.py"
+   "third_party/ascend/backend/reuse/context.py"
   ],
   "upstream_interfaces": [
-   "JITFunction.preload",
-   "serialize_specialization_data(target=...)",
-   "jit_cache_hook / jit_post_compile_hook 的 target 参数"
+   "jit_cache_hook(target, ...)",
+   "jit_post_compile_hook(target, ...)",
+   "serialize_specialization_data"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend-3.6.0.patch 基于 3.6.0 的 jit.py，升到 3.7.0 时需重新生成/调整该 patch 中 jit.py 部分。",
+  "context_note": "异步编译占位符（#9251）若昇腾 runtime 走上游 async compile 路径，需验证 kernel_cache 行为一致。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/jit.py",
@@ -43,23 +45,28 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase jit.py 相关 patch 并核对 hook/preload 签名",
+    "title": "rebase jit.py 上的 Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/backend/runtime/",
-     "third_party/ascend/backend/driver.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "升级到 3.7.0 后重新应用 patch 到 jit.py，确认昇腾 patch 逻辑与新签名兼容；如运行时用到 jit_cache_hook/jit_post_compile_hook 或 preload，补上 target/device 参数。"
+    "detail": "合入后重新生成/重放 patch，解决 preload、specialization、kernel_cache 相关上下文冲突。"
+   },
+   {
+    "title": "更新 hook 签名",
+    "files": [
+     "third_party/ascend/backend/reuse/context.py"
+    ],
+    "detail": "jit_cache_hook 与 jit_post_compile_hook 增加 target 参数，若复用序列化 specialization 数据需兼容含 target.__dict__ 的新格式并做 target 校验。"
    }
   ],
   "tests": [
-   "跑上游 test/unit/runtime/test_cache.py 相关用例",
-   "跑昇腾 pytest_ut 中编译缓存/复用相关测试",
-   "验证 NPU 上 kernel 首次编译与缓存命中路径"
+   "python/test/unit/runtime/test_cache.py",
+   "third_party/ascend/unittest/reuse_ut/",
+   "vector-add / matmul tutorial 基本编译运行"
   ],
   "risks": [
-   "patch 中 jit.py 的改动与新代码冲突需手工合并",
-   "序列化格式变化可能使旧缓存失配（上游已通过 target 校验设计缓解）"
+   "序列化格式加入 target 后，旧缓存反序列化不兼容需清理或版本判断",
+   "异步编译占位符与昇腾 reuse 流程交互未验证"
   ]
  },
  "range": {
@@ -134,13 +141,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:38:41Z",
+  "built_at": "2026-12-08T09:10:28Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "aa51fd896d81",
-  "analyzed_at": "2026-12-08T07:41:18Z",
+  "analyzed_at": "2026-12-08T09:13:00Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

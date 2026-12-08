@@ -3,77 +3,84 @@
  "project": "triton",
  "name": "工具链依赖升级",
  "definition": "多次将 LLVM 依赖升级到新 llvm-project 提交并适配上游 MLIR/intrinsics/dialect conversion API 变更，同时把 ptxas 等 CUDA 工具升级到 13.1 以支持 Blackwell（因此暂时禁用 2CTA 模式）。不包含后端功能性改动。",
- "what": "把 LLVM 依赖连续升到新的 llvm-project 提交并跟进 MLIR/intrinsics/dialect conversion API 变更，同时把 ptxas 等 CUDA 工具升到 13.1（因此暂时禁用 2CTA 模式）。",
+ "what": "多次把 LLVM 依赖升级到新的 llvm-project 提交，并适配随之而来的 MLIR/intrinsics/dialect conversion API 变更，同时把 ptxas 升到 13.1 以支持 Blackwell。",
  "steps": [
-  "升级 LLVM 到 49d5bb0ad0cb，适配 RegionBranchPoint→RegionSuccessor、NVVM op 名称等 MLIR API 变更（#8766）",
-  "升级 ptxas/CUDA 工具到 13.1 支持 Blackwell，暂时固定禁用 2CTA 模式（#8941）",
-  "升级 LLVM 到 a992f294，为 RelayoutTritonGPU 设置 ConversionConfig，并调整 AMD compiler.py（#8919）",
-  "升级 LLVM 到 2eb709b95d8f，为 WarpSpecialize 系列 op 实现 getSuccessorInputs 并适配新 RegionBranchOpInterface（#9264）",
-  "升级 LLVM 到 ac5dc54d5091，适配 dataflow 框架新签名（AxisInfo nonSuccessorInputs、NVVM ReductionKind、AMD MFMA intrinsic）（#9333）"
+  "升级 LLVM 到 49d5bb0ad0cb，适配 RegionBranchPoint→RegionSuccessor、Op::create 写法和 NVVM op 名称（#8766）",
+  "升级 ptxas/CUDA 工具到 13.1 支持 Blackwell，因 PTX 13 限制暂时禁用 2CTA（#8941）",
+  "升级 LLVM 到 a992f294，因上游 dialect conversion 行为变化在 RelayoutTritonGPU 设置 ConversionConfig，并清理 AMD 的 named barrier 补丁逻辑（#8919）",
+  "升级 LLVM 到 2eb709b95d8f 引入 gfx1250 修复，为 WarpSpecialize op 实现 getSuccessorInputs、make_scope_exit 改 scope_exit（#9264）",
+  "升级 LLVM 到 ac5dc54d5091，适配 dataflow 框架 nonSuccessorInputs 新签名、ReduxKind 更名和 AMD MFMA intrinsic 变化（#9333）"
  ],
  "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9264/#9333 改了 AxisInfo 与 dataflow 框架（RegionBranchOpInterface、带 nonSuccessorInputs 的 visitNonControlFlowArguments 签名），而昇腾 third_party/ascend/lib/BlockAuto/Analysis.cpp 直接使用上游 ModuleAxisInfoAnalysis；同时 LLVM 基线整体前移，昇腾自己的 MLIR passes（TritonToLLVM/TritonToLinalg 等）建在旧 LLVM API 上，合入后需按同样的 API 变更（RegionSuccessor、Op::create、scope_exit 等）修改才能编译。ptxas/2CTA、NVIDIA/AMD lowering 部分与昇腾无关。",
+ "verdict_reason": "LLVM 版本前进四次，其中 #9333 改了 dataflow 框架签名（AxisInfo 带 nonSuccessorInputs、visitNonControlFlowArguments）而昇腾 BlockAuto/Analysis.cpp 直接用上游 AxisInfo 和 IntegerValueRangeLattice/isUninitialized；#9264 改了 RegionBranchOpInterface 接口，昇腾 DynamicCVPipeline/Common/Utils.cpp 用到 RegionBranchOpInterface。此外昇腾的 llvm_patch_*.patch 和 triton-ascend-3.6.0.patch 需要按新 LLVM 基线 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "LLVM 基线升级伴随 AxisInfo 与 RegionBranchOpInterface 等 API 变更，昇腾 BlockAuto 依赖 AxisInfo，其余 passes 依赖同一 LLVM/MLIR 基线，需同步修改昇腾 C++ 代码并重编 AscendNPU-IR 相关构建。",
-  "kind": "interface",
+  "rationale": "这是 LLVM/MLIR 工具链版本升级，昇腾 C++（BlockAuto/Analysis.cpp、DynamicCVPipeline/Common/Utils.cpp 等）直接依赖被改的上游 MLIR 接口（AxisInfo 新签名、RegionBranchOpInterface 新增方法、dataflow 框架接口），且昇腾自带的 llvm patch 需要跟着 rebase。",
+  "reason": "deps",
   "affected_components": [
-   "third_party/ascend/lib/BlockAuto",
-   "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/lib/TritonToLinalg",
-   "third_party/ascend/lib/DynamicCVPipeline",
-   "third_party/ascend/AscendNPU-IR",
-   "third_party/ascend/patch/llvm_patch_f6ded0b.patch"
+   "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+   "third_party/ascend/lib/DynamicCVPipeline/Common/Utils.cpp",
+   "third_party/ascend/patch/llvm_patch_f6ded0b.patch",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib"
   ],
   "upstream_interfaces": [
-   "ModuleAxisInfoAnalysis / AxisInfo 的 dataflow 接口（nonSuccessorInputs 新签名）",
-   "RegionBranchOpInterface / RegionSuccessor（原 RegionBranchPoint）",
-   "NVVM op 命名与 ReductionKind 等新 LLVM API"
+   "ModuleAxisInfoAnalysis / AxisInfo（带 nonSuccessorInputs 的新签名）",
+   "RegionBranchOpInterface::getSuccessorInputs",
+   "dataflow 框架 visitNonControlFlowArguments / visitNonSuccessorArguments",
+   "llvm::scope_exit"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾当前基于 3.6.0 基线，LLVM 相关 patch（llvm_patch_*.patch）需随新 llvm-hash rebase"
+  "context_note": "triton-ascend main 基于 3.6.0 的 LLVM 基线并带自己的 llvm patch；跟进 3.7.0 前要先确认 AscendNPU-IR、costmodel 等子组件与新 LLVM 的兼容性"
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "跟进 AxisInfo/dataflow 接口变更",
-    "files": [
-     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
-     "third_party/ascend/lib/BlockAuto/"
-    ],
-    "detail": "按 #9333 的新签名调整 ModuleAxisInfoAnalysis 的使用，必要时补充 nonSuccessorInputs 相关处理"
-   },
-   {
-    "title": "适配 MLIR RegionBranchOpInterface 变更",
-    "files": [
-     "third_party/ascend/lib/TritonControlFlowOpt",
-     "third_party/ascend/lib/TritonToLLVM",
-     "third_party/ascend/lib/TritonToLinalg"
-    ],
-    "detail": "把 RegionBranchPoint→RegionSuccessor、Op::create 静态写法、llvm::scope_exit 等变更同步到昇腾自己的 passes"
-   },
-   {
-    "title": "rebase LLVM patch 并更新构建",
+    "title": "升级 LLVM 并 rebase 昇腾 LLVM patch",
     "files": [
      "third_party/ascend/patch/llvm_patch_f6ded0b.patch",
-     "third_party/ascend/build/setup_patch.py",
-     "third_party/ascend/AscendNPU-IR"
+     "cmake/llvm-hash.txt"
     ],
-    "detail": "将 llvm patch 重打到新 llvm-project 提交，更新构建脚本指向新的 llvm-hash"
+    "detail": "按 #8766/#8919/#9264/#9333 的最终 llvm-hash 更新基线，把昇腾的 llvm_patch_*.patch 重新应用到新提交上，解决冲突。"
+   },
+   {
+    "title": "适配 BlockAuto 的 dataflow/AxisInfo 接口变化",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+    ],
+    "detail": "AxisInfo 构造/使用方式改为带 nonSuccessorInputs 的新签名，自定义 analysis 中 visitNonControlFlowArguments 等调用点按 #9333 的方式调整；核对 make_scope_exit→scope_exit。"
+   },
+   {
+    "title": "适配 RegionBranchOpInterface 接口变化",
+    "files": [
+     "third_party/ascend/lib/DynamicCVPipeline/Common/Utils.cpp",
+     "third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendOps.td"
+    ],
+    "detail": "检查昇腾 op 对 RegionBranchOpInterface 的实现是否需补 getSuccessorInputs；RegionSuccessor 相关用法对照 #8766/#9264 调整。"
+   },
+   {
+    "title": "rebase triton-ascend-3.6.0.patch 到 3.7.0",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "按上游 3.6.0..3.7.0 的变更（含本特性的 Ops.cpp/OptimizePartitionWarps.cpp 等文件）解决 patch 冲突，生成新版本 patch。"
    }
   ],
   "tests": [
-   "编译通过：完整构建 triton-ascend（含 AscendNPU-IR）",
-   "unittest：third_party/ascend/unittest 下 BlockBatching、DynamicCVPipeline_ut、pytest_ut",
-   "tutorials/01-vector-add.py 至 09-persistent-matmul.py 冒烟测试",
-   "BlockAuto 相关测试（BlockAuto 分析行为不变）"
+   "重新构建整个 C++ 库并跑 third_party/ascend/unittest（重点 Analysis/、DynamicCVPipeline_ut/、BlockBatching/）",
+   "跑 tutorials 下的 01~10 示例验证端到端编译与运行",
+   "跑 pytest 全量算子测试确认 BlockAuto 开启时结果正确"
   ],
   "risks": [
-   "AxisInfo 接口变化若漏改会导致 BlockAuto 编译失败或分析结果偏差",
-   "LLVM patch 与新基线冲突需要手动合并",
-   "新 LLVM 的 dialect conversion 默认行为变化可能影响昇腾自己的 conversion passes"
+   "LLVM 大版本跨度四次升级，昇腾 llvm patch 或 AscendNPU-IR 子仓库可能与新 MLIR API 不兼容",
+   "dataflow 框架接口变化若漏改，BlockAuto 的 AxisInfo 分析可能静默退化或编译失败",
+   "同时 rebase dev/release 两套 patch，工作量和冲突面翻倍"
   ]
  },
  "range": {
@@ -147,13 +154,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:38:41Z",
+  "built_at": "2026-12-08T09:10:28Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "c078d6a20715",
-  "analyzed_at": "2026-12-08T07:39:56Z",
+  "analyzed_at": "2026-12-08T09:11:47Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

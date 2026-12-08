@@ -3,18 +3,21 @@
  "project": "triton",
  "name": "跨 CTA cluster barrier 与 proxy fence 插入",
  "definition": "完善多 CTA kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：CTA/cluster 作用域区分、mbarrier release/acquire、双缓冲与 allocate 预留、from_cta arrive/expect 语义及若干正确性修复。包含 NVIDIA 多 CTA 同步插入相关改动；不包含 ConSan 对 barrier 的建模。",
- "what": "完善 NVIDIA 多 CTA（cluster）kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：区分 CTA/cluster 作用域、mbarrier 双缓冲与预留、release/acquire 语义、from_ctas arrive/expect、别名与 scratch 的同步建模，并移除废弃的 ClusterArrive/ClusterWait op。",
+ "what": "完善 NVIDIA 多 CTA kernel 的 ClusterBarrierInsertion / ProxyFenceInsertion：cluster 作用域 fence、mbarrier 双缓冲与预留、from_cta 语义及一批跨 CTA 同步正确性修复",
  "steps": [
-  "放开 memdesc_subslice 沿 CTA 维度切分并支持多 CTA local_gather 的 lowering（#10559）",
-  "对 warp-specialized 合成 cluster mbarrier 做双缓冲，并在 kernel 退出前插入终止 cluster barrier，ConSan 把 cluster barrier 纳入死锁检测（#10669, #10656）",
-  "ProxyFenceInsertion 区分 CTA 与 cluster 作用域，为跨 CTA 异步操作插入 cluster 级 proxy fence（#10843）",
-  "为 mbarrier 发出 cluster 级 release/acquire 顺序（#10922），发现性能回退后回滚（#10972），再恢复其中跨 CTA 同步的正确性部分并修复谓词处理（#10975），同时为带 release/acquire 语义的多 CTA 原子预留 WS mbarrier（#10914）",
-  "为 arrive/expect 增加 from_cta 源 CTA 掩码，Gluon 前端与 lowering、ConSan 同步跟进，cta_mask 更名 multicast_cta（#10926）",
-  "基于 BufferRegion 细粒度别名分析重写 ProxyFenceInsertion，统一 cluster/CTA 为单一 pass（#11128）；新增 pass 将 cross-CTA mbarrier 的 init/invalidation 提升出循环，并抽取共享的 MBarrierUtilities（#10727）",
-  "移除 ClusterArriveOp/ClusterWaitOp，统一用 ClusterBarrierOp（#11051），并修复 cluster_barrier 的 phase 竞争（#11334）",
-  "一系列 membar 修复：scratch+shared 依赖的 op（#11396）、别名 shared memory 效果追踪（#11411）、跨 CTA scratch 操作建模与遗漏 op 判定（#11401）、relaxed barrier 保留内存状态（#11462）、新增跨 CTA load/store 与 gather/scatter 判定工具（#11479）"
+  "放宽 memdesc_subslice 沿 CTA 维切分并支持 local_gather 消费多 CTA subslice（#10559）",
+  "为 warp-specialized cluster mbarrier 做双缓冲，并在退出前插入终止 cluster barrier、ConSan 建拟 cluster barrier（#10669、#10656）",
+  "ProxyFenceInsertion 区分 CTA/cluster 作用域，为 peer-CTA 异步操作插入 cluster 级 fence（#10843）",
+  "为原子操作预留 WS mbarrier；尝试给所有 mbarrier 加 .release/.acquire.cluster（#10914、#10922）",
+  "因多 CTA attention 性能回退回退 #10922，随后恢复其正确性部分（leaderPred 修复、跨 CTA 判定）（#10972、#10975）",
+  "arrive/expect 新增 from_cta 参数（cta_mask 更名 multicast_cta），Gluon、ConSan、lowering 同步处理（#10926）",
+  "重写 ProxyFenceInsertion 为细粒度别名分析的单 pass，新增 mbarrier 生命周期提升 pass，删除 ClusterArrive/ClusterWait op（#11128、#10727、#11051）",
+  "后续正确性修复：cluster_barrier phase 竞争、scratch buffer 与别名 shared memory 的 membar 建模、relaxed barrier 状态保留、跨 CTA load/store 判定（#11334、#11396、#11411、#11401、#11462、#11479）"
  ],
- "one_thing": "是——所有成员都围绕 NVIDIA 多 CTA 的 cluster barrier / proxy fence 同步插入这一个 pass 家族及其配套 op、ConSan 建模；#10559 的多 CTA subslice 是其前置支持。",
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
@@ -27,8 +30,8 @@
    }
   ],
   "level": "medium",
-  "kind": "patch",
-  "rationale": "改动集中在 lib/Dialect/TritonNvidiaGPU/Transforms（ClusterBarrierInsertion、ProxyFenceInsertion）、TritonNvidiaGPU dialect、third_party/nvidia 的 TritonNVIDIAGPUToLLVM lowering、Gluon 前端和 ConSan，这些昇腾都不接入；唯一沾边的 python/triton/compiler/compiler.py 只是在 #11128 中为测试按 PID 缓存 module，属 NVIDIA 测试配套的辅助改动，虽被 Ascend patch 修改过该文件，但实质逻辑与昇腾路径无关，仅可能带来机械性 patch rebase。 改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "reason": "patch",
+  "rationale": "全部改动落在 lib/Dialect/TritonNvidiaGPU、TritonNvidiaGPUToLLVM lowering、Membar/Allocation 分析、ConSan 与 Gluon，这些都在昇腾不运行的路径里（昇腾无 ttgir 阶段、不接入 Gluon/sanitizer）；TritonNvidiaGPU dialect 的 op 增删（ClusterArrive/Wait 删除、from_cta 新增）昇腾代码不引用，脚本对照中昇腾出现的符号均为同名内部字段而非上游调用点。 改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -232,13 +235,13 @@
  ],
  "confidence": 0.93,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "5d06660f5261",
-  "analyzed_at": "2026-12-08T07:29:44Z",
+  "analyzed_at": "2026-12-08T09:15:16Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

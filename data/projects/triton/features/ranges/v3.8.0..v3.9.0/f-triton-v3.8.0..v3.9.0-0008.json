@@ -3,16 +3,21 @@
  "project": "triton",
  "name": "OptimizeThreadLocality 改进",
  "definition": "重写并扩展 OptimizeThreadLocality pass：reduce 重写支持 rank-one、非最内轴与跨 CTA 划分，并修复一系列累加器匹配/gather 局部性 bug，含中途回退。只含该 pass 改动。",
- "what": "重写并扩展 TritonGPU 的 OptimizeThreadLocality pass（reduce 重写支持 rank-one、非最内轴、跨 CTA，修复累加器匹配与 gather 局部性 bug，含一次中途回退）。",
+ "what": "重写并扩展 OptimizeThreadLocality pass 的 reduce 路径：先修 gather 局部性与误编译，再重构模式匹配、支持 rank-one/非最内轴/跨 CTA 的 reduce，并补一系列崩溃与误编译修复（中途 #11516 回退过一次，后续重新推进）。",
  "steps": [
-  "修复较大 index 张量的 gather 局部性，并修复 can_reorder reshape 误重排的 miscompile（#10838、#11186）",
-  "修复 reduce 位于累加循环之外时 ForOp 匹配错误，并把 reduce 路径的模式匹配重写为基于 AccumulatedReduce 的结构（#11269、#11370）",
-  "扩展 reduce 重写支持 rank-one、非最内轴与跨 CTA（#11503），随后因性能回退暂时回退该扩展（#11516）",
-  "修复多 use 循环结果崩溃（#11682）、reduction 结果被一元操作消费时的断言崩溃（#11637）、循环体内读取累加器的误编译（#11842）"
+  "#10838 修复较大 index 张量的 gather 局部性，sizePerThread 按 src 与 idx 维度最大值计算",
+  "#11186 修复 can_reorder reshape 在非 reduction 维度上错误重排导致的误编译，改用显式 reshape+permute 序列",
+  "#11269 修复 reduce 位于累加循环之外时的 ForOp 匹配错误",
+  "#11370 重写 reduce 路径的模式匹配（引入 AccumulatedReduce 结构与 createAccum/createReduce 等辅助函数），放宽 use 限制并改盈利性门槛",
+  "#11503 支持 rank-one、非最内轴与跨 CTA 划分的 reduce，随后 #11516 因性能回退暂时回退这些改动",
+  "#11682、#11637、#11842 修复多 use 结果崩溃、reduction -> unary 更新崩溃、循环体内读取累加器误编译三问题"
  ],
  "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "与昇腾无关",
- "verdict_reason": "全部改动集中在 lib/Dialect/TritonGPU/Transforms/OptimizeThreadLocality.cpp 及其 lit/单元测试；昇腾后端没有 ttgir 阶段，不运行 TritonGPU 下的 pass，该文件也未被 Ascend patch 修改，行为变化不会传到昇腾。",
+ "verdict_reason": "全部改动都在 lib/Dialect/TritonGPU/Transforms/OptimizeThreadLocality.cpp 及其 TritonGPU lit 测试，昇腾没有 ttgir 阶段、不运行该 pass，且该文件不在 Ascend patch 修改范围内；diff 中的符号与昇腾代码无真实调用点。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -112,13 +117,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6203c8d6c5b2",
-  "analyzed_at": "2026-12-08T07:29:47Z",
+  "analyzed_at": "2026-12-08T09:15:20Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

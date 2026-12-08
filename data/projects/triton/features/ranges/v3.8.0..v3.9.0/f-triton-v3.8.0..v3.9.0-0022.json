@@ -3,24 +3,32 @@
  "project": "triton",
  "name": "编译器升级到 C++20",
  "definition": "把 Triton 编译器构建升级到 C++20 并在各处用新标准库特性现代化代码，无功能变更。只含标准升级与 NFC 现代化。",
- "what": "把 Triton 编译器的构建标准升级到 C++20，并在各处用新标准库特性做无功能变更的现代化重写。",
+ "what": "把 Triton 编译器的 C++ 标准从 C++17 升级到 C++20，并在各模块用新标准库特性（contains、ranges、requires 等）做无功能变更的现代化。",
  "steps": [
-  "#11920：将构建升级到 C++20，并在约 55 个文件中把 count/find != end 批量替换为 contains 等新特性（覆盖 Analysis、TritonGPU Pipeliner、WarpSpecialization、AMD/NVIDIA lowering、python/src 等）。",
-  "#12039：在 AMD 后端用 C++20 特性做 NFC 现代化（requires 子句、std::ranges、命名结构体等）。"
+  "在构建上切换到 C++20，并在 Analysis、TritonGPU、WarpSpecialization、AMD/NVIDIA lowering、python/src 等约 55 个文件中把 count/find != end 批量替换为 contains（#11920）",
+  "在 AMD 后端继续用 C++20 特性现代化：requires 子句、std::ranges::stable_partition/generate、命名结构体等（#12039）"
  ],
  "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#11920 改动了顶层 CMakeLists.txt（设置 C++20 标准），该文件被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），rebase 时有冲突风险；此外昇腾自己的 C++ 代码（third_party/ascend/lib 等）将在 C++20 下编译，需验证而非必然改码。其余 contains/ranges 改动多在昇腾用不到的 TritonGPU/AMD/NVIDIA 路径，不影响昇腾。",
+ "verdict_reason": "#11920 修改了被 triton-ascend-3.6.0.patch 直接修改的顶层 CMakeLists.txt（C++ 标准切换），且编译标准升到 C++20 后昇腾自己的 C++（third_party/ascend/lib 等）必须能在 C++20 下编译；TritonGPU/AMD/NVIDIA 的 NFC 现代化本身与昇腾无关。",
  "impact": {
   "level": "medium",
-  "rationale": "CMakeLists.txt 被 Ascend patch 修改，标准升级会改变整个构建（含昇腾目标）的编译标准；TritonGPU/AMD/NVIDIA 的 NFC 改动昇腾不运行。",
-  "kind": "patch",
+  "rationale": "顶层 CMakeLists.txt 被 Ascend patch 修改，标准升级需 rebase patch；同时 C++20 标准下昇腾自身 C++ 代码和依赖（AscendNPU-IR、LLVM 版本）需要验证能编译通过。",
+  "reason": "deps",
   "affected_components": [
-   "third_party/ascend/patch"
+   "third_party/ascend/patch",
+   "third_party/ascend/lib",
+   "third_party/ascend/include",
+   "third_party/ascend/CMakeLists.txt",
+   "third_party/ascend/triton_ascend.cc",
+   "third_party/ascend/ascend_ir.cc"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，升级到含 #11920 的版本时需 rebase triton-ascend-3.6.0.patch；若昇腾代码用了与 C++20 不兼容的写法需另行修正。",
+  "context_note": "昇腾基线基于上游 3.6.0，合入后需确认 LLVM/MLIR 与 AscendNPU-IR 子仓库在 C++20 下兼容。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -70,30 +78,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase 顶层 CMake patch 并确认 Ascend 目标继承 C++20",
+    "title": "rebase Ascend patch 到新的顶层 CMakeLists.txt",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "CMakeLists.txt"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "将加入 Ascend 目标的 patch 重新应用到升级后的 CMakeLists.txt，确认 Ascend 目标沿用上游 CMAKE_CXX_STANDARD 20，无被覆盖回退。"
+    "detail": "上游 CMakeLists.txt 切换到 C++20（#11920），昇腾 patch 在其中加入 Ascend 目标，需要在新标准设置的基础上重新应用并确认 Ascend 目标也用 C++20 编译。"
    },
    {
-    "title": "在 C++20 下编译昇腾后端并跑测试",
+    "title": "验证昇腾 C++ 代码在 C++20 下编译",
     "files": [
      "third_party/ascend/lib",
-     "third_party/ascend/backend/launcher_src"
+     "third_party/ascend/include",
+     "third_party/ascend/triton_ascend.cc",
+     "third_party/ascend/ascend_ir.cc"
     ],
-    "detail": "完整构建 triton-ascend，确认昇腾 C++ 代码在 C++20（及可能的更严格规则）下编译通过，行为不变。"
+    "detail": "全量编译昇腾后端和绑定，修复 C++20 下可能出现的警告/错误（如捕获中 this 弃用写法、比较运算符重载歧义），可顺带用 contains/ranges 做同类 NFC 现代化。"
    }
   ],
   "tests": [
-   "完整构建（含 NPU-IR、Proton）",
-   "third_party/ascend/unittest 全量回归",
-   "tutorials 示例跑通"
+   "昇腾完整构建（含 AscendNPU-IR 子仓库）通过",
+   "python/test 与 third_party/ascend/unittest、tutorials 回归，确认编译结果不变"
   ],
   "risks": [
-   "CMake patch 与标准设置变更冲突需手工合并",
-   "C++20 下某些第三方依赖或编译选项不兼容导致构建失败"
+   "C++20 下某些第三方依赖（LLVM 补丁、AscendNPU-IR）编译失败或产生新警告",
+   "昇腾自己代码中与 C++20 不兼容的写法导致构建中断"
   ]
  },
  "range": {
@@ -144,13 +152,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f63f8010d044",
-  "analyzed_at": "2026-12-08T07:31:11Z",
+  "analyzed_at": "2026-12-08T09:16:38Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

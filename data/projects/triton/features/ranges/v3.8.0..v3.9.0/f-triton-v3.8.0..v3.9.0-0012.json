@@ -3,33 +3,34 @@
  "project": "triton",
  "name": "近似除法 tt.approx_divf",
  "definition": "新增 tt.approx_divf IR op 并通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic；NVIDIA 另把常量分母 FP32 divf 规范化为该形式。不含其他前端语义改动。",
- "what": "新增 tt.approx_divf 近似除法 IR op，通过 tl.fdiv(..., approx=True) 暴露，并给出 NVIDIA/AMD 的近似除法 lowering 及 NVIDIA 常量分母规范化。",
+ "what": "新增 tt.approx_divf 近似除法 op，通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering，NVIDIA 另把常量分母 FP32 divf 规范化为该形式。",
  "steps": [
-  "新增 TT_ApproxDivFOp 定义与 TritonToTritonGPUPass 模式，前端 tl.fdiv 增加 approx 参数并在 ir.cc / interpreter.py 补绑定与解释实现，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic（#11900）",
-  "NVIDIA 目标上把常量分母的 FP32 arith.divf 规范化为 tt.approx_divf 倒数近似乘，并在标准与 Gluon 的 Canonicalize 中注册（#11901）"
+  "新增 tt.approx_divf op、tl.fdiv 的 approx 参数、ir.cc/interpreter 绑定，并在 AMD/NVIDIA lowering 到近似除法 intrinsic（#11900）",
+  "NVIDIA 目标上把常量分母 FP32 divf 规范化为乘以 tt.approx_divf 倒数（#11901）"
  ],
  "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#11900 在 python/triton/language/math.py、semantic.py、runtime/interpreter.py 和 python/src/ir.cc 中改动，这四个文件都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；同时新增的 tt.approx_divf op 在昇腾 ttir 层的 TritonToStructured/TritonToLLVM 等 passes 中没有处理，tl.fdiv(..., approx=True) 在昇腾上会生成无法 lower 的 op。",
+ "verdict_reason": "新增了 Triton op TT_ApproxDivFOp（TritonOps.td）并让 tl.fdiv 支持 approx 参数（math.py、semantic.py 被 Ascend patch 直接修改），昇腾不实现该 op 的 lowering 则 tl.fdiv(approx=True) 在昇腾上无法编译，且 patch 需要 rebase；#11901 的 NVIDIA 规范化与昇腾无关。",
  "impact": {
   "level": "medium",
-  "rationale": "四个被 patch 直接修改的上游文件随 #11900 变化，必须 rebase；另外 ApproxDivFOp 是新增 Triton op，昇腾 ttir 层 passes（TritonToStructured/TritonToLLVM/TritonControlFlowOpt 等）和 op_dtype_config 需要补处理，否则使用 approx=True 的内核在昇腾上编译失败或行为与上游不一致。",
-  "kind": "patch",
+  "rationale": "新增 op 定义在昇腾依赖的 Triton dialect 中，前端 fdiv 语义扩展涉及被 patch 修改的 math.py/semantic.py/interpreter.py/ir.cc；昇腾需决定支持或明确报错 tt.approx_divf，并 rebase patch。",
+  "reason": "op",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/backend/op_dtype_config.py"
+   "third_party/ascend/lib/TritonToLinalg"
   ],
   "upstream_interfaces": [
-   "tt.approx_divf (TT_ApproxDivFOp)",
-   "tl.fdiv(..., approx=True)",
-   "ir.cc create_approx_divf 绑定",
-   "interpreter.py 对 approx_divf 的解释实现"
+   "TT_ApproxDivFOp",
+   "tl.fdiv(approx=...)",
+   "create_approx_divf",
+   "PreciseDivFOp -> TritonDivFOpPattern 泛化"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，本特性在 3.9.0；rebase 时 math.py/semantic.py 中昇腾对 fdiv 的 dtype 校验与 #11900 新增的 approx 与 ieee_rounding 互斥校验需要合并处理。",
+  "context_note": "昇腾基线为上游 3.6.0，此特性为 3.9.0 区间改动，需随整体升级一起 rebase。",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -63,33 +64,34 @@
    {
     "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "python/triton/language/math.py",
-     "python/triton/language/semantic.py",
-     "python/triton/runtime/interpreter.py",
-     "python/src/ir.cc"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "按 #11900 对 fdiv 签名、ir.cc 绑定和 interpreter.py 的改动重做上述四个文件的 patch，保留昇腾自己的 dtype 校验与扩展。"
+    "detail": "math.py、semantic.py、interpreter.py、ir.cc 均被 patch 直接修改，fdiv 新增 approx 参数后需解决冲突并保留昇腾改动。"
    },
    {
-    "title": "昇腾后端支持 tt.approx_divf",
+    "title": "为 tt.approx_divf 提供昇腾侧处理",
     "files": [
      "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/TritonToLLVM",
-     "third_party/ascend/backend/op_dtype_config.py"
+     "third_party/ascend/lib/TritonToLinalg",
+     "third_party/ascend/language/cann"
     ],
-    "detail": "在昇腾 ttir 层 lowering 中把 tt.approx_divf 转成昇腾支持的近似除法（或降级为普通 divf），并在 op_dtype_config 中登记该 op 的 dtype 支持。"
+    "detail": "在 ttir 层把 tt.approx_divf lower 为昇腾的近似除法（或转为精确 divf 并给出告警/报错），并决定 tl.fdiv(approx=True) 的语义支持范围。"
+   },
+   {
+    "title": "同步前端校验与解释器",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/language/cann/extension"
+    ],
+    "detail": "确保 approx 与 ieee_rounding 互斥、不支持类型的校验在昇腾扩展路径上一致，解释器可运行。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 fdiv approx 相关用例在昇腾上跑通",
-   "昇腾 unittest/Conversion 与 pytest_ut 补 approx_divf 的 lit/单元测试",
-   "interpreter 模式下 tl.fdiv(approx=True) 的结果验证"
+   "昇腾上 tl.fdiv(x, y, approx=True) 的编译与数值误差测试",
+   "python/test/unit/language/test_core.py 中 fdiv 相关用例在昇腾的适配版",
+   "回归：fdiv 精确模式行为不变"
   ],
-  "risks": [
-   "昇腾无近似除法 intrinsic，若降级为精确除法，数值行为与 NVIDIA 近似结果不一致",
-   "approx 参数与昇腾 patch 中 fdiv 的类型校验合并出错，导致前端报错或静默改变语义"
-  ]
+  "risks": []
  },
  "range": {
   "from": "v3.8.0",
@@ -139,13 +141,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "c39f17a28037",
-  "analyzed_at": "2026-12-08T07:30:07Z",
+  "analyzed_at": "2026-12-08T09:15:44Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

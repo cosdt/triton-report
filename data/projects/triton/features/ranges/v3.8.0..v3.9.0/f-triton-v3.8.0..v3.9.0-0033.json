@@ -3,32 +3,35 @@
  "project": "triton",
  "name": "归约 lowering 优化",
  "definition": "优化 reduction 的 lowering：小归约也发 redux.sync、64 位整数归约拆为多条 32 位 redux、三元 min/max 归约树、fabs+min/max 融合、combiner 识别简化。只含 reduction 相关公共与后端 lowering。",
- "what": "优化 reduction 的 lowering：公共/后端层面让 combiner 识别更宽、小归约也发 redux、64 位整数归约拆成多条 32 位 redux、三元 min/max 归约树、fabs+redux 融合，并简化 ReduceOpHelper 等代码。",
+ "what": "优化 reduction 的 lowering：小归约也发 redux.sync、64 位整数归约拆为多条 32 位 redux、三元 min/max 归约树、fabs+min/max 融合、combiner 识别简化。",
  "steps": [
-  "#10734 让 ReduceOp::getSingleCombiner 对可交换 combiner 接受操作数与块参数的反向映射，为后续 redux 生成铺路（lib/Dialect/Triton/IR/Ops.cpp）。",
-  "#11299、#11302 在 NVIDIA 后端放宽 FP32 warp reduction 条件并引入三元 min/max 归约树（getReductionTreeArity）。",
-  "#11537 在 TritonGPUToLLVM 规范化中新增 FoldAbsIntoReduxPattern，融合 fabs 与 redux.min/max。",
-  "#11788、#11813、#11816 在 NVIDIA 后端把 64 位整数 min/max、位运算、sum 归约拆为多条 32 位 redux.sync。",
-  "#11823 让小于 32 元素的归约也发 redux：扩展 TargetInfoBase/TargetInfo 的 warpReduce 接口（新增 broadcastLaneIdMask），NVIDIA/AMD/Gluon 同步更新。",
-  "#11943、#12011、#12013 收尾：ReduceOp lowering 中先识别 combiner 再查 arity，修复混合 int/float combiner 的向量化判断（lib/Analysis/Utility.cpp），并简化 ReduceOpHelper 与 reduction lowering 代码。"
+  "放宽 ReduceOp::getSingleCombiner 对可交换 combiner 的反向操作数映射识别（#10734）",
+  "NVIDIA 后端启用 FP32 warp 归约和三元 min/max 归约树（#11299, #11302）",
+  "融合 fabs 与 redux.min/max（#11537）",
+  "64 位整数 min/max、按位、sum 归约改为多条 32 位 redux.sync（#11788, #11813, #11816）",
+  "小于 32 元素的归约也发 redux，扩展 TargetInfo warpReduce 接口（#11823）",
+  "调整 combiner 识别与 arity 查询顺序，修复向量化/layout 重关联，简化 ReduceOpHelper（#11943, #12011, #12013）"
  ],
  "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "这个特性的绝大部分（NVIDIA/AMD TargetInfo、TritonGPUToLLVM 的 ReduceOpToLLVM/CanonicalizeLLVMIR、Gluon lowering）都在昇腾不运行的路径里，但 #10734 修改了 lib/Dialect/Triton/IR/Ops.cpp 的 ReduceOp::getSingleCombiner，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；同时 getSingleCombiner 行为放宽（接受反向映射）对昇腾 ttir 层调用该接口的代码是可见的语义变化，需要验证。",
+ "verdict_reason": "#10734 修改了 lib/Dialect/Triton/IR/Ops.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；其余改动都在 NVIDIA/AMD lowering 和 lib/Conversion、lib/Analysis，昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "#10734 改动 ReduceOp::getSingleCombiner 的逻辑落在被 Ascend patch 修改的 Ops.cpp 中，patch 需 rebase；getSingleCombiner 语义变化可能影响昇腾侧使用该接口的 pass 行为，需编译并跑归约相关测试。其余 PR 均在昇腾用不到的 TritonGPUToLLVM/NVIDIA/AMD 路径。",
-  "kind": "patch",
+  "rationale": "仅 Ops.cpp 的 getSingleCombiner 改动与昇腾 patch 冲突；TritonToGraph 的 CoalescAtomicLockRemovalRule.cpp、SelectedBlockScanMatch.cpp 调用 getSingleCombiner，行为放宽对昇腾有利但无需改代码。",
+  "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib/Dialect",
-   "third_party/ascend/lib/TritonToStructured"
+   "third_party/ascend/lib/TritonToGraph/Rules/CoalescAtomicLockRemovalRule.cpp",
+   "third_party/ascend/lib/TritonToGraph/Rules/SelectedBlockScanMatch.cpp"
   ],
   "upstream_interfaces": [
-   "ReduceOp::getSingleCombiner（lib/Dialect/Triton/IR/Ops.cpp）"
+   "ReduceOp::getSingleCombiner"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend-3.6.0.patch 直接修改 Ops.cpp；合入 v3.8~v3.9 区间代码时该文件的 patch hunk 需 rebase，且基线从 3.6.0 跨到 3.9 还会叠加其他特性的改动。",
+  "context_note": "昇腾基线为 3.6.0，该改动在 v3.8..v3.9 区间，需在升级时同步 rebase patch。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -42,28 +45,19 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ops.cpp 上的 Ascend patch",
+    "title": "rebase triton-ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 patch 中针对 lib/Dialect/Triton/IR/Ops.cpp 的 hunk 重新应用到含 #10734（getSingleCombiner 放宽反向映射）的新版本上，确认无冲突或手工合并。"
-   },
-   {
-    "title": "验证昇腾侧 getSingleCombiner 的行为变化",
-    "files": [
-     "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/Dialect"
-    ],
-    "detail": "检查昇腾 ttir 层 passes 是否调用 ReduceOp::getSingleCombiner；新版本对可交换 combiner 会额外识别反向映射，编译含 min/max/add 等可交换归约的 kernel 确认结果正确。"
+    "detail": "把对 lib/Dialect/Triton/IR/Ops.cpp 的 patch 重新应用到含 #10734 改动的版本，解决冲突并保持昇腾自定义逻辑。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 下的归约相关 lit/pytest（Conversion、pytest_ut）",
-   "tutorials 中 02-fused-softmax、03-matrix-multiplication 等含 tl.sum/tl.max 的示例"
+   "跑 third_party/ascend/unittest 中 TritonToGraph 相关 lit/pytest",
+   "跑 reduction 相关教程与 python/test/gpu/test_core.py 昇腾版"
   ],
   "risks": [
-   "Ops.cpp 上的 patch hunk 与 #10734 改动位置重叠导致 rebase 冲突",
-   "getSingleCombiner 行为放宽后昇腾自定义 pass 若依赖旧的严格匹配可能改变归约识别结果"
+   "Ops.cpp 的 patch 与 #10734/#12013 的简化改动在 getSingleCombiner 附近冲突"
   ]
  },
  "range": {
@@ -187,13 +181,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "e8190bed49bf",
-  "analyzed_at": "2026-12-08T07:32:12Z",
+  "analyzed_at": "2026-12-08T09:17:29Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

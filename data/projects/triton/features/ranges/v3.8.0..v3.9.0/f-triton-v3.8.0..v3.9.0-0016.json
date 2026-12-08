@@ -3,30 +3,24 @@
  "project": "triton",
  "name": "AMD gfx1250/CDNA5 支持与 TDM",
  "definition": "为 gfx1250（CDNA5）落地持续支持：Gluon cdna5 模块迁移、TDM 融合/拆分加载与流水调度、multicast 拆分、WMMA/MFMA 布局推导、sched_barrier 暴露与各项修复。不含通用 AMD scaled_dot 修复。",
- "what": "为 AMD gfx1250（CDNA5）补齐后端支持：TDM 融合/拆分加载与流水调度、multicast 拆分、WMMA/MFMA 布局推导、ds_read_tr4、sched_barrier，并把 Gluon 的 gfx1250 API 迁移到 cdna5 规范路径。",
+ "what": "为 AMD gfx1250（CDNA5）落地持续的 TDM（tensor descriptor）加载/存储支持：Gluon cdna5 API 迁移、TDM 融合/拆分加载、流水调度与重排、multicast 拆分、WMMA/MFMA 布局推导及多项正确性修复。",
  "steps": [
-  "补齐 TDM 相关的 IR op 与流水调度：显式融合 TDM copy op 与 auto-fuse pass、descriptor store/scatter 流水、LDS 预取调度、prefetch 去分支、L2 prefetch hint 修复（#10628 #10564 #10763 #11155 #11195）",
-  "细化 gfx1250 代码生成开关与硬件限制：coexec scheduler knob、非零 padding descriptor 报错、multicast 组按 5-CTA 上限拆分、rank-reducing TDM verifier 修复（#10721 #10870 #11078 #11077）",
-  "完善布局与指令 lowering：重写 partitioned-dot WMMA layout 推导、优化 partition base pointer、重构 ds_read_tr 并启用 ds_read_tr4、修复转置非对称 WMMA CTA layout（#10809 #10955 #11144 #11145 #11166）",
-  "迁移 Gluon API 到 cdna5：先加 cdna5 别名，再把 gfx1250 模块改为转发到 cdna5 并迁移所有使用方（#11152 #11183 #11213）",
-  "扩展 MXFP GEMM 的 TDM 融合/拆分支持并移除 MachineSink fence workaround（#10913 #11113）",
-  "TDM copy 重排调度并默认启用、sched_barrier 暴露、修复小 block 上 TDM warp 过度分配与多 CTA 越界处理、expert scheduling 追加 VA_VDST anti-hints（#11929 #11946 #11932 #11749 #11833 #11976）",
-  "修复 TDM gather/scatter verifier 在多 CTA 下误用 blockShape 的问题（#11963）"
+  "在 pipeliner 中为 TDM 加载新增 LDS 预取调度，并细化 gfx1250 代码生成控制开关（#10763、#10721）",
+  "新增显式融合 TDM copy op（AsyncTDMFusedCopyGlobalToLocalOp）及 Gluon API tdm.async_load_fused、auto-fuse pass 和 LLVM lowering（#10628、#10913、#10870）",
+  "为 TDM descriptor store/scatter 增加循环内软件流水（pipelineTDMStores pass，#10564）",
+  "重写 Gluon partitioned-dot 的 WMMA layout 推导并优化 partitioned shared layout 基址选择、修复转置非对称 WMMA CTA layout（#10809、#10955、#11166）",
+  "重构 ds_read_tr lowering 并启用 ds_read_tr4，修正 local_load_packed_transposed op 名称（#11144、#11145）",
+  "将 Gluon gfx1250 API 迁移/别名为 cdna5 并迁移所有使用方，暴露 sched_barrier（#11152、#11183、#11213、#11932）",
+  "新增 pipeliner 中的 TDM copy 重排调度并默认启用（#11929、#11946）",
+  "一系列 gfx1250 TDM/multicast/编译修复：non-zero padding 报错、multicast 组拆分、rank-reduced verifier、MachineSink fence 移除、prefetch 分支去除、L2 prefetch hint 取反、小 block warp 过度分配、多 CTA OOB、verifier 用 shapePerCTA（#10870、#11077、#11078、#11113、#11155、#11195、#11749、#11833、#11963）"
  ],
  "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "26 个 PR 的实质改动全部落在 third_party/amd、TritonAMDGPU dialect、Gluon（python/triton/experimental/gluon）和 lib/Conversion/TritonGPUToLLVM 等昇腾不接入、不运行的路径上，本身对昇腾无影响；但该特性触及的上游文件 python/triton/language/__init__.py 被 triton-ascend-3.6.0.patch 直接修改，按规则必须 rebase patch，故判需要适配（仅 patch）。",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/language/__init__.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "level": "medium",
-  "rationale": "特性内容（AMD gfx1250/CDNA5、Gluon cdna5、TritonAMDGPUToLLVM）与昇腾无关，唯一适配工作是 patch 改过的 python/triton/language/__init__.py 在本特性区间有变动，需要 rebase triton-ascend-3.6.0.patch；昇腾当前基线是 3.6.0，升级到 3.9.0 时会跨到这些变更。",
-  "kind": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/build/setup_patch.py"
-  ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾 main 基于上游 3.6.0，需在整体升级到 3.9.x 时一并 rebase；该文件在本特性中只是被触及，逻辑上与昇腾 language 扩展无功能交集。",
   "patch_hits": [
    {
     "path": "python/triton/language/__init__.py",
@@ -34,28 +28,32 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ]
+  ],
+  "level": "medium",
+  "reason": "patch",
+  "rationale": "全部改动落在 AMD 专属后端（third_party/amd、TritonAMDGPUToLLVM/Transforms、TritonAMDGPU dialect）和 Gluon cdna5/gfx1250 模块中；昇腾不接入 Gluon，也不运行 AMD 的 lowering 和 pass。虽然个别 PR 触及 lib/Analysis/Allocation.cpp 和 TritonGPUToLLVM/Utility.cpp，但被改的符号（LinearLayout、partitionBases 等）不在昇腾调用的 AxisInfo/Utility.h 接口内，昇腾 patch 修改的文件也未被触及。 改动了被 Ascend patch 直接修改的上游文件：python/triton/language/__init__.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "python/triton/language/__init__.py"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 中 language/__init__.py 的 hunk",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch"
     ],
-    "detail": "升级上游到含本特性的版本后，重新生成/调整针对 python/triton/language/__init__.py 的 patch hunk，确认昇腾 language 扩展（cann/tla 注册到 triton.language.extra）的导出不受影响。"
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
-  "tests": [
-   "python/test/unit/language/test_core.py 相关子集",
-   "third_party/ascend/unittest 下 language / tla 相关用例",
-   "tutorials/01-vector-add.py 等冒烟示例"
-  ],
-  "risks": [
-   "__init__.py 的导出列表若与昇腾 patch 的导出重叠，rebase 后可能出现重复导出或导入顺序变化"
-  ]
+  "tests": [],
+  "risks": []
  },
  "range": {
   "from": "v3.8.0",
@@ -301,13 +299,13 @@
  ],
  "confidence": 0.97,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "79c788f08434",
-  "analyzed_at": "2026-12-08T07:30:40Z",
+  "analyzed_at": "2026-12-08T09:16:11Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

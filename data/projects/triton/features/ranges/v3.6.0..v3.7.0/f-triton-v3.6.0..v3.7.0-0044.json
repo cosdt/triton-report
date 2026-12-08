@@ -3,31 +3,35 @@
  "project": "triton",
  "name": "TensorDescriptor round_f32_to_tf32 选项",
  "definition": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，加载时把 float32 输入即时舍入为 tf32，并在 triton_kernels matmul 中对 fp32 输入使用以匹配 TF32 精度语义。不包含 tl.dot 默认精度变更。",
- "what": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，加载时把 fp32 即时舍入为 tf32，并在 triton_kernels matmul 的 fp32 路径上启用它以匹配 TF32 语义。",
+ "what": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，加载时把 float32 即时舍入为 tf32，并在 triton_kernels matmul 中对 fp32 输入启用以匹配 TF32 语义。",
  "steps": [
-  "#9295 在 RewriteTensorDescriptorToPointer pass 中给 descriptor 打包新增 i1 的 roundF32ToTF32 字段，并在 tl.tools.tensor_descriptor、gluon TensorDescriptor API 及 interpreter、NVIDIA/AMD driver 的 launcher 签名中加上该参数（NVIDIA 侧设置 TMA_TF32 元素类型）。",
-  "#9296 在 triton_kernels matmul 中对 fp32 输入在 TMA 加载前用 inline_asm cvt.rna.tf32.f32 做 TF32 取整，并在 TMA + allow_tf32 + fp32 时设置 round_f32_to_tf32 标志。"
+  "在 RewriteTensorDescriptorToPointer pass 中为 descriptor 打包新增 i1 的 roundF32ToTF32 字段并在 IR 中传递；同时在 tl.tools.tensor_descriptor 和 gluon hopper 的 from_tensor 等 API 中新增 round_f32_to_tf32 参数，更新 interpreter 与 NVIDIA/AMD 后端 driver.py 的 launcher 参数签名（#9295）",
+  "在 triton_kernels matmul 中对 fp32 输入在 TMA 加载前通过 inline_asm_elementwise 做 cvt.rna.tf32.f32 取整，并在 TMA 路径上设置 round_f32_to_tf32 标志（#9296）"
  ],
  "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9295 在 RewriteTensorDescriptorToPointer（昇腾 make_ttir 运行的上游 ttir pass）里给 descriptor 打包加了 i1 的 roundF32ToTF32 字段，并改了 interpreter.py 和 core.py（这两个文件都被 triton-ascend-3.6.0.patch 直接修改）；昇腾的 descriptor 运行时 / launcher 与 interpreter 若不跟着传这个新字段，行为会与上游不一致。#9296 只动 triton_kernels，昇腾不接入。",
+ "verdict_reason": "#9295 改了昇腾 make_ttir 实际运行的 rewrite_tensor_descriptor_to_pointer pass，descriptor 打包新增 i1 字段会改变下游（third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp 的 descTy/generatePtr 解包和 launcher 参数）看到的布局；且该 PR 修改的 python/triton/language/core.py 与 python/triton/runtime/interpreter.py 均被 triton-ascend-3.6.0.patch 直接修改，需要 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "descriptor 打包新增 i1 字段改变了 ttir 层 rewrite pass 的输出签名，昇腾的 make_ttir 直接运行该 pass，backend/driver.py、launcher 与 interpreter 路径必须同步新参数；同时 interpreter.py、core.py 是被 patch 修改的上游文件，需要 rebase patch。",
-  "kind": "interface",
+  "rationale": "descriptor IR 打包布局新增 roundF32ToTF32 字段，昇腾自己解包 descriptor 的 TritonToLinalg/DescriptorConverter 与 launcher 可能因字段偏移变化读错数据；core.py、interpreter.py 的改动与昇腾 patch 冲突需 rebase。",
+  "reason": "behavior",
   "affected_components": [
-   "third_party/ascend/backend/driver.py",
+   "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
    "third_party/ascend/backend/launcher.py",
-   "third_party/ascend/backend/ascend_interpreter.py",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "RewriteTensorDescriptorToPointer pass 的 descriptor 打包（roundF32ToTF32 i1 字段）",
-   "tl.tools.tensor_descriptor 的 round_f32_to_tf32 参数",
-   "triton.runtime.interpreter 的 TensorDescriptor 处理"
+   "RewriteTensorDescriptorToPointer 的 descriptor 打包布局",
+   "TensorDescriptor/tl.tools.tensor_descriptor 的 round_f32_to_tf32 参数",
+   "triton.language.core（tensor descriptor 相关）",
+   "triton.runtime.interpreter"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为 3.6.0，#9295 落在 3.6.0..3.7.0 区间，rebase 3.6.0.patch 到 3.7.0 时 interpreter.py、core.py 的改动会冲突；TMA/TF32 舍入本身是 NVIDIA 语义，昇腾只需接收并忽略或映射该字段，不必实现硬件路径。",
+  "context_note": "昇腾基线对应上游 3.6.0，合入 3.7.0 时需同步更新 triton-ascend-3.6.0.patch 中对 core.py、interpreter.py 的修改。",
   "patch_hits": [
    {
     "path": "python/triton/language/core.py",
@@ -47,38 +51,38 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase 涉及 interpreter.py、core.py 的 patch",
+    "title": "核对 descriptor 解包布局",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/lib/TritonToStructured/CannonicalizerConverter.cpp"
+    ],
+    "detail": "检查 descTy/generatePtr 等按位置读取 descriptor 字段的代码，确认新增的 i1 roundF32ToTF32 字段插入位置，必要时调整字段索引或选择忽略该字段。"
+   },
+   {
+    "title": "同步 launcher 与 API 参数",
+    "files": [
+     "third_party/ascend/backend/launcher.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认昇腾 launcher 传参是否受 tensor_descriptor 新增参数影响；昇腾不支持 tf32 取整时，对该参数显式报错或忽略并给出明确行为。"
+   },
+   {
+    "title": "rebase 昇腾 patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游 3.7.0 中 interpreter 与 core.py 新增了 round_f32_to_tf32 参数处理，重做昇腾 patch 时保留该参数的透传，避免昇腾扩展覆盖时丢失。"
-   },
-   {
-    "title": "backend 的 descriptor 运行时与 launcher 同步新字段",
-    "files": [
-     "third_party/ascend/backend/driver.py",
-     "third_party/ascend/backend/launcher.py",
-     "third_party/ascend/backend/ascend_interpreter.py"
-    ],
-    "detail": "make_ttir 输出的 descriptor 打包多了 i1 的 roundF32ToTF32，昇腾 driver / launcher 生成与 interpreter 路径要能接收该参数；NPU 无 TMA，可选择忽略（保持 fp32 原样加载）或在 tla 中映射到等价舍入，需明确语义。"
-   },
-   {
-    "title": "language 扩展兼容性检查",
-    "files": [
-     "third_party/ascend/language/tla",
-     "third_party/ascend/language/cann"
-    ],
-    "detail": "若昇腾 tla/cann 有自己的 descriptor 类 API，与 tl.tools.tensor_descriptor 的签名对齐，接受（或显式拒绝）round_f32_to_tf32。"
+    "detail": "把 patch 中对 python/triton/language/core.py 和 python/triton/runtime/interpreter.py 的修改 rebase 到包含 #9295 改动的上游代码上。"
    }
   ],
   "tests": [
-   "在昇腾上跑 tensor_descriptor 相关的单测与 tutorials（如 09-persistent-matmul.py、10-gather-2d-simd.py）",
-   "ascend_interpreter 下用带 round_f32_to_tf32 的 descriptor 跑一次，确认参数被正确接收",
-   "unittest/reuse_ut 中 descriptor 复用路径回归"
+   "third_party/ascend/tutorials 下使用 tensor descriptor 的用例（如 03-matrix-multiplication）回归",
+   "unittest 中 TritonToLinalg / DescriptorConverter 相关 lit 测试",
+   "新增 API 参数在昇腾后端的行为验证（不传参时行为不变）"
   ],
   "risks": [
-   "忽略该字段会导致与上游/NVIDIA 的 TF32 精度语义不一致，需在文档中说明昇腾不保证 tf32 舍入行为",
-   "interpreter.py、core.py 的 patch 冲突解决不当可能丢掉昇腾已有改动"
+   "descriptor 结构字段偏移错位导致昇腾加载读到错误地址（静默数据错误）",
+   "interpreter.py 的 patch 与上游 interpreter 对 descriptor 参数的处理冲突",
+   "round_f32_to_tf32 在昇腾无对应硬件能力，需明确降级/报错策略"
   ]
  },
  "range": {
@@ -128,13 +132,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:38:41Z",
+  "built_at": "2026-12-08T09:10:28Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f97ea0d8379a",
-  "analyzed_at": "2026-12-08T07:41:47Z",
+  "analyzed_at": "2026-12-08T09:13:26Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

@@ -3,72 +3,69 @@
  "project": "triton",
  "name": "AxisInfo 分析修复与增强",
  "definition": "修复并增强 AxisInfo：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 连续性重置、MakeTensorPtr 整除性推导，并让 AxisInfo 提示在内联后保留。只含轴信息分析相关。",
- "what": "修复并增强 AxisInfo 分析：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 重置连续性、MakeTensorPtr 整除性推导，并让 AxisInfo 提示在内联后保留。",
+ "what": "修复并增强 AxisInfo 分析：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 重置连续性、MakeTensorPtr 整除性推导修复，并让 AxisInfo 提示在内联后保留。",
  "steps": [
-  "让 AxisInfo 提示属性在内联 jit 调用后保留：在 TritonInlinerInterface 上实现 handleResult，复制 divisibility/contiguity/constancy 属性（#11150）",
-  "为指针元素宽度 bitcast 增加 AxisInfo 访问器，存储宽度变化时重置 contiguity 并收紧 PointerType 校验（#11314）",
-  "常量传播从 int64_t 改为 APInt，新增 ConstantEvaluator 与 IntegerCastOp 访问器，并简化 NVIDIA load/store lowering（#11337）",
-  "修复 masked load constancy：对所有操作数求 gcd，替换只看 mask 的旧逻辑（#11548）",
-  "修复 MakeTensorPtr/remainder 在结果 group 边界处的 divisibility 计算（#11546）"
+  "实现 TritonInlinerInterface::handleResult，让 tt.divisibility/contiguity/constancy 提示在内联后保留（#11150）",
+  "新增 BitcastOpAxisInfoVisitor，指针 bitcast 改变存储宽度时重置连续性并收紧 PointerType 校验（#11314）",
+  "常量传播从 int64_t 改为 APInt，新增 ConstantEvaluator 和 IntegerCastOpAxisInfoVisitor，并借此简化 NVIDIA load/store lowering（#11337）",
+  "修复 masked load 的 constancy：对全部操作数求 gcd（#11548）",
+  "修复 MakeTensorPtrOp/remainder 在 group 边界处的 divisibility 计算（#11546）"
  ],
  "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#11337 把 AxisInfo.h 中 constantValue 从 std::optional<int64_t> 改为 std::optional<APInt>，而昇腾 BlockAuto 的 lib/BlockAuto/Analysis.cpp 直接使用上游 ModuleAxisInfoAnalysis，接口变化必须跟着改；其余 PR 的分析行为修复会随上游代码一并生效，#11314 收紧的 PointerType 校验也可能影响昇腾 IR。",
+ "verdict_reason": "#11337 把 AxisInfo.h 中 constantValue 从 std::optional<int64_t> 改为 std::optional<APInt>，昇腾 lib/BlockAuto/Analysis.cpp 直接使用上游 ModuleAxisInfoAnalysis 的 getContiguity/getConstancy/getAxisInfo，接口变化要昇腾跟着改；#11150 还给 TritonInlinerInterface 新增了 handleResult，昇腾 triton_ascend.cc 引用了 TritonInlinerInterface，需确认/实现该接口。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾 BlockAuto 直接消费上游 AxisInfo，constantValue 类型改为 APInt 是破坏性接口变化；同时 PointerType::getChecked 收紧校验、load constancy/整除性结论变化都会改变传给昇腾的分析结果。",
-  "kind": "interface",
+  "rationale": "AxisInfo 的 constantValue 类型改为 APInt，且 AxisInfoVisitor 结构被重构（新增 BitcastOpAxisInfoVisitor、IntegerCastOpAxisInfoVisitor、ConstantEvaluator），昇腾 BlockAuto/Analysis.cpp 直接消费上游 AxisInfo 接口；TritonInlinerInterface 新增 handleResult 需要昇腾侧重写实现以保留提示。",
+  "reason": "interface",
   "affected_components": [
    "third_party/ascend/lib/BlockAuto/Analysis.cpp",
-   "third_party/ascend/include/BlockAuto/",
-   "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/unittest/Analysis"
+   "third_party/ascend/triton_ascend.cc"
   ],
   "upstream_interfaces": [
-   "triton::AxisInfo::constantValue (std::optional<APInt>)",
-   "ModuleAxisInfoAnalysis",
-   "PointerType::getChecked 收紧的 pointee 校验",
+   "AxisInfo::getConstantValue / constantValue (std::optional<APInt>)",
+   "ModuleAxisInfoAnalysis (AxisInfo.h)",
    "TritonInlinerInterface::handleResult"
   ],
   "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为上游 3.6.0，合入 3.9.0 需先经过 3.7/3.8 的 AxisInfo 变化；被 patch 修改的上游文件本特性未触及，无 patch rebase 风险。"
+  "context_note": "昇腾基线对应上游 3.6.0，跳跃到 3.9.0 时 AxisInfo 头文件改动需与 triton-ascend-3.6.0.patch 一起 rebase。"
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "适配 constantValue 类型变化",
+    "title": "适配 AxisInfo APInt 常量传播接口",
     "files": [
      "third_party/ascend/lib/BlockAuto/Analysis.cpp"
     ],
-    "detail": "把所有读取 constantValue 并按 int64_t 使用的代码改为 APInt（用 getSExtValue/getZExtValue 或 APInt 比较），检查 gcd/对齐计算中与 divisibility、contiguity 混算的地方。"
+    "detail": "检查 BlockAuto 中对 getContiguity/getConstancy/getAxisInfo 及常量值的使用点，若涉及 int64 常量读取，改为从 std::optional<APInt> 取值（getSExtValue 等）；确认 AxisInfoVisitor 相关代码（如有自定义 visitor）与新结构兼容。"
    },
    {
-    "title": "复核分析结论变化对 BlockAuto 的影响",
+    "title": "实现 TritonInlinerInterface::handleResult",
     "files": [
-     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
-     "third_party/ascend/unittest/BlockAuto",
-     "third_party/ascend/unittest/Analysis"
+     "third_party/ascend/triton_ascend.cc"
     ],
-    "detail": "masked load constancy gcd、指针 bitcast 重置连续性、MakeTensorPtr 整除性修复会改变 AxisInfo 结论，核对 BlockAuto 的自动分块决策与已有 lit/单测期望是否需要更新。"
+    "detail": "昇腾注册了 TritonInlinerInterface，上游为其新增 handleResult 虚函数用于在内联后复制 tt.divisibility/contiguity/constancy；按上游实现同步，否则昇腾上 tl.multiple_of 等提示会在内联时丢失。"
    },
    {
-    "title": "验证内联提示保留与 PointerType 校验",
+    "title": "验证 bitcast/load constancy 与 MakeTensorPtr 整除性行为",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/lib/TritonToStructured"
+     "third_party/ascend/unittest/Analysis/"
     ],
-    "detail": "昇腾 make_ttir 运行上游 inliner，确认 multiple_of/max_contiguous 提示保留后昇腾后续 pass 正常；确认收紧的 PointerType 校验不拒绝昇腾生成的合法 IR。"
+    "detail": "这两处是 AxisInfo 内部行为修复，昇腾无需改代码但依赖其结论做向量化/对齐决策，跑分析单测和端到端 tutorial 确认不回归。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest/BlockAuto 与 unittest/Analysis 下的 lit 测试",
-   "上游 test/Analysis/test-alignment.mlir、test/Triton/inline-hints.mlir 对应行为在昇腾上的验证",
-   "tutorials 端到端示例（含 03-matrix-multiplication、09-persistent-matmul）回归"
+   "third_party/ascend/unittest/Analysis/ 下的 AxisInfo 相关单测",
+   "对照上游 test/Analysis/test-alignment.mlir、test/Triton/inline-hints.mlir 补昇腾 lit 测试",
+   "跑 tutorials（02-fused-softmax、05-layer-norm、09-persistent-matmul）确认向量化不回归"
   ],
   "risks": [
-   "APInt 迁移若有符号/位宽处理不当会给出错误常量，导致 BlockAuto 错误分块",
-   "AxisInfo 结论变保守或变激进都可能改变昇腾向量化/对齐相关 pass 的行为"
+   "handleResult 若未实现，昇腾内联函数中的 multiple_of/max_contiguous 提示静默丢失，性能下降不易察觉",
+   "若昇腾有代码依赖旧 int64 常量语义，APInt 宽度处理不当可能引入新的推导错误"
   ]
  },
  "range": {
@@ -142,13 +139,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1be1081e5e26",
-  "analyzed_at": "2026-12-08T07:38:29Z",
+  "analyzed_at": "2026-12-08T09:18:51Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

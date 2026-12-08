@@ -3,15 +3,18 @@
  "project": "triton",
  "name": "AssignCGALayouts / OptimizeCTALocality 取代 PlanCTA",
  "definition": "用新的 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 取代 NVIDIA 的 PlanCTA，并重组 CUDA 流水线中 CTA layout 分配与优化顺序，修复 batched dot 的 CTA 分配与 BMM warps 分布。不含其他 CTA 相关修复。",
- "what": "用新的 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 取代 NVIDIA 的 PlanCTA，并重组 CUDA 流水线中 CTA layout 分配与优化顺序，修复 batched dot 的 CTA 分配与 BMM warps 分布。",
+ "what": "用新的 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 取代 NVIDIA 的 PlanCTA pass，重组 CUDA 流水线的 CTA layout 分配顺序，并顺带修复 batched dot 的 CTA 分配和小更新 BMM 的 MMAV2 warps 分布。",
  "steps": [
-  "删除 PlanCTA，新增 AssignCGALayouts / OptimizeCTALocality 两个 pass 及 pass 定义、Python 绑定，并把重物化辅助逻辑移入 TritonGPU Utility（#10325）",
-  "修复 batched dot 的 CGA layout 分配：先按 batch 维分配 CTA，剩余按 M/N 启发式切分，补回归测试（#11811）",
-  "改进小更新量 BMM 的 MMAV2 warps 分配，把 warp 沿 batch 维分布（#11822）"
+  "删除 PlanCTA pass，新增 AssignCGALayouts 和 OptimizeCTALocality 两个 pass，把重物化辅助逻辑移入 TritonGPU 公共 Utility，并重组 nvidia 流水线顺序（#10325）",
+  "修复 batched dot 的 CGA layout 分配，先按 batch 维分配 CTA，再套用 M/N 切分启发式（#11811）",
+  "改进小更新量 BMM 的 MMAV2 warps 分配，把 warp 沿 batch 维分布以避免重复计算（#11822）"
  ],
- "one_thing": "是",
+ "one_thing": "不是：前两步是 PlanCTA 的取代与 CTA 分配修复，#11822 是 MMAV2 warps 分布的性能改动，与 CGA layout 分配是不同的机制，只是都与 batched matmul 相关。",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动落在 lib/Dialect/TritonNvidiaGPU/Transforms、third_party/nvidia/backend/compiler.py、lib/Dialect/TritonGPU 的 pass 与 IR（getMmaV2WarpsPerCTA），昇腾没有 ttgir 阶段，不运行这些 pass，也不用 NVIDIA 后端；Utility 新增的辅助函数只是新增 API，AxisInfo 接口未变。",
+ "verdict_reason": "改动集中在 lib/Dialect/TritonNvidiaGPU、lib/Dialect/TritonGPU 的 IR/Transforms（PlanCTA/AssignCGALayouts、getMmaV2WarpsPerCTA）和 third_party/nvidia/backend/compiler.py 的 ttgir 流水线；昇腾没有 ttgir 阶段，不运行这些 pass，也不接入 NVIDIA 后端，diff 中的符号（cgaLayout、CGAEncodingAttr、getDotCGASplit 等）在昇腾代码里均无调用点。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -69,13 +72,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "cdd4db2dcca0",
-  "analyzed_at": "2026-12-08T07:32:14Z",
+  "analyzed_at": "2026-12-08T09:17:39Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

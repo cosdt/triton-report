@@ -3,16 +3,19 @@
  "project": "triton",
  "name": "AMD TDM（tensor descriptor memory）能力",
  "definition": "在 AMD 后端系统化构建并默认启用 TDM 能力：multi-CTA load/store 与 multicast、L2 prefetch、异步 scatter/gather、PaddedShared 支持、host 端 1D-5D descriptor，以及 OOB 形状与 waitcnt 计算等配套修复，并在 Gluon 中暴露相关 API。不包含 NVIDIA TMA。",
- "what": "在 AMD 后端系统化构建并默认启用 gfx1250 的 TDM 能力（multi-CTA/multicast、L2 prefetch、异步 scatter/gather、PaddedShared、host 1D-5D descriptor 及 OOB/waitcnt 修复），并在 Gluon 中暴露 API。",
+ "what": "在 AMD gfx1250 后端系统化构建并默认启用 TDM（tensor descriptor memory）能力：multi-CTA/multicast、L2 prefetch、async scatter/gather、PaddedShared、1D-5D host descriptor 及配套 OOB/waitcnt 修复，并在 Gluon 暴露 API。",
  "steps": [
-  "为 TDM load/store 增加 multi-CTA 支持并在 CGALayout 含广播基时自动启用 multicast，同时修复 gfx1250 的 waitcnt 指令（#8790, #8835）",
-  "把 host 端 TDM descriptor 从 2D 扩展到 1D-5D，抽出公共头 TDMCommon.h，并修复 dim>2 的 warp 分布 bug 与 deduceMinCountBetweeOps 空 else 分支问题（#8977, #8994, #9034）",
-  "新增 TDM L2 prefetch（TDMPrefetchOp 及 lowering）并在 Gluon 暴露，同时修复标量指针 cluster load 崩溃和 CanonicalizePointers 对 MakeTensorDescOp 的支持（#9086, #9129, #9148, #9228）",
-  "为 gfx1250 默认启用 TDM：新增 ConvertToTensorOps pass、TargetInfo.supportsTDM()、pred 改为 I32（#9283）",
-  "在 Gluon 上增加 TDM 异步 scatter 与 gather（AsyncTDMScatterOp/AsyncTDMGatherOp 及 lowering），并让 UpdateAsyncWaitCount 按实际 intrinsic 数计算 waitcnt（#9299, #9313, #9352）",
-  "修复 TDM 的 OOB 形状调整、Scatter/Gather 越界处理，并为 TDM store 支持受限的 PaddedShared padding（#9341, #9360, #9371）"
+  "为 TDM load/store 增加 multi-CTA 与 multicast 支持，并修复 gfx1250 的 s_waitcnt 指令生成（#8790、#8835）",
+  "将 Gluon host TDM descriptor 扩展到 1D-5D，抽取 TDMCommon.h，并修复 dim>2 的 warp 分布 bug（#8977、#8994）",
+  "新增 TDM L2 prefetch（TDMPrefetchOp）并在 Gluon 暴露，同时修复 deduceMinCountBetweeOps 与标量指针 cluster load 崩溃（#9034、#9086、#9129、#9148）",
+  "让 CanonicalizePointers 支持 MakeTensorDescOp，并为 gfx1250 默认启用 TDM 功能（新增 ConvertToTensorOps pass、supportsTDM）（#9228、#9283）",
+  "增加 TDM async scatter/gather 及其 waitcnt 计数支持（#9299、#9313、#9352）",
+  "修复 OOB 形状调整（计入 CGA offset、scatter/gather 部分块），并支持 TDM store 的 padding（#9341、#9360、#9371）"
  ],
  "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
@@ -25,8 +28,8 @@
    }
   ],
   "level": "medium",
-  "kind": "patch",
-  "rationale": "16 个 PR 的改动几乎全部在 third_party/amd（TritonAMDGPUToLLVM/Transforms/Dialect、driver、compiler.py）和 Gluon（gluon tdm.py、gluon_ir.cc、测试），昇腾不接入 AMD 后端和 Gluon；#9086 对 TritonGPU IR Dialect 的小调整属于昇腾用不到的 ttgir 层，且本特性未触及被 Ascend patch 修改的 bin/RegisterTritonDialects.h，也没有改变昇腾依赖的 Triton IR op/接口。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "reason": "patch",
+  "rationale": "16 个 PR 的改动几乎全部在 third_party/amd（TritonAMDGPUToLLVM、TritonAMDGPUOps.td、TritonAMDGPUTransforms、backend）和 Gluon（python/triton/experimental/gluon），昇腾既不接入 Gluon 也不运行 AMD 后端；仅 #9086 顺带微调了 TritonGPU IR 的 ModuleOp 查找，不涉及昇腾依赖的接口，且无成员文件被 Ascend patch 修改。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -212,13 +215,13 @@
  ],
  "confidence": 0.93,
  "provenance": {
-  "built_at": "2026-12-08T07:38:41Z",
+  "built_at": "2026-12-08T09:10:28Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "09f2e576714b",
-  "analyzed_at": "2026-12-08T07:39:03Z",
+  "analyzed_at": "2026-12-08T09:10:50Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

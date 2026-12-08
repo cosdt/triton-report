@@ -3,33 +3,34 @@
  "project": "triton",
  "name": "Histogram 优化与修复",
  "definition": "为小规模 histogram 新增 warp ballot + popcount 实现路径，修复重复计数、multi-CTA 合并、RangeAnalysis 推断与解释器边界/溢出计数等问题，并限制 32 位整数输入。只含 histogram 相关。",
- "what": "为 tl.histogram 修复解释器计数溢出和 GPU lowering 的重复计数 / multi-CTA 问题，为小规模 histogram 增加 warp ballot 实现，并把输入限制为 32 位整数。",
+ "what": "为 tl.histogram 修复重复计数、multi-CTA 合并、范围推断、解释器溢出等问题，新增小规模 histogram 的 warp ballot 实现路径，并强制 32 位整数输入。",
  "steps": [
   "修复解释器中 histogram 计数溢出，权重固定为 int32（#11139）",
-  "在前端语义检查强制 tl.histogram 只接受 32 位整数输入（#10891）",
-  "修复 AMD RangeAnalysis 对 HistogramOp 的范围推断（#11246）",
-  "修复 GPU histogram lowering 中输入重复计数的问题（#11767）",
-  "修复 NVIDIA multi-CTA 布局下的 histogram lowering（#11775）",
-  "为小规模 histogram 增加 warp ballot + popcount 实现路径（#11820）"
+  "前端语义检查强制 tl.histogram 只接受 32 位整数输入（#10891）",
+  "修复 AMD RangeAnalysis 中 HistogramOp 的空范围推断（#11246）",
+  "修复 GPU histogram lowering 的输入重复计数（#11767）",
+  "修复 multi-CTA（cluster）下 histogram 的 lowering（#11775）",
+  "新增小规模 histogram 的 warp ballot + popcount 路径（#11820）"
  ],
  "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#10891 在 python/triton/language/semantic.py 改变了 tl.histogram 的输入校验（非 32 位整数从可运行变为抛 ValueError），该文件被 triton-ascend-3.6.0.patch 直接修改；#11139 改的 interpreter.py 同样被 patch 修改。而 lowering 修复（TritonGPUToLLVM、Allocation、AMD RangeAnalysis）昇腾走自己的 ttir 层路径，不受影响。",
+ "verdict_reason": "semantic.py 和 interpreter.py 被 Ascend patch 直接修改（#10891 改 semantic.py 的 histogram 检查，#11139 改 interpreter.py 的 dummy_weights），需要 rebase patch；另外 32 位整数输入检查是昇腾共用的前端语义行为变化，需验证 tl.histogram 相关行为；GPU lowering / Allocation / RangeAnalysis 改动昇腾不运行。",
  "impact": {
   "level": "medium",
-  "rationale": "两个成员 PR 改动的上游文件都在 Ascend patch 直接修改清单内，需 rebase patch；其中 32 位整数限制还是默认行为变化，昇腾 interpreter / language 测试若依赖非 32 位输入会与上游不一致。",
-  "kind": "patch",
+  "rationale": "上游在 python/triton/language/semantic.py 改了 histogram 的类型检查、在 python/triton/runtime/interpreter.py 改了 dummy_weights 的 dtype，这两个文件都被 triton-ascend-3.6.0.patch 直接修改；其余改动（HistogramOpToLLVM、Allocation/Utility、AMD RangeAnalysis）昇腾不运行。",
+  "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/ascend_interpreter.py",
-   "third_party/ascend/language"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "triton.language.histogram 的 32 位整数输入校验（semantic.py）",
-   "解释器 histogram 权重 dtype（interpreter.py）"
+   "triton.language.semantic histogram 检查",
+   "triton.runtime.interpreter dummy_weights"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线仍在上游 3.6.0，升级到 3.9.0 时需一并 rebase patch 并验证 tl.histogram 在昇腾解释器上的行为一致。",
+  "context_note": "昇腾基线对应上游 3.6.0，本特性在 3.8.0..3.9.0 区间，rebase patch 时需注意版本差",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -51,27 +52,19 @@
    {
     "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/semantic.py",
+     "python/triton/runtime/interpreter.py"
     ],
-    "detail": "semantic.py 与 interpreter.py 的 patch hunk 需随上游 #10891、#11139 的改动重新应用，保持昇腾扩展逻辑不变。"
-   },
-   {
-    "title": "核对 histogram 行为一致性",
-    "files": [
-     "third_party/ascend/backend/ascend_interpreter.py",
-     "third_party/ascend/unittest"
-    ],
-    "detail": "确认昇腾解释器与 NPU 上的 tl.histogram 对 int8/int16 输入同样报 ValueError、计数不溢出；如昇腾自有测试用了非 32 位输入需更新。"
+    "detail": "把 patch 应用到含本特性后的上游源码上，解决 semantic.py histogram 检查和 interpreter.py dummy_weights 处的冲突，保持昇腾自身改动不丢失"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_compile_errors.py 中 histogram 相关错误测试",
-   "test_core.py 中 histogram 的 int8/int16 溢出回归用例",
-   "昇腾 unittest 下 histogram / interpreter 相关测试"
+   "python/test/unit/language/test_core.py 中 histogram 相关用例（含 int8/int16 溢出）",
+   "test_compile_errors.py 中 histogram 非 32 位输入报错用例"
   ],
   "risks": [
-   "patch 冲突导致 setup_patch.py 应用失败",
-   "昇腾用户已有 kernel 使用 int64/int16 histogram 输入，升级后破坏性变更"
+   "patch 冲突处理不当可能丢失昇腾在 semantic.py / interpreter.py 上的定制逻辑"
   ]
  },
  "range": {
@@ -157,13 +150,13 @@
  ],
  "confidence": 0.94,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "08298f0eb40b",
-  "analyzed_at": "2026-12-08T07:31:59Z",
+  "analyzed_at": "2026-12-08T09:17:23Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

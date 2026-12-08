@@ -3,32 +3,32 @@
  "project": "triton",
  "name": "移除 tt.CatOp",
  "definition": "彻底移除 tt.CatOp 及 tl.cat 的 can_reorder 路径（BC-breaking），删除 IR 定义、lowering、binding 与测试，并收紧 tl.cat 前置断言。不含其他 IR 移除。",
- "what": "彻底移除 tt.CatOp（tl.cat 的 can_reorder 路径随之废弃，BC-breaking），删除 IR 定义、lowering、binding 与测试，并收紧 tl.cat 要求两输入形状完全一致。",
+ "what": "彻底移除 tt.CatOp 与 tl.cat 的 can_reorder 路径，并收紧 tl.cat 要求两输入形状完全一致（BC-breaking）。",
  "steps": [
-  "#11293 删除 tt.CatOp 的 IR 定义（TritonOps.td）、Ops.cpp verifier、TritonGPU lowering 与 TritonToTritonGPUPass 中的 Cat pattern，移除 ir.cc/gluon_ir.cc 的 create_cat binding 和 semantic.py 的 cat 实现，tl.cat 的 can_reorder 被标记为 Ignored，删除相关 lit 测试",
-  "#11353 收紧 tl.cat 前置断言：要求两个输入张量形状完全一致（去掉拼接维度豁免），错误信息指向调用点，并新增 test_cat_shape_mismatch 单测"
+  "删除 TT_CatOp 的 IR 定义、verifier、TritonGPU/LLVM 侧的 lowering pattern 与布局检查，以及 ir.cc/gluon_ir.cc 的 create_cat binding、semantic.py 的 cat 实现，tl.cat 的 can_reorder 参数改为忽略，并删除相关 lit 测试（#11293）",
+  "收紧 tl.cat 前置断言：要求两个输入张量形状完全一致，更新错误信息并新增 test_cat_shape_mismatch（#11353）"
  ],
  "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "移除的 TT_CatOp 定义和 Ops.cpp verifier、ir.cc 的 create_cat binding、core.py/semantic.py 的 cat 实现都落在被 triton-ascend-3.6.0.patch 直接修改的文件里，rebase 时必然冲突；且 CatOp 是 ttir 层 op，昇腾 make_ttir 直接吃 ttir，昇腾自己的 TritonToStructured 等后端若处理过 tt.CatOp 也需同步删除，tl.cat 的前端行为（忽略 can_reorder、严格形状断言）变化会直接传到昇腾用户。",
+ "verdict_reason": "tt.CatOp 的 IR 定义与 Ops.cpp verifier 被删除，而昇腾代码里有 4 个文件引用 CatOp（如 lib/TritonToLinalg/TritonOpConverter.cpp 等），TritonOps.td/Ops.cpp 不再有该 op 会让昇腾 C++ 编译失败或需补处理；同时 Ops.cpp、ir.cc、core.py、semantic.py 都被 triton-ascend-3.6.0.patch 直接修改，patch 必然冲突要 rebase。",
  "impact": {
-  "level": "medium",
-  "rationale": "Ops.cpp、ir.cc、core.py、semantic.py 均被 Ascend patch 直接修改，上游删除 CatOp 后 patch 需 rebase；同时 tt.CatOp 是 ttir op，昇腾后端 passes 与 language 中若有 CatOp / can_reorder 相关处理需一并清理，否则合入后行为与上游不一致（tl.cat 报错或编译失败）。",
-  "kind": "patch",
+  "level": "high",
+  "rationale": "上游删除了 tt.CatOp（TT_CatOp 定义、verifier、create_cat binding），昇腾多个 C++ 文件仍引用 CatOp 做自己的 ttir 层 lowering，合并后编译会失败；且 semantic.py 中 cat 实现被删、tl.cat 改走 join/split 路径，昇腾需要确认自己的 language 扩展与 interpreter patch 的行为一致。被 patch 修改的 Ops.cpp、ir.cc、core.py、semantic.py 也需 rebase。",
+  "reason": "op",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/lib/Dialect",
-   "third_party/ascend/language",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
-   "tt.CatOp（TritonOps.td，已删除）",
-   "triton._C.libtriton ir.cc 的 create_cat binding（已删除）",
-   "tl.cat / semantic.cat（can_reorder 标记 Ignored，形状断言收紧）"
+   "tt.CatOp / TT_CatOp（IR 定义删除）",
+   "triton._C.libtriton.ir.create_cat（binding 删除）",
+   "triton.language.semantic.cat（实现变更）",
+   "tl.cat 前置断言（要求形状完全一致，can_reorder 被忽略）"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾基线为上游 3.6.0，跳过中间版本直接跟进 3.9 时，本特性是破坏性变更，需与同期 patch 变更一起 rebase。",
+  "context_note": "triton-ascend 当前基于上游 3.6.0，升级到 3.9.0 时 patch 中的 Ops.cpp/ir.cc/core.py/semantic.py/interpreter.py 改动需逐块 rebase",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -66,43 +66,37 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 CatOp 相关 hunk",
+    "title": "处理昇腾代码中对 tt.CatOp 的引用",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "lib/TritonToLinalg/TritonOpConverter.cpp",
+     "lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp",
+     "其他引用 CatOp 的 TritonToLLVM / TritonMemoryAccess 文件"
     ],
-    "detail": "上游已在 Ops.cpp / ir.cc / core.py / semantic.py / interpreter.py 删除 CatOp 与 create_cat，patch 中涉及这些文件的 hunk 需重做：删除 patch 里对 CatOp 的修改，验证 setup_patch.py 应用后无 reject。"
+    "detail": "上游已删除 TT_CatOp，删除或改写昇腾侧对 tt.cat 的 pattern；确认 tl.cat 现在由上游前端展开成什么形式（join/split/其他），保证昇腾 ttir 层 passes 能处理。"
    },
    {
-    "title": "清理昇腾后端中的 tt.CatOp 处理",
+    "title": "rebase 受影响的上游 patch",
     "files": [
-     "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/Dialect",
-     "third_party/ascend/include/Dialect",
-     "third_party/ascend/language"
+     "patch/triton-ascend-3.6.0.patch（Ops.cpp、ir.cc、core.py、semantic.py、interpreter.py 部分）"
     ],
-    "detail": "grep CatOp / create_cat / can_reorder，若昇腾 pass 或 language 扩展依赖该 op 或 binding，删除对应代码；确认 combine/reorder_broadcast 等昇腾 ttir pass 不再匹配 CatOp。"
+    "detail": "这五个上游文件在本区间内被 #11293/#11353 修改，其中 interpreter.py 的昇腾 patch 若依赖 create_cat 也需同步修改。"
    },
    {
-    "title": "对齐 tl.cat 新语义并验证",
+    "title": "验证 tl.cat 新前置断言对昇腾示例与测试的影响",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/unittest"
+     "tutorials/",
+     "unittest/",
+     "language/cann/"
     ],
-    "detail": "确认昇腾用户代码中 tl.cat 传 can_reorder 不再报错但被忽略，形状不一致时收到新的 'tl.cat requires tensors of the same shape' 错误；同步相关单元测试与教程。"
+    "detail": "tl.cat 现在要求两输入形状完全一致且 can_reorder 被忽略，检查昇腾代码、教程和测试里是否有形状可不同或依赖 can_reorder=True 的 tl.cat 调用。"
    }
   ],
   "tests": [
-   "移植 python/test/unit/language/test_core.py::test_cat_shape_mismatch 到昇腾单测",
-   "跑 third_party/ascend/unittest 中涉及 cat / concatenate 的用例",
-   "跑 tutorials（尤其含 tl.cat 的 gather / attention 示例）做回归",
-   "验证 setup_patch.py 对新基线应用 patch 无冲突"
+   "python/test/unit/language/test_core.py::test_cat_shape_mismatch",
+   "昇腾侧 tl.cat 相关 unit test / tutorial（07-extern-functions 等）",
+   "lit 测试（unittest/）中涉及 cat 的用例"
   ],
-  "risks": [
-   "昇腾 AscendNPU-IR 或 costmodel 若隐式依赖 tt.CatOp 形态，删除后 lowering 缺口需补 join/slice 替代路径",
-   "破坏性变更：依赖 can_reorder 的既有昇腾用户 kernel 行为（性能/正确性）可能变化，需在 release note 标注",
-   "跨多个版本 rebase 时 CatOp hunk 与其他 patch 变更叠加，冲突解决易引入遗漏"
-  ]
+  "risks": []
  },
  "range": {
   "from": "v3.8.0",
@@ -151,13 +145,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "42befc598d97",
-  "analyzed_at": "2026-12-08T07:31:26Z",
+  "analyzed_at": "2026-12-08T09:16:49Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

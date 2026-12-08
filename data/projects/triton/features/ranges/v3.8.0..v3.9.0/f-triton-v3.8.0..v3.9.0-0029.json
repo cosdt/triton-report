@@ -3,26 +3,29 @@
  "project": "triton",
  "name": "tl.clamp 支持整数",
  "definition": "让 tl.clamp 从仅支持浮点扩展到支持整数类型。只含该算子类型扩展。",
- "what": "让 tl.clamp 从仅支持浮点扩展到支持整数类型。",
+ "what": "让 tl.clamp 从仅支持浮点扩展为支持整数类型，整型展开为 minimum(maximum(x, min), max)。",
  "steps": [
-  "在 semantic.py 中为整型 dtype 添加分支，把 clamp 展开为 minimum(maximum(x, min), max)，并更新单元测试（#12005）。"
+  "在 semantic.py 的 clamp 中为整型 dtype 添加分支，展开为 min/max 组合，并更新单元与 Gluon 测试（#12005）。"
  ],
  "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/language/semantic.py，昇腾 language 扩展直接 import 该模块，合入后功能可用；但该文件被 triton-ascend-3.6.0.patch 直接修改，昇腾 rebase 到 3.9 时需要 rebase patch，否则 patch 应用失败。",
+ "verdict_reason": "唯一改动的上游文件 python/triton/language/semantic.py 被 triton-ascend-3.6.0.patch 直接修改，昇腾 language 扩展也直接 import triton.language.semantic，需要 rebase 该 patch；clamp 改动本身只新增整型分支，不涉及昇腾有调用点的符号变更。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一改动的上游文件 semantic.py 被 Ascend patch 直接修改，需要 rebase；clamp 展开为 minimum/maximum，昇腾已支持这两个 op，无需新增实现。",
-  "kind": "patch",
+  "rationale": "semantic.py 是 Ascend patch 直接修改的文件，上游在该文件的 clamp 语义处新增整型分支后，patch 需要重新应用；昇腾合入后即可让 tl.clamp 支持整数，无需改后端逻辑。",
+  "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/language"
   ],
   "upstream_interfaces": [
-   "triton.language.semantic.clamp（整型支持）"
+   "python/triton/language/semantic.py (clamp)"
   ],
   "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为 3.6.0，合入 3.9 时需按新 semantic.py 重新生成 dev patch。",
+  "context_note": "triton-ascend 基线为上游 3.6.0，升级到 3.9.0 时需同步重放 dev/release patch。",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -36,19 +39,28 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase semantic.py 的 Ascend patch",
+    "title": "rebase semantic.py 上的 Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/semantic.py"
     ],
-    "detail": "在升级上游基线时重新应用 patch 到新的 semantic.py，确认 clamp 整型分支与昇腾 patch 的改动不冲突。"
+    "detail": "上游在 clamp 中新增整型分支，重新应用 Ascend 对 semantic.py 的修改，确认 patch 上下文不冲突。"
+   },
+   {
+    "title": "验证昇腾上 tl.clamp 整数语义",
+    "files": [
+     "third_party/ascend/language"
+    ],
+    "detail": "昇腾 language 扩展 import 上游 semantic，整数 clamp 展开为 min/max 组合，需确认昇腾的 minimum/maximum 对整型的 lowering 正常。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中的 clamp 整型用例",
-   "tutorials 回归（01-vector-add 等）"
+   "python/test/unit/language/test_core.py 中的 clamp 相关用例在昇腾上运行",
+   "昇腾 tutorials / pytest_ut 中补充整型 tl.clamp 冒烟测试"
   ],
   "risks": [
-   "patch 与 clamp 函数附近改动冲突时需手工合并"
+   "昇腾后端对整数 minimum/maximum 的支持不完整导致整型 clamp 结果错误",
+   "patch 上下文偏移导致应用失败"
   ]
  },
  "range": {
@@ -82,13 +94,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:28:44Z",
+  "built_at": "2026-12-08T09:14:18Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0bd9d09e9167",
-  "analyzed_at": "2026-12-08T07:31:43Z",
+  "analyzed_at": "2026-12-08T09:17:11Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }

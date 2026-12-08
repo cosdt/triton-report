@@ -3,36 +3,38 @@
  "project": "triton",
  "name": "前端编译时间优化",
  "definition": "降低前端编译开销：移除局部作用域深拷贝、避免重复 find_paths_if 遍历、预计算 builtin 的 inspect.signature、tuple_type 名称惰性计算、简化 AST 位置设置（含一次回退与重新落地）。不包含语言语义改动。",
- "what": "通过移除作用域深拷贝、避免重复 find_paths_if、预计算 builtin 签名、惰性 tuple_type 名称、简化 AST 位置设置等方式降低前端编译开销，不改变语言语义。",
+ "what": "降低 Triton 前端编译开销：撤掉进入作用域时的深拷贝、改掉 jit 调用中的重复 find_paths_if 遍历、预计算 builtin 的 inspect.signature、tuple_type.name 惰性求值、简化 AST 位置设置（catch_warnings 块删—回退—重新落地）。",
  "steps": [
-  "撤掉前端进入新作用域时的局部作用域深拷贝，改回浅拷贝，省约 250ms（#8832）",
-  "把 tuple_type.name 改成 cached_property 惰性计算（#8844）",
-  "首次尝试删除 code_generator 里针对 Python 3.6/3.7 的过时 catch_warnings 块并简化位置设置（#8845），随后被回退（#8879）",
-  "在 _utils.py 新增 is_iterable / apply_with_path，避免每次调用 jit 函数时多次 find_paths_if，并改用 constexpr.mangle() 路径生成修饰名（#8846）",
-  "重新落地移除 catch_warnings 块的改动，并改进 builder location 的构造与保存/恢复逻辑（#8881）",
-  "为 builtin 预计算 inspect.signature，code_generator 改用 Signature.bind 获取参数，替代每次调用约 5us 的 inspect.getcallargs（#8843）"
+  "移除进入新作用域时的局部作用域深拷贝，改回浅拷贝（#8832）",
+  "删除过时的 catch_warnings 块并简化位置设置，tuple_type.name 改为惰性计算（#8845、#8844）",
+  "#8845 被回退，恢复警告处理（#8879）",
+  "jit 调用路径改用 apply_with_path 避免重复 find_paths_if，constexpr.mangle / mangle_fn 名字修饰调整（#8846）",
+  "重新落地 catch_warnings 移除并改进位置构造（#8881）",
+  "builtin 预计算 inspect.signature，改用 Signature.bind（#8843）"
  ],
  "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "该特性改动的 _utils.py、code_generator.py、language/core.py、runtime/jit.py 都在 Ascend patch（triton-ascend-3.6.0.patch）直接修改的清单里，rebase 到 3.7.0 时 patch 必然冲突；另外 mangle_fn / constexpr.mangle 改变了 jit 缓存 key 的生成路径，昇腾 backend/reuse 和 op_dtype_config 若依赖修饰名需验证。",
+ "verdict_reason": "code_generator.py、core.py、_utils.py、jit.py 都被 Ascend patch 直接修改，需 rebase patch；另外 #8843 把 builtin 参数获取改为读取 wrapper.signature 并用 Signature.bind 替换 inspect.getcallargs，昇腾自己的 language 扩展（cann/tla 的 builtin 与 code_generator）若依赖旧的 builtin 包装方式需要同步；#8846 中 mangle_fn 改为基于 ty.mangle()，昇腾自定义类型的名字修饰路径需验证。",
  "impact": {
   "level": "medium",
-  "rationale": "四个被改的上游文件均被 Ascend 3.6.0 patch 直接修改，需 rebase patch；_flatten_ir、mangle_fn 改动属于昇腾 import 的 triton.compiler.code_generator / triton.runtime.jit 接口，合入后昇腾一行不改即可运行，但 patch 需重新对齐，并验证 mangle 变化对编译复用和缓存 key 的影响。",
-  "kind": "patch",
+  "rationale": "四个被 patch 直接修改的上游文件（_utils.py、code_generator.py、core.py、jit.py）都有改动，patch 必须 rebase；builtin 签名缓存与 Signature.bind 替换 getcallargs 是昇腾 language 扩展共用代码的行为变化，需验证 cann/tla builtin 是否兼容。",
+  "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/build/setup_patch.py",
-   "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/backend/reuse/"
+   "third_party/ascend/patch",
+   "third_party/ascend/language/cann",
+   "third_party/ascend/language/tla"
   ],
   "upstream_interfaces": [
-   "triton._utils.find_paths_if / is_iterable / apply_with_path",
-   "triton.compiler.code_generator.CodeGenerator.mangle_fn / 位置设置逻辑",
-   "triton.language.core.builtin（wrapper.signature 预计算）、constexpr.mangle、tuple_type.name",
-   "triton.runtime.jit._flatten_ir"
+   "triton.language.core.builtin（wrapper.signature 预计算）",
+   "triton.language.core.constexpr.mangle",
+   "triton.runtime.jit（_flatten_ir / _flatten_ir_types 相关签名）",
+   "triton._utils.find_paths_if / is_iterable / apply_with_path"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾 main 基于上游 3.6.0，跳到 3.7.0 时 3.6.0 patch 中涉及 code_generator.py、core.py、jit.py、_utils.py 的 hunk 都要逐个重新落地；#8845→#8879→#8881 的反复只以最终 #8881 为准。",
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 基于 3.6.0，升级到 3.7.0 时 patch 需整体 rebase。",
   "patch_hits": [
    {
     "path": "python/triton/_utils.py",
@@ -64,33 +66,42 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch 到 3.7.0 的四个前端文件",
+    "title": "rebase Ascend patch 到 3.7.0",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/patch/triton-ascend-3.7.0.patch",
      "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "针对 code_generator.py（删除 _clone_scope/_clone_triton_value、新的 location 设置、Signature.bind 取参）、core.py（tuple_type.name cached_property、constexpr.mangle、builtin.signature）、jit.py（_flatten_ir）、_utils.py（apply_with_path/find_paths_if 重构）逐个重放昇腾 patch hunk，生成新版 patch 并更新 setup_patch.py 中的版本引用。"
+    "detail": "_utils.py、compiler/code_generator.py、language/core.py、runtime/jit.py 的昇腾 patch 在新基线上重新应用，解决与 #8832/#8846/#8881/#8843 改动区域的冲突。"
    },
    {
-    "title": "验证 mangle / 签名变化对昇腾后端的影响",
+    "title": "同步 builtin 签名缓存与 Signature.bind 路径",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/backend/reuse/",
-     "third_party/ascend/backend/op_dtype_config.py"
+     "third_party/ascend/language/cann/extension/code_generator.py",
+     "third_party/ascend/language/tla/code_generator.py",
+     "third_party/ascend/language/tla/_decorator.py"
     ],
-    "detail": "#8846 改变了 mangle_fn 的修饰名路径（ty.mangle()，替换单引号和方括号），#8843 把 getcallargs 换成 Signature.bind；检查昇腾 make_ttir、编译复用的 key 比对以及 cann/tla builtin 包装是否兼容 wrapper.signature 与 '_semantic'/'_generator' 约定，必要时对昇腾自己的 builtin 同样预计算 signature。"
+    "detail": "昇腾自己的 builtin 包装若未设置 wrapper.signature，或自定义 code generator 仍用 inspect.getcallargs，需同步为读取缓存签名 / Signature.bind，并支持带 _semantic、_generator 参数的 builtin。"
+   },
+   {
+    "title": "验证 mangle 与名字修饰",
+    "files": [
+     "third_party/ascend/language/tla/core.py",
+     "third_party/ascend/backend/reuse/dispatch.py"
+    ],
+    "detail": "确认昇腾自定义类型在 constexpr.mangle → ty.mangle() 路径下的修饰名与缓存 key 一致，get_iterable_path / find_paths_if 调用点与新实现兼容。"
    }
   ],
   "tests": [
-   "python/triton 的 test_frontend.py 相关用例（昇腾 unittest/pytest_ut 下适配版）",
-   "tutorials/01-vector-add.py ~ 05-layer-norm.py 冒烟编译运行，确认编译产物与缓存命中正常",
-   "third_party/ascend/unittest/reuse_ut：确认修饰名变化后编译复用行为正确",
-   "tla_ut / custom_op：确认昇腾扩展 builtin 在新签名机制下正常"
+   "python/test/unit/language/test_frontend.py 上游相关用例",
+   "third_party/ascend/unittest/tla_ut",
+   "third_party/ascend/unittest/reuse_ut",
+   "tutorials 下 01~10 示例端到端编译运行",
+   "编译缓存命中验证（名字修饰变化不应导致缓存失效或错误命中）"
   ],
   "risks": [
-   "mangle 结果变化会使旧的编译缓存 key 失效或与昇腾 reuse 的比对逻辑不一致",
-   "昇腾 language 扩展（cann/tla）的 builtin 若带 '_semantic' 参数，新 Signature.bind 路径下的参数绑定行为可能与旧 getcallargs 有细微差异",
-   "patch hunk 在 code_generator.py 上与昇腾既有修改（如 make_ttir 相关）交叉，rebase 时易漏掉一侧逻辑"
+   "builtin 包装方式变化可能使 cann/tla 扩展里未设置 signature 的 builtin 报错",
+   "mangle 路径变化可能导致昇腾类型修饰名改变，旧缓存失效或冲突",
+   "patch 与 code_generator.py 的位置设置逻辑（last_node/last_loc）冲突需人工合并"
   ]
  },
  "range": {
@@ -179,13 +190,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T07:38:41Z",
+  "built_at": "2026-12-08T09:10:28Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "890c5494b303",
-  "analyzed_at": "2026-12-08T07:41:31Z",
+  "analyzed_at": "2026-12-08T09:13:04Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 2
+  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
  }
 }
