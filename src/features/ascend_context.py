@@ -102,6 +102,11 @@ def build_patch_catalog() -> dict:
     return cat
 
 
+def patch_catalog() -> dict:
+    """The parsed patch files (built from the Ascend checkout when the file is missing)."""
+    return read_json(ASCEND_DATA_DIR / "patch_catalog.json") or build_patch_catalog()
+
+
 def _match(pattern: str, path: str) -> bool:
     if pattern.endswith("/**"):
         return path.startswith(pattern[:-2])
@@ -148,8 +153,8 @@ def context_version() -> str:
     import hashlib
     import json
     map_ = ensure_map()
-    cat = read_json(ASCEND_DATA_DIR / "patch_catalog.json") or build_patch_catalog()
-    patches = sorted((pf.get("name"), tuple(t["path"] for t in pf.get("target_files", []))) for pf in cat.get("patch_files", []))
+    patches = sorted((pf.get("name"), tuple(t["path"] for t in pf.get("target_files", [])))
+                     for pf in patch_catalog().get("patch_files", []))
     digest = hashlib.sha1(json.dumps(patches, ensure_ascii=False).encode()).hexdigest()[:8]
     return f"map {map_.get('version')} / baseline {baseline_version()} / patches {digest}"
 
@@ -183,7 +188,7 @@ def context_block(feature_paths: list[str], cat: dict | None = None) -> str:
     the path rules the feature triggers, the patched files it touches, and the baseline
     version."""
     map_ = ensure_map()
-    cat = cat or read_json(ASCEND_DATA_DIR / "patch_catalog.json") or build_patch_catalog()
+    cat = cat or patch_catalog()
     lines = [f"triton-ascend 的 main 当前对应上游 {baseline_version()}。它的实现方式：自己的后端、passes 和 "
              "language（third_party/ascend/ 下），加上对上游源码的 patch。", ""]
     if map_.get("facts"):

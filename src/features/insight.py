@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import analysis, ascend_context, cards
 from .config import MODEL_PRO, ProjectConfig
 from .llm import LLMError, chat_json
-from .materialize import ANALYSIS_VERSION, index_entry
+from .materialize import ANALYSIS_VERSION, index_entry, rebuild_all_ranges
 from .store import now_iso, read_commit_records, read_json, write_json
 
 VERDICTS = ("需要适配", "不需要", "与昇腾无关")
@@ -35,6 +35,10 @@ LEVEL_OF = {"与昇腾无关": ("none",), "不需要": ("low",), "需要适配":
 EFFORTS = ("S", "M", "L")
 RISKS = ("low", "medium", "high")
 KINDS = ("code", "interface", "patch")      # what a needed adaptation mainly is
+PATCH_DIR = "third_party/ascend/patch"
+_PATCH_REASON = "改动了被 Ascend patch 直接修改的上游文件（{files}），合入时要 rebase patch。"
+_REBASE_STEP = {"title": "rebase Ascend patch", "files": [PATCH_DIR],
+                "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"}
 MAX_STEPS = 8
 STEP_CHARS = 500
 WHY_CHARS = 500
@@ -53,6 +57,8 @@ _VERDICT_RULES = (
     "  - 需要适配：昇腾要改自己的后端、passes 或 patch 才能跟上：新增 op / API 要补实现，昇腾依赖的接口变了要跟着改，"
     "昇腾 patch 改过的上游文件变了要 rebase，默认行为变了。\n"
     "- verdict_reason：一两句话，引用这个特性里的具体改动和给出的昇腾上下文。\n"
+    "- 这个特性改动的上游文件里，被 Ascend patch 直接修改的（上下文最后列出的那些），一律算需要适配；"
+    "除此之外没有别的适配工作时，kind 写 patch。\n"
     "- 判不准时问自己：昇腾合入这批上游代码、自己一行不改，昇腾上的对应测试或行为会不会与上游不一致或出错。"
     "会 → 需要适配；不会 → 不需要；改动只在昇腾用不到的代码里 → 与昇腾无关。\n"
 )
@@ -177,22 +183,71 @@ def coerce(data, ascend: bool = True, exists=None) -> dict:
     return out
 
 
+def _patch_reason(hits: list[dict]) -> str:
+    return _PATCH_REASON.format(files="、".join(f"{h['path']}（{', '.join(h['patches'])}）" for h in hits))
+
+
+def patch_verdict(verdict: str | None, reason: str, hits: list[dict]) -> tuple[str | None, str, str | None]:
+    """The same rule for a single PR outside every feature: ``(verdict, reason, kind)``."""
+    if not hits:
+        return verdict, reason, None
+    if verdict == "需要适配":
+        return verdict, reason, "patch"
+    return "需要适配", ((reason + " ") if reason and not reason.startswith("没有得到") else "") + _patch_reason(hits), "patch"
+
+
+def settle_patch(out: dict, hits: list[dict]) -> dict:
+    """A feature that changes an upstream file an Ascend patch also modifies needs that patch
+    rebased, whatever the model said about Ascend: that is an adaptation, of the patch kind.
+    Decided here and not by the model, which was not consistent about it (three features with
+    such a file were called irrelevant in one run and the same feature flipped between runs)."""
+    imp = dict(out["impact"]) if out.get("impact") else {}
+    if not hits:
+        if imp.get("kind") == "patch":            # nothing patched was changed: that was not the reason
+            imp["kind"] = None
+        out["impact"] = imp or None
+        return out
+    imp["patch_hits"] = hits
+    if out["verdict"] == "需要适配":
+        imp.setdefault("kind", None)
+        if imp["kind"] not in KINDS:
+            imp["kind"] = "patch"
+        out["impact"] = imp
+        return out
+    reason = _patch_reason(hits)
+    own = out["verdict_reason"] or imp.get("rationale") or ""
+    out["verdict"], out["verdict_reason"] = "需要适配", reason
+    imp.update({
+        "level": "medium",
+        "kind": imp["kind"] if imp.get("kind") in KINDS else "patch",
+        "rationale": ((own + " ") if own else "") + reason,      # what the model itself found, kept next to the fact
+        "affected_components": imp.get("affected_components") or [PATCH_DIR],
+        "upstream_interfaces": imp.get("upstream_interfaces") or [h["path"] for h in hits],
+        "patch_conflict_risk": imp.get("patch_conflict_risk") or "medium",
+        "context_note": imp.get("context_note", "")})
+    out["impact"] = imp
+    out["adaptation"] = out.get("adaptation") or {"effort": "S", "steps": [dict(_REBASE_STEP)], "tests": [], "risks": []}
+    return out
+
+
 def analyze_feature(cfg: ProjectConfig, rec: dict, recs: dict[str, dict], context: str = "") -> dict:
     """One feature: the answer to its members' cards.  An invalid answer is asked for once
     more; a second invalid one is raised (``ValueError``)."""
     ascend = cfg.has_ascend_analysis
-    context = context or (ascend_context.context_block(member_paths(rec, recs)) if ascend else "")
+    paths = member_paths(rec, recs)
+    context = context or (ascend_context.context_block(paths) if ascend else "")
     messages = [{"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": prompt(cfg, rec, feature_block(rec, recs, cards.layers_for(cfg.name)), context)}]
     known = ascend_context.exists if ascend else None
+    hits = ascend_context.patched_file_hits(ascend_context.patch_catalog(), paths) if ascend else []
     data, _ = chat_json(messages, model=MODEL_PRO, max_tokens=MAX_TOKENS, compact=_COMPACT)
     try:
-        return coerce(data, ascend, known)
+        return settle_patch(coerce(data, ascend, known), hits)
     except ValueError as exc:
         print(f"  {rec['id']}: re-asked ({exc})", flush=True)
         again = messages + [{"role": "user", "content": f"上一次的回答有问题：{exc}。请按要求重新输出完整的 JSON，结论必须明确。"}]
         data, _ = chat_json(again, model=MODEL_PRO, max_tokens=MAX_TOKENS, compact=_COMPACT)
-        return coerce(data, ascend, known)
+        return settle_patch(coerce(data, ascend, known), hits)
 
 
 def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool = False) -> dict:
@@ -244,7 +299,10 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
     else:
         stats["flagged"], stats["flagged_unanswered"] = flagged, unanswered
     index["analysis_updated_at"] = now_iso()
+    if cfg.has_ascend_analysis:                      # what the verdicts were judged against
+        index["ascend"] = {"baseline": ascend_context.baseline_version(), "map_version": ascend_context.ensure_map().get("version")}
     write_json(rdir / "index.json", index)
+    rebuild_all_ranges(cfg)
     if stats["failed"]:
         raise LLMError(f"{len(stats['failed'])} not answered: {stats['failed']}")
     return stats
@@ -284,20 +342,24 @@ def parse_judgments(data, n: int) -> dict[int, dict]:
 
 def judge_flagged(cfg: ProjectConfig, bucket: dict) -> tuple[int, int]:
     """Give every breaking PR outside the features its verdict, written onto the bucket's
-    entries.  Returns ``(judged, still without an answer)``; one call, no re-ask -- a PR
-    left without an answer is reported, not guessed."""
+    entries.  Returns ``(with a verdict, still without one)``; one call, no re-ask -- a PR
+    left without an answer is reported, not guessed.  A PR that changes an Ascend-patched
+    upstream file needs adaptation whatever the model said."""
     todo = [it for it in bucket.get("prs") or []
             if it.get("breaking") and (not it.get("verdict") or it.get("verdict_version") != ANALYSIS_VERSION)]
     if not todo or not cfg.has_ascend_analysis:       # only the project analysed against Ascend judges them
         return 0, 0
     recs = read_commit_records(cfg.commits_dir)
-    paths = sorted({f["path"] for it in todo for f in (recs.get(it["sha"]) or {}).get("files", [])})
-    context = ascend_context.context_block(paths)
+    cat = ascend_context.patch_catalog()
+    paths_of = lambda it: sorted({f["path"] for f in (recs.get(it["sha"]) or {}).get("files", [])})  # noqa: E731
+    context = ascend_context.context_block(sorted({p for it in todo for p in paths_of(it)}))
     data, _ = chat_json([{"role": "system", "content": _SYSTEM},
                          {"role": "user", "content": flag_prompt(todo, recs, cards.layers_for(cfg.name), context)}],
                         model=MODEL_PRO, max_tokens=8000, compact=_COMPACT)
     got = parse_judgments(data, len(todo))
     for i, it in enumerate(todo, 1):
-        it.update(got.get(i) or {"verdict": None, "verdict_reason": "没有得到明确的结论"})
-        it["verdict_version"] = ANALYSIS_VERSION
-    return len(got), len(todo) - len(got)
+        answer = got.get(i) or {"verdict": None, "verdict_reason": "没有得到明确的结论"}
+        verdict, reason, kind = patch_verdict(answer["verdict"], answer["verdict_reason"],
+                                              ascend_context.patched_file_hits(cat, paths_of(it)))
+        it.update({"verdict": verdict, "verdict_reason": reason, "kind": kind, "verdict_version": ANALYSIS_VERSION})
+    return sum(1 for it in todo if it["verdict"]), sum(1 for it in todo if not it["verdict"])
