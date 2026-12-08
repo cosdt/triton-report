@@ -22,13 +22,15 @@ from pathlib import Path
 
 from . import analysis, ascend_context, cards, catalog
 from .config import MODEL_PRO, ProjectConfig
+from .vocab import vocabulary
 from .ingest import resolve_range
 from .store import now_iso, read_commit_records, read_json, write_json
 
 OTHER = "other"                      # feature_id of every commit that belongs to no feature
-ANALYSIS_FIELDS = ("what", "steps", "one_thing", "verdict", "verdict_reason", "impact", "adaptation")
-ANALYSIS_VERSION = 2        # bump when the analysis prompt or its post-processing changes: older answers are made again
-INDEX_FIELDS = ("id", "name", "what", "verdict", "verdict_reason", "layers", "areas", "first_seen", "last_seen", "confidence", "one_thing")
+ANALYSIS_FIELDS = ("what", "steps", "one_thing", "category", "reverted", "revert_note", "verdict", "verdict_reason", "impact", "adaptation")
+ANALYSIS_VERSION = 3        # bump when the analysis prompt or its post-processing changes: older answers are made again
+INDEX_FIELDS = ("id", "name", "what", "category", "verdict", "verdict_reason", "reverted", "revert_note", "layers", "areas",
+                "first_seen", "last_seen", "confidence", "one_thing")
 # how much a member's votes are worth for the feature's confidence
 _TRUST = {"3/3": 1.0, "复核补入": 0.8, "2/3": 0.67, "裁定": 0.5}
 
@@ -101,12 +103,13 @@ def load_carried(rdir: Path, cfg: ProjectConfig) -> dict[str, dict]:
     """The analysis text of the features already in the range directory, by name, with the
     members hash and the Ascend context it was made for (``carried_for`` decides whether
     it can be used again)."""
-    need = ("what", "steps") + (("verdict",) if cfg.has_ascend_analysis else ())
     out = {}
     for old in rdir.glob("f-*.json"):
         rec = read_json(old) or {}
         prov = rec.get("provenance") or {}
-        complete = all(rec.get(k) for k in need) and prov.get("members_hash") and prov.get("analysis_version") == ANALYSIS_VERSION
+        answered = (rec.get("what") and rec.get("steps") and rec.get("category")
+                    and (not cfg.has_ascend_analysis or rec.get("verdict") or rec.get("reverted") is True))
+        complete = answered and prov.get("members_hash") and prov.get("analysis_version") == ANALYSIS_VERSION
         if rec.get("name") and complete:
             out[rec["name"]] = {**{k: rec.get(k) for k in ANALYSIS_FIELDS},
                                 **{k: prov.get(k) for k in ("members_hash", "context", "analyzed_at", "analysis_model", "analysis_version")}}
@@ -125,9 +128,18 @@ def index_entry(rec: dict) -> dict:
     """A feature as listed in ``index.json``: what the list page shows, nothing more."""
     return {k: rec.get(k) for k in INDEX_FIELDS} | {
         "commit_count": len(rec["commits"]),
-        "impact_level": (rec.get("impact") or {}).get("level"),
-        "impact_kind": (rec.get("impact") or {}).get("kind"),
-        "effort": (rec.get("adaptation") or {}).get("effort")}
+        "adapt_level": (rec.get("impact") or {}).get("level"),
+        "adapt_reason": (rec.get("impact") or {}).get("reason"),
+        "effort": (rec.get("adaptation") or {}).get("effort"),
+        "reverted": rec.get("reverted") is True}
+
+
+def split_reverted(entries: list[dict]) -> tuple[list[dict], list[dict]]:
+    """``(the features the release keeps, the attempts it reverted)``, order preserved.  A
+    feature whose changes were all reverted before the range ended is listed apart: it is
+    not a capability of the release and Ascend has nothing to adapt to."""
+    kept = [e for e in entries if not e.get("reverted")]
+    return kept, [e for e in entries if e.get("reverted")]
 
 
 def other_bucket(others: list[dict], table: dict[str, str]) -> dict:
@@ -208,12 +220,15 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
             r["feature_id"] = assignments[r["sha"]]
             write_json(cfg.commits_dir / f"{r['sha']}.json", r)
 
+    kept, reverted = split_reverted([index_entry(f) for f in features_out])
     index = {
         "range": label, "project": cfg.name, "frozen": not label.endswith("HEAD"), "generated_at": built_at,
         "from_sha": from_sha, "to_sha": to_sha, "total_commits": len(records),
-        "features": [index_entry(f) for f in features_out],
+        "features": kept,
+        "reverted": reverted,                      # attempts the release reverted back (filled in by the analysis)
+        "vocab": vocabulary(),                     # the tags the dashboard shows, with their definitions
         "other_bucket": other_bucket(others, cards.layers_for(cfg.name)),
-        "stats": {"features": len(features_out), "feature_commits": len(used), "other_commits": len(others),
+        "stats": {"features": len(kept), "reverted": len(reverted), "feature_commits": len(used), "other_commits": len(others),
                   "total_commits": len(records), "review": reviewed.get("stats", {})},
     }
     write_json(rdir / "index.json", index)
