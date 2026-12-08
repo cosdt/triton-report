@@ -80,7 +80,8 @@ def test_prompt_shows_the_members_in_order_and_the_ascend_context(tmp_path, monk
     text = insight.prompt(cfg, rec, block, context)
     assert "区间 v1.0.0..v2.0.0 的一个特性" in text and "一、这个特性做了什么、分了几步" in text and "二、对昇腾意味着什么" in text
     assert "# 昇腾上下文\n" + context in text and "名称：甲" in text and block in text
-    assert all(k in text for k in ("需要适配 | 不需要 | 与昇腾无关", "one_thing", "steps", "patch_conflict_risk", "判不准时问自己"))
+    assert all(k in text for k in ("需要适配 | 不需要 | 与昇腾无关", "one_thing", "steps", "patch_conflict_risk", "判不准时问自己",
+                                   "一律算需要适配"))
     assert "triton-ascend 的 main 当前对应上游 3.6.0" in context and "python/triton/language/core.py ← ascend.patch" in context
     plain = cfg.__class__(**{**cfg.__dict__, "has_ascend_analysis": False, "name": "ta"})
     text = insight.prompt(plain, rec, block)
@@ -92,6 +93,25 @@ def test_prompt_shows_the_members_in_order_and_the_ascend_context(tmp_path, monk
     assert insight.parse_judgments({"judgments": [{"id": "2", "verdict": "不需要", "verdict_reason": "ok"},
                                                  {"id": 1, "verdict": "也许"}, {"id": 9, "verdict": "不需要"},
                                                  {"id": 2, "verdict": "需要适配"}]}, 2) == {2: {"verdict": "不需要", "verdict_reason": "ok"}}
+
+
+def test_a_changed_patched_file_needs_adaptation_whatever_the_model_said():
+    hits = [{"path": "python/triton/compiler/compiler.py", "patches": ["triton-ascend-3.6.0.patch"]}]
+    irrelevant = insight.settle_patch(insight.coerce(ANSWER | {"verdict": "与昇腾无关"}), hits)
+    assert irrelevant["verdict"] == "需要适配" and irrelevant["impact"]["kind"] == "patch" and irrelevant["impact"]["level"] == "medium"
+    assert irrelevant["verdict_reason"] == "改动了被 Ascend patch 直接修改的上游文件（python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）），合入时要 rebase patch。"
+    assert irrelevant["impact"]["patch_hits"] == hits and irrelevant["adaptation"]["steps"][0]["title"] == "rebase Ascend patch"
+    # the model's own, more specific reason is kept next to the fact
+    not_needed = insight.settle_patch(insight.coerce(ANSWER | {"verdict": "不需要"}), hits)
+    assert not_needed["verdict"] == "需要适配" and not_needed["impact"]["kind"] == "interface" and not_needed["impact"]["level"] == "medium"
+    assert not_needed["verdict_reason"].endswith("rebase patch。") and "因为改了 core.py" in not_needed["impact"]["rationale"]
+    # a "patch" kind with no patched file changed is not a reason
+    mislabelled = insight.settle_patch(insight.coerce(ANSWER | {"impact": ANSWER["impact"] | {"kind": "patch"}}), [])
+    assert mislabelled["verdict"] == "需要适配" and mislabelled["impact"]["kind"] is None and "patch_hits" not in mislabelled["impact"]
+    assert insight.settle_patch(insight.coerce(ANSWER), hits)["impact"]["kind"] == "interface"       # the model's kind stands
+    # the same rule for one PR outside every feature
+    assert insight.patch_verdict(None, "没有得到明确的结论", hits) == ("需要适配", insight._patch_reason(hits), "patch")
+    assert insight.patch_verdict("需要适配", "r", hits)[2] == "patch" and insight.patch_verdict("不需要", "r", []) == ("不需要", "r", None)
 
 
 def _rec_sha(pr: int) -> str:

@@ -41,19 +41,32 @@ def test_triage_does_not_skip_backend_sources_or_headers():
     assert set(analysis.triage(cfg, nvidia)) == {"skip", "skip_reason"}   # vendor scope is not asked any more
 
 
-def test_phase1_labels_are_orthogonal_fields():
-    """One question per field: does the commit change product code, how, is it breaking; whether
-    it is vendor-specific is not asked (the [Area] tag and the paths say so)."""
-    new = {"phase1": {"version": analysis.PHASE1_VERSION, "changes_product_code": True, "type": "bugfix",
-                      "breaking": True}}
-    assert analysis.labels(new) == {"code": True, "type": "bugfix", "breaking": True}
-    assert analysis.label_text(new) == "bugfix, breaking"
-    off = {"phase1": {"version": analysis.PHASE1_VERSION, "changes_product_code": False, "type": "perf",
-                      "breaking": True}}   # inconsistent answer
-    assert analysis.labels(off) == {"code": False, "type": None, "breaking": False}
-    assert analysis.label_text(off) == "no product code change"
-    assert analysis.labels({"phase1": {"version": analysis.PHASE1_VERSION, "changes_product_code": True,
-                                       "type": None}})["type"] is None
+def test_phase1_labels_are_product_code_and_breaking():
+    """Two flags, one question each: does the commit change product code, is it breaking.
+    The commit type and the per-commit Ascend relevance are no longer asked."""
+    new = {"phase1": {"version": analysis.PHASE1_VERSION, "changes_product_code": True, "breaking": True}}
+    assert analysis.labels(new) == {"code": True, "breaking": True}
+    off = {"phase1": {"version": analysis.PHASE1_VERSION, "changes_product_code": False, "breaking": True}}   # inconsistent answer
+    assert analysis.labels(off) == {"code": False, "breaking": False}
+    # records annotated before the type was dropped (version 4) and before the fields were split
+    v4 = {"phase1": {"version": 4, "changes_product_code": True, "type": "bugfix", "breaking": True, "ascend_relevance": "likely"}}
+    assert analysis.labels(v4) == {"code": True, "breaking": True}
+    for cat, code, breaking in (("breaking_change", True, True), ("hardware_specific", True, False),
+                                ("perf", True, False), ("infra_docs_tests", False, False), (None, True, False)):
+        assert analysis.labels({"phase1": {"category": cat}}) == {"code": code, "breaking": breaking}
+    assert analysis.labels({}) == {"code": True, "breaking": False}          # never analysed: not noise
+    assert set(analysis.parse_annotation({"sha": "x", "changes_product_code": "false", "type": "perf", "breaking": True})) == {
+        "changes_product_code", "breaking", "skip_reason", "version"}       # nothing of the old schema is kept
+    p = analysis.parse_annotation({"sha": "x", "changes_product_code": "false", "type": "perf", "breaking": True})
+    assert p == {"changes_product_code": False, "breaking": False, "skip_reason": None, "version": analysis.PHASE1_VERSION}
+    assert analysis.parse_annotation({"sha": "x", "breaking": "yes"})["breaking"] is True   # a missing code answer counts as product code
+    text = analysis._user_prompt([analysis._card(_rec("aaaa0000", ["lib/a.cc"]))])
+    assert "changes_product_code" in text and "breaking" in text
+    assert all(word not in text for word in ("\"type\"", "hardware_specific", "category", "ascend_relevance", "touched_interfaces"))
+    # a card says whether its paths settle product code, so the model never has to second-guess them
+    assert "product code: yes" in analysis._card(_rec("aaaa0000", ["lib/a.cc"]))
+    assert "product code: unknown" in analysis._card(_rec("eeee0000", ["x"]))          # a bare "x" path
+    assert "product code: no" in analysis._card(_rec("bbbb0000", ["python/test/unit/test_a.py"]))
 
 
 def test_file_paths_settle_product_code(monkeypatch):
@@ -90,12 +103,12 @@ def test_file_paths_settle_product_code(monkeypatch):
     stale = _rec("aaaa0000", ["lib/a.cc"], cat="infra")
     assert analysis.labels(stale)["code"] is True
     stale = _rec("bbbb0000", ["python/test/unit/test_a.py"], cat="perf")
-    assert analysis.labels(stale) == {"code": False, "type": None, "breaking": False}
+    assert analysis.labels(stale) == {"code": False, "breaking": False}
     # analyze_batch keeps the model's answer only where the paths do not settle the question
     src = _rec("cccc0000", ["python/triton_kernels/triton_kernels/tensor.py"])
     tst = _rec("dddd0000", ["python/test/unit/test_a.py", "python/triton/_internal_testing.py"])
-    answers = {src["sha"]: {"changes_product_code": False, "type": None, "breaking": False},
-               tst["sha"]: {"changes_product_code": True, "type": "bugfix", "breaking": False}}
+    answers = {src["sha"]: {"changes_product_code": False, "breaking": False},
+               tst["sha"]: {"changes_product_code": True, "breaking": True}}
 
     def fake(messages, model, **kw):
         return ({"commits": [{"sha": s_, **a_} for s_, a_ in answers.items()]},
@@ -103,37 +116,20 @@ def test_file_paths_settle_product_code(monkeypatch):
 
     monkeypatch.setattr(analysis, "chat_json", fake)
     out = analysis.analyze_batch(get_project("triton"), [src, tst])
-    assert out[src["sha"]]["changes_product_code"] is True and out[src["sha"]]["type"] == "improvement"
-    assert out[src["sha"]]["type_fallback"] is True            # flagged: no type was ever judged
-    # ... and the batch then asks again for the type only, so that no default label stays behind
+    assert out[src["sha"]]["changes_product_code"] is True and out[src["sha"]]["breaking"] is False
+    assert "breaking_unjudged" not in out[src["sha"]]                  # asked again for breaking only
+    assert out[tst["sha"]]["changes_product_code"] is False and out[tst["sha"]]["breaking"] is False
+    # ... the re-ask says so in as many words, and its answer is what is stored
     calls = []
 
     def fake_reask(messages, model, **kw):
         calls.append(messages[-1]["content"])
         commits = ([{"sha": s_, **a_} for s_, a_ in answers.items()] if len(calls) == 1
-                   else [{"sha": src["sha"], "type": "perf", "breaking": True}])
+                   else [{"sha": src["sha"], "breaking": True}])
         return ({"commits": commits}, LLMResult("{}", model, {"prompt_tokens": 1, "completion_tokens": 1}))
 
     monkeypatch.setattr(analysis, "chat_json", fake_reask)
     out2 = analysis.analyze_batch(get_project("triton"), [src])
     assert len(calls) == 2 and "changes_product_code is true for all" in calls[1]
-    assert out2[src["sha"]]["type"] == "perf" and out2[src["sha"]]["breaking"] is True
-    assert "type_fallback" not in out2[src["sha"]]
-    assert out[tst["sha"]]["changes_product_code"] is False and out[tst["sha"]]["type"] is None
-    # records annotated with the old single category
-    assert analysis.labels({"phase1": {"category": "breaking_change"}}) == {"code": True, "type": None, "breaking": True}
-    assert analysis.labels({"phase1": {"category": "hardware_specific"}})["type"] is None
-    assert analysis.labels({"phase1": {"category": "perf"}})["type"] == "perf"
-    assert analysis.labels({"phase1": {"category": "infra_docs_tests"}})["code"] is False
-    assert analysis.labels({})["code"] is True and analysis.labels({"phase1": {}})["code"] is True   # never analysed: not noise
-    # the model's answers are normalised before they are stored
-    p = analysis.parse_annotation({"sha": "x", "changes_product_code": "false", "type": "perf", "breaking": True})
-    assert p["changes_product_code"] is False and p["type"] is None and p["breaking"] is False and p["version"] == analysis.PHASE1_VERSION
-    p = analysis.parse_annotation({"sha": "x", "type": "nonsense", "breaking": "yes"})
-    assert p["changes_product_code"] is True and p["type"] == "improvement" and p["breaking"] is True
-    text = analysis._user_prompt([analysis._card(_rec("aaaa0000", ["lib/a.cc"]))], False)
-    assert "changes_product_code" in text and "bugfix" in text and "hardware_specific" not in text and "category" not in text
-    # a card says whether its paths settle product code, so the model never has to second-guess them
-    assert "product code: yes" in analysis._card(_rec("aaaa0000", ["lib/a.cc"]))
-    assert "product code: unknown" in analysis._card(_rec("eeee0000", ["x"]))          # a bare "x" path
-    assert "product code: no" in analysis._card(_rec("bbbb0000", ["python/test/unit/test_a.py"]))
+    assert out2[src["sha"]]["changes_product_code"] is True and out2[src["sha"]]["breaking"] is True
+    assert "breaking_unjudged" not in out2[src["sha"]]

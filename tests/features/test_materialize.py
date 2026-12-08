@@ -81,7 +81,9 @@ def test_materialize_writes_features_index_and_ledger(tmp_path, monkeypatch):
     a = read_json(rdir / "f-t-v1.0.0..v2.0.0-0001.json")
     assert a["name"] == "甲" and a["definition"] == REVIEW["features"][0]["definition"]
     assert a["range"] == {"from": "v1.0.0", "to": "v2.0.0", "from_sha": "1" * 40, "to_sha": "2" * 40}
-    assert [(c["pr"], c["votes"]) for c in a["commits"]] == [(101, "3/3"), (102, "3/3"), (103, "2/3")]   # oldest first
+    assert [(c["pr"], c["votes"], c["breaking"]) for c in a["commits"]] == [(101, "3/3", False), (102, "3/3", False), (103, "2/3", False)]
+    b = read_json(rdir / "f-t-v1.0.0..v2.0.0-0002.json")
+    assert [(c["pr"], c["breaking"]) for c in b["commits"]] == [(104, False)]       # 104 is not breaking in the fixture
     assert a["first_seen"] == "2026-09-01" and a["last_seen"] == "2026-09-03"
     assert a["layers"] == ["编译 pass", "IR 定义"] and a["areas"] == ["BE", "BC BREAKING"] and a["paths"] == ["lib/Analysis"]
     assert a["confidence"] == 0.89                                     # mean of 1.0, 1.0, 0.67
@@ -110,7 +112,9 @@ def test_materialize_writes_features_index_and_ledger(tmp_path, monkeypatch):
                                        "other": 2, "features": 2, "frozen": True}
     assert sum(1 for v in ledger["assignments"].values() if v == "other") == 2
     assert ghost["sha"] not in ledger["assignments"] and "v0.9.0..v1.0.0" not in ledger["ranges"]   # the ghost range left
-    assert [f["id"] for f in read_json(cfg.catalog_file)["features"]] == ["f-t-v1.0.0..v2.0.0-0001", "f-t-v1.0.0..v2.0.0-0002"]
+    ranges = read_json(cfg.ranges_file)["ranges"]            # what the dashboard lists
+    assert [(r["label"], r["features"], r["format"], r["frozen"]) for r in ranges] == [("v1.0.0..v2.0.0", 2, 2, True)]
+    assert ranges[0]["from_date"] == "2026-09-01" and ranges[0]["to_date"] == "2026-09-04"
 
 
 def test_analysis_text_is_carried_only_for_the_same_feature(tmp_path, monkeypatch):
@@ -203,3 +207,10 @@ def test_open_range_is_not_frozen(tmp_path, monkeypatch):
     index = read_json(cfg.features_dir / "ranges" / OTHER_RANGE / "index.json")
     assert index["frozen"] is False and len(index["to_sha"]) == 40
     assert read_json(cfg.features_dir / "ranges" / OTHER_RANGE / "f-t-v2.0.0..HEAD-0001.json")["range"]["to"] == "HEAD"
+    assert [r["format"] for r in read_json(cfg.ranges_file)["ranges"]] == [2]
+    # an index of the retired pipeline is still listed, as old data
+    write_json(cfg.features_dir / "ranges" / "v0.0.0..v0.1.0" / "index.json",
+               {"range": "v0.0.0..v0.1.0", "frozen": True, "features": [{"name": "旧", "first_seen": "2026-01-01", "last_seen": "2026-01-02"}],
+                "other_bucket": {"count": 1, "by_area": {}}})
+    old = {r["label"]: r for r in materialize.rebuild_ranges(cfg)["ranges"]}["v0.0.0..v0.1.0"]
+    assert (old["format"], old["features"], old["from_date"], old["to_date"]) == (1, 1, "2026-01-01", "2026-01-02")

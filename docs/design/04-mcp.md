@@ -133,7 +133,7 @@ Agent 拿到一批待同步 commit
 
 - 未知 ID / 区间：返回结构化错误 `{"error": {"code": "not_found", ...}}`，不抛裸异常。
 - 区间正在重建：返回 `{"status": "rebuilding", "eta_hint": ...}`，Agent 可稍后重试。
-- 数据版本：每个响应带 `data_version`（`views/` 的生成时间或 git sha），便于 Agent 判断是否需刷新缓存。
+- 数据版本：每个响应带 `data_version`（`_ranges.json` 的 `updated_at` 或 git sha），便于 Agent 判断是否需刷新缓存。
 
 ## 8. 旧工具映射
 

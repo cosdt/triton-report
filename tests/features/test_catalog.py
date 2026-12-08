@@ -21,6 +21,7 @@ def _rec(i: int, tags=(), rng=LABEL) -> dict:
 def test_lines_and_side_tables():
     a, b = _rec(1, ["AMD", "gfx1250", "AMD"]), _rec(2, ["Backend", "amd"])
     assert catalog.title_tags(a) == ["AMD", "GFX1250"] and catalog.title_tags(b) == ["BACKEND", "AMD"]
+    assert catalog.title_tags(_rec(7, ["BC-Breaking", "BAKCEND", "bc breaking"])) == ["BC BREAKING", "BACKEND"]   # one spelling
     assert catalog.feature_line(a) == "#101 [AMD|GFX1250] 第 1 个 PR 的概要，说了做了什么（AMD 后端, 编译 pass）"
     assert catalog.feature_line(b) == "#102 [BACKEND|AMD] 第 2 个 PR 的概要，说了做了什么（AMD 后端, 编译 pass）"
     assert catalog.feature_line(_rec(3)) == "#103 [-] 第 3 个 PR 的概要，说了做了什么（AMD 后端, 编译 pass）"

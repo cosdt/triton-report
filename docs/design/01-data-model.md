@@ -24,14 +24,13 @@ data/
       ranges/{anchor_from}..{anchor_to}/index.json   # 区间特性目录（轻量）
       ranges/{anchor_from}..{anchor_to}/{feature_id}.json
       _assignments.json              # sha → feature_id，覆盖所有已处理区间
-      _catalog.json                  # 跨区间的特性总目录（ID、名称、所在区间），由各区间 index 汇总
+      _ranges.json                   # 看板可选的区间列表（由各区间 index 汇总；旧流水线写的区间标 format 1）
       _debug/                        # 最近一次模型调用的原始回答（本地排查用，不应入库）
   ascend/                            # 适配目标上下文（只服务 triton 的影响/适配分析）
     map.json                         # 极简地图（≤5KB，基本静态）
     patch_catalog.json               # 确定性解析 patch/__init__.py
     lessons/{lesson_id}.json
-  views/                             # 看板聚合（KPI、分布、时间线），publish 阶段生成
-    {project}/{range}.json
+  views/                             # 已废弃：看板直接读各区的 index.json 和特性记录（§9）
 ```
 
 > 过渡期注意：逐 commit 的旧流水线仍向 `data/triton/`、`data/triton-ascend/` 写数据并用 `git add data/` 提交。新流水线落地时需把旧 workflow 的 `git add` 范围收窄。
@@ -88,16 +87,7 @@ data/
     "layers": ["instrument"], "version": 2
   },
   "first_seen_range": "v3.8.0..v3.9.0",
-  "phase1": {
-    "intent": "一句话：做了什么",
-    "changes_product_code": true,
-    "type": "new_feature | bugfix | improvement | perf | refactor | null",
-    "breaking": false,
-    "version": 4,
-    "touched_modules": ["lib/Analysis"], "touched_interfaces": ["AssignLatencies"],
-    "ascend_relevance": "none | potentially | likely",
-    "skip_reason": null
-  },
+  "phase1": {"changes_product_code": true, "breaking": false, "skip_reason": null, "version": 5},
   "feature_id": "f-triton-v3.8.0..v3.9.0-0012"
 }
 ```
@@ -109,7 +99,7 @@ data/
 | `pr_meta` | GitHub GraphQL | 完整描述、label、描述里提到的编号（`linked_issues`）、GitHub 记录的关闭 issue（`closing_issues`）；一条查询取 40 个 PR。triton-ascend 镜像自 gitcode 的历史 commit 可能没有，允许为空 |
 | `card` | cards 阶段（pro 模型） | PR 卡片的模型字段：概要、改动、层（预设表）。脚本字段在记录顶层。只有改了产品代码的 PR 才有；见 [02c](02c-cards-and-features.md) |
 | `first_seen_range` | ingest | 这个 commit 第一次被取数时的区间；之后按它挑出区间的全部记录 |
-| `phase1` | `phase1` 命令（便宜模型） | 批量产出。现行流水线只用两样：路径规则决定要不要做卡片（`changes_product_code`），`breaking` 用来给不归属的破坏性 PR 单独判结论。`type` 和 `ascend_relevance` 留在记录里，没有下游消费者 |
+| `phase1` | `phase1` 命令（便宜模型） | 只有两项：`changes_product_code`（文件路径定不了的那几条才问模型；其余由路径规则直接写）和 `breaking`（下游代码可能要跟着改）。前者决定要不要做卡片，后者是不归属的破坏性 PR 单独判结论的依据。以前的 `intent`（被卡片取代）、`type`、`touched_*`、`ascend_relevance`（流水线里没有读者）2026-12-08 起不再问；triton-ascend 的记录还是版本 4，读取时按同样的两个字段解释 |
 | `skip_reason` | 分诊 | 纯测试/文档/CI 跳过 LLM 时记录原因 |
 | `feature_id` | `materialize` 阶段（[02c §6d](02c-cards-and-features.md)） | 回填：所属特性的 ID；不属于任何特性的统一是 `other` |
 
@@ -160,7 +150,7 @@ data/
 | `name` / `definition` | `materialize`，照抄复核结果 | 定义来自提清单阶段 |
 | `what` / `steps` / `one_thing` | `analyze`（pro 模型） | 一句话说做成了什么；按时间分几步、每步合入了哪些 PR；`one_thing` 是"是不是一件事"的最后一次检查（是，或混了什么） |
 | `verdict` / `verdict_reason` | `analyze` | 仅 triton：**需要适配 / 不需要 / 与昇腾无关** 三选一，必须明确；理由引用具体改动。triton-ascend 没有这两个字段 |
-| `impact` / `adaptation` | `analyze` | 仅 triton。`与昇腾无关` 时为 `null`。`impact.level` 与结论对应：无关 → none，不需要 → low，需要适配 → medium / high。`impact.kind` 说明需要适配的是哪一种：`code`（新增或修改昇腾的实现）、`interface`（昇腾依赖的上游接口变了）、`patch`（只是昇腾 patch 改过的文件变了，要 rebase）。`affected_components` 只收昇腾仓里真实存在的路径 |
+| `impact` / `adaptation` | `analyze` | 仅 triton。`与昇腾无关` 时为 `null`。`impact.level` 与结论对应：无关 → none，不需要 → low，需要适配 → medium / high。`impact.kind` 说明需要适配的是哪一种：`code`（新增或修改昇腾的实现）、`interface`（昇腾依赖的上游接口变了）、`patch`（只是昇腾 patch 改过的文件变了，要 rebase）。`impact.patch_hits` 列出这个特性改动的、被 Ascend patch 直接修改的上游文件——**有这样文件的特性一定是需要适配（脚本定的，不看模型怎么说）**。`affected_components` 只收昇腾仓里真实存在的路径 |
 | `commits[].votes` | `materialize` | 这个成员在归类阶段的投票结果：`3/3`、`2/3`、`裁定`（三次都不一致后对照裁定）、`复核补入` |
 | `layers` / `areas` / `paths` | `materialize` | 成员卡片的层、标题标签、改动目录各自的计数前几名 |
 | `confidence` | `materialize` | 成员投票可信度的平均（3/3 = 1.0，复核补入 0.8，2/3 = 0.67，裁定 0.5） |
@@ -189,7 +179,7 @@ data/
 - `other_bucket`：不属于任何特性的 commit。`by_layer` 按卡片的主层计数，没有卡片的记为 `非产品代码`；`prs` 列出全部（带 PR 号的可以点进去），其中 `breaking` 为 true 的是改了产品代码又带破坏性变更的 PR，`analyze` 给它们各自的结论（`flagged` 是个数）。区间里的每个 commit 要么在某个特性里，要么在这里。
 - `frozen`：闭区间为 true，`..HEAD` 的开放区间为 false。
 
-## 6. 分配账本 `_assignments.json` 与总目录 `_catalog.json`
+## 6. 分配账本 `_assignments.json` 与区间列表 `_ranges.json`
 
 ```json
 {"project": "triton",
@@ -205,7 +195,7 @@ data/
 - 一个 commit 只属于一个特性：复核结果里同一个 PR 出现在两个特性时，`materialize` 拒绝落盘。
 - 区间目录被删掉后，下一次落盘会把该区间的项从账本里去掉。
 
-`_catalog.json`：`{"project", "features": [{"id", "name", "range"}]}`，每次落盘后从各区的 `index.json` 汇总，供跨区间列举。
+`_ranges.json`：`{"project", "ranges": [{"label", "frozen", "generated_at", "features", "format", "from_date", "to_date"}], "updated_at"}`，每次落盘或分析后从各区的 `index.json` 汇总。`format` 是 2 表示本流水线写的，1 表示旧聚类流水线留下的数据（看板只提示、不展示）。跨区间的特性总目录（原来的 `_catalog.json`）没有读者，不再生成。
 
 ## 7. 特性 ID
 
@@ -243,11 +233,11 @@ data/
 
 ## 9. 看板聚合 `data/views/`
 
-待定：随看板两个视图（上游投入按规模、昇腾适配按结论）一起设计，数据来源是 §5.1 的 `index.json` 和特性记录。旧的 `publish.py` 和它写出的视图格式随旧聚类实现一起移除了。
+不再有单独的聚合层：看板直接读 §5.1 的 `index.json`（KPI、特性列表、不归属的改动都在里面）和点开后的特性记录、commit 记录。旧的 `publish.py` 和 `data/views/` 随旧聚类实现一起移除。看板的两个视图（上游投入按规模、昇腾适配按结论）共用这一份 `index.json`，见 [05](05-frontend.md)。
 
 ## 10. 标签定义（初始版本，Phase 1 评估后校准）
 
-- **昇腾结论**（仅 triton，三选一）：`需要适配` 昇腾要改自己的后端、passes 或 patch 才能跟上（新增 op 要补 lowering、接口变了、patch 冲突、默认行为变了）；`不需要` 合入上游代码就能用，至多做验证；`与昇腾无关` 只涉及昇腾没有的硬件（NVIDIA、AMD 的后端代码），或是非产品代码。判不准时的判据：昇腾合入这批代码、自己一行不改，昇腾上的对应测试或行为会不会与上游不一致。
+- **昇腾结论**（仅 triton，三选一）：`需要适配` 昇腾要改自己的后端、passes 或 patch 才能跟上（新增 op 要补 lowering、接口变了、默认行为变了）。**动了昇腾 patch 改过的上游文件，就算需要适配**，`impact.kind` 记成 `patch`，由脚本按 patch 清单判定，不交给模型；`不需要` 合入上游代码就能用，至多做验证；`与昇腾无关` 只涉及昇腾没有的硬件（NVIDIA、AMD 的后端代码），或是非产品代码。判不准时的判据：昇腾合入这批代码、自己一行不改，昇腾上的对应测试或行为会不会与上游不一致。
 - **影响等级**（仅 triton，由结论推出）：无关 → `none`；不需要 → `low`；需要适配 → `medium`（改 patch 或新增局部适配）或 `high`（核心接口变更、patch 冲突、新增 backend 能力）。
 - **工作量**（仅 triton）：`S` ≤ 1 人日；`M` 数人日至两周；`L` 超过两周或需跨团队。
 - **置信度**：成员投票可信度的平均；它只说明成员归属有多稳，不是特性的质量分。
