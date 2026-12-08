@@ -150,19 +150,3 @@ def iter_commits(clone: Path, from_sha: str, to_sha: str) -> list[CommitMeta]:
         ))
     return result
 
-
-def commit_diff(clone: Path, sha: str, max_files: int = 12, max_lines_per_file: int = 120) -> str:
-    """A bounded diff excerpt for LLM context: per-file hunks, truncated."""
-    out = run_git(clone, "show", "--format=", "--unified=3", "--no-color", sha, check=False)
-    files = out.split("\ndiff --git ")[1:]
-    chunks = []
-    for chunk in files[:max_files]:
-        lines = chunk.split("\n")
-        body = "\n".join(lines[:max_lines_per_file])
-        if len(lines) > max_lines_per_file:
-            body += f"\n... ({len(lines) - max_lines_per_file} more lines)"
-        chunks.append("diff --git " + body)
-    text = "\n".join(chunks)
-    if len(files) > max_files:
-        text += f"\n... ({len(files) - max_files} more files)"
-    return text
