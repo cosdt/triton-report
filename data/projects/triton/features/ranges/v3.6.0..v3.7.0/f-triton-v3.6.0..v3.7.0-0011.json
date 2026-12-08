@@ -1,0 +1,124 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0011",
+ "project": "triton",
+ "name": "WGMMA 寄存器流水线改进",
+ "definition": "围绕 WGMMAPipeline pass 的持续改动：补齐 rs-dot 寄存器流水线缺失的 WarpGroupDotWaitOp（含回退与重新应用），将 rs-dot 沿 K 维拆分固定为最多 2 份，尝试并回滚 wait(0) 推迟优化，并修复若干崩溃。不包含 tcgen05/Blackwell MMA。",
+ "what": "围绕 NVIDIA Hopper 的 WGMMAPipeline pass 持续改进 rs-dot 寄存器流水线：补缺失的 WarpGroupDotWaitOp（含 revert 和重新应用）、把 rs-dot 拆分固定为最多 2 份、尝试并回滚 wait(0) 推迟优化，并修复 dotCanBeProperlyAsync 的崩溃和死循环。",
+ "steps": [
+  "补齐 rs-dot 寄存器流水线中缺失的 wait：重构 WGMMAPipeline.cpp，按 block 收集排序累加器使用点并统一决定插入 wait 的位置（#8964）",
+  "因性能回退 revert 上一步（#8970）",
+  "尝试把 wgmma wait(0) 推迟到累加器首次使用处，让 epilogue 与 mma 重叠（#9021）",
+  "重新应用补 wait 的改动并修复多余 wait：按首次使用生成 wait，同时调整 triton_kernels 的 matmul/_matmul.py（SWAP_XW、HopperMXScaleLayout 判断）避免 bf16xmxfp4 回退（#8997）",
+  "将 rs-dot 沿 K 维的拆分固定为最多 2 份，替代按 K//instrK 最大化拆分（#9152）",
+  "revert wait(0) 推迟优化，恢复循环后直接插 wait（#9179）",
+  "修复 dotCanBeProperlyAsync 在 dot 未被 loop 直接 yield 时的崩溃（#9274）",
+  "修复 dotCanBeProperlyAsync 中 checkOperand 的遍历死循环（#9282）"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "全部 C++ 改动都在 lib/Dialect/TritonGPU/Transforms/Pipeliner/WGMMAPipeline.cpp 及 test/TritonGPU 测试——这是 Hopper WGMMA 专属的 ttgir 层 pass，昇腾后端没有 ttgir 阶段、不运行 TritonGPU 下的 pass；triton_kernels 的 matmul.py 改动昇腾也不接入。且这些上游文件没有被 Ascend patch 直接修改。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-12-11",
+ "last_seen": "2026-01-22",
+ "commits": [
+  {
+   "sha": "6f4f943b057e606af130631802212c425d4d8ed7",
+   "date": "2025-12-11",
+   "title": "[BACKEND] Add missing waits in WGMMA rhs in register pipelining (#8964)",
+   "pr": 8964,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba13f846c2ae12ddcb7f3409b2e6461714cdcc29",
+   "date": "2025-12-11",
+   "title": "Revert \"[BACKEND] Add missing waits in WGMMA rhs in register pipelining\" (#8970)",
+   "pr": 8970,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0ff2d3d31b265f73256d7044bb0f790a48f47f77",
+   "date": "2025-12-17",
+   "title": "[Backend] Delay wgmma wait(0) to first use of the accumulator (#9021)",
+   "pr": 9021,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "88e8a3755c74b657b0b51a610db2228e1261e7b0",
+   "date": "2025-12-17",
+   "title": "[Reapply][BACKEND] Add missing waits in WGMMA rhs in register pipelining (#8997)",
+   "pr": 8997,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "432880797af65f49c5d22d7fe416955d6d839e9b",
+   "date": "2026-01-07",
+   "title": "[WGMMA] Limit rs-dot splitting to only 2 splits (#9152)",
+   "pr": 9152,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4ba4f1770415afa7cc63dc7ac42e0ba91b868b01",
+   "date": "2026-01-08",
+   "title": "Revert \"[Backend] Delay wgmma wait(0) to first use of the accumulator\" (#9179)",
+   "pr": 9179,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1c811b1c17b8124624bcf48fa6dd7a42f1f83622",
+   "date": "2026-01-22",
+   "title": "Fix dotCanBeProperlyAsync when wgmma is not yielded by loop (#9274)",
+   "pr": 9274,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4e466d81a59449f38309d7df1ba746ad04bf5c82",
+   "date": "2026-01-22",
+   "title": "Fix infinite loop in dotCanBeProperlyAsync (#9282)",
+   "pr": 9282,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "算子库与基准"
+ ],
+ "areas": [
+  "BACKEND",
+  "REAPPLY",
+  "WGMMA"
+ ],
+ "paths": [
+  "lib/Dialect/TritonGPU/Transforms",
+  "test/TritonGPU",
+  "test/TritonGPU/samples",
+  "python/triton_kernels/triton_kernels",
+  "python/triton_kernels/triton_kernels/matmul_details"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "13342c9754ab",
+  "analyzed_at": "2026-12-08T05:46:19Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

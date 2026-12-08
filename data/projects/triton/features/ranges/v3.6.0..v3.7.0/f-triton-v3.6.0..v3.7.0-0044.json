@@ -1,0 +1,129 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0044",
+ "project": "triton",
+ "name": "TensorDescriptor round_f32_to_tf32 选项",
+ "definition": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，加载时把 float32 输入即时舍入为 tf32，并在 triton_kernels matmul 中对 fp32 输入使用以匹配 TF32 精度语义。不包含 tl.dot 默认精度变更。",
+ "what": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，在加载时把 float32 即时舍入为 tf32，并在 triton_kernels matmul 中对 fp32 输入使用以匹配 TF32 精度语义。",
+ "steps": [
+  "#9295：在 RewriteTensorDescriptorToPointer pass 中为 descriptor 打包新增 i1 的 roundF32ToTF32 字段，并在 tl.tools.tensor_descriptor / gluon TensorDescriptor 的 API 中新增 round_f32_to_tf32 参数，同步更新 interpreter 与 NVIDIA/AMD driver 的 launcher 参数签名。",
+  "#9296：在 triton_kernels 的 matmul 中对 fp32 且 allow_tf32 的输入在 TMA 加载前做 TF32 取整（inline_asm cvt.rna.tf32.f32），并在 TMA 路径设置 round_f32_to_tf32 标志。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "#9295 修改了被 triton-ascend-3.6.0.patch 直接修改的 python/triton/language/core.py 和 python/triton/runtime/interpreter.py（新增 round_f32_to_tf32 参数并改 interpreter 行为），昇腾合入后需要 rebase patch；NVIDIA/AMD driver 与 triton_kernels 部分昇腾不使用。",
+ "impact": {
+  "level": "medium",
+  "rationale": "core.py 和 interpreter.py 是 Ascend patch 直接修改的文件，本次新增 round_f32_to_tf32 参数会与 patch 冲突，需 rebase；RewriteTensorDescriptorToPointer 是昇腾 make_ttir 中运行的上游 pass，descriptor 打包字段变化需要确认昇腾 launcher 侧是否要忽略/实现该字段。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/launcher.py"
+  ],
+  "upstream_interfaces": [
+   "tl.tools.tensor_descriptor(round_f32_to_tf32=...)",
+   "RewriteTensorDescriptorToPointer pass 的 descriptor 打包字段",
+   "triton.runtime.interpreter 的 descriptor 解释"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend-3.6.0.patch 基于 3.6.0，升级到 3.7.0 时需在 core.py / interpreter.py 上解决该参数新增带来的冲突。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "升级上游到 3.7.0 基线时，在 core.py（tensor_descriptor / tensor_descriptor_to_ptr 相关）和 interpreter.py 上重新应用昇腾改动，保留 round_f32_to_tf32 参数的透传。"
+   },
+   {
+    "title": "确认 launcher / descriptor 侧行为",
+    "files": [
+     "third_party/ascend/backend/launcher.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认 RewriteTensorDescriptorToPointer pass 新增的 i1 roundF32ToTF32 字段不会破坏昇腾的 descriptor 处理；昇腾不支持 TF32 取整时可忽略该字段，但参数应被接受而不报错。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language 中 tensor_descriptor 相关用例在昇腾上跑一遍",
+   "third_party/ascend/unittest 下 descriptor / launcher 相关 pytest",
+   "新增参数 round_f32_to_tf32=True 时昇腾上的行为验证（接受并忽略或明确报 unsupported）"
+  ],
+  "risks": [
+   "patch 冲突解决时误丢昇腾原有改动",
+   "pass 打包字段新增导致昇腾 IR 消费侧解析错位"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2026-01-30",
+ "last_seen": "2026-01-30",
+ "commits": [
+  {
+   "sha": "71e28c4178e7f495b4100ca835beb24dff2a6e8b",
+   "date": "2026-01-30",
+   "title": "[FRONTEND] Add option to round f32 to tf32 in descriptor (#9295)",
+   "pr": 9295,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c646a349ebf9ac7284315f8938b2a33f1b94e38b",
+   "date": "2026-01-30",
+   "title": "Apply rounding to TF32 in MoE (#9296)",
+   "pr": 9296,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "编译 pass",
+  "NVIDIA 后端",
+  "算子库与基准"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "lib/Dialect/Triton/Transforms",
+  "python/test/gluon",
+  "python/test/unit/cuda",
+  "python/triton/experimental/gluon",
+  "python/triton/language",
+  "python/triton/runtime",
+  "python/triton/tools",
+  "test/Triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "f97ea0d8379a",
+  "analyzed_at": "2026-12-08T05:48:12Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

@@ -1,0 +1,151 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0028",
+ "project": "triton",
+ "name": "AMD ReorderInstructions 职责拆分重构",
+ "definition": "重构 AMD 指令调度 pass：用 MoveUpPrologueLoads 替换 ReorderInstructions 仅保留 prologue load 预取，把 layout convert 下沉独立为 SinkLayoutConversions pass，删除已无效的 sinkDotConversion/sinkSecondLoad/moveUpTranspose（含回滚），并新增 PrepareIfCombining 合并相邻 if。不包含 BlockPingpong。",
+ "what": "把 AMD 后端的 ReorderInstructions 指令调度 pass 拆分重构：删除已无效的优化，把 layout convert 下沉和 prologue load 上提各自独立成 pass，并新增 PrepareIfCombining。",
+ "steps": [
+  "删除 ReorderInstructions 中已无实效的 sinkSecondLoad 优化及相关测试（#9119）",
+  "删除被 ReduceDataDuplication 抵消的 sinkDotConversion 优化（#9139）",
+  "把 layout convert 下沉独立为新的 SinkLayoutConversions pass 并接入编译流程（#9168）",
+  "尝试删除 moveUpTranspose（#9204），因性能回退回滚（#9229）",
+  "新增 PrepareIfCombining pass 使 canonicalizer 能合并相邻 scf.if，并顺带删除 moveUpTranspose（#9253）",
+  "用只保留 prologue load 预取的 MoveUpPrologueLoads pass 完全替换 ReorderInstructions（#9328）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动主体是 AMD 专属 pass（third_party/amd、TritonGPU amd 测试），昇腾不运行；但 #9168 在 bin/RegisterTritonDialects.h 中为 SinkLayoutConversions 增加了注册入口，而该文件被 triton-ascend-3.6.0.patch 直接修改以注册 Ascend dialect，rebase 时会产生冲突，需重打 patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#9168 修改了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（新增 TritonAMDGPUSinkLayoutConversions 的注册行），昇腾 rebase 到 3.7.0 时需重打 triton-ascend-3.6.0.patch，不涉及逻辑改动。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h 的 dialect/pass 注册入口"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "其余 6 个 PR 全部落在 AMD 后端代码（TritonAMDGPUTransforms、amd compiler.py），昇腾不编译不运行，无需改动。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "在合入 3.7.0 时，将注册 Ascend dialect 的 patch 重新应用到 RegisterTritonDialects.h 新版本（含 #9168 新增的 SinkLayoutConversions 注册行），解决上下文冲突后重新生成 patch 文件。"
+   }
+  ],
+  "tests": [
+   "构建 triton-opt / RegisterTritonDialects 并确认 Ascend dialect 注册正常（lit / unittest 中的编译用例冒烟）"
+  ],
+  "risks": [
+   "patch 上下文冲突导致注册行缺失或重复，需人工核对注册列表"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-12-29",
+ "last_seen": "2026-02-01",
+ "commits": [
+  {
+   "sha": "181421b404a3aa021f5afe9f24a1482bb688c542",
+   "date": "2025-12-29",
+   "title": "[AMD] ReorderInstructions: Remove sinkSecondLoad optimization (#9119)",
+   "pr": 9119,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "14e501e2906db47837548c74372ecfaac3c0828e",
+   "date": "2026-01-09",
+   "title": "[AMD] ReorderInstructions: Remove sinkDotConversion optimization (#9139)",
+   "pr": 9139,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9f298bfabe75e8c739be65b2bbf067aee912c26d",
+   "date": "2026-01-09",
+   "title": "[AMD] Add TritonAMDGPUSinkLayoutConversions pass (#9168)",
+   "pr": 9168,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0f765ca6bd6647ba607e447e282a602638cb2893",
+   "date": "2026-01-13",
+   "title": "[AMD] ReorderInstructions: Remove moveUpTranspose optimization (#9204)",
+   "pr": 9204,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8fd91f3243afa8af9a399562ee2de0524193ba85",
+   "date": "2026-01-15",
+   "title": "Revert \"[AMD] ReorderInstructions: Remove moveUpTranspose optimization\" (#9229)",
+   "pr": 9229,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "39fd30665868049aa94a391292c758c6d60269a5",
+   "date": "2026-01-24",
+   "title": "[AMD] Add PrepareIfCombining pass to enable scf.if combining (#9253)",
+   "pr": 9253,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5b856e6e3a4319baf610a2b0fee6d7cb926e1b55",
+   "date": "2026-02-01",
+   "title": "[AMD] Replace ReorderInstructions with MoveUpPrologueLoads (#9328)",
+   "pr": 9328,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "编译 pass"
+ ],
+ "areas": [
+  "AMD"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "test/TritonGPU/amd",
+  "bin",
+  "third_party/amd/backend",
+  "third_party/amd/include/TritonAMDGPUTransforms",
+  "third_party/amd/python",
+  "third_party/amd/include/Dialect",
+  "third_party/amd/lib/Dialect"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "eafbdf3943f0",
+  "analyzed_at": "2026-12-08T05:47:20Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

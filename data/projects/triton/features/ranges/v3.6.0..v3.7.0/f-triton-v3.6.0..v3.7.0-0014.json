@@ -1,0 +1,138 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0014",
+ "project": "triton",
+ "name": "TMA im2col 模式",
+ "definition": "为 NVIDIA TMA 引入 im2col 模式：dialect 侧新增 im2col tensor descriptor 类型与 AsyncTMACopyGlobalToLocalOp 支持，driver 支持创建 im2col descriptor，并统一从 descriptor 类型推断 TMA 模式。不包含其他 TMA 模式。",
+ "what": "为 NVIDIA TMA 引入 im2col 模式：新增 im2col tensor descriptor 类型，AsyncTMACopyGlobalToLocalOp 从 descriptor 类型推断 TMA 模式，driver 支持创建 im2col descriptor。",
+ "steps": [
+  "第一步：在 TritonNvidiaGPU dialect 为 AsyncTMACopyGlobalToLocalOp 增加 tensorMode 属性、offsets 参数与校验（#9202）",
+  "第二步：新增通用 TT_TensorDescInterface / TT_AnyTensorDescType 及 TTNG_TensorDescIm2ColType 类型（#9225）",
+  "第三步：删除 TensorModeAttr，改为从 descriptor 类型推断 TMA 模式并重写校验逻辑（#9303）",
+  "第四步：NVIDIA driver 支持 fillTMADescriptorIm2col 并在 driver.py 暴露（#9305）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "#9225/#9303 在 lib/Dialect/Triton/IR 与 include/triton/Dialect/Triton 中新增 TT_TensorDescInterface、TT_AnyTensorDescType 并让 TT_TensorDescType 实现该接口，而昇腾 C++ 有 104 个文件包含 Triton Dialect.h、TritonAttrDefs.td 被 patch 修改；接口和类型变化可能让昇腾编译失败或需要补处理。TMA op 与 NVIDIA driver 部分本身与昇腾无关。",
+ "impact": {
+  "level": "medium",
+  "rationale": "TensorDescInterface 是 Triton dialect（TT 层）的接口变更，昇腾的 TritonToStructured / TritonToLLVM 等 passes 直接使用 Triton dialect 的类型与接口；AnyTensorDescType 可能使 descriptor 类型的匹配模式失效，需要核对昇腾对 TT_TensorDescType 的处理。",
+  "kind": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/include/Dialect",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "TT_TensorDescInterface",
+   "TT_AnyTensorDescType",
+   "TT_TensorDescType 的接口实现"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线为 3.6.0，合入时 TritonAttrDefs.td / Traits.cpp 等 patch 文件需 rebase。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Triton dialect 相关 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "TritonAttrDefs.td、include/triton/Dialect/Triton 下的类型定义新增了 TensorDescInterface 与 AnyTensorDescType，rebase 昇腾 patch 并确认不冲突。"
+   },
+   {
+    "title": "核对昇腾 passes 对 tensor descriptor 类型的匹配",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLLVM"
+    ],
+    "detail": "检查 TritonToStructured / TritonToLLVM 中所有对 TT_TensorDescType 的 isa/dyn_cast 与类型约束，改为在适当处使用 TT_TensorDescInterface，确保 AnyTensorDescType 不会绕过昇腾的类型处理。"
+   },
+   {
+    "title": "昇腾后端重编译与 descriptor 相关测试",
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重编译后跑 descriptor / rewrite_tensor_descriptor_to_pointer 相关的单元测试与 e2e 用例，确认前端 descriptor 到昇腾 IR 的路径行为不变。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下 Conversion / pytest_ut 中 tensor descriptor 相关测试",
+   "含 tl.make_tensor_descriptor 的 e2e 用例"
+  ],
+  "risks": [
+   "TT_AnyTensorDescType 使原本精确匹配 TT_TensorDescType 的类型检查漏掉新类型，导致昇腾 pass 崩溃或静默错误",
+   "patch 与上游 td/接口改动冲突，rebase 成本上升"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2026-01-14",
+ "last_seen": "2026-01-28",
+ "commits": [
+  {
+   "sha": "20251a31b20b8189a673708d3a9c458854db2fb5",
+   "date": "2026-01-14",
+   "title": "[Nvidia] Enable TMA im2col mode -- AsyncTMACopyGlobalToLocalOp (#9202)",
+   "pr": 9202,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2d779165f20227fa90d156628cb3700881a03ef2",
+   "date": "2026-01-26",
+   "title": "[Nvidia] Enable TMA im2col mode -- Tensor Descriptor (#9225)",
+   "pr": 9225,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f2378a7dbb164b477a690aee02f4f5a34d80374f",
+   "date": "2026-01-26",
+   "title": "[Nvidia] Enable TMA im2col mode - Fix tma load op (#9303)",
+   "pr": 9303,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a2d8896bdd268ea7108f07db43e0f9e17fa15024",
+   "date": "2026-01-28",
+   "title": "[Nvidia] Enable TMA im2col mode - driver support (#9305)",
+   "pr": 9305,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "IR 定义",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "NVIDIA"
+ ],
+ "paths": [
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "test/TritonNvidiaGPU",
+  "lib/Dialect/TritonNvidiaGPU/IR",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Triton/IR",
+  "third_party/nvidia/backend"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "1c4530c3d398",
+  "analyzed_at": "2026-12-08T05:46:39Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

@@ -1,0 +1,112 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0024",
+ "project": "triton",
+ "name": "新增 ttg.barrier op",
+ "definition": "新增 ttg.barrier op，可在 CTA 内同步并按地址空间声明 barrier 完成后的内存可见性，替代 ttg.local_barrier 与 gpu::BarrierOp 的既有用法，并事先为 async op 补充语义说明。不包含 cluster 级 barrier。",
+ "what": "新增 ttg.barrier op，在 CTA 内同步并可按地址空间声明 barrier 完成后的内存可见性，替代 ttg.local_barrier 与 gpu::BarrierOp 的既有用法。",
+ "steps": [
+  "先为 async_copy_global_to_local、async_commit_group、async_wait 等 async op 在 TritonGPUOps.td 中补充明确的语义说明，为改进 local_barrier 语义做准备（#8966）",
+  "新增 TTG_BarrierOp 与 TTG_AddrSpace 位枚举、删除 TTG_LocalBarrierOp，并把 Membar 分析、pipeliner、TritonGPUToLLVM、InstrumentationToLLVM 及 AMD/NVIDIA 后端和 python/src/ir.cc 的 barrier 创建接口统一改用带地址空间参数的 barrier（#9025）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "核心改动在 include/triton/Dialect/TritonGPU、lib/Conversion/TritonGPUToLLVM 与 Membar 分析，昇腾没有 ttgir 阶段、都用不到；但 #9025 修改了 python/src/ir.cc（barrier 创建接口），而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，rebase 到 3.7.0 时必须重做该 patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "ttg.barrier 的 dialect/pass/lowering 变化不会传到昇腾（无 ttgir 阶段）；唯一的适配工作是被 Ascend patch 直接修改的 python/src/ir.cc 在上游变更后需要 rebase patch。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/launcher_src",
+   "third_party/ascend/backend/driver.py"
+  ],
+  "upstream_interfaces": [
+   "python/src/ir.cc 中的 barrier 创建 C++ 绑定接口"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾 main 当前对应上游 3.6.0，升级基线到 3.7.0 时需同步重做 ir.cc 上的 patch。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase ir.cc 上的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/src/ir.cc"
+    ],
+    "detail": "将修改 ir.cc 的 patch 段落 rebase 到 3.7.0 基线，解决与 #9025 改动 barrier 创建接口（local_barrier 改为带 AddrSpace 的 barrier）产生的冲突；昇腾自身不使用 ttg 层 barrier，只需保证编译通过、绑定可用。"
+   }
+  ],
+  "tests": [
+   "构建 triton_ascend.cc / ascend_ir.cc 的 C++ 绑定并确认链接通过",
+   "跑 third_party/ascend/unittest 中的 pytest_ut 与 device_ut 冒烟用例"
+  ],
+  "risks": [
+   "patch 冲突处理不当可能导致 ir.cc 绑定与上游头文件不一致，编译失败"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-12-16",
+ "last_seen": "2026-01-16",
+ "commits": [
+  {
+   "sha": "6cc4505027d7b39fe18a44a7f89085b8babb7400",
+   "date": "2025-12-16",
+   "title": "[Backend] Add explicit semantics for async ops. (#8966)",
+   "pr": 8966,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "945095b1c72a5aba063925be672d39ef2702fbde",
+   "date": "2026-01-16",
+   "title": "[Backend] Add a new TritionGPU barrier (#9025)",
+   "pr": 9025,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "AMD 后端"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "lib/Conversion/TritonGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "include/triton/Dialect/TritonGPU",
+  "test/TritonGPU/amd",
+  "test/Analysis",
+  "test/Proton",
+  "test/TritonGPU"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "df6fa1928f53",
+  "analyzed_at": "2026-12-08T05:47:06Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

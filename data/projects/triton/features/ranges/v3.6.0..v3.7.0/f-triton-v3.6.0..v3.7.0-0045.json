@@ -1,0 +1,114 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0045",
+ "project": "triton",
+ "name": "tl.dot 默认精度 tf32x3 尝试与回退",
+ "definition": "尝试把 32 位浮点 tl.dot 的默认 input_precision 改为 tf32x3，后因 tmem 分配回归在同一版本内回退为 tf32，最终默认值未变。不包含 round_f32_to_tf32 选项。",
+ "what": "尝试将 32 位浮点 tl.dot 的默认 input_precision 从 tf32 改为 tf32x3，随后因 tmem 分配回归在同一版本内回退，最终默认值仍为 tf32。",
+ "steps": [
+  "#9080 把 tl.dot 的默认 input_precision 改为 tf32x3，并把 allow_tf32 的弃用语义映射到 tf32x3，同步修改解释器默认值。",
+  "#9090 因 tmem 分配回归整体回滚，core.py 和 interpreter.py 的默认值恢复为 tf32。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "两个 PR 修改了 python/triton/language/core.py 和 python/triton/runtime/interpreter.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改；不过 #9080 与 #9090 互相回滚，跨版本合并时净 diff 可能为空，实际 rebase 冲突风险很低。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动落在 Ascend patch 直接修改的 core.py 和 interpreter.py 上，需确认 patch rebase；由于同版本内已回退，逻辑上无需改动昇腾代码。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.core.dot 的 input_precision 默认值",
+   "triton.runtime.interpreter.default_dot_input_precision"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend main 基于 3.6.0；v3.6.0..v3.7.0 区间内该改动已被 #9090 完整回退，升级到 3.7.0 时这两个文件的净变化可能为零，只需常规 rebase。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 并确认默认精度行为",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/core.py",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "合并上游 3.7.0 后重放 Ascend patch，确认 core.py 与 interpreter.py 无冲突；核对昇腾侧 dot 的 input_precision 默认值（tf32）与上游一致，且解释器默认值匹配。"
+   }
+  ],
+  "tests": [
+   "跑昇腾 dot / matmul 相关单测确认精度默认行为不变",
+   "用 Ascend interpreter（ascend_interpreter.py）跑一组 tl.dot 用例对比输出"
+  ],
+  "risks": [
+   "若昇腾后端对 tf32/tf32x3 有自己的映射而未同步回滚语义，可能出现解释器与设备端精度不一致",
+   "若 cherry-pick 只取了 #9080 而漏掉 #9090，默认精度会与上游不一致"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-12-22",
+ "last_seen": "2025-12-23",
+ "commits": [
+  {
+   "sha": "63b387ce02dd7789d18482dc15e58912c30234fc",
+   "date": "2025-12-22",
+   "title": "[LANGUAGE] change default 32-bit dot precision to TF32x3 (#9080)",
+   "pr": 9080,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "606eebc1d464a16f716579c50c8f43328cbe97a8",
+   "date": "2025-12-23",
+   "title": "Revert \"[LANGUAGE] change default 32-bit dot precision to TF32x3\" (#9090)",
+   "pr": 9090,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "LANGUAGE"
+ ],
+ "paths": [
+  "python/triton/language",
+  "python/triton/runtime"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "b48734503e1e",
+  "analyzed_at": "2026-12-08T05:48:12Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

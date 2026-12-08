@@ -1,0 +1,150 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0026",
+ "project": "triton",
+ "name": "树外插件机制",
+ "definition": "支持从外部库加载 Triton dialect 插件，以及通过 TRITON_PASS_PLUGIN_PATH 加载树外 TTIR/TTGIR MLIR pass 插件，使 triton-opt 与 Python runtime 均可注册树外扩展。不包含树内 pass 的改动。",
+ "what": "支持通过 TRITON_PASS_PLUGIN_PATH 从外部库加载树外 Triton dialect 插件和 TTIR/TTGIR MLIR pass 插件，使 triton-opt 与 Python runtime 均可注册树外扩展。",
+ "steps": [
+  "#8401 新增 out-of-tree TTIR/TTGIR pass 插件机制：TritonPlugin/PluginUtils 加载动态库并注册 pass，RegisterTritonDialects.h 和 passes.cc 按 TRITON_PASS_PLUGIN_PATH 加载，compiler.py/jit.py 把自定义 pipeline hash 纳入缓存键（#8401）",
+  "#8523 扩展为 dialect 插件：新增 tritonEnumeratePluginDialects / tritonGetDialectPluginInfo C API，RegisterTritonDialects.h 与 ir.cc 加载并注册树外 dialect，附 examples/plugins 示例（#8523）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "特性直接修改了 Ascend patch 覆盖的 RegisterTritonDialects.h、ir.cc、compiler.py、jit.py、CMakeLists.txt（合入后必须 rebase triton-ascend-3.6.0.patch），且昇腾自身用树内方式注册 Ascend dialect，registerDialectRegistryCallbacks 这类新注册路径与昇腾的 dialect 注册逻辑存在需要核对的行为一致性。",
+ "impact": {
+  "level": "medium",
+  "rationale": "五个被改的上游文件全部在 Ascend patch 直接修改列表中，rebase patch 是硬性工作；新机制本身昇腾不用改逻辑即可编译运行，但注册代码位置变了，需要确认 Ascend dialect 注册不与插件加载顺序冲突。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/triton_ascend.cc",
+   "third_party/ascend/ascend_ir.cc"
+  ],
+  "upstream_interfaces": [
+   "RegisterTritonDialects.h 的 dialect 注册流程",
+   "python/src/ir.cc 绑定",
+   "compiler.py 的缓存键/stage hook",
+   "CMakeLists.txt 顶层目标"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，本特性落在 3.6.0..3.7.0 区间，升级到 3.7.0 时需同步 rebase triton-ascend-3.6.0.patch 并重新生成 dev patch。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到含插件机制的新上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "解决 CMakeLists.txt、bin/RegisterTritonDialects.h、python/src/ir.cc、compiler.py、jit.py 上的冲突，保持 Ascend dialect/target 注册与新加的 TRITON_PASS_PLUGIN_PATH 插件加载逻辑共存。"
+   },
+   {
+    "title": "验证 triton-opt 与 Python 路径注册顺序",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/triton_ascend.cc"
+    ],
+    "detail": "重编译后运行昇腾单测和 e2e 用例，确认 Ascend dialect 注册不受插件加载点影响，且未设置 TRITON_PASS_PLUGIN_PATH 时行为与升级前一致。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 lit 单测与 pytest_ut",
+   "一条最小 kernel 的端到端编译运行（triton-opt 与 Python JIT 两条路径）",
+   "确认缓存键变化（add_stages_inspection_hook）不影响昇腾 kernel cache 命中行为"
+  ],
+  "risks": [
+   "RegisterTritonDialects.h 冲突解错会导致 Ascend dialect 未注册、triton-opt 无法解析 Ascend IR",
+   "compiler.py 缓存键改动可能与昇腾 patch 中的编译编排逻辑产生细微交互"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-11-22",
+ "last_seen": "2026-01-22",
+ "commits": [
+  {
+   "sha": "d907aedf9b30be497d09ffa34bb9fb57acb78c3a",
+   "date": "2025-11-22",
+   "title": "[BACKEND] Add support for out of tree TTIR/TTGIR passes (#8401)",
+   "pr": 8401,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "70723756e932a3582df4271e1bcfda4a9468877e",
+   "date": "2026-01-22",
+   "title": "[BACKEND] Add support for out of tree Triton Dialect Plugins (#8523)",
+   "pr": 8523,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "构建与 CI",
+  "运行时与驱动",
+  "IR 定义"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "examples/plugins/DialectPlugins/DialectPlugin",
+  "",
+  "python/test/unit/plugins",
+  "lib/Plugins",
+  "examples/plugins",
+  "lib/Tools",
+  "bin",
+  "include/triton/Tools"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "cf0592f15cd7",
+  "analyzed_at": "2026-12-08T05:47:15Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

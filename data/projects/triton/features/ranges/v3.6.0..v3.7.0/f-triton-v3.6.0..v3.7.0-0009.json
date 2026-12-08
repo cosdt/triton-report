@@ -1,0 +1,147 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0009",
+ "project": "triton",
+ "name": "ConSan 缓冲区别名检查",
+ "definition": "ConSan sanitizer 的持续工作：引入 BufferRegionAnalysis 并构建 AliasingMatrix 支持缓冲区别名检查，优化编译时间，修复死锁误报，改进 TMEM 分配识别，并在启用时关闭溢出检查。不包含其他 sanitizer。",
+ "what": "为 ConSan sanitizer 引入 BufferRegionAnalysis 和 AliasingMatrix 支持缓冲区别名检查，并优化编译时间、修复死锁误报、改进 TMEM 分配识别、启用时关闭溢出检查。",
+ "steps": [
+  "改进 ConSan 插桩 lowering 对所有 tmem 分配的识别（#8787）",
+  "引入独立的 BufferRegionAnalysis 分析 shmem/tmem 缓冲区域，并重构 FunctionBuilder/Utility 接口（#8837）",
+  "在 NVIDIA 后端 compiler.py 中，ConSan 启用时关闭溢出检查（#8940）",
+  "基于 BufferRegion 构建 AliasingMatrix，替换 Instrument dialect 的 buffer 描述 op 并扩展 NVIDIA GPU op 接口，支持别名可见性检查（#8939）",
+  "修复死锁误报：BarrierExpectOp 记为一次 arrive，tma.async_copy 的 barrier 计数改为 0（#9046）",
+  "优化编译时间：buffer 无别名时不生成 alias matrix（#9240）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "ConSan 本身是昇腾不接入的上游 sanitizer，改动主体（TritonInstrument dialect、lib/Analysis/BufferRegion、NVIDIA 后端、TritonInstrumentToLLVM）昇腾都用不到；但该特性改动了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（注册测试/插桩相关 pass），按规则需 rebase triton-ascend-3.6.0.patch，逻辑上昇腾无适配工作。",
+ "impact": {
+  "level": "medium",
+  "rationale": "RegisterTritonDialects.h 被该特性修改（注册新的 pass/dialect），而它同时被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，同步上游时 patch 会冲突，需要 rebase；ConSan 相关逻辑本身昇腾不使用。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，该特性属于 3.6.0..3.7.0 区间，rebase 目标为后续 dev/发布 patch。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "bin/RegisterTritonDialects.h"
+    ],
+    "detail": "该特性在 RegisterTritonDialects.h 注册 BufferRegion 测试 pass 及 Instrument 相关内容，与 Ascend dialect 注册的 patch 位置重叠，rebase 时保留双方注册，不改昇腾逻辑。"
+   }
+  ],
+  "tests": [
+   "构建 triton-ascend dev 版本确认 patch 干净应用",
+   "third_party/ascend/unittest 冒烟测试"
+  ],
+  "risks": [
+   "RegisterTritonDialects.h 注册列表合并时漏掉 Ascend dialect 注册导致 ascend pass 无法加载"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-11-20",
+ "last_seen": "2026-01-20",
+ "commits": [
+  {
+   "sha": "fe7838c57fd13becf4e4c7dc5191864967959874",
+   "date": "2025-11-20",
+   "title": "[consan] Handle all tmem allocations (#8787)",
+   "pr": 8787,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a48e35822c7c16dc4a348ab6d0325796a56141f4",
+   "date": "2025-12-05",
+   "title": "[CONSAN] BufferRegion Analysis (#8837)",
+   "pr": 8837,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "49fd5003c68e2a7fd0f66f89e30843c759777b17",
+   "date": "2025-12-08",
+   "title": "[CONSAN] Disable overflow checks in consan (#8940)",
+   "pr": 8940,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9073370d5979218d1afa44ec895bbd80e7419a8c",
+   "date": "2025-12-11",
+   "title": "[CONSAN] Adding support for aliasing (#8939)",
+   "pr": 8939,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bdf9b5664b89cc1670be614a2c9d7d44f7ff139e",
+   "date": "2025-12-19",
+   "title": "[CONSAN] Fix for false positive deadlock detection (#9046)",
+   "pr": 9046,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bd7c85491c492eb1ed08f3206821af06e33cd6bb",
+   "date": "2026-01-20",
+   "title": "[CONSAN] Optimize compilation time (#9240)",
+   "pr": 9240,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "插桩与 sanitizer",
+  "IR 定义",
+  "NVIDIA 后端",
+  "编译 pass"
+ ],
+ "areas": [
+  "CONSAN"
+ ],
+ "paths": [
+  "include/triton/Dialect/TritonInstrument",
+  "lib/Dialect/TritonInstrument/IR",
+  "test/TritonGPU",
+  "lib/Analysis",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "lib/Conversion/TritonInstrumentToLLVM",
+  "include/triton/Analysis",
+  "test/lib/Analysis"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "d9fea53c3bf7",
+  "analyzed_at": "2026-12-08T05:46:19Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

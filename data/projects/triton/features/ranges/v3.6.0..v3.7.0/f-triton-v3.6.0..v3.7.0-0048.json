@@ -1,0 +1,125 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0048",
+ "project": "triton",
+ "name": "AOT 工具改进",
+ "definition": "改进 AOT 工具链：为 link.py 添加 HIP 支持（统一 link.h 前置头、compile.py 传递 backend 信息），并修复签名过长导致生成文件名过长的问题。不包含 AOT 之外的构建改动。",
+ "what": "改进 AOT 工具链：缩短过长的生成文件名，并为 link.py 添加 HIP 支持（统一 link.h 前置头、compile.py 传递 backend 信息）。",
+ "steps": [
+  "#8738：compile.py 生成 suffix 时省略 constexpr 参数以缩短文件名，link.py 同步调整后缀解析正则与校验逻辑。",
+  "#9084：link.py 解析 tt-linker-backend 标记并检测 backend 不一致，新增 amd/hip 与 nvidia/cuda 的 link.h 统一前置头，compile.py 写入 backend_name，AMD compile.cpp 改为 compile.c 并加 HIP 错误检查宏。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "compile.py 和 link.py 均被 triton-ascend-3.6.0.patch 直接修改，两个 PR 都改动了这两个文件（后缀生成/解析逻辑、backend 标记），昇腾 patch 需 rebase；且昇腾 AOT 也依赖 compile.py/link.py 的后缀与 header 生成逻辑，需确认昇腾 backend 名称传递与 link.h 处理一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#8738 改了 compile.py 的 suffix 生成和 link.py 的解析（文件名契约两端必须一致），#9084 又在两文件中加入 backend_name/tt-linker-backend 标记并引入 backend 专属 link.h；昇腾 patch 直接修改这两个文件，必须 rebase，并检查昇腾 AOT 是否需要提供自己的 link.h 或被 #9084 的 backend 一致性检查与 TT_StreamTy 抽象类型影响。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "python/triton/tools/compile.py 的后缀生成与 backend_name 写入",
+   "python/triton/tools/link.py 的后缀解析、tt-linker-backend 标记与 link.h 生成"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线为 3.6.0，triton-ascend-3.6.0.patch 同时修改 compile.py 和 link.py；rebase 到 3.7.0 时这两个文件的 patch 与本特性改动区域重叠，几乎必然冲突。",
+  "patch_hits": [
+   {
+    "path": "python/triton/tools/compile.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/tools/link.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 到 3.7.0 的 compile.py/link.py",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "将昇腾在 compile.py/link.py 上的 patch 重打到含 #8738/#9084 的新版本上，保留昇腾的后缀生成/解析改动并与上游省略 constexpr、按索引标记的新格式保持两端一致。"
+   },
+   {
+    "title": "对齐 backend_name 与 link.h 逻辑",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "确认昇腾 backend 在 AOT compile 时正确写入 tt-linker-backend/ascend 标记；若 link.py 的 header 生成或 TT_StreamTy/TT_ResultTy 抽象不覆盖 ascend，需在 patch 或 backend 中补充昇腾的 stream/result 类型定义，避免 AOT 链接生成的头文件编译失败。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/tools 下 AOT 相关单测（后缀生成与 link 解析一致性）",
+   "昇腾 AOT 端到端：triton.tools.compile + link 生成产物并在昇腾上运行"
+  ],
+  "risks": [
+   "后缀格式两端不一致会导致 AOT link 找不到 kernel 文件",
+   "昇腾无对应 link.h / stream 类型时生成的 launcher 头编译失败",
+   "backend 一致性检查若不识别 ascend 名称会误报错"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-11-24",
+ "last_seen": "2025-12-22",
+ "commits": [
+  {
+   "sha": "78b1d2522d174321ca12c0e23d1c6090e53fb8da",
+   "date": "2025-11-24",
+   "title": "[AOT] Fix too long filename generation (#8738)",
+   "pr": 8738,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a0e769fc26e4adefca6522598ab3969b089be45c",
+   "date": "2025-12-22",
+   "title": "[TOOLS] Add hip support for link.py (#9084)",
+   "pr": 9084,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "构建与 CI",
+  "运行时与驱动",
+  "AMD 后端",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "AOT",
+  "TOOLS"
+ ],
+ "paths": [
+  "python/triton/tools",
+  "third_party/amd/tools/hip",
+  "third_party/nvidia/tools/cuda",
+  "python/test/unit/tools"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "e589c9c309c7",
+  "analyzed_at": "2026-12-08T05:48:28Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

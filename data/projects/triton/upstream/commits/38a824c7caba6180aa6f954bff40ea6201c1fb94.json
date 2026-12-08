@@ -1,0 +1,128 @@
+{
+ "sha": "38a824c7caba6180aa6f954bff40ea6201c1fb94",
+ "title": "Fix Kernel Argument missing in LLVM Debug Infomation (#9002)",
+ "desc": "Fix Kernel Argument missing in LLVM Debug Infomation",
+ "area": "lib/Target",
+ "areas": [],
+ "type": null,
+ "pr": 9002,
+ "backport_pr": null,
+ "author": {
+  "name": "Liyang Ling",
+  "email": "leon.ling@amd.com"
+ },
+ "committed_at": "2025-12-25T11:00:39-05:00",
+ "date": "2025-12-25",
+ "files": [
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/FuncOpToLLVM.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/Triton/Transforms/Combine.td",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Target/LLVMIR/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Target/LLVMIR/LLVMDILocalVariable.cpp",
+   "status": "M",
+   "additions": 107,
+   "deletions": 93
+  },
+  {
+   "path": "lib/Target/LLVMIR/LLVMDIScope.cpp",
+   "status": "M",
+   "additions": 57,
+   "deletions": 35
+  },
+  {
+   "path": "lib/Target/LLVMIR/LLVMDIUtils.cpp",
+   "status": "A",
+   "additions": 122,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Target/LLVMIR/LLVMDIUtils.h",
+   "status": "A",
+   "additions": 17,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/LLVMIR/convert-to-llvmir-with-dbg-info.mlir",
+   "status": "M",
+   "additions": 21,
+   "deletions": 34
+  },
+  {
+   "path": "test/LLVMIR/insert-dbg-intrinsic.mlir",
+   "status": "M",
+   "additions": 18,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/FuncOpToLLVM.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 11,
+  "additions": 381,
+  "deletions": 166
+ },
+ "body_excerpt": "This change fixes the missing kernel arguments in LLVM Debug\nInformation.\n\nThe background is, when there is a need to create GPU memory trace for a\nGPU kernel runs, they find there is no `DW_TAG_formal_parameter` field\nin the extracted `DWARF` section from kernel binary.\n\nWhen it comes to the LLVM IR, take an example from an simple vector add\ncase,\n\n```py\n@triton.jit\ndef vector_add_triton(x_ptr: torch.Tensor, y_ptr: torch.Tensor, out_ptr: torch.Tensor, n_elements: int, BLOCK_SIZE: tl.constexpr):\n    pid = tl.program_id(axis=0)\n    block_start = pid * BLOCK_SIZE\n    offsets = block_start + tl.arange(0, BLOCK_SIZE)\n    mask = offsets < n_elements\n    x = tl.load(x_ptr + offsets, mask=mask)\n    y = tl.load(y_ptr + offsets, mask=mask)\n    output = x + y\n    tl.store(out_ptr + offsets, output, mask=mask)\n```\n\nthe expected LLVM IR would be\n\n```c\n!0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1, producer: \"triton\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)\n!1 = !DIFile(filename: \"vector_add.py\", directory: \"\")\n!5 = distinct !DISubprogram(name: \"vector_add_triton\", linkageName: \"vector_add_triton\", scope: !1, file: !1, line: 12, type: !6, scopeLine: 12, spFla",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "Fix Kernel Argument missing in LLVM Debug Infomation",
+  "base": "main",
+  "merge_commit_sha": "38a824c7caba6180aa6f954bff40ea6201c1fb94",
+  "labels": [],
+  "body": "This change fixes the missing kernel arguments in LLVM Debug Information.\r\n\r\nThe background is, when there is a need to create GPU memory trace for a GPU kernel runs, they find there is no `DW_TAG_formal_parameter` field in the extracted `DWARF` section from kernel binary.\r\n\r\nWhen it comes to the LLVM IR, take an example from an simple vector add case, \r\n\r\n```py\r\n@triton.jit\r\ndef vector_add_triton(x_ptr: torch.Tensor, y_ptr: torch.Tensor, out_ptr: torch.Tensor, n_elements: int, BLOCK_SIZE: tl.constexpr):\r\n    pid = tl.program_id(axis=0)\r\n    block_start = pid * BLOCK_SIZE\r\n    offsets = block_start + tl.arange(0, BLOCK_SIZE)\r\n    mask = offsets < n_elements\r\n    x = tl.load(x_ptr + offsets, mask=mask)\r\n    y = tl.load(y_ptr + offsets, mask=mask)\r\n    output = x + y\r\n    tl.store(out_ptr + offsets, output, mask=mask)\r\n```\r\n\r\nthe expected LLVM IR would be\r\n\r\n```c\r\n!0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1, producer: \"triton\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)\r\n!1 = !DIFile(filename: \"vector_add.py\", directory: \"\")\r\n!5 = distinct !DISubprogram(name: \"vector_add_triton\", linkageName: \"vector_add_triton\", scope: !1, file: !1, line: 12, type: !6, scopeLine: 12, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0, retainedNodes: !11)\r\n!6 = !DISubroutineType(cc: DW_CC_normal, types: !7)\r\n!7 = !{null, !8, !8, !8, !10}\r\n!8 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !9, size: 64, dwarfAddressSpace: 1)\r\n!9 = !DIBasicType(name: \"float\", size: 32, encoding: DW_ATE_float)\r\n!10 = !DIBasicType(name: \"int\", size: 32, encoding: DW_ATE_signed)\r\n!11 = !{!12, !13, !14, !15}\r\n!12 = !DILocalVariable(name: \"x_ptr\", arg: 1, scope: !5, file: !1, line: 12, type: !8)\r\n!13 = !DILocalVariable(name: \"y_ptr\", arg: 2, scope: !5, file: !1, line: 12, type: !8)\r\n!14 = !DILocalVariable(name: \"out_ptr\", arg: 3, scope: !5, file: !1, line: 12, type: !8)\r\n!15 = !DILocalVariable(name: \"n_elements\", arg: 4, scope: !5, file: !1, line: 12, type: !10)\r\n!16 = !DILocation(line: 12, scope: !5)\r\n!17 = !DILocalVariable(name: \"offsets\", scope: !5, file: !18, type: !10)\r\n``` \r\n\r\nwhile the triton compiler output before this change is\r\n\r\n```c\r\n  !5 = distinct !DISubprogram(name: \"vector_add_triton\", linkageName: \"vector_add_triton\", scope: !1, file: !1, line: 12, type: !6, scopeLine: 12, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)\r\n  !6 = !DISubroutineType(cc: DW_CC_normal, types: !7)\r\n  !7 = !{}\r\n```\r\n\r\nThe reason of this issue is when `LLVMDIScope` pass create `LLVM::DISubprogramAttr`, it just ignores the kernel arguments. \r\nThis fix create `LLVM::LocalVariableAttr` for each valid argument and pass it to `LLVM::DISubprogramAttr` in `retainedNodes`.\r\n\r\nAfter this change, the kernel argument can be found in the `DWARF` section\r\n\r\n```c\r\n...\r\n0x0000000c: DW_TAG_compile_unit\r\n              DW_AT_producer\t(\"triton\")\r\n              DW_AT_language\t(DW_LANG_C)\r\n              DW_AT_name\t(\"triton_vector_add.py\")\r\n              DW_AT_str_offsets_base\t(0x00000008)\r\n              DW_AT_stmt_list\t(0x00000000)\r\n              DW_AT_comp_dir\t(\"/home/leling/tests\")\r\n              DW_AT_low_pc\t(0x0000000000001700)\r\n              DW_AT_high_pc\t(0x0000000000001790)\r\n              DW_AT_addr_base\t(0x00000008)\r\n              DW_AT_loclists_base\t(0x0000000c)\r\n\r\n0x00000027:   DW_TAG_subprogram\r\n                DW_AT_low_pc\t(0x0000000000001700)\r\n                DW_AT_high_pc\t(0x0000000000001790)\r\n                DW_AT_linkage_name\t(\"vector_add_triton\")\r\n                DW_AT_name\t(\"vector_add_triton\")\r\n                DW_AT_decl_file\t(\"/root/tests/vector_add_triton.py\")\r\n                DW_AT_decl_line\t(12)\r\n                DW_AT_external\t(true)\r\n\r\n0x00000031:     DW_TAG_formal_parameter\r\n                  DW_AT_name\t(\"x_ptr\")\r\n                  DW_AT_decl_file\t(\"/root/tests/vector_add_triton.py\")\r\n                  DW_AT_decl_line\t(12)\r\n                  DW_AT_type\t(0x0000006f \"float *\")\r\n\r\n0x00000039:     DW_TAG_formal_parameter\r\n                  DW_AT_name\t(\"y_ptr\")\r\n                  DW_AT_decl_file\t(\"/root/tests/vector_add_triton.py\")\r\n                  DW_AT_decl_line\t(12)\r\n                  DW_AT_type\t(0x0000006f \"float *\")\r\n\r\n0x00000041:     DW_TAG_formal_parameter\r\n                  DW_AT_name\t(\"out_ptr\")\r\n                  DW_AT_decl_file\t(\"/root/tests/vector_add_triton.py\")\r\n                  DW_AT_decl_line\t(12)\r\n                  DW_AT_type\t(0x0000006f \"float *\")\r\n\r\n0x00000049:     DW_TAG_formal_parameter\r\n                  DW_AT_name\t(\"n_elements\")\r\n                  DW_AT_decl_file\t(\"/root/tests/vector_add_triton.py\")\r\n                  DW_AT_decl_line\t(12)\r\n                  DW_AT_type\t(0x00000067 \"int\")\r\n\r\n0x00000051:     DW_TAG_variable\r\n                  DW_AT_location\t(indexed (0x0) loclist = 0x00000018: \r\n                     [0x0000000000001718, 0x0000000000001720): DW_OP_consts +6, DW_OP_stack_value\r\n                     [0x0000000000001720, 0x0000000000001750): DW_OP_regx VGPR0)\r\n                  DW_AT_name\t(\"offsets\")\r\n                  DW_AT_type\t(0x00000067 \"int\")\r\n...\r\n```",
+  "body_excerpt": "This change fixes the missing kernel arguments in LLVM Debug Information.\r\n\r\nThe background is, when there is a need to create GPU memory trace for a GPU kernel runs, they find there is no `DW_TAG_formal_parameter` field in the extracted `DWARF` section from kernel binary.\r\n\r\nWhen it comes to the LLVM IR, take an example from an simple vector add case, \r\n\r\n```py\r\n@triton.jit\r\ndef vector_add_triton(x_ptr: torch.Tensor, y_ptr: torch.Tensor, out_ptr: torch.Tensor, n_elements: int, BLOCK_SIZE: tl.constexpr):\r\n    pid = tl.program_id(axis=0)\r\n    block_start = pid * BLOCK_SIZE\r\n    offsets = block_start + tl.arange(0, BLOCK_SIZE)\r\n    mask = offsets < n_elements\r\n    x = tl.load(x_ptr + offsets, mask=mask)\r\n    y = tl.load(y_ptr + offsets, mask=mask)\r\n    output = x + y\r\n    tl.store(out_ptr + offsets, output, mask=mask)\r\n```\r\n\r\nthe expected LLVM IR would be\r\n\r\n```c\r\n!0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1, producer: \"triton\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)\r\n!1 = !DIFile(filename: \"vector_add.py\", directory: \"\")\r\n!5 = distinct !DISubprogram(name: \"vector_add_triton\", linkageName: \"vector_add_triton\", scope: !1, file: !1, line: 12, type: !6, scopeLine: 12, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0, retainedNodes: !11)\r\n!6 = !DISubroutineType(cc: DW_CC_normal, types: !7)\r\n!7 = !{null, !8, !8, !8, !10}\r\n!8 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !9, size: 64, dwarfAddressSpace: 1)\r\n!9 = !DIBasicType(name:",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0049",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:29:42Z",
+ "card": {
+  "summary": "修复 LLVM 调试信息中缺失内核参数的问题，为每个参数生成 LocalVariableAttr 并通过 DISubprogram 的 retainedNodes 传递。",
+  "changes": [
+   "在 TritonGPUToLLVM 与 TritonAMDGPUToLLVM 的 FuncOpToLLVM.cpp 中为指针参数设置 tt.pointee_type 属性，并在 Combine.td 中将其加入保留的参数属性列表",
+   "修改 LLVMDIScope.cpp/LLVMDILocalVariable.cpp，为每个有效参数创建 LocalVariableAttr 放入 DISubprogramAttr 的 retainedNodes",
+   "在 LLVMDIUtils 中新增 convertType、convertPtrType、calcBitWidth 等类型转换辅助函数"
+  ],
+  "layers": [
+   "nvidia",
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

@@ -1,0 +1,123 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0046",
+ "project": "triton",
+ "name": "jit 函数直接返回 constexpr",
+ "definition": "让 jit 函数可以直接返回 constexpr：处理完整个函数后若所有返回路径返回同一 constexpr 则返回 constexpr，否则自动提升为 tensor。不包含其他类型系统改动。",
+ "what": "让 jit 函数可以直接返回 constexpr：处理完整个函数后，若所有返回路径返回同一 constexpr 则返回 constexpr，否则自动提升为 tensor。",
+ "steps": [
+  "单步完成：#8785 在 code_generator.py 新增 decide_return_type/handle_returns/common_type，推迟 constexpr 返回类型判定；重构并导出 semantic.to_tensor、新增 to_tensor_type；同步调整 gluon _semantic.py 和 triton_kernels 的 constexpr 标注。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "#8785 改了 code_generator.py 和 semantic.py 两个被 triton-ascend-3.6.0.patch 直接修改的文件，按规则一律算需要适配；且这是前端语义的破坏性变更（返回值可能从 tensor 变为 constexpr），昇腾后端 compiler.py 直接 import triton.compiler.code_generator，行为会传导到昇腾。",
+ "impact": {
+  "level": "medium",
+  "rationale": "昇腾 patch 直接修改了 code_generator.py 和 semantic.py，本次上游在这两处做了较大的返回值处理与 to_tensor 重构，rebase patch 冲突风险高；同时 jit 函数返回 constexpr 的新默认行为会影响昇腾 language 扩展和依赖 tensor 返回假设的代码，需验证并可能补处理。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "triton.compiler.code_generator 返回值处理逻辑",
+   "triton.language.semantic.to_tensor / to_tensor_type",
+   "triton.language.to_tensor 导出"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "triton-ascend main 对应上游 3.6.0，同步该特性时 code_generator.py / semantic.py 的 patch 需按新结构 rebase。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase triton-ascend-3.6.0.patch 中 code_generator.py 与 semantic.py 的 hunk",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "按上游新的 decide_return_type/handle_returns/common_type 结构和 to_tensor 重构重新落 patch，确认昇腾对这两个文件的修改点在新代码中仍成立。"
+   },
+   {
+    "title": "验证并适配昇腾 language / 后端对 constexpr 返回的处理",
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "检查依赖 jit 函数返回 tensor 的昇腾 op/语义代码与测试，确认 constexpr 直接返回后 make_ttir 及后续 passes 不出错，必要时补类型处理。"
+   }
+  ],
+  "tests": [
+   "上游 python/test/unit/language 中返回 constexpr 的相关测试在昇腾上跑通",
+   "third_party/ascend/unittest 下的 pytest_ut / tla_ut 回归",
+   "端到端 matmul / elementwise kernel 的 jit 编译与运行验证"
+  ],
+  "risks": [
+   "patch hunk 与上游重构冲突，rebase 时丢失昇腾原有修改",
+   "昇腾 language 扩展或 kernel 中隐式假设返回 tensor，constexpr 返回导致编译期类型错误"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-11-25",
+ "last_seen": "2025-11-25",
+ "commits": [
+  {
+   "sha": "8e083aa07366f576c3ca9ab51b2239874195b1ad",
+   "date": "2025-11-25",
+   "title": "[Frontend] Support returning constexpr from jit functions (#8785)",
+   "pr": 8785,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "Gluon"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/test/unit/language",
+  "python/triton/language",
+  "python/triton_kernels/triton_kernels/matmul_details",
+  "python/src",
+  "python/triton/compiler",
+  "python/triton/experimental/gluon"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "77a334e774f8",
+  "analyzed_at": "2026-12-08T05:48:20Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

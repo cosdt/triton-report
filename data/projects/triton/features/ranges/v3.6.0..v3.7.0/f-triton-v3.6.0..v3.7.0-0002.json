@@ -1,0 +1,130 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0002",
+ "project": "triton",
+ "name": "AMD gfx1250 warp specialization 支持",
+ "definition": "为 AMD gfx1250 引入 warp specialization lowering：把 NVIDIA 的 WS lowering 公共工具抽到通用层复用，新增 pass 将 ttg.warp_specialize lower 到 LLVM 并接入流水线，配套 persistent WS GEMM 变体。不包含 NVIDIA WS 本身的调度改进，也不包含 cluster barrier op。",
+ "what": "为 AMD gfx1250 引入 warp specialization：先把 NVIDIA 的 WS lowering 公共工具抽到通用层，再新增 pass 将 ttg.warp_specialize lower 到 LLVM 并接入 AMD 流水线，最后补上 persistent WS f16 GEMM 变体。",
+ "steps": [
+  "NFC 重构：把 warp specialization lowering 的公共工具从 NVIDIA 后端抽到通用 TritonGPUToLLVM（新增 WarpSpecializeUtility.h/.cpp 等），并让 Gluon warp_specialize 的 worker_num_regs 变为可选，合入 #8914",
+  "NFC 准备：为 AMD 暴露 WS lowering 所需工具（getWarpGroupStartWarpId）并把 AMD 类型转换器抽到独立头文件，合入 #8968",
+  "核心支持：新增 TritonAMDGPUConvertWarpSpecializeToLLVM pass 并接入 AMD 编译流水线，将 WS 相关 op 设为 legal，合入 #8947",
+  "补上 gfx1250 的 persistent WS f16 GEMM 变体：给 async_tdm_copy_local_to_global 增加可选 mbarrier 参数并更新 Gluon 接口与示例，合入 #8990"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动主体在 AMD 后端（TritonAMDGPUToLLVM）、上游 TritonGPUToLLVM 和 Gluon，这些昇腾都用不到；但该特性触及 bin/RegisterTritonDialects.h，该文件被 triton-ascend-3.6.0.patch 直接修改（用于注册 Ascend dialect），按规则必须 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "特性改动了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h，昇腾 rebase 3.7.0 时 patch 会冲突；逻辑层面（AMD WS lowering、Gluon TDM 接口）昇腾不使用，无需改代码。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基线为上游 3.6.0，升级到 3.7.0 时需要重新生成 dev/release patch。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 改动",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "在上游 3.7.0 基线上重新应用 Ascend dialect 注册改动，解决与新增 pass/dialect 注册行相邻的冲突，逻辑不变。"
+   }
+  ],
+  "tests": [
+   "lit unittest（third_party/ascend/unittest）确认 Ascend dialect 注册正常",
+   "pytest_ut 基础编译冒烟测试"
+  ],
+  "risks": [
+   "注册文件冲突解决不当会导致 Ascend dialect 未注册、triton-opt 启动失败"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-12-08",
+ "last_seen": "2025-12-15",
+ "commits": [
+  {
+   "sha": "ab36c1f2e197fbf6f0053a84e25f81b02144d387",
+   "date": "2025-12-08",
+   "title": "[NFC]: Extract common warp specialization lowering utilities (#8914)",
+   "pr": 8914,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5784490c92dbf1c82dfe163ac0cdbc6aedab8873",
+   "date": "2025-12-11",
+   "title": "[NFC] Prepare utilities for warp specialization lowering on AMD (#8968)",
+   "pr": 8968,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f17159835574e940d944e163ac1c44cc42c7acda",
+   "date": "2025-12-12",
+   "title": "[AMD] Support warp specialization on gfx1250 (#8947)",
+   "pr": 8947,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "601486fac001bbf30f886f598a56ef53ff65c2e9",
+   "date": "2025-12-15",
+   "title": "[AMD][GFX1250] Persistent variant for WS f16 GEMM (#8990)",
+   "pr": 8990,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "Gluon",
+  "AMD 后端",
+  "编译 pass",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "NFC",
+  "AMD",
+  "GFX1250"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
+  "python/triton/experimental/gluon",
+  "third_party/amd/include/TritonAMDGPUToLLVM",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "third_party/amd/include/Dialect",
+  "third_party/amd/python/examples",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "1e31c817bb81",
+  "analyzed_at": "2026-12-08T05:45:42Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

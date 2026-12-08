@@ -1,0 +1,160 @@
+{
+ "sha": "7505c8c1c33c280124aedb6623180e9db6698c89",
+ "title": "[AMD] Introduce PartitionedSharedEncodingAttr (#9314)",
+ "desc": "Introduce PartitionedSharedEncodingAttr",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 9314,
+ "backport_pr": null,
+ "author": {
+  "name": "Ognjen Plavsic",
+  "email": "Plavsic.Ognjen@amd.com"
+ },
+ "committed_at": "2026-02-02T14:37:26-08:00",
+ "date": "2026-02-02",
+ "files": [
+  {
+   "path": "include/triton/Analysis/Allocation.h",
+   "status": "M",
+   "additions": 47,
+   "deletions": 21
+  },
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/TritonGPU/IR/TritonGPUAttrDefs.td",
+   "status": "M",
+   "additions": 66,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Analysis/Allocation.cpp",
+   "status": "M",
+   "additions": 140,
+   "deletions": 20
+  },
+  {
+   "path": "lib/Analysis/Membar.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/AllocateSharedMemoryUtility.cpp",
+   "status": "M",
+   "additions": 30,
+   "deletions": 11
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/MemoryOpToLLVM.cpp",
+   "status": "M",
+   "additions": 36,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 90,
+   "deletions": 0
+  },
+  {
+   "path": "test/Analysis/test-allocation-partitioned.mlir",
+   "status": "A",
+   "additions": 133,
+   "deletions": 0
+  },
+  {
+   "path": "test/Analysis/test-allocation.mlir",
+   "status": "M",
+   "additions": 30,
+   "deletions": 0
+  },
+  {
+   "path": "test/lib/Analysis/TestAllocation.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/AllocateSharedMemory.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpPipeline.cpp",
+   "status": "M",
+   "additions": 7,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/MembarUtility.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 16,
+  "additions": 622,
+  "deletions": 64
+ },
+ "body_excerpt": "This PR introduces PartitionSharedEncodingAttr.\n\nAn encoding for tensors whose elements are partitioned across multiple\nseparate shared memory allocations. This reduces shared memory partition\nconflicts by splitting a tensor along a specific dimension into separate\nallocations.\n\nParameters:\n- numPartitions: Number of distinct memory partitions (and separate\nbuffers).\nBuffers in different partitions MUST be placed in different physical\n      shared memory slots.\n    - numGroups: Number of groups. Each group contains numPartitions\n      consecutive pieces of the tensor.\n    - partitionDim: The dimension along which the tensor is partitioned.\n    - partitionLayout: The shared memory layout used within each piece.\n\nThe total number of logical pieces is numPartitions * numGroups.\nPieces are organized as:\n[Group 0: pieces 0..numPartitions-1]\n[Group 1: pieces numPartitions..2*numPartitions-1]\n...\n\n## Memory Allocation\n\nThe allocator creates numPartitions buffers (NOT numLogicalPieces\nbuffers).\nEach buffer contains all pieces from all groups that belong to that\npartition,\nconcatenated together. Buffer size = pieceSize * numGroups.\n\nFor example, with numPartitions=2, numGroups=4 and\npartiti",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Introduce PartitionedSharedEncodingAttr",
+  "base": "main",
+  "merge_commit_sha": "7505c8c1c33c280124aedb6623180e9db6698c89",
+  "labels": [],
+  "body": "This PR introduces PartitionSharedEncodingAttr.\r\n\r\nAn encoding for tensors whose elements are partitioned across multiple\r\nseparate shared memory allocations. This reduces shared memory partition\r\nconflicts by splitting a tensor along a specific dimension into separate\r\nallocations.\r\n\r\nParameters:\r\n    - numPartitions: Number of distinct memory partitions (and separate buffers).\r\n      Buffers in different partitions MUST be placed in different physical\r\n      shared memory slots.\r\n    - numGroups: Number of groups. Each group contains numPartitions\r\n      consecutive pieces of the tensor.\r\n    - partitionDim: The dimension along which the tensor is partitioned.\r\n    - partitionLayout: The shared memory layout used within each piece.\r\n\r\nThe total number of logical pieces is numPartitions * numGroups.\r\nPieces are organized as:\r\n[Group 0: pieces 0..numPartitions-1]\r\n[Group 1: pieces numPartitions..2*numPartitions-1]\r\n...\r\n\r\n## Memory Allocation\r\n\r\nThe allocator creates numPartitions buffers (NOT numLogicalPieces buffers).\r\nEach buffer contains all pieces from all groups that belong to that partition,\r\nconcatenated together. Buffer size = pieceSize * numGroups.\r\n\r\nFor example, with numPartitions=2, numGroups=4 and\r\npartitionDim=0 on a [128, 32] tensor:\r\n- Total 8 logical pieces, each of size [16, 32] (pieceSize = 16*32 elements)\r\n- Piece layout: [0, 1, 2, 3, 4, 5, 6, 7]\r\n- Partitions:    0  1  0  1  0  1  0  1\r\n- Groups:       |Grp0||Grp1||Grp2||Grp3|\r\n\r\nPhysical allocation (2 buffers, each containing 4 pieces):\r\n- Buffer 0 (Partition 0): [Piece0 | Piece2 | Piece4 | Piece6]\r\n- Buffer 1 (Partition 1): [Piece1 | Piece3 | Piece5 | Piece7]\r\n\r\nPhysical allocation guarantee: Buffers in different partitions MUST reside\r\nin distinct physical shared memory partitions.\r\n\r\nTODO: Implement lowering of operations with PartitionSharedEncodingAttr.",
+  "body_excerpt": "This PR introduces PartitionSharedEncodingAttr.\r\n\r\nAn encoding for tensors whose elements are partitioned across multiple\r\nseparate shared memory allocations. This reduces shared memory partition\r\nconflicts by splitting a tensor along a specific dimension into separate\r\nallocations.\r\n\r\nParameters:\r\n    - numPartitions: Number of distinct memory partitions (and separate buffers).\r\n      Buffers in different partitions MUST be placed in different physical\r\n      shared memory slots.\r\n    - numGroups: Number of groups. Each group contains numPartitions\r\n      consecutive pieces of the tensor.\r\n    - partitionDim: The dimension along which the tensor is partitioned.\r\n    - partitionLayout: The shared memory layout used within each piece.\r\n\r\nThe total number of logical pieces is numPartitions * numGroups.\r\nPieces are organized as:\r\n[Group 0: pieces 0..numPartitions-1]\r\n[Group 1: pieces numPartitions..2*numPartitions-1]\r\n...\r\n\r\n## Memory Allocation\r\n\r\nThe allocator creates numPartitions buffers (NOT numLogicalPieces buffers).\r\nEach buffer contains all pieces from all groups that belong to that partition,\r\nconcatenated together. Buffer size = pieceSize * numGroups.\r\n\r\nFor example, with numPartitions=2, numGroups=4 and\r\npartitionDim=0 on a [128, 32] tensor:\r\n- Total 8 logical pieces, each of size [16, 32] (pieceSize = 16*32 elements)\r\n- Piece layout: [0, 1, 2, 3, 4, 5, 6, 7]\r\n- Partitions:    0  1  0  1  0  1  0  1\r\n- Groups:       |Grp0||Grp1||Grp2||Grp3|\r\n\r\nPhysical allocation (2 b",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0054",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:30:36Z",
+ "card": {
+  "summary": "在 TritonGPU dialect 中新增 PartitionedSharedEncodingAttr，将张量按维度分片到多个独立的共享内存分配中以减少分区冲突，并在 AMD 后端接入分配逻辑。",
+  "changes": [
+   "在 TritonGPUAttrDefs.td 新增 PartitionedSharedEncodingAttr（numPartitions、numGroups、partitionDim、partitionLayout 参数），并实现 verify、parse、print",
+   "扩展 Allocation 分析支持多 buffer（新增 getBufferIds、getAllBufferIdsWithAliases、sharedMemoryPartitionSize），Membar 与 AMD 的 AllocateSharedMemory/ConvertWarpPipeline/MembarUtility 改用别名感知的 buffer 查询",
+   "在 TargetInfoBase 中新增 getSharedMemoryPartitionSize 接口，AMD 侧 GFX1250 返回 64KB，其余为 0"
+  ],
+  "layers": [
+   "ir",
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

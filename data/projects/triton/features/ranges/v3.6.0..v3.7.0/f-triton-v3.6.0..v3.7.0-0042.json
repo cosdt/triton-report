@@ -1,0 +1,106 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0042",
+ "project": "triton",
+ "name": "前端 fp8 常量支持",
+ "definition": "在前端语义层支持创建 fp8 常量，修改 semantic.py 中常量的类型转换逻辑。不包含 fp4 相关改动。",
+ "what": "前端语义层支持创建 fp8 常量，在 semantic.py 的常量类型转换中新增 fp8 分支（先 create_fp_trunc 再 get_fp32 转回）。",
+ "steps": [
+  "单步完成：#8882 在 semantic.py 中新增 fp8 常量分支，dtype 为 fp8 时用 create_fp_trunc 得到 fp8 值再经 get_fp32 转回创建常量。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动落在 python/triton/language/semantic.py，昇腾 language 扩展直接 import 该模块，且该文件被 triton-ascend-3.6.0.patch 直接修改，合入上游后需要 rebase patch；此外昇腾后端的 op_dtype_config / fp8 类型支持是否覆盖 create_fp_trunc 路径需要验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "semantic.py 被 Ascend patch 直接修改，上游在常量转换逻辑处新增 fp8 分支会与 patch 冲突，需 rebase；同时该路径依赖 create_fp_trunc 与 fp8 dtype 的后端支持，昇腾需确认其 TritonToLinalg/HFusion 路径能处理该 fp8 常量。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/op_dtype_config.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.semantic 常量创建 / 类型转换逻辑",
+   "semantic.create_fp_trunc"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 对应上游 3.6.0，需整体升级到 3.7.0 基线时同步 rebase patch。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 并验证 fp8 常量路径",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/semantic.py"
+    ],
+    "detail": "将 triton-ascend patch 中对 semantic.py 的修改 rebase 到包含 #8882 的新基线，确认昇腾 patch 与 fp8 常量分支不冲突。"
+   },
+   {
+    "title": "验证昇腾后端对 fp8 常量的支持",
+    "files": [
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "写一个创建 fp8 常量的 kernel，确认 create_fp_trunc -> get_fp32 路径在昇腾 ttir 层 passes 和 lowering 下能正常编译运行；若 op_dtype_config 对 fp8 dtype 有白名单限制则补齐。"
+   }
+  ],
+  "tests": [
+   "新增/运行 fp8 常量创建的端到端 kernel 测试",
+   "third_party/ascend/unittest/pytest_ut 下相关语义测试",
+   "升级基线后跑既有 fp8 相关测试确认无回归"
+  ],
+  "risks": [
+   "昇腾 patch 与新增 fp8 分支合并处逻辑冲突，rebase 时需人工判断语义",
+   "fp8 常量经 get_fp32 转回后与昇腾 op_dtype_config 的 dtype 校验不一致导致编译报错",
+   "昇腾设备 fp8 精度行为与上游 NVIDIA 结果不同，需数值验证"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-12-02",
+ "last_seen": "2025-12-02",
+ "commits": [
+  {
+   "sha": "024d809a2044f02c7fb2a26570e20b4df07300b4",
+   "date": "2025-12-02",
+   "title": "[FRONTEND] Support creating fp8 constants (#8882)",
+   "pr": 8882,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/triton/language"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8d242c04899d",
+  "analyzed_at": "2026-12-08T05:47:58Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

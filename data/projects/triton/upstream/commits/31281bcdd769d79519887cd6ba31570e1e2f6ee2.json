@@ -1,0 +1,73 @@
+{
+ "sha": "31281bcdd769d79519887cd6ba31570e1e2f6ee2",
+ "title": "[Reland] Fix handling of unvisited operands in AxisInfoAnalysis (#8758)",
+ "desc": "Fix handling of unvisited operands in AxisInfoAnalysis",
+ "area": "Reland",
+ "areas": [
+  "Reland"
+ ],
+ "type": null,
+ "pr": 8758,
+ "backport_pr": null,
+ "author": {
+  "name": "neildhar",
+  "email": "neildhar@users.noreply.github.com"
+ },
+ "committed_at": "2025-11-20T23:10:02+00:00",
+ "date": "2025-11-20",
+ "files": [
+  {
+   "path": "lib/Analysis/AxisInfo.cpp",
+   "status": "M",
+   "additions": 15,
+   "deletions": 19
+  },
+  {
+   "path": "test/Analysis/test-alignment.mlir",
+   "status": "M",
+   "additions": 15,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 30,
+  "deletions": 19
+ },
+ "body_excerpt": "We currently force initialisation of operands that have not yet been\nvisited with `setToEntryState`. This means that the order in which\nvalues are visited can change the results of the analysis.\n\nThis can be a source of bugs. For example, the lowering for\n`AsyncCopyGlobalToLocalOp` validates that the load addresses permit\nsufficient vectorisation, however, this is up to the analysis actually\nrecovering the same information it had when the async copy was created.\nOtherwise, we crash during lowering. I have an actual repro for this but\nit has been very difficult to minimise it enough to make it suitable for\nan lit test:\nhttps://gist.github.com/neildhar/7eea6a312afa39d1cc83dc12627c2ba3\n\nPopulating the operands in this way also means that we have to handle\ncontrol flow like `ForOp` and `IfOp` explicitly in `setToEntryState`,\nbecause we may attempt to populate their results when we visit their\nusers.\n\nInstead, when we encounter an operation whose operands have not yet been\nencountered, skip over the operation entirely. We can revisit it once\nthe operands have actually been visited. This improves the quality of\nthe analysis, and leaves the handling of control flow to the dataflow\nframewo",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Reland] Fix handling of unvisited operands in AxisInfoAnalysis",
+  "base": "main",
+  "merge_commit_sha": "31281bcdd769d79519887cd6ba31570e1e2f6ee2",
+  "labels": [],
+  "body": "We currently force initialisation of operands that have not yet been visited with `setToEntryState`. This means that the order in which values are visited can change the results of the analysis.\r\n\r\nThis can be a source of bugs. For example, the lowering for `AsyncCopyGlobalToLocalOp` validates that the load addresses permit sufficient vectorisation, however, this is up to the analysis actually recovering the same information it had when the async copy was created. Otherwise, we crash during lowering. I have an actual repro for this but it has been very difficult to minimise it enough to make it suitable for an lit test:\r\nhttps://gist.github.com/neildhar/7eea6a312afa39d1cc83dc12627c2ba3\r\n\r\nPopulating the operands in this way also means that we have to handle control flow like `ForOp` and `IfOp` explicitly in `setToEntryState`, because we may attempt to populate their results when we visit their users.\r\n\r\nInstead, when we encounter an operation whose operands have not yet been encountered, skip over the operation entirely. We can revisit it once the operands have actually been visited. This improves the quality of the analysis, and leaves the handling of control flow to the dataflow framework.\r\n\r\nThis reland adds handling for the case where the dataflow analysis fails to initialise a particular value (likely because it is determined to be dead).",
+  "body_excerpt": "We currently force initialisation of operands that have not yet been visited with `setToEntryState`. This means that the order in which values are visited can change the results of the analysis.\r\n\r\nThis can be a source of bugs. For example, the lowering for `AsyncCopyGlobalToLocalOp` validates that the load addresses permit sufficient vectorisation, however, this is up to the analysis actually recovering the same information it had when the async copy was created. Otherwise, we crash during lowering. I have an actual repro for this but it has been very difficult to minimise it enough to make it suitable for an lit test:\r\nhttps://gist.github.com/neildhar/7eea6a312afa39d1cc83dc12627c2ba3\r\n\r\nPopulating the operands in this way also means that we have to handle control flow like `ForOp` and `IfOp` explicitly in `setToEntryState`, because we may attempt to populate their results when we visit their users.\r\n\r\nInstead, when we encounter an operation whose operands have not yet been encountered, skip over the operation entirely. We can revisit it once the operands have actually been visited. This improves the quality of the analysis, and leaves the handling of control flow to the dataflow framework.\r\n\r\nThis reland adds handling for the case where the dataflow analysis fails to initialise a particular value (likely because it is determined to be dead).",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0021",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:28:13Z",
+ "card": {
+  "summary": "修复 AxisInfoAnalysis 中对未访问 operand 的处理，改为跳过并稍后重访，而非强制用 setToEntryState 初始化。",
+  "changes": [
+   "在 AxisInfo.cpp 中移除对未访问 operand 调用 setToEntryState 的做法，遇到 operand 未被访问的 op 时整体跳过，把控制流（如 ForOp、IfOp）的处理交还给数据流框架。",
+   "为数据流分析初始化失败（可能判定为 dead）的值增加处理，比如 rank 为 0 时回退到 AxisInfo::getPessimisticValueState。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

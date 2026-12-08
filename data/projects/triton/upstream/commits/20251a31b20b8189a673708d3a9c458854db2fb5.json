@@ -1,0 +1,105 @@
+{
+ "sha": "20251a31b20b8189a673708d3a9c458854db2fb5",
+ "title": "[Nvidia] Enable TMA im2col mode -- AsyncTMACopyGlobalToLocalOp (#9202)",
+ "desc": "Enable TMA im2col mode -- AsyncTMACopyGlobalToLocalOp",
+ "area": "Nvidia",
+ "areas": [
+  "Nvidia"
+ ],
+ "type": null,
+ "pr": 9202,
+ "backport_pr": null,
+ "author": {
+  "name": "bingyizh233",
+  "email": "72293886+bingyizh233@users.noreply.github.com"
+ },
+ "committed_at": "2026-01-14T16:43:46-08:00",
+ "date": "2026-01-14",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonNvidiaGPU/IR/Dialect.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/TritonNvidiaGPU/IR/TritonNvidiaGPUAttrDefs.td",
+   "status": "M",
+   "additions": 22,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Dialect/TritonNvidiaGPU/IR/TritonNvidiaGPUOps.td",
+   "status": "M",
+   "additions": 35,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/IR/Ops.cpp",
+   "status": "M",
+   "additions": 60,
+   "deletions": 12
+  },
+  {
+   "path": "test/TritonNvidiaGPU/invalid.mlir",
+   "status": "M",
+   "additions": 73,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonNvidiaGPU/ops.mlir",
+   "status": "M",
+   "additions": 62,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 7,
+  "additions": 255,
+  "deletions": 16
+ },
+ "body_excerpt": "### Summary \nThis is the first PR in a series that enables TMA im2col mode (in\naddition to the existing tiled mode) for NVIDIA GPUs. The overall goal\nof the series is to support TMA im2col mode in the Triton compiler and\nthe Gluon DSL.\n\nThe PTX ISA documentation for TMA im2col mode is available here:\nhttps://docs.nvidia.com/cuda/parallel-thread-execution/#tensor-im2col-mode\n\nTMA im2col mode is supported on Hopper, Blackwell. Ampere does not\nsupport TMA im2col mode.\n\n## Summary of changes\n\nThe main change in this PR is adding support for TMA im2col mode to\n`TTNG_AsyncTMACopyGlobalToLocalOp`, along with a corresponding `lit`\ntest.\n\nUltimately, `TTNG_AsyncTMACopyGlobalToLocalOp` will lower to\n`cp.async.bulk.tensor` in PTX (see\nhttps://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-bulk-tensor\nfor some examples). That lowering will be implemented in follow-up PRs.\n\n## Tensor shapes and arguments\n\nFor TMA im2col mode, the input tensor in global memory is 3D, 4D, or 5D:\n\n| Rank | Layout |\n|---:|---|\n| 3D | NWC |\n| 4D | NHWC |\n| 5D | NDHWC |\n\nHere, `N` is the batch size, `(D, H, W)` are the (depth, height, width)\nspatial dimensions, and ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Nvidia] Enable TMA im2col mode -- AsyncTMACopyGlobalToLocalOp",
+  "base": "main",
+  "merge_commit_sha": "20251a31b20b8189a673708d3a9c458854db2fb5",
+  "labels": [],
+  "body": "### Summary \r\nThis is the first PR in a series that enables TMA im2col mode (in addition to the existing tiled mode) for NVIDIA GPUs. The overall goal of the series is to support TMA im2col mode in Gluon DSL.\r\n\r\n- -> First PR: https://github.com/triton-lang/triton/pull/9202\r\n- Second PR: https://github.com/triton-lang/triton/pull/9225\r\n- Third PR: https://github.com/triton-lang/triton/pull/9303\r\n-  Fourth PR: https://github.com/triton-lang/triton/pull/9305\r\n- Fifth PR: https://github.com/triton-lang/triton/pull/9322\r\n- Sixth PR: https://github.com/triton-lang/triton/pull/9391\r\n\r\nThe PTX ISA documentation for TMA im2col mode is available here: https://docs.nvidia.com/cuda/parallel-thread-execution/#tensor-im2col-mode\r\n\r\nTMA im2col mode is supported on Hopper, Blackwell. Ampere does not support TMA im2col mode.\r\n\r\n## Summary of changes\r\n\r\nThe main change in this PR is adding support for TMA im2col mode to `TTNG_AsyncTMACopyGlobalToLocalOp`, along with a corresponding `lit` test.\r\n\r\nUltimately, `TTNG_AsyncTMACopyGlobalToLocalOp` will lower to `cp.async.bulk.tensor` in PTX (see https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-bulk-tensor for some examples). That lowering will be implemented in follow-up PRs.\r\n\r\n## Tensor shapes and arguments\r\n\r\nFor TMA im2col mode, the input tensor in global memory is 3D, 4D, or 5D:\r\n\r\n| Rank | Layout |\r\n|---:|---|\r\n| 3D | NWC |\r\n| 4D | NHWC |\r\n| 5D | NDHWC |\r\n\r\nHere, `N` is the batch size, `(D, H, W)` are the (depth, height, width) spatial dimensions, and `C` is the channel dimension.\r\n\r\nThe `coord` argument (I32) in `TTNG_AsyncTMACopyGlobalToLocalOp` has the same rank as the input tensor (3, 4, or 5).\r\n\r\nThis PR also adds an `offset` argument (I16), which represents the im2col offset in the spatial dimensions:\r\n\r\n- For a 3D input (NWC), `offset` is 1D (W).\r\n- For a 4D input (NHWC), `offset` is 2D (H, W).\r\n- For a 5D input (NDHWC), `offset` is 3D (D, H, W).\r\n\r\nIn general, $$\\text{rank(offset)} = \\text{rank(input)} - 2$$.\r\n\r\nNote that `offset` is only required for im2col mode; it is not used for the regular tiled mode.\r\n\r\n## Semantics\r\n\r\nIn TMA im2col mode, `TTNG_AsyncTMACopyGlobalToLocalOp` loads data from global memory to shared memory in a convolution-friendly layout suitable for explicit-GEMM algorithms. There is no corresponding im2col mode for local-to-global copies.\r\n\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "### Summary \r\nThis is the first PR in a series that enables TMA im2col mode (in addition to the existing tiled mode) for NVIDIA GPUs. The overall goal of the series is to support TMA im2col mode in Gluon DSL.\r\n\r\n- -> First PR: https://github.com/triton-lang/triton/pull/9202\r\n- Second PR: https://github.com/triton-lang/triton/pull/9225\r\n- Third PR: https://github.com/triton-lang/triton/pull/9303\r\n-  Fourth PR: https://github.com/triton-lang/triton/pull/9305\r\n- Fifth PR: https://github.com/triton-lang/triton/pull/9322\r\n- Sixth PR: https://github.com/triton-lang/triton/pull/9391\r\n\r\nThe PTX ISA documentation for TMA im2col mode is available here: https://docs.nvidia.com/cuda/parallel-thread-execution/#tensor-im2col-mode\r\n\r\nTMA im2col mode is supported on Hopper, Blackwell. Ampere does not support TMA im2col mode.\r\n\r\n## Summary of changes\r\n\r\nThe main change in this PR is adding support for TMA im2col mode to `TTNG_AsyncTMACopyGlobalToLocalOp`, along with a corresponding `lit` test.\r\n\r\nUltimately, `TTNG_AsyncTMACopyGlobalToLocalOp` will lower to `cp.async.bulk.tensor` in PTX (see https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-cp-async-bulk-tensor for some examples). That lowering will be implemented in follow-up PRs.\r\n\r\n## Tensor shapes and arguments\r\n\r\nFor TMA im2col mode, the input tensor in global memory is 3D, 4D, or 5D:\r\n\r\n| Rank | Layout |\r\n|---:|---|\r\n| 3D | NWC |\r\n| 4D | NHWC |\r\n| 5D | NDHWC |\r\n\r\nHere, `N` is the batch size",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0014",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:29:54Z",
+ "card": {
+  "summary": "在 TritonNvidiaGPU dialect 中为 TTNG_AsyncTMACopyGlobalToLocalOp 引入 TMA im2col 模式支持，是系列 PR 中的第一步。",
+  "changes": [
+   "新增 TTNG_TensorModeAttr 枚举属性，含 TILED 与 IM2COL 两种模式。",
+   "为 TTNG_AsyncTMACopyGlobalToLocalOp 增加 tensorMode 属性、offsets 参数及 builders，并添加 AttrSizedOperandSegments。",
+   "在 Ops.cpp 中新增 verifyTMAMode 校验逻辑，要求 IM2COL 模式坐标维度在 3 到 5 之间。"
+  ],
+  "layers": [
+   "ir",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

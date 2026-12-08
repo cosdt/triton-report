@@ -1,0 +1,103 @@
+{
+ "sha": "8c3ab9f52f4089cab083f75747411ce4c1693663",
+ "title": "Add x scale swizzling for blackwell + batched matmul (#8863)",
+ "desc": "Add x scale swizzling for blackwell + batched matmul",
+ "area": "python/triton_kernels",
+ "areas": [],
+ "type": null,
+ "pr": 8863,
+ "backport_pr": null,
+ "author": {
+  "name": "Jade Nie",
+  "email": "qnie@openai.com"
+ },
+ "committed_at": "2025-12-02T06:49:17+00:00",
+ "date": "2025-12-02",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_matmul.py",
+   "status": "M",
+   "additions": 46,
+   "deletions": 23
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul.py",
+   "status": "M",
+   "additions": 24,
+   "deletions": 4
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/_p_matmul.py",
+   "status": "M",
+   "additions": 17,
+   "deletions": 11
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/opt_flags.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout.py",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_scale.py",
+   "status": "M",
+   "additions": 54,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/testing.py",
+   "status": "M",
+   "additions": 8,
+   "deletions": 7
+  }
+ ],
+ "diff_stat": {
+  "files": 7,
+  "additions": 163,
+  "deletions": 46
+ },
+ "body_excerpt": "What:\nThis PR adds the scale tensor swizzling for mxfp8 x input. And this\ninitial version only supports blackwell, batched input (batched matmul\nwhere x and w all are 3 dim input), and persistent mamtul\n(_p_matmul_orgs). Will address the other hardware and ragged case in\nfollowing PRs.\n\nWhy:\nCurrent matmul with mxfp8 x is 1.7x slower than fp8 x. After swizzling x\nscale and use TMA to load x scale, the latency difference is dropped to\n1.1x.\n\nB=M=N=K=1024\n\nbefore\n├─ 219902325555200.000 143856876.000\n_p_matmul_ogs_NNT_bf16xfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024,\nN = 1024, K = 1024] stg4 ep/4\n└─ 219902325555200.000 84351383.000\n_p_matmul_ogs_NNT_fp8e4nvxfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M =\n1024, N = 1024, K = 1024] stg4 ep/2\n\nafter\n├─ 219902325555200.000 102593357.000\n_p_matmul_ogs_NNT_bf16xfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024,\nN = 1024, K = 1024] stg4 ep/4\n└─ 219902325555200.000 88714864.000\n_p_matmul_ogs_NNT_fp8e4nvxfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M =\n1024, N = 1024, K = 1024] stg4 ep/2\n\nMain changes are:\n\nAdd swizzling and unswizzle logics\nRevise matmul_ogs and _p_matmul_ogs to adopt TMA for x scale load:\nswizzle x scale before load, load, then unswi",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "Add x scale swizzling for blackwell + batched matmul",
+  "base": "main",
+  "merge_commit_sha": "8c3ab9f52f4089cab083f75747411ce4c1693663",
+  "labels": [],
+  "body": "What:\r\nThis PR adds the scale tensor swizzling for mxfp8 x input. And this initial version only supports blackwell, batched input (batched matmul where x and w all are 3 dim input), and persistent mamtul (_p_matmul_orgs). Will address the other hardware and ragged case in following PRs.\r\n\r\nWhy:\r\nCurrent matmul with mxfp8 x is 1.7x slower than fp8 x. After swizzling x scale and use TMA to load x scale, the latency difference is dropped to 1.1x.\r\n\r\nB=M=N=K=1024\r\n\r\nbefore\r\n├─ 219902325555200.000 143856876.000 _p_matmul_ogs_NNT_bf16xfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/4\r\n└─ 219902325555200.000 84351383.000 _p_matmul_ogs_NNT_fp8e4nvxfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/2\r\n\r\nafter\r\n├─ 219902325555200.000 102593357.000 _p_matmul_ogs_NNT_bf16xfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/4\r\n└─ 219902325555200.000 88714864.000 _p_matmul_ogs_NNT_fp8e4nvxfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/2\r\n\r\nMain changes are:\r\n\r\nAdd swizzling and unswizzle logics\r\nRevise matmul_ogs and _p_matmul_ogs to adopt TMA for x scale load: swizzle x scale before load, load, then unswizzle for dot operation.\r\n\r\nNew test for a scale swizzling:\r\n```\r\npytest ./python/triton_kernels/tests/test_matmul.py -rs -vv -k \"True-False-False-False-None-128-1000-704-800-batched-mxfloat8_e4m3fn-mxfloat4_e2m1-10-1-True-True-None-False-False-False-True-None\"\r\n```\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "What:\r\nThis PR adds the scale tensor swizzling for mxfp8 x input. And this initial version only supports blackwell, batched input (batched matmul where x and w all are 3 dim input), and persistent mamtul (_p_matmul_orgs). Will address the other hardware and ragged case in following PRs.\r\n\r\nWhy:\r\nCurrent matmul with mxfp8 x is 1.7x slower than fp8 x. After swizzling x scale and use TMA to load x scale, the latency difference is dropped to 1.1x.\r\n\r\nB=M=N=K=1024\r\n\r\nbefore\r\n├─ 219902325555200.000 143856876.000 _p_matmul_ogs_NNT_bf16xfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/4\r\n└─ 219902325555200.000 84351383.000 _p_matmul_ogs_NNT_fp8e4nvxfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/2\r\n\r\nafter\r\n├─ 219902325555200.000 102593357.000 _p_matmul_ogs_NNT_bf16xfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/4\r\n└─ 219902325555200.000 88714864.000 _p_matmul_ogs_NNT_fp8e4nvxfp8e4nvxmxfp4_128x256x128x1 [B = 1024, M = 1024, N = 1024, K = 1024] stg4 ep/2\r\n\r\nMain changes are:\r\n\r\nAdd swizzling and unswizzle logics\r\nRevise matmul_ogs and _p_matmul_ogs to adopt TMA for x scale load: swizzle x scale before load, load, then unswizzle for dot operation.\r\n\r\nNew test for a scale swizzling:\r\n```\r\npytest ./python/triton_kernels/tests/test_matmul.py -rs -vv -k \"True-False-False-False-None-128-1000-704-800-batched-mxfloat8_e4m3fn-mxfloat4_e2m1-10-1-True-True-None-False-False-False-True-None\"\r\n```\r\n\r\n<!---\r\nThe c",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0008",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:28:45Z",
+ "card": {
+  "summary": "为 triton_kernels 的 matmul 增加 mxfp8 x scale 的 swizzle 支持，通过 TMA 加载 x scale，将 blackwell 上 batched persistent matmul 与 fp8 的性能差距从 1.7x 缩小到 1.1x。",
+  "changes": [
+   "新增 BlackwellActMXScaleLayout 布局类及 swizzle/unswizzle 逻辑（blackwell_scale.py、layout.py）。",
+   "修改 matmul.py 与 _p_matmul.py，在 persistent、batched 且 block_m/block_k>=128 时对 x scale 做 swizzle 后用 TMA 加载并在 dot 前 unswizzle。",
+   "调整 opt_flags.py 与 testing.py，支持 scale 的 HBM swizzling 相关参数并新增 test_matmul.py 测试。"
+  ],
+  "layers": [
+   "kernels",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

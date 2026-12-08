@@ -1,0 +1,85 @@
+{
+ "sha": "cf4faaf0813d6c7f3db14d29e9f9985a27af3d4a",
+ "title": "[SWP] Fix barrier location in loop lowering for MMA op with non-pipelined operands (#8732)",
+ "desc": "Fix barrier location in loop lowering for MMA op with non-pipelined operands",
+ "area": "SWP",
+ "areas": [
+  "SWP"
+ ],
+ "type": null,
+ "pr": 8732,
+ "backport_pr": null,
+ "author": {
+  "name": "Nick Riasanovsky",
+  "email": "njriasan@meta.com"
+ },
+ "committed_at": "2025-12-22T21:16:05+00:00",
+ "date": "2025-12-22",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonGPU/Transforms/Schedule.h",
+   "status": "M",
+   "additions": 70,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/LowerLoops.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 21
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/Schedule.cpp",
+   "status": "M",
+   "additions": 109,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonGPU/pipeline-lower-loop.mlir",
+   "status": "M",
+   "additions": 86,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 283,
+  "deletions": 22
+ },
+ "body_excerpt": "Consider the following example IR:\n\n```\n%y_16 = tt.descriptor_load %y_desc[%c0_i32, %y] {loop.cluster = 1 : i32, loop.stage = 0 : i32} : !tt.tensordesc<tensor<64x64xbf16, #shared>> -> tensor<64x64xbf16, #blocked>\n%y_17 = ttg.local_alloc %y_16 {loop.cluster = 1 : i32, loop.stage = 0 : i32} : (tensor<64x64xbf16, #blocked>) -> !ttg.memdesc<64x64xbf16, #shared, #smem>\n%acc_18 = ttng.tc_gen5_mma %x_12, %y_17, %acc_13[%acc_15], %acc, %true {loop.cluster = 1 : i32, loop.stage = 0 : i32, tt.self_latency = 1 : i32} : !ttg.memdesc<64x64xbf16, #shared, #smem>, !ttg.memdesc<64x64xbf16, #shared, #smem>, !ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory, mutable>\n%acc_19, %acc_20 = ttng.tmem_load %acc_13[%acc_18] {loop.cluster = 0 : i32, loop.stage = 1 : i32} : !ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory, mutable> -> tensor<64x64xf32, #blocked1>\n```\nThe loop lower step will attempt to determine the barrier location to\nmark the MMA as \"done\" based on the earliest of the TMEM load or a\nnon-pipelined operand. However, the current implementation leverages\n`schedule.isOpBefore`, which is inaccurate because its informing which\noperand happens first, not which operation happens first in the bod",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[SWP] Fix barrier location in loop lowering for MMA op with non-pipelined operands",
+  "base": "main",
+  "merge_commit_sha": "cf4faaf0813d6c7f3db14d29e9f9985a27af3d4a",
+  "labels": [],
+  "body": "Consider the following example IR:\r\n\r\n```\r\n%y_16 = tt.descriptor_load %y_desc[%c0_i32, %y] {loop.cluster = 1 : i32, loop.stage = 0 : i32} : !tt.tensordesc<tensor<64x64xbf16, #shared>> -> tensor<64x64xbf16, #blocked>\r\n%y_17 = ttg.local_alloc %y_16 {loop.cluster = 1 : i32, loop.stage = 0 : i32} : (tensor<64x64xbf16, #blocked>) -> !ttg.memdesc<64x64xbf16, #shared, #smem>\r\n%acc_18 = ttng.tc_gen5_mma %x_12, %y_17, %acc_13[%acc_15], %acc, %true {loop.cluster = 1 : i32, loop.stage = 0 : i32, tt.self_latency = 1 : i32} : !ttg.memdesc<64x64xbf16, #shared, #smem>, !ttg.memdesc<64x64xbf16, #shared, #smem>, !ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory, mutable>\r\n%acc_19, %acc_20 = ttng.tmem_load %acc_13[%acc_18] {loop.cluster = 0 : i32, loop.stage = 1 : i32} : !ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory, mutable> -> tensor<64x64xf32, #blocked1>\r\n```\r\nThe loop lower step will attempt to determine the barrier location to mark the MMA as \"done\" based on the earliest of the TMEM load or a non-pipelined operand. However, the current implementation leverages `schedule.isOpBefore`, which is inaccurate because its informing which operand happens first, not which operation happens first in the body of the loop. For example it would indicate `tt.descriptor_load` comes before `ttng.tmem_load`.\r\n\r\nWe need to update this check so it account for the fact that the operands may occur before the MMA and therefore the location comparison should be invocation \"after\" the first MMA operation.",
+  "body_excerpt": "Consider the following example IR:\r\n\r\n```\r\n%y_16 = tt.descriptor_load %y_desc[%c0_i32, %y] {loop.cluster = 1 : i32, loop.stage = 0 : i32} : !tt.tensordesc<tensor<64x64xbf16, #shared>> -> tensor<64x64xbf16, #blocked>\r\n%y_17 = ttg.local_alloc %y_16 {loop.cluster = 1 : i32, loop.stage = 0 : i32} : (tensor<64x64xbf16, #blocked>) -> !ttg.memdesc<64x64xbf16, #shared, #smem>\r\n%acc_18 = ttng.tc_gen5_mma %x_12, %y_17, %acc_13[%acc_15], %acc, %true {loop.cluster = 1 : i32, loop.stage = 0 : i32, tt.self_latency = 1 : i32} : !ttg.memdesc<64x64xbf16, #shared, #smem>, !ttg.memdesc<64x64xbf16, #shared, #smem>, !ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory, mutable>\r\n%acc_19, %acc_20 = ttng.tmem_load %acc_13[%acc_18] {loop.cluster = 0 : i32, loop.stage = 1 : i32} : !ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory, mutable> -> tensor<64x64xf32, #blocked1>\r\n```\r\nThe loop lower step will attempt to determine the barrier location to mark the MMA as \"done\" based on the earliest of the TMEM load or a non-pipelined operand. However, the current implementation leverages `schedule.isOpBefore`, which is inaccurate because its informing which operand happens first, not which operation happens first in the body of the loop. For example it would indicate `tt.descriptor_load` comes before `ttng.tmem_load`.\r\n\r\nWe need to update this check so it account for the fact that the operands may occur before the MMA and therefore the location comparison should be invocation \"after\" the first MMA operation.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0051",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:29:21Z",
+ "card": {
+  "summary": "修复软件流水线 loop lowering 中 MMA 操作带非流水化操作数时 barrier 位置的判定错误。",
+  "changes": [
+   "在 CoarseSchedule 中新增 LinearizedIterator，可从某个初始 op 出发按线性化调度顺序遍历循环体操作。",
+   "LowerLoops.cpp 改用 schedule.linearized(forOp, mma) 与 findNext 在 MMA 之后查找最早的同步候选点，替代原先不准确的 schedule.isOpBefore 判断。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

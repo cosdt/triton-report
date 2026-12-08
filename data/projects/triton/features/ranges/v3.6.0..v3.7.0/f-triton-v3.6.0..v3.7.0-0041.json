@@ -1,0 +1,196 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0041",
+ "project": "triton",
+ "name": "前端编译时间优化",
+ "definition": "降低前端编译开销：移除局部作用域深拷贝、避免重复 find_paths_if 遍历、预计算 builtin 的 inspect.signature、tuple_type 名称惰性计算、简化 AST 位置设置（含一次回退与重新落地）。不包含语言语义改动。",
+ "what": "通过一系列纯性能改动（去深拷贝、缓存 signature、惰性 tuple_type.name、简化 AST 位置设置等）降低 Triton 前端编译时间，不改语言语义。",
+ "steps": [
+  "移除进入新作用域时的局部作用域深拷贝，改回浅拷贝（#8832）",
+  "将 tuple_type.name 改为 cached_property 惰性计算（#8844）",
+  "首次尝试删除过时的 catch_warnings 块并简化位置设置（#8845）",
+  "新增 apply_with_path 避免重复 find_paths_if 遍历，并统一基于 constexpr.mangle() 的名字修饰，jit.py 新增 _flatten_ir（#8846）",
+  "回退 catch_warnings 的删除（#8879）",
+  "重新落地删除 catch_warnings，改进位置信息构建方式（#8881）",
+  "为 builtin 预计算 inspect.signature，code_generator 改用 Signature.bind（#8843）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动文件 _utils.py、code_generator.py、language/core.py、runtime/jit.py 均被 triton-ascend-3.6.0.patch 直接修改；且 #8843 改变了 builtin 参数绑定方式（Signature.bind/apply_defaults 替代 getcallargs）、#8846 改变了名字修饰路径，昇腾 language 扩展（third_party/ascend/language 中 cann/tla 的 builtin 和 mangle）依赖这些接口，需 rebase patch 并验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "四个被改的上游文件都在 Ascend patch 覆盖范围内，rebase 是硬性工作；同时 builtin signature 预计算和 mangle 路径变化影响昇腾自己注册的 builtin 与 constexpr 类型。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.core.builtin（wrapper.signature 约定）",
+   "constexpr.mangle()",
+   "triton._utils.find_paths_if / apply_with_path",
+   "triton.runtime.jit._flatten_ir"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线为 3.6.0，本特性在 3.6.0..3.7.0 区间，rebase triton-ascend-3.6.0.patch 时 code_generator.py / core.py / jit.py / _utils.py 四处都可能冲突。",
+  "patch_hits": [
+   {
+    "path": "python/triton/_utils.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "对 _utils.py、compiler/code_generator.py、language/core.py、runtime/jit.py 的昇腾 patch 在新基线上 rebase，解决与 #8832/#8846/#8881/#8843 的冲突。"
+   },
+   {
+    "title": "适配 builtin signature 与 mangle 接口",
+    "files": [
+     "third_party/ascend/language/cann",
+     "third_party/ascend/language/tla",
+     "third_party/ascend/language/kernels"
+    ],
+    "detail": "确认昇腾自注册的 builtin 兼容 wrapper.signature 预计算和 _semantic/_generator 参数的 Signature.bind 绑定方式；若昇腾有自定义 constexpr 类或 mangle 需求，补上 mangle() 实现。"
+   },
+   {
+    "title": "验证行为一致",
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "检查 make_ttir 及名字修饰（cache key）在新 mangle 路径下与旧结果一致或可接受，避免缓存失效问题。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language 与 gluon frontend 相关上游测试",
+   "third_party/ascend/unittest 下的 pytest_ut / tla_ut / custom_op 测试",
+   "昇腾 e2e 编译与运行若干 attention/matmul kernel，确认编译产物与缓存 key 正常"
+  ],
+  "risks": [
+   "builtin 参数绑定方式变化可能让昇腾自定义 builtin（含可变参数或特殊签名）绑定失败",
+   "mangle 路径变化导致 kernel 缓存 key 改变，旧缓存失效",
+   "patch 冲突解决不当会丢失昇腾 patch 中的前端定制逻辑"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-11-25",
+ "last_seen": "2025-12-02",
+ "commits": [
+  {
+   "sha": "9b27dff7a8797c336007fd94a646f724349da4cd",
+   "date": "2025-11-25",
+   "title": "[Frontend] Revert deep copy when entering new scope (#8832)",
+   "pr": 8832,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "116f8358322d680f9abe3e6556a86e160dd6aef4",
+   "date": "2025-12-01",
+   "title": "[Frontend] Remove outdated catch_warnings block (#8845)",
+   "pr": 8845,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "79b73d19e6e017cc08565f51f5ac6ac85d1a31e0",
+   "date": "2025-12-01",
+   "title": "[Frontend] Lazily compute tuple_type.name (#8844)",
+   "pr": 8844,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "25f756fe47ad2c37db42c18d5759bedc4b7af955",
+   "date": "2025-12-02",
+   "title": "Revert \"[Frontend] Remove outdated catch_warnings block\" (#8879)",
+   "pr": 8879,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "454ec9eea6cf6deab971ed66dad45d957c561fe4",
+   "date": "2025-12-02",
+   "title": "[Frontend] Avoid using find_paths_if (#8846)",
+   "pr": 8846,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7a7f5969b0e595c0ca6b9a7a6ee7d78922cf142e",
+   "date": "2025-12-02",
+   "title": "Reland \"[Frontend] Remove outdated catch_warnings block\" (#8881)",
+   "pr": 8881,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8ea50fa4098642ee0a6afc0b932f83a38e37719a",
+   "date": "2025-12-02",
+   "title": "[Frontend] Pre-compute inspect.signature for builtins (#8843)",
+   "pr": 8843,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "Gluon",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/triton/compiler",
+  "python/triton/language",
+  "python/test/unit/language",
+  "python/triton/experimental/gluon",
+  "python/test/gluon",
+  "python/triton",
+  "python/triton/runtime",
+  "third_party/amd/python/test"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "890c5494b303",
+  "analyzed_at": "2026-12-08T05:47:58Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

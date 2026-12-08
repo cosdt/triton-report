@@ -1,0 +1,201 @@
+{
+ "sha": "a4b19bdaef726fd587e27988a2d16320409c42f4",
+ "title": "[WS] Nested loop support (#8687)",
+ "desc": "Nested loop support",
+ "area": "WS",
+ "areas": [
+  "WS"
+ ],
+ "type": null,
+ "pr": 8687,
+ "backport_pr": null,
+ "author": {
+  "name": "masahi",
+  "email": "masahi129@gmail.com"
+ },
+ "committed_at": "2025-12-02T17:40:33+09:00",
+ "date": "2025-12-02",
+ "files": [
+  {
+   "path": "include/triton/Dialect/Triton/IR/Utility.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "include/triton/Dialect/TritonGPU/Transforms/Utility.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/OptimizeAccumulatorInit.cpp",
+   "status": "M",
+   "additions": 0,
+   "deletions": 12
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/MMAv5PipelineUtility.cpp",
+   "status": "M",
+   "additions": 10,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/PipeliningUtility.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Utility.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/WarpSpecialization/AutomaticWarpSpecialization.cpp",
+   "status": "M",
+   "additions": 33,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/WarpSpecialization/Partition.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp",
+   "status": "M",
+   "additions": 158,
+   "deletions": 84
+  },
+  {
+   "path": "python/test/unit/language/test_warp_specialization.py",
+   "status": "M",
+   "additions": 239,
+   "deletions": 2
+  },
+  {
+   "path": "test/NVWS/hoist_tmem_store.mlir",
+   "status": "A",
+   "additions": 95,
+   "deletions": 0
+  },
+  {
+   "path": "test/NVWS/insert_aref.mlir",
+   "status": "M",
+   "additions": 73,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/automatic-warp-specialization.mlir",
+   "status": "M",
+   "additions": 91,
+   "deletions": 8
+  },
+  {
+   "path": "test/TritonGPU/partition-scheduling.mlir",
+   "status": "M",
+   "additions": 187,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/include/Dialect/NVWS/Transforms/Passes.td",
+   "status": "M",
+   "additions": 56,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/AssignStagePhase.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/HoistTmemStore.cpp",
+   "status": "A",
+   "additions": 362,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp",
+   "status": "M",
+   "additions": 25,
+   "deletions": 8
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/InsertTmemAref.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/LowerAref.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/Utilities.cpp",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/Utilities.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 23,
+  "additions": 1377,
+  "deletions": 131
+ },
+ "body_excerpt": "@3gx has done the bulk of work recently to get the partition\nrepresentation and aref passes ready for nested loops. So this PR, which\nenables nested loops e2e, can focus on `partition-schedule` changes.\nMost of the diffs are from there and the new tests.\n\nTwo main changes are made to `partition-schedule`:\n* Initial partitioning and propagation / optimization of the partitions\nare now done recursively according to the loop nest\n* Hoisting of tmem_alloc to the top level. The existing hoisting pass,\nwhen applied to nested loops, puts the hoisted alloc / store inside the\nouter loop. The tmem store before the inner loop is problematic for\nperformance, because it introduces unnecessary sync between the default\nand the MMA partitions (since the clearing of accum by zeros is done by\nthe default partition). The zero clear can be skipped since the inner\nloop start with `useD = false`. To handle the case where the inner loop\ndoes not execute, tmem_store must not be removed - rather, tmem alloc\nand store need to be hoisted to the top level, outside of a WS-ed loop.\n\nHoisting of tmem_alloc across loop nests needs to be done carefully when\nthe inner loop depends on the outer loop tile ID. If it ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[WS] Nested loop support",
+  "base": "main",
+  "merge_commit_sha": "a4b19bdaef726fd587e27988a2d16320409c42f4",
+  "labels": [],
+  "body": "@3gx has done the bulk of work recently to get the partition representation and aref passes ready for nested loops. So this PR, which enables nested loops e2e, can focus on `partition-schedule` changes. Most of the diffs are from there and the new tests.\r\n\r\nTwo main changes are made to `partition-schedule`:\r\n* Initial partitioning and propagation / optimization of the partitions are now done recursively according to the loop nest\r\n* Hoisting of tmem_alloc to the top level. The existing hoisting pass, when applied to nested loops, puts the hoisted alloc / store inside the outer loop. The tmem store before the inner loop is problematic for performance, because it introduces unnecessary sync between the default and the MMA partitions (since the clearing of accum by zeros is done by the default partition). The zero clear can be skipped since the inner loop start with `useD = false`. To handle the case where the inner loop does not execute, tmem_store must not be removed - rather, tmem alloc and store need to be hoisted to the top level, outside of a WS-ed loop.  \r\n\r\nHoisting of tmem_alloc across loop nests needs to be done carefully when the inner loop depends on the outer loop tile ID. If it doesn't, all instances of the inner loop execute the same number of times - either 0 or > 0. In this case, hoisting the zero clear to the top level is correct. If it does, some output tiles execute MMA at least once while none for others. In this case, we need to keep the zero clear before the inner loop. But if the kernel has `tl.assume` op which asserts that the inner loop executes at least once, like [how it is done in the MoE kernel](https://github.com/triton-lang/triton/blob/main/python/triton_kernels/triton_kernels/matmul_ogs_details/_p_matmul_ogs.py#L260), hoisting is still valid. We check that condition for simple cases of `tl.assume` op over all outer loop iterators.  \r\n\r\nWe will follow up with another PR to enable nested loop in the MoE kernel.",
+  "body_excerpt": "@3gx has done the bulk of work recently to get the partition representation and aref passes ready for nested loops. So this PR, which enables nested loops e2e, can focus on `partition-schedule` changes. Most of the diffs are from there and the new tests.\r\n\r\nTwo main changes are made to `partition-schedule`:\r\n* Initial partitioning and propagation / optimization of the partitions are now done recursively according to the loop nest\r\n* Hoisting of tmem_alloc to the top level. The existing hoisting pass, when applied to nested loops, puts the hoisted alloc / store inside the outer loop. The tmem store before the inner loop is problematic for performance, because it introduces unnecessary sync between the default and the MMA partitions (since the clearing of accum by zeros is done by the default partition). The zero clear can be skipped since the inner loop start with `useD = false`. To handle the case where the inner loop does not execute, tmem_store must not be removed - rather, tmem alloc and store need to be hoisted to the top level, outside of a WS-ed loop.  \r\n\r\nHoisting of tmem_alloc across loop nests needs to be done carefully when the inner loop depends on the outer loop tile ID. If it doesn't, all instances of the inner loop execute the same number of times - either 0 or > 0. In this case, hoisting the zero clear to the top level is correct. If it does, some output tiles execute MMA at least once while none for others. In this case, we need to keep the zero clear before t",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0010",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:28:45Z",
+ "card": {
+  "summary": "端到端支持 warp specialization 中的嵌套循环，重点修改 partition-schedule 使分区和优化按循环嵌套递归进行。",
+  "changes": [
+   "修改 PartitionScheduling.cpp，使初始分区划分与传播/优化按循环嵌套递归执行，并新增新增 NVWSHoistTmemStore pass 及 HoistTmemStore.cpp，将 tmem_alloc/store 提升到顶层。",
+   "修改 Partition.cpp 使分区收集遍历整个循环体（包括内层循环）中带 partition 标注的 op，并调整 InsertAref、InsertTmemAref、LowerAref、AssignStagePhase 等以支持嵌套循环。",
+   "在 AutomaticWarpSpecialization.cpp 中加入 createNVWSHoistTmemStore，并对 TMA descriptor 做多缓冲处理；将 getBoolFromConstant 移到 TritonGPU/Transforms/Utility.h。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

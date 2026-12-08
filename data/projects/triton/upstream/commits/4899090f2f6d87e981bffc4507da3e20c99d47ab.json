@@ -1,0 +1,160 @@
+{
+ "sha": "4899090f2f6d87e981bffc4507da3e20c99d47ab",
+ "title": "[AMD] Add Warp-Pipeline Support, Gluon and LLVM lowering. (#8586)",
+ "desc": "Add Warp-Pipeline Support, Gluon and LLVM lowering.",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 8586,
+ "backport_pr": null,
+ "author": {
+  "name": "Jungwook Park",
+  "email": "jungwook.park@amd.com"
+ },
+ "committed_at": "2025-12-12T09:13:35-08:00",
+ "date": "2025-12-12",
+ "files": [
+  {
+   "path": "bin/RegisterTritonDialects.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "python/test/gluon/test_frontend.py",
+   "status": "M",
+   "additions": 49,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/amd/__init__.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/amd/warp_pipeline.py",
+   "status": "A",
+   "additions": 62,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-convert-warp-pipeline.mlir",
+   "status": "A",
+   "additions": 323,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-warp-pipeline.mlir",
+   "status": "A",
+   "additions": 164,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/backend/compiler.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/TritonAMDGPUToLLVM/Passes.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/TritonAMDGPUToLLVM/Passes.td",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/TritonAMDGPUTransforms/Passes.td",
+   "status": "M",
+   "additions": 10,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpPipeline.cpp",
+   "status": "A",
+   "additions": 342,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/WarpPipeliner.cpp",
+   "status": "A",
+   "additions": 202,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/python/triton_amd.cc",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 16,
+  "additions": 1185,
+  "deletions": 1
+ },
+ "body_excerpt": "Enable Gluon kernels to express and compile warp-pipelined loops—where\ndifferent warps execute staggered stages (e.g., load, compute, store)—to\nimprove compute–memory overlap and utilization.\n\nThis is achieved through a structured, two-phase lowering pipeline:\n\n1. Frontend (Gluon → TritonGPU):\n- Adds a new API call: gl.amd.split_warp_pipeline(), which marks\npipeline stage boundaries inside a Gluon kernel.\n- The new TritonAMDGPUWarpPipeline pass converts loops containing split\npoints into structured scf.execute_region clusters, annotated with\ntotal_stages and lead_stages.\n\n2. Backend (TritonGPU → LLVM):\n- The ConvertWarpPipeline pass lowers each scf.execute_region cluster\ninto predicated execution guarded by conditional barriers\n(amdgpu.cond_barrier).\n- Inserts scheduler and workgroup barriers (rocdl.sched.barrier,\nrocdl.s.barrier) to enforce correct cross-stage ordering and prevent\ninstruction reordering.\n\nFuture work\n- Automatic partitioning frontend for Triton kernel : migrating legacy\n`block-pingpong` and entirely new partitioning pass",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Add Warp-Pipeline Support, Gluon and LLVM lowering.",
+  "base": "main",
+  "merge_commit_sha": "4899090f2f6d87e981bffc4507da3e20c99d47ab",
+  "labels": [],
+  "body": "Enable Gluon kernels to express and compile warp-pipelined loops—where different warps execute staggered stages (e.g., load, compute, store)—to improve compute–memory overlap and utilization.\r\n\r\nThis is achieved through a structured, two-phase lowering pipeline:\r\n\r\n1. Frontend (Gluon → TritonGPU):\r\n  - Adds a new API call: gl.amd.split_warp_pipeline(), which marks pipeline stage boundaries inside a Gluon kernel.\r\n  - The new TritonAMDGPUWarpPipeline pass converts loops containing split points into structured scf.execute_region clusters, annotated with total_stages and lead_stages.\r\n\r\n2. Backend (TritonGPU → LLVM):\r\n  - The ConvertWarpPipeline pass lowers each scf.execute_region cluster into predicated execution guarded by conditional barriers (amdgpu.cond_barrier).\r\n  - Inserts scheduler and workgroup barriers (rocdl.sched.barrier, rocdl.s.barrier) to enforce correct cross-stage ordering and prevent instruction reordering.\r\n\r\nFuture work\r\n  - Automatic partitioning frontend for Triton kernel : migrating legacy `block-pingpong` and entirely new partitioning pass",
+  "body_excerpt": "Enable Gluon kernels to express and compile warp-pipelined loops—where different warps execute staggered stages (e.g., load, compute, store)—to improve compute–memory overlap and utilization.\r\n\r\nThis is achieved through a structured, two-phase lowering pipeline:\r\n\r\n1. Frontend (Gluon → TritonGPU):\r\n  - Adds a new API call: gl.amd.split_warp_pipeline(), which marks pipeline stage boundaries inside a Gluon kernel.\r\n  - The new TritonAMDGPUWarpPipeline pass converts loops containing split points into structured scf.execute_region clusters, annotated with total_stages and lead_stages.\r\n\r\n2. Backend (TritonGPU → LLVM):\r\n  - The ConvertWarpPipeline pass lowers each scf.execute_region cluster into predicated execution guarded by conditional barriers (amdgpu.cond_barrier).\r\n  - Inserts scheduler and workgroup barriers (rocdl.sched.barrier, rocdl.s.barrier) to enforce correct cross-stage ordering and prevent instruction reordering.\r\n\r\nFuture work\r\n  - Automatic partitioning frontend for Triton kernel : migrating legacy `block-pingpong` and entirely new partitioning pass",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.6.0..v3.7.0-0001",
+ "first_seen_range": "v3.6.0..v3.7.0",
+ "phase1_at": "2026-12-08T05:29:06Z",
+ "card": {
+  "summary": "为 AMD 后端引入 warp-pipeline 支持：在 Gluon 前端用 warp_pipeline_stage 标记阶段边界，经由两个新增 pass 分两阶段 lowering 到 LLVM，实现不同 warp 交错执行 load/compute/store 等阶段以提升访存与计算重叠。",
+  "changes": [
+   "新增 Gluon API warp_pipeline_stage（上下文管理器），通过 gluon_ir.cc 中新增的 create_warp_pipeline_border 插入带 triton.warp_pipeline.border 属性的 ROCDL::SchedBarrier。",
+   "新增 TritonAMDGPUWarpPipeline pass（WarpPipeliner.cpp），将含边界标记的循环重组为带 total_stages/lead_stages 注解的 scf.execute_region 集群。",
+   "新增 ConvertWarpPipeline pass（ConvertWarpPipeline.cpp），将集群 lower 为由 amdgpu.cond_barrier 保护的条件执行，并插入 rocdl.sched.barrier、rocdl.s.barrier 保证跨阶段顺序；在 compiler.py 中接入两个 pass。"
+  ],
+  "layers": [
+   "amd",
+   "gluon",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T05:34:43Z"
+}

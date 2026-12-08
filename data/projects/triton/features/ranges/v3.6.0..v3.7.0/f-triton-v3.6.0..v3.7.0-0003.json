@@ -1,0 +1,229 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0003",
+ "project": "triton",
+ "name": "AMD TDM（tensor descriptor memory）能力",
+ "definition": "在 AMD 后端系统化构建并默认启用 TDM 能力：multi-CTA load/store 与 multicast、L2 prefetch、异步 scatter/gather、PaddedShared 支持、host 端 1D-5D descriptor，以及 OOB 形状与 waitcnt 计算等配套修复，并在 Gluon 中暴露相关 API。不包含 NVIDIA TMA。",
+ "what": "在 AMD gfx1250 后端系统化构建并默认启用 TDM（tensor descriptor memory）能力，包括 multi-CTA/multicast、L2 prefetch、异步 scatter/gather、PaddedShared、1D-5D host descriptor 及配套修复，并在 Gluon 中暴露 API。",
+ "steps": [
+  "为 TDM load/store 增加 multi-CTA 与 multicast 支持，并修复 gfx1250 的 waitcnt 生成（#8790, #8835）",
+  "把 host TDM descriptor 扩展到 1D-5D，抽取 TDMCommon.h 公共计算并修复 dim>2 的 warp 分布 bug（#8977, #8994）",
+  "修复 deduceMinCountBetweeOps 空 else 分支问题，新增 TDMPrefetchOp 及 L2 prefetch 支持，并修复标量指针 cluster load 崩溃（#9034, #9086, #9129）",
+  "在 Gluon 中暴露 TDM L2 prefetch，让 CanonicalizePointers 支持 MakeTensorDescOp（#9148, #9228）",
+  "为 gfx1250 默认启用 TDM：新增 ConvertToTensorOps pass、supportsTDM、pred 改为 I32，并新增 async scatter/gather op 与 Gluon API（#9283, #9299, #9313）",
+  "收尾修复：OOB 形状计入 CGA offset、UpdateAsyncWaitCount 支持 TDM waitcnt、PaddedShared store padding、scatter/gather 的 OOB 处理（#9341, #9352, #9360, #9371）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "功能本身全在 AMD 后端和 Gluon 里，昇腾不运行；但 #9283 新增 TritonAMDGPUConvertToTensorOps pass 并在 bin/RegisterTritonDialects.h 中注册，而该文件被 triton-ascend-3.6.0.patch 直接修改（注册 Ascend dialect），合并时 patch 需 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "该特性触及被 Ascend patch 修改的 bin/RegisterTritonDialects.h（新增 AMD pass 注册），需 rebase patch；其余改动在 third_party/amd、Gluon、TritonAMDGPUToLLVM，昇腾不接入。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h（新增 TritonAMDGPUConvertToTensorOps pass 注册）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend-3.6.0.patch 在同一注册点添加 Ascend dialect/pass 注册，上游在同文件追加 AMD pass 时可能产生上下文冲突。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 修改",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "合并上游 3.7.0 时把 Ascend dialect/pass 注册 hunk 移到新增 AMD TDM pass 注册之后，重新生成 dev/release patch。"
+   }
+  ],
+  "tests": [
+   "lit tests：RegisterTritonDialects 相关（ascend_ir / triton-opt 加载 Ascend dialect）",
+   "third_party/ascend/unittest 冒烟，确认 triton-opt 正确注册 Ascend dialect"
+  ],
+  "risks": [
+   "patch 上下文冲突为低风险，但若注册点重排不当会导致 Ascend dialect 未注册、编译失败"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-11-24",
+ "last_seen": "2026-02-04",
+ "commits": [
+  {
+   "sha": "ab34c3a31b1a5bf58f60f763336dc26022686216",
+   "date": "2025-11-24",
+   "title": "[AMD] Support multi-cta and multicast for TDM operations (#8790)",
+   "pr": 8790,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "de93f37cc8d6460064b4f3ee970a2f76c778be3c",
+   "date": "2025-12-02",
+   "title": "[AMD] Fixing waitcnt for gfx1250 (#8835)",
+   "pr": 8835,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "278e956da488a923bd71725645102cf0afc17ac5",
+   "date": "2025-12-12",
+   "title": "[AMD][GLUON] host TDM descriptor support for 1D-5D on gfx1250 (#8977)",
+   "pr": 8977,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f960e6dade07fd58ab9e223d01da6b02be1c08f0",
+   "date": "2025-12-15",
+   "title": "[AMD][gfx1250] Fix a bug about TDM when dim > 2 (#8994)",
+   "pr": 8994,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1355d7a39eadf0bf810bb6f3852aeda0385a25f9",
+   "date": "2025-12-18",
+   "title": "[AMD] Fix missing else case in deduceMinCountBetweeOps (#9034)",
+   "pr": 9034,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "7dbdef0e719e410bfd868f2a2e50c5e0b52b7c90",
+   "date": "2025-12-31",
+   "title": "[AMD][BACKEND] Add TDM L2 prefetch support (#9086)",
+   "pr": 9086,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fd8fd3290f18364dc1e11598e979fd1b19b0e38d",
+   "date": "2026-01-03",
+   "title": "[AMD][gfx1250] Avoid cluster load for scalar pointers (#9129)",
+   "pr": 9129,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "cebd1fd48d402ae94185e81f014bee621b2680f5",
+   "date": "2026-01-08",
+   "title": "[AMD][GLUON] Expose TDM L2 prefetch (#9148)",
+   "pr": 9148,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9287ef51f93b0bc53a11bc4e21f008d9c2b27bc8",
+   "date": "2026-01-15",
+   "title": "[AMD][BACKEND] Support `MakeTensorDescOp` in `CanonicalizePointers` (#9228)",
+   "pr": 9228,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "2b07499618a0e54943bbafe43bc3c22b85ee859a",
+   "date": "2026-01-23",
+   "title": "[AMD][gfx1250] Enable some TDM features (#9283)",
+   "pr": 9283,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "114c86ac6f3637ae628d6f9d5f99b1053793ba9a",
+   "date": "2026-01-26",
+   "title": "[AMD][gluon][gfx1250] Support tensor async scatter (#9299)",
+   "pr": 9299,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "395752c3d455a23ad8bd540ca2d0fc8c28307f01",
+   "date": "2026-01-31",
+   "title": "[AMD][BACKEND] Fix TDM shape adjustment to factor in the CGA offset (#9341)",
+   "pr": 9341,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "72d0d9090550fc8049671a54d207fb604d48aaf2",
+   "date": "2026-02-01",
+   "title": "[AMD][gluon][gfx1250] Add tensor async gather support using TDM (#9313)",
+   "pr": 9313,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3aa49e4e5030a81d536eb82a2bf06d6a38bf17f7",
+   "date": "2026-02-02",
+   "title": "[AMD] Support TDM AsyncWait in UpdateAsyncWaitCount (#9352)",
+   "pr": 9352,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b5d4cd8edc545d07eace38170f5b391f739d7acb",
+   "date": "2026-02-03",
+   "title": "[AMD][BACKEND] Support padding in TDM store if interval equals the inner dimension (#9360)",
+   "pr": 9360,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "73a48b4d5a470f2c826de8c5e8ab7c2bdfae0b35",
+   "date": "2026-02-04",
+   "title": "[AMD][gfx1250][gluon] TDM: Fix OOB handling for Scatter/Gather (#9371)",
+   "pr": 9371,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "Gluon",
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [
+  "AMD",
+  "GFX1250",
+  "GLUON",
+  "BACKEND"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/amd/python/test",
+  "test/Conversion/amd",
+  "test/TritonGPU/amd",
+  "third_party/amd/include/Dialect",
+  "python/triton/experimental/gluon",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "third_party/amd/backend"
+ ],
+ "confidence": 0.93,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "09f2e576714b",
+  "analyzed_at": "2026-12-08T05:45:47Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}

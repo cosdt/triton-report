@@ -1,0 +1,153 @@
+{
+ "id": "f-triton-v3.6.0..v3.7.0-0013",
+ "project": "triton",
+ "name": "工具链依赖升级",
+ "definition": "多次将 LLVM 依赖升级到新 llvm-project 提交并适配上游 MLIR/intrinsics/dialect conversion API 变更，同时把 ptxas 等 CUDA 工具升级到 13.1 以支持 Blackwell（因此暂时禁用 2CTA 模式）。不包含后端功能性改动。",
+ "what": "多次升级 LLVM 依赖到新的 llvm-project 提交并适配 MLIR API 变更，同时把 ptxas 升到 13.1 以支持 Blackwell（暂时禁用 2CTA 模式）。",
+ "steps": [
+  "升级 LLVM 到 49d5bb0ad0cb，适配 RegionBranchPoint→RegionSuccessor、Op::create 静态写法与 NVVM op 名称（#8766）",
+  "升级 ptxas 等 CUDA 工具到 13.1，固定 useTwoCTAs=false 并更新 accelerate-matmul 测试（#8941）",
+  "升级 LLVM 到 a992f294，为 RelayoutTritonGPU 的 applyPartialConversion 设置 ConversionConfig，并清理 AMD compiler.py 的 ASan 补丁逻辑（#8919）",
+  "升级 LLVM 到 2eb709b95d8f，为 WarpSpecialize 系 op 实现 getSuccessorInputs，适配 RegionBranchOpInterface 与 scope_exit 等接口变化（#9264）",
+  "升级 LLVM 到 ac5dc54d5091，适配 dataflow 框架新签名、NVVM ReductionKind 更名与 AMD MFMA intrinsic 变化（#9333）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "LLVM 版本前移带来一批 MLIR 接口变更（RegionBranchOpInterface 新增 getSuccessorInputs、llvm::scope_exit、dialect conversion 的 ConversionConfig、dataflow 的 nonSuccessorInputs 签名）。昇腾的 C++ passes（third_party/ascend/lib）基于同一套 MLIR/LLVM API 构建，并用 llvm_patch_*.patch 锁定 LLVM 版本；跟上游 LLVM 基线前移时这些 passes 和 patch 必须同步适配，否则编译失败。",
+ "impact": {
+  "level": "medium",
+  "rationale": "cmake/llvm-hash.txt 的基线前移意味着昇腾的 LLVM patch 与 third_party/ascend/lib 的 C++ 代码需要跟着适配上游 MLIR API 变化；ptxas/2CTA 部分与昇腾无关。",
+  "kind": "interface",
+  "affected_components": [
+   "third_party/ascend/patch（llvm_patch_*.patch、triton-ascend-3.6.0.patch）",
+   "third_party/ascend/lib",
+   "third_party/ascend/AscendNPU-IR"
+  ],
+  "upstream_interfaces": [
+   "MLIR RegionBranchOpInterface::getSuccessorInputs",
+   "llvm::scope_exit / llvm::make_scope_exit",
+   "mlir::ConversionConfig / applyPartialConversion",
+   "dataflow 框架 visitNonControlFlowArguments(nonSuccessorInputs) 签名",
+   "NVVM ReduxKind→ReductionKind"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基线对应上游 3.6.0，LLVM 由 llvm_patch_*.patch 锁定；若暂不前移 LLVM 基线可延后适配，但合入 3.7.0 代码时需保证与上游 cmake/llvm-hash.txt 的版本策略一致。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "前移 LLVM 基线并 rebase llvm patch",
+    "files": [
+     "third_party/ascend/patch/llvm_patch_f6ded0b.patch",
+     "third_party/ascend/patch/llvm_patch_*.patch"
+    ],
+    "detail": "把昇腾的 LLVM 补丁 rebase 到上游新的 llvm-project 提交（ac5dc54d5091），解决冲突。"
+   },
+   {
+    "title": "适配昇腾 C++ passes 的 MLIR API 变化",
+    "files": [
+     "third_party/ascend/lib",
+     "third_party/ascend/AscendNPU-IR"
+    ],
+    "detail": "检查 TritonControlFlowOpt / DynamicCVPipeline 等是否使用 RegionBranchOpInterface、scope_exit、dialect conversion 或 dataflow 接口，按 #8766/#9264/#9333 的方式逐项适配并编译验证。"
+   },
+   {
+    "title": "验证昇腾编译链路",
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "跑 lit 单元测试与端到端用例，确认 ttir 层 passes 在新 LLVM 下行为不变。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 lit 测试（Conversion/、DynamicCVPipeline_ut/ 等）",
+   "端到端 kernel 精度与性能回归测试"
+  ],
+  "risks": [
+   "昇腾自有的 bishengir 对 LLVM 版本有自己的要求，前移可能与 AscendNPU-IR 子仓库不兼容",
+   "LLVM API 变更导致的编译错误分散在多个 pass 中，遗漏适配会引入编译期或运行期回归"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.7.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "76e2689732e23734028dc4659e388dfd803cb908"
+ },
+ "first_seen": "2025-11-22",
+ "last_seen": "2026-02-04",
+ "commits": [
+  {
+   "sha": "acd81049917c62aa156fff2669ae25664048ac77",
+   "date": "2025-11-22",
+   "title": "[Backend] Bump to llvm/llvm-project@49d5bb0ad0cb (#8766)",
+   "pr": 8766,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f90bf63a4a88723195244c6bd6a87c9e4c9b67ff",
+   "date": "2025-12-11",
+   "title": "Upgrade ptxas to 13.1 for Blackwell (#8941)",
+   "pr": 8941,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "2446c2f91a87b20a84a350fa46ce4435bdcd833f",
+   "date": "2025-12-12",
+   "title": "[Backend] Bump to llvm/llvm-project@a992f294 (#8919)",
+   "pr": 8919,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "054b9dfcba5b58b9a7325ce11cbef3a7441882ef",
+   "date": "2026-01-29",
+   "title": "[Backend] Bump LLVM to 2eb709b95d8f (#9264)",
+   "pr": 9264,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "76e2689732e23734028dc4659e388dfd803cb908",
+   "date": "2026-02-04",
+   "title": "[Backend] Bump to llvm/llvm-project@ac5dc54d5091 (#9333)",
+   "pr": 9333,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "构建与 CI",
+  "AMD 后端",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "cmake",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Dialect/TritonGPU/Transforms",
+  "third_party/amd/lib/Analysis",
+  "lib/Dialect/TritonGPU/IR",
+  "python/src",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "test/TritonGPU"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T05:45:28Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "c078d6a20715",
+  "analyzed_at": "2026-12-08T05:46:39Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 2
+ }
+}
