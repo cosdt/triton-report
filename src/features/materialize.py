@@ -29,6 +29,7 @@ from .store import now_iso, read_commit_records, read_json, write_json
 OTHER = "other"                      # feature_id of every commit that belongs to no feature
 ANALYSIS_FIELDS = ("what", "steps", "one_thing", "category", "reverted", "revert_note", "verdict", "verdict_reason", "impact", "adaptation")
 ANALYSIS_VERSION = 3        # bump when the analysis prompt or its post-processing changes: older answers are made again
+OTHER_ANALYSIS_VERSION = 1  # bump when the batch analysis of unassigned product-code PRs changes
 INDEX_FIELDS = ("id", "name", "what", "category", "verdict", "verdict_reason", "reverted", "revert_note", "layers", "areas",
                 "first_seen", "last_seen", "confidence", "one_thing")
 # how much a member's votes are worth for the feature's confidence
@@ -142,22 +143,44 @@ def split_reverted(entries: list[dict]) -> tuple[list[dict], list[dict]]:
     return kept, [e for e in entries if e.get("reverted")]
 
 
-def other_bucket(others: list[dict], table: dict[str, str]) -> dict:
-    """The commits of the range that belong to no feature: how many per layer and per title
-    tag, and the PRs themselves.  Those flagged breaking carry the verdict the analysis
-    stage gives them."""
+def other_bucket(others: list[dict], table: dict[str, str],
+                 carried: dict[str, dict] | None = None, context: str = "") -> dict:
+    """The commits of the range that belong to no feature: product-code PRs (with a card,
+    shown under "小特性与单点变更" and analysed in batches by stage 5b) and non-product
+    commits (tests / docs / CI, left unanalysed).  Existing per-PR answers from the same
+    Ascend context and version are carried over when the range is rebuilt."""
     by_layer: Counter = Counter()
     by_area: Counter = Counter()
     prs = []
     for r in sorted(others, key=lambda r: (r.get("date", ""), r["sha"])):
         card = r.get("card")
-        layer = table[card["layers"][0]].split("：")[0] if cards.valid_card(card) else "非产品代码"
+        product = cards.valid_card(card)
+        layers = [table[k].split("：")[0] for k in card["layers"] if k in table] if product else []
+        layer = layers[0] if layers else "非产品代码"
         by_layer[layer] += 1
         tags = catalog.title_tags(r)
         by_area[tags[0] if tags else "无标签"] += 1
-        prs.append({"sha": r["sha"], "pr": r.get("pr"), "title": r.get("title"), "date": r.get("date"), "layer": layer,
-                    "breaking": analysis.labels(r)["breaking"], "verdict": None, "verdict_reason": None})
-    return {"count": len(others), "by_layer": dict(by_layer.most_common()), "by_area": dict(by_area.most_common()),
+        prev = (carried or {}).get(r["sha"]) or {}
+        keep = (product and prev.get("verdict_version") == OTHER_ANALYSIS_VERSION
+                and prev.get("context") == context and bool(prev.get("category"))
+                and (not context or bool(prev.get("verdict"))))
+        entry = {
+            "sha": r["sha"], "pr": r.get("pr"), "title": r.get("title"), "date": r.get("date"),
+            "layer": layer, "layers": layers, "summary": card["summary"] if product else "",
+            "product": product, "breaking": analysis.labels(r)["breaking"],
+            "category": prev.get("category") if keep else None,
+            "verdict": prev.get("verdict") if keep else None,
+            "reason": prev.get("reason") if keep else None,
+            "verdict_reason": prev.get("verdict_reason") if keep else None,
+            "patch_hits": prev.get("patch_hits") or [] if keep else [],
+        }
+        if keep:
+            entry["verdict_version"] = prev["verdict_version"]
+            entry["context"] = prev["context"]
+        prs.append(entry)
+    product_count = sum(1 for p in prs if p["product"])
+    return {"count": len(others), "product_count": product_count, "non_product_count": len(others) - product_count,
+            "by_layer": dict(by_layer.most_common()), "by_area": dict(by_area.most_common()),
             "flagged": sum(p["breaking"] for p in prs), "prs": prs}
 
 
@@ -181,6 +204,8 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
     built_at = now_iso()
     context = ascend_context.context_version() if cfg.has_ascend_analysis else ""
     carried = load_carried(rdir, cfg)
+    old_index = read_json(rdir / "index.json") or {}
+    carried_other = {p["sha"]: p for p in ((old_index.get("other_bucket") or {}).get("prs") or []) if isinstance(p, dict) and p.get("sha")}
 
     # members per feature from the reviewed result
     members: dict[int, list[tuple[dict, str]]] = {}
@@ -227,7 +252,7 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
         "features": kept,
         "reverted": reverted,                      # attempts the release reverted back (filled in by the analysis)
         "vocab": vocabulary(),                     # the tags the dashboard shows, with their definitions
-        "other_bucket": other_bucket(others, cards.layers_for(cfg.name)),
+        "other_bucket": other_bucket(others, cards.layers_for(cfg.name), carried_other, context),
         "stats": {"features": len(kept), "reverted": len(reverted), "feature_commits": len(used), "other_commits": len(others),
                   "total_commits": len(records), "review": reviewed.get("stats", {})},
     }

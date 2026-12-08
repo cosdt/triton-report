@@ -409,10 +409,10 @@ def exists(path: str) -> bool:
     return (root() / path).exists()
 
 
-def context_block(feature_paths: list[str], cat: dict | None = None) -> str:
-    """The Ascend context of one feature: the layout with what is really in each directory,
-    the path rules the feature triggers, the patched files it touches, and the baseline
-    version."""
+def context_block(feature_paths: list[str], cat: dict | None = None, include_patches: bool = True) -> str:
+    """The Ascend context of one feature (or a batch of single PRs when ``include_patches=False``,
+    because each PR in a batch carries its own patch hits): the layout with what is really in
+    each directory, the path rules touched, the patched files touched, and the baseline version."""
     map_ = ensure_map()
     cat = cat or patch_catalog()
     m = meta()
@@ -433,11 +433,12 @@ def context_block(feature_paths: list[str], cat: dict | None = None) -> str:
         lines.append(f"- third_party/ascend 下的其他顶层项：{', '.join(rest)}")
     rules = rules_for(map_, feature_paths)
     if rules:
-        lines += ["", "这个特性触及的上游区域与昇腾的关系（人工维护、对照昇腾代码核实过的规则）："]
+        lines += ["", "这批改动触及的上游区域与昇腾的关系（人工维护、对照昇腾代码核实过的规则）："]
         lines += [f"- {r['upstream']} → {', '.join(r['ascend']) or '昇腾用不到'}：{r.get('note', '')}" for r in rules]
-    hits = patched_file_hits(cat, feature_paths)
-    lines += ["", ("这个特性改动的上游文件里，被 Ascend patch 直接修改的只有下面这些：" if hits else
-                   "这个特性改动的上游文件里，没有被 Ascend patch 直接修改的。")]
-    lines += [f"- {h['path']} ← {', '.join(h['patches'])}" for h in hits]
-    lines.append("这份清单是脚本按 patch 文件核对出来的：没有列出的上游文件就是没有被 patch 修改，不要在理由里假设别的文件被 patch 修改。")
+    if include_patches:
+        hits = patched_file_hits(cat, feature_paths)
+        lines += ["", ("这个特性改动的上游文件里，被 Ascend patch 直接修改的只有下面这些：" if hits else
+                       "这个特性改动的上游文件里，没有被 Ascend patch 直接修改的。")]
+        lines += [f"- {h['path']} ← {', '.join(h['patches'])}" for h in hits]
+        lines.append("这份清单是脚本按 patch 文件核对出来的：没有列出的上游文件就是没有被 patch 修改，不要在理由里假设别的文件被 patch 修改。")
     return "\n".join(lines)
