@@ -12,7 +12,7 @@ paths settle both wherever they are unambiguous (``path_kind``):
                           file).
 ``breaking``              may downstream code have to adapt?  It is the pipeline's safety
                           net: a breaking PR that ends up in no feature is judged for Ascend
-                          on its own (``insight.judge_flagged``), and a breaking member is
+                          on its own (``insight.judge_unassigned``), and a breaking member is
                           marked when its feature is analysed.
 
 Nothing else is asked.  The earlier ``intent`` sentence is replaced by the PR card; the

@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import analysis, ascend_context, cards, gitutil, reverts
 from .config import MODEL_PRO, ProjectConfig
 from .llm import LLMError, chat_json
-from .materialize import ANALYSIS_VERSION, index_entry, rebuild_all_ranges, range_records, split_reverted
+from .materialize import ANALYSIS_VERSION, OTHER_ANALYSIS_VERSION, index_entry, rebuild_all_ranges, range_records, split_reverted
 from .store import now_iso, read_commit_records, read_json, write_json
 from .vocab import CATEGORIES, REASONS, vocabulary
 
@@ -435,12 +435,12 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
     stats["reverted"] = len(index["reverted"])
     stats["no_category"] = sum(1 for e in index["features"] if not e.get("category"))
     try:
-        flagged, unanswered = judge_flagged(cfg, index["other_bucket"])
+        judged, unanswered = judge_unassigned(cfg, index["other_bucket"], workers=workers, force=force, recs=recs)
     except LLMError as exc:
-        flagged, unanswered = 0, f"flagged PRs not judged: {str(exc)[:200]}"
+        judged, unanswered = 0, f"unassigned PRs not judged: {str(exc)[:200]}"
         stats["failed"].append(unanswered)
     else:
-        stats["flagged"], stats["flagged_unanswered"] = flagged, unanswered
+        stats["unassigned_judged"], stats["unassigned_unanswered"] = judged, unanswered
     index["analysis_updated_at"] = now_iso()
     if cfg.has_ascend_analysis:                      # what the verdicts were judged against
         m = ascend_context.meta()
@@ -453,27 +453,96 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
     return stats
 
 
-# --------------------------------------------------------------------------- the flagged unassigned PRs
+# --------------------------------------------------------------------------- the unassigned product-code PRs
 
-def flag_prompt(items: list[dict], recs: dict[str, dict], table: dict[str, str], context: str) -> str:
+UNASSIGNED_BATCH = 12
+
+
+def enrich_other_bucket(cfg: ProjectConfig, bucket: dict, recs: dict[str, dict]) -> None:
+    """Backfill card summary / layers / product flag onto ``other_bucket.prs`` so ranges
+    materialised before this change gain the same fields without rebuilding every feature."""
+    table = cards.layers_for(cfg.name)
+    prs = bucket.get("prs") or []
+    for it in prs:
+        rec = recs.get(it["sha"]) or {}
+        card = rec.get("card")
+        product = cards.valid_card(card) if rec else (it.get("product") if "product" in it else it.get("layer") != "非产品代码")
+        it["product"] = bool(product)
+        if product and cards.valid_card(card):
+            it["layers"] = [table[k].split("：")[0] for k in card["layers"] if k in table]
+            it["layer"] = it["layers"][0] if it["layers"] else it.get("layer") or "其他"
+            it["summary"] = card["summary"]
+        else:
+            it.setdefault("layers", [] if not product else [it["layer"]] if it.get("layer") else [])
+            it.setdefault("summary", "")
+        it.setdefault("category", None)
+        it.setdefault("reason", None)
+        it.setdefault("patch_hits", [])
+    bucket["product_count"] = sum(1 for p in prs if p.get("product"))
+    bucket["non_product_count"] = len(prs) - bucket["product_count"]
+
+
+def pr_symbol_line(cfg: ProjectConfig, sha: str, ascend_symbols: dict) -> str:
+    """One PR's diff identifiers intersected with the Ascend snapshot (never mixed across PRs)."""
+    changed = changed_symbols(cfg, [sha])
+    if not changed:
+        return "   昇腾源码符号对照：diff 中无命名标识符（不会因接口变化编译失败）"
+    present = sorted(((n, ascend_symbols[n]) for n in changed if n in ascend_symbols),
+                     key=lambda t: (_sym_count(t[1]), -changed[t[0]]))
+    if not present:
+        return "   昇腾源码符号对照：diff 涉及的符号在昇腾源码中均未出现（无调用点，接口变化不会让昇腾编译失败）"
+    return ("   昇腾源码出现过的符号（≤3个文件列路径）："
+            + "、".join(_sym_label(n, entry) for n, entry in present[:12])
+            + (f"；另有 {len(present) - 12} 个" if len(present) > 12 else ""))
+
+
+def pr_patch_line(hits: list[dict]) -> str:
+    if not hits:
+        return "   命中的 Ascend patch 文件：无（不要填 reason=patch）"
+    files = "、".join(f"{h['path']}（{', '.join(h['patches'])}）" for h in hits)
+    return f"   命中的 Ascend patch 文件：{files}（一律算需要适配）"
+
+
+def unassigned_prompt(cfg: ProjectConfig, items: list[dict], recs: dict[str, dict], table: dict[str, str],
+                      context: str = "", hits_by_sha: dict[str, list[dict]] | None = None,
+                      syms_by_sha: dict[str, str] | None = None) -> str:
+    """Batch prompt for product-code PRs outside every main feature: category for all projects,
+    plus Ascend verdict / reason / verdict_reason (with per-PR patch & symbol evidence) for triton."""
+    ascend = cfg.has_ascend_analysis
     lines = []
     for i, it in enumerate(items, 1):
         card = _card_lines(recs.get(it["sha"]) or {}, table)
         lines += [f"[{i}] " + card[0]] + card[1:]
+        if ascend:
+            lines.append(pr_patch_line((hits_by_sha or {}).get(it["sha"], [])))
+            if syms_by_sha and it["sha"] in syms_by_sha:
+                lines.append(syms_by_sha[it["sha"]])
+    cats = "；".join(f"{code} {label}（{definition}）" for code, (label, definition) in CATEGORIES.items())
+    if not ascend:
+        return (
+            f"下面这些 {cfg.repo} 的产品代码 PR 未归入任何大型主线特性。请逐个判断 category（改动类别）。\n\n"
+            f"- category（七选一，填代码）：{cats}。\n\n# PR\n" + "\n".join(lines)
+            + '\n\n只输出 JSON：{"judgments": [{"id": 1, "category": "…"}]}'
+        )
+    reasons = "；".join(f"{code} = {definition}" for code, (label, definition) in REASONS.items())
     return (
-        "下面这些上游 Triton 的 PR 不属于任何特性，但改了产品代码并带破坏性变更。请逐个判断它对昇腾意味着什么。\n\n"
-        "# 昇腾上下文\n" + context + "\n\n# PR\n" + "\n".join(lines) + "\n\n"
-        "verdict 三选一，必须明确：与昇腾无关（只涉及昇腾没有的硬件）、不需要（合入上游代码即可，至多验证）、"
-        "需要适配（昇腾要改自己的后端、passes 或 patch）。verdict_reason 用一两句话，引用具体改动。"
-        "verdict 是需要适配时，再给 reason（五选一，填代码："
-        + "；".join(f"{code} = {definition}" for code, (label, definition) in REASONS.items())
-        + "）；否则 reason 写 null。\n"
+        "下面这些上游 Triton 的产品代码 PR 未归入任何大型主线特性（小特性、单点修复、独立清理或破坏性校验）。"
+        "请逐个给出改动类别（category）和对昇腾的适配结论。\n\n"
+        "# 昇腾上下文（这批 PR 共享的既定事实与区域规则；每条 PR 的 patch 命中与符号对照各自写在 PR 下方）\n"
+        + context + "\n\n# PR\n" + "\n".join(lines) + "\n\n"
+        f"- category（七选一，填代码）：{cats}。\n"
+        "- verdict（三选一，必须明确）：与昇腾无关（只涉及 NVIDIA/AMD 专属代码、昇腾不运行的 ttgir/lowering/sanitizer/Gluon/triton_kernels 等）；"
+        "不需要（改动落在昇腾用得到的代码里，合入后无需改昇腾代码，至多验证）；"
+        "需要适配（昇腾要改自己的后端、passes、接口调用或 rebase patch）。\n"
+        f"- reason：verdict 是需要适配时五选一（填代码：{reasons}）；否则填 null。每条 PR 只看它自己下面列出的 patch 命中：无命中时严禁填 patch。\n"
+        "- verdict_reason：一两句话，引用该 PR 的具体改动和昇腾上下文。\n"
         + _CALL_SITE_RULE +
-        "\n只输出 JSON：{\"judgments\": [{\"id\": 1, \"verdict\": \"…\", \"reason\": \"op | interface | behavior | patch | deps | null\", \"verdict_reason\": \"…\"}]}"
+        '\n每个 PR 都要输出，不要遗漏。只输出 JSON：{"judgments": [{"id": 1, "category": "…", "verdict": "…", '
+        '"reason": "op | interface | behavior | patch | deps | null", "verdict_reason": "…"}]}'
     )
 
 
-def parse_judgments(data, n: int) -> dict[int, dict]:
+def parse_judgments(data, n: int, ascend: bool = True) -> dict[int, dict]:
     data = data if isinstance(data, dict) else {}
     out: dict[int, dict] = {}
     for item in data.get("judgments") or []:
@@ -483,34 +552,100 @@ def parse_judgments(data, n: int) -> dict[int, dict]:
             i = int(item.get("id"))
         except (TypeError, ValueError):
             continue
-        verdict = _one(item.get("verdict"), 20)
-        if 1 <= i <= n and i not in out and verdict in VERDICTS:
+        if not (1 <= i <= n) or i in out:
+            continue
+        cat = _one(item.get("category"), 20)
+        entry = {"category": cat if cat in CATEGORIES else None}
+        if ascend:
+            verdict = _one(item.get("verdict"), 20)
+            if verdict not in VERDICTS:
+                continue
             code = _one(item.get("reason"), 20)
-            out[i] = {"verdict": verdict, "verdict_reason": _one(item.get("verdict_reason"), WHY_CHARS),
-                      "reason": code if (verdict == "需要适配" and code in REASONS) else None}
+            entry.update({"verdict": verdict, "verdict_reason": _one(item.get("verdict_reason"), WHY_CHARS),
+                          "reason": code if (verdict == "需要适配" and code in REASONS) else None})
+        elif not entry["category"]:
+            continue
+        out[i] = entry
     return out
 
 
-def judge_flagged(cfg: ProjectConfig, bucket: dict) -> tuple[int, int]:
-    """Give every breaking PR outside the features its verdict, written onto the bucket's
-    entries.  Returns ``(with a verdict, still without one)``; one call, no re-ask -- a PR
-    left without an answer is reported, not guessed.  A PR that changes an Ascend-patched
-    upstream file needs adaptation whatever the model said."""
+def judge_unassigned(cfg: ProjectConfig, bucket: dict, workers: int = 3, force: bool = False,
+                     recs: dict[str, dict] | None = None) -> tuple[int, int]:
+    """Batch-analyse every unassigned product-code PR (category + Ascend verdict/reason/patch_hits)
+    so "小特性与单点变更" supports the exact same filters and Ascend grouping as main features.
+    Missing or invalid items in a batch are re-asked once; patched files are always enforced by script."""
+    recs = recs if recs is not None else read_commit_records(cfg.commits_dir)
+    enrich_other_bucket(cfg, bucket, recs)
+    ascend = cfg.has_ascend_analysis
+    context = ascend_context.context_version() if ascend else ""
     todo = [it for it in bucket.get("prs") or []
-            if it.get("breaking") and (not it.get("verdict") or it.get("verdict_version") != ANALYSIS_VERSION)]
-    if not todo or not cfg.has_ascend_analysis:       # only the project analysed against Ascend judges them
+            if it.get("product") and (
+                force or it.get("verdict_version") != OTHER_ANALYSIS_VERSION
+                or it.get("context") != context or not it.get("category")
+                or (ascend and not it.get("verdict")))]
+    if not todo:
         return 0, 0
-    recs = read_commit_records(cfg.commits_dir)
-    cat = ascend_context.patch_catalog()
+    table = cards.layers_for(cfg.name)
+    cat = ascend_context.patch_catalog() if ascend else {}
+    ascend_syms = ascend_context.symbols() if ascend else {}
     paths_of = lambda it: sorted({f["path"] for f in (recs.get(it["sha"]) or {}).get("files", [])})  # noqa: E731
-    context = ascend_evidence(cfg, [it["sha"] for it in todo], sorted({p for it in todo for p in paths_of(it)}))
-    data, _ = chat_json([{"role": "system", "content": _SYSTEM},
-                         {"role": "user", "content": flag_prompt(todo, recs, cards.layers_for(cfg.name), context)}],
-                        model=MODEL_PRO, max_tokens=8000, compact=_COMPACT)
-    got = parse_judgments(data, len(todo))
-    for i, it in enumerate(todo, 1):
-        answer = got.get(i) or {"verdict": None, "verdict_reason": "没有得到明确的结论", "reason": None}
-        verdict, reason, why = patch_verdict(answer["verdict"], answer["verdict_reason"],
-                                             ascend_context.patched_file_hits(cat, paths_of(it)), answer.get("reason"))
-        it.update({"verdict": verdict, "verdict_reason": reason, "reason": why, "verdict_version": ANALYSIS_VERSION})
-    return sum(1 for it in todo if it["verdict"]), sum(1 for it in todo if not it["verdict"])
+    batches = [todo[i:i + UNASSIGNED_BATCH] for i in range(0, len(todo), UNASSIGNED_BATCH)]
+    print(f"  [analyze:other] {len(todo)} unassigned product PRs in {len(batches)} batches", flush=True)
+
+    def _valid(ans: dict | None, hits: list[dict]) -> bool:
+        if not ans or not ans.get("category"):
+            return False
+        if not ascend:
+            return True
+        v = ans.get("verdict")
+        if v not in VERDICTS:
+            return False
+        if v == "需要适配" and not hits and ans.get("reason") not in (set(REASONS) - {"patch"}):
+            return False
+        return True
+
+    def run_batch(batch: list[dict]) -> dict[str, dict]:
+        hits_by_sha = {it["sha"]: (ascend_context.patched_file_hits(cat, paths_of(it)) if ascend else []) for it in batch}
+        syms_by_sha = {it["sha"]: pr_symbol_line(cfg, it["sha"], ascend_syms) for it in batch} if ascend else {}
+        shared = (ascend_context.context_block(sorted({p for it in batch for p in paths_of(it)}), cat, include_patches=False)
+                  if ascend else "")
+        prompt_text = unassigned_prompt(cfg, batch, recs, table, shared, hits_by_sha, syms_by_sha)
+        data, _ = chat_json([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt_text}],
+                            model=MODEL_PRO, max_tokens=16000, compact=_COMPACT)
+        got = parse_judgments(data, len(batch), ascend=ascend)
+        # Re-ask once for any dropped PR or false reason=patch / missing reason
+        bad = [it for i, it in enumerate(batch, 1) if not _valid(got.get(i), hits_by_sha[it["sha"]])]
+        if bad:
+            print(f"  [analyze:other] re-asking {len(bad)} PR(s) in batch", flush=True)
+            re_text = unassigned_prompt(cfg, bad, recs, table, shared, hits_by_sha, syms_by_sha)
+            re_data, _ = chat_json([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": re_text}],
+                                   model=MODEL_PRO, max_tokens=12000, compact=_COMPACT)
+            re_got = parse_judgments(re_data, len(bad), ascend=ascend)
+            by_sha_fix = {it["sha"]: re_got.get(i) for i, it in enumerate(bad, 1) if re_got.get(i)}
+        else:
+            by_sha_fix = {}
+        results: dict[str, dict] = {}
+        for i, it in enumerate(batch, 1):
+            hits = hits_by_sha[it["sha"]]
+            ans = by_sha_fix.get(it["sha"]) or got.get(i) or {}
+            if ascend:
+                verdict, vreason, why = patch_verdict(ans.get("verdict"), ans.get("verdict_reason") or "没有得到明确的结论",
+                                                      hits, ans.get("reason"))
+                results[it["sha"]] = {"category": ans.get("category"), "verdict": verdict, "reason": why,
+                                      "verdict_reason": vreason, "patch_hits": hits,
+                                      "verdict_version": OTHER_ANALYSIS_VERSION, "context": context}
+            else:
+                results[it["sha"]] = {"category": ans.get("category"), "verdict_version": OTHER_ANALYSIS_VERSION,
+                                      "context": context}
+        return results
+
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(batches)))) as ex:
+        for res_map in ex.map(run_batch, batches):
+            for it in todo:
+                if it["sha"] in res_map:
+                    it.update(res_map[it["sha"]])
+    if ascend:
+        ok = sum(1 for it in todo if it.get("verdict") and it.get("category"))
+    else:
+        ok = sum(1 for it in todo if it.get("category"))
+    return ok, len(todo) - ok
