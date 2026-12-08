@@ -211,10 +211,10 @@ def parse_annotation(item: dict) -> dict:
     }
 
 
-def analyze_batch(cfg: ProjectConfig, recs: list[dict]) -> dict[str, dict]:
-    cards = [_card(r) for r in recs]
+def _annotate(recs: list[dict]) -> dict[str, dict]:
+    """One call for ``recs``: ``{sha: annotation}`` for the commits the answer covers."""
     data, _ = chat_json([{"role": "system", "content": _SYSTEM},
-                         {"role": "user", "content": _user_prompt(cards)}],
+                         {"role": "user", "content": _user_prompt([_card(r) for r in recs])}],
                         model=MODEL_PHASE1, max_tokens=MAX_TOKENS, compact=_COMPACT)
     out: dict[str, dict] = {}
     for item in (data or {}).get("commits", []):  # type: ignore[union-attr]
@@ -224,6 +224,14 @@ def analyze_batch(cfg: ProjectConfig, recs: list[dict]) -> dict[str, dict]:
         rec = next((r for r in recs if r["sha"].startswith(sha12)), None)
         if rec is not None:
             out[rec["sha"]] = settle_product_code(parse_annotation(item), rec)
+    return out
+
+
+def analyze_batch(cfg: ProjectConfig, recs: list[dict]) -> dict[str, dict]:
+    out = _annotate(recs)
+    missing = [r for r in recs if r["sha"] not in out]
+    if missing and len(missing) < len(recs):       # the answer dropped some commits: ask for those once more
+        out.update(_annotate(missing))
     unanswered = [r for r in recs if (out.get(r["sha"]) or {}).get("breaking_unjudged")]
     if unanswered:
         _reask_breaking(cfg, unanswered, out)
