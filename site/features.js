@@ -66,12 +66,12 @@
     return data;
   }
 
-  async function findBase() {
-    for (const cand of ['../data/', '/triton-report/data/', 'data/']) {
-      try { const r = await fetch(cand + MANIFEST_OF('triton'), { method: 'HEAD' }); if (r.ok) return cand; } catch (e) { /* next */ }
-    }
-    return 'data/';
-  }
+  /** Where the data directory is, relative to the page.  The dev server serves the repository
+   *  (site/ next to data/); GitHub Pages serves site/* next to data/ (…/triton-report/features.html). */
+  const dataBase = () => {
+    const dir = location.pathname.replace(/[^/]*$/, '');
+    return dir.endsWith('/site/') ? dir + '../data/' : dir + 'data/';
+  };
   const MANIFEST_OF = (p) => `projects/${p}/features/_ranges.json`;
   const INDEX_OF = (p, r) => `projects/${p}/features/ranges/${r}/index.json`;
 
@@ -381,7 +381,7 @@
   }
 
   (async function init() {
-    BASE = await findBase();
+    BASE = dataBase();
     window.addEventListener('hashchange', render);
     await render();
   })();
