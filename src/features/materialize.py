@@ -4,6 +4,7 @@ What is on disk afterwards (docs/design/01-data-model.md sections 2, 5, 6):
 
 * ``features/ranges/<label>/f-<project>-<label>-NNNN.json``  one record per feature
 * ``features/ranges/<label>/index.json``                     the list, the "other" bucket, statistics
+* ``features/_ranges.json``                                the ranges the dashboard can show
 * ``features/_assignments.json``                            every commit of the range exactly once:
                                                              in a feature or in ``other``
 * the commit records                                        ``feature_id``
@@ -26,7 +27,7 @@ from .store import now_iso, read_commit_records, read_json, write_json
 
 OTHER = "other"                      # feature_id of every commit that belongs to no feature
 ANALYSIS_FIELDS = ("what", "steps", "one_thing", "verdict", "verdict_reason", "impact", "adaptation")
-ANALYSIS_VERSION = 1        # bump when the analysis prompt changes: answers of older versions are made again
+ANALYSIS_VERSION = 2        # bump when the analysis prompt or its post-processing changes: older answers are made again
 INDEX_FIELDS = ("id", "name", "what", "verdict", "layers", "areas", "first_seen", "last_seen", "confidence", "one_thing")
 # how much a member's votes are worth for the feature's confidence
 _TRUST = {"3/3": 1.0, "复核补入": 0.8, "2/3": 0.67, "裁定": 0.5}
@@ -85,7 +86,8 @@ def build_feature(n: int, cfg: ProjectConfig, label: str, feat: dict, members: l
         **{k: (carried or {}).get(k) for k in ANALYSIS_FIELDS},
         "range": _range(label, from_sha, to_sha),
         "first_seen": min(dates) if dates else None, "last_seen": max(dates) if dates else None,
-        "commits": [{"sha": r["sha"], "date": r.get("date"), "title": r.get("title"), "pr": r.get("pr"), "votes": status}
+        "commits": [{"sha": r["sha"], "date": r.get("date"), "title": r.get("title"), "pr": r.get("pr"), "votes": status,
+                     "breaking": analysis.labels(r)["breaking"]}
                     for r, status in members],
         "layers": [k for k, _ in layers.most_common(4)],
         "areas": [k for k, _ in tags.most_common(6)],
@@ -231,17 +233,42 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
                      "other": len(others), "features": len(features_out), "frozen": index["frozen"]}
     ledger["updated_at"] = built_at
     write_json(cfg.assignments_file, ledger)
-    rebuild_catalog(cfg)
+    rebuild_all_ranges(cfg)
     return index["stats"] | {"dir": str(rdir), "frozen": index["frozen"],
                              "carried": sum(1 for f in features_out if f["provenance"].get("analyzed_at"))}
 
 
-def rebuild_catalog(cfg: ProjectConfig) -> dict:
-    """``_catalog.json``: every feature of every materialised range, from the indexes on disk."""
-    out = {"project": cfg.name, "features": []}
+RANGE_FORMAT = 2             # index.json written by this pipeline; 1 = the retired clustering pipeline
+
+def rebuild_all_ranges(cfg: ProjectConfig) -> None:
+    """The range list of every configured project, so that the dashboard can switch between
+    them (a project never run through this pipeline still lists its old ranges)."""
+    from .config import PROJECTS
+    if cfg in PROJECTS.values():
+        for other in PROJECTS.values():
+            if other.features_dir != cfg.features_dir and (other.features_dir / "ranges").is_dir():
+                rebuild_ranges(other)
+    rebuild_ranges(cfg)
+
+
+def rebuild_ranges(cfg: ProjectConfig) -> dict:
+    """``_ranges.json``: the materialised ranges of a project, from the indexes on disk -- what
+    the dashboard lists.  A range whose index was written by the retired pipeline is listed
+    with its old format, so the dashboard can say so instead of failing."""
+    out = {"project": cfg.name, "ranges": []}
     for rdir in sorted((cfg.features_dir / "ranges").iterdir()):
         index = read_json(rdir / "index.json") if (rdir / "index.json").exists() else None
-        if index:
-            out["features"] += [{"id": f["id"], "name": f["name"], "range": index["range"]} for f in index["features"]]
-    write_json(cfg.catalog_file, out)
+        if not index:
+            continue
+        new = isinstance((index.get("other_bucket") or {}).get("prs"), list)
+        spans = [(f.get("first_seen"), f.get("last_seen")) for f in index.get("features", []) if f.get("first_seen")]
+        out["ranges"].append({
+            "label": index.get("range") or rdir.name, "frozen": bool(index.get("frozen")),
+            "generated_at": index.get("generated_at"), "features": len(index.get("features", [])),
+            "format": RANGE_FORMAT if new else 1,
+            "from_date": min(a for a, _ in spans) if spans else None,
+            "to_date": max(b for _, b in spans if b) if spans else None})
+    out["ranges"].sort(key=lambda r: r["label"])
+    out["updated_at"] = now_iso()
+    write_json(cfg.ranges_file, out)
     return out

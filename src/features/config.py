@@ -49,8 +49,8 @@ class ProjectConfig:
         return self.features_dir / "_assignments.json"
 
     @property
-    def catalog_file(self) -> Path:
-        return self.features_dir / "_catalog.json"
+    def ranges_file(self) -> Path:
+        return self.features_dir / "_ranges.json"
 
 
 def _clone_path(env: str, default: str) -> Path:
