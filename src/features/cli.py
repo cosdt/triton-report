@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from . import ingest
 from .config import get_project
 from .ingest import resolve_range
-from .store import read_commit_records, write_json
+from .store import now_iso, read_commit_records, write_json
 
 
 def _print(obj) -> None:
@@ -109,12 +110,27 @@ def cmd_phase1(args) -> None:
 
 
 def cmd_ascend_context(args) -> None:
+    """Follow the latest triton-ascend main: snapshot it, rebuild the patch catalog, verify the
+    hand-written facts against it and write context.json."""
     from . import ascend_context
-    m = ascend_context.ensure_map()
+    if args.offline:
+        os.environ["FR_ASCEND_OFFLINE"] = "1"
+    meta = ascend_context.snapshot()
+    map_ = ascend_context.ensure_map()
     cat = ascend_context.build_patch_catalog()
-    print(f"map.json version {m.get('version')} at {ascend_context.ASCEND_DATA_DIR / 'map.json'}")
-    print(f"patch_catalog.json: {len(cat.get('patch_files', []))} patch files")
-    print(f"baseline: upstream {ascend_context.baseline_version()}")
+    failures = ascend_context.check_facts(map_)
+    write_json(ascend_context.ASCEND_DATA_DIR / "context.json",
+               meta | {"map_version": map_.get("version"), "checks": len(map_.get("checks", [])), "failures": failures,
+                       "patch_files": {pf["name"]: len(pf["target_files"]) for pf in cat["patch_files"]},
+                       "checked_at": now_iso()})
+    print(f"triton-ascend main {meta['commit'][:12]} ({meta['commit_date']}), based on upstream {meta['baseline']}, "
+          f"snapshot at {ascend_context.root()}")
+    print(f"map.json version {map_.get('version')}; patch files: " + ", ".join(f"{pf['name']} ({len(pf['target_files'])} files)" for pf in cat["patch_files"]))
+    print(f"facts checked: {len(map_.get('checks', []))}, failing: {len(failures)}")
+    for f in failures:
+        print("  " + f)
+    if failures:
+        sys.exit(1)
 
 
 # --------------------------------------------------------------------------- the feature pipeline
@@ -214,7 +230,9 @@ def main(argv: list[str] | None = None) -> None:
     add("phase1", cmd_phase1, "annotate commits (breaking flag; product code where the file paths do not settle it)",
         extra=[(["--force"], {"action": "store_true", "help": "re-analyse commits that already have phase1"}),
                (["--limit"], {"type": int, "default": None, "help": "analyse at most N commits (smoke test)"})])
-    add("ascend-context", cmd_ascend_context, "write ascend map.json and patch_catalog.json", project=None)
+    add("ascend-context", cmd_ascend_context,
+        "follow the latest triton-ascend main: snapshot it, rebuild the patch catalog, verify the facts of map.json", project=None,
+        extra=[(["--offline"], {"action": "store_true", "help": "do not fetch; use the last fetched triton-ascend main"})])
     add("cards", cmd_cards, "stage 1: one structured card per pull request",
         extra=[(["--force"], {"action": "store_true", "help": "rewrite cards that already exist"}),
                (["--limit"], {"type": int, "default": None, "help": "write at most N cards (smoke test)"}),

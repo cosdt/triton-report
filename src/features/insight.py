@@ -258,6 +258,13 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
     recs = read_commit_records(cfg.commits_dir)
     rdir = cfg.features_dir / "ranges" / label
     index = read_json(rdir / "index.json")
+    if cfg.has_ascend_analysis:                       # the facts the verdicts rest on must hold for the Ascend code analysed
+        stale = ascend_context.check_facts()
+        if stale:
+            m = ascend_context.meta()
+            raise SystemExit("data/ascend/map.json 的既定事实与 triton-ascend main "
+                             f"{m.get('commit', '?')[:12]}（{m.get('commit_date', '?')}）对不上，先对照昇腾代码重新核实、"
+                             "更新 map.json 再分析：\n- " + "\n- ".join(stale))
     if not index:
         raise SystemExit(f"nothing materialised in {rdir}; run materialize first")
     context = ascend_context.context_version() if cfg.has_ascend_analysis else ""
@@ -301,7 +308,9 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
         stats["flagged"], stats["flagged_unanswered"] = flagged, unanswered
     index["analysis_updated_at"] = now_iso()
     if cfg.has_ascend_analysis:                      # what the verdicts were judged against
-        index["ascend"] = {"baseline": ascend_context.baseline_version(), "map_version": ascend_context.ensure_map().get("version")}
+        m = ascend_context.meta()
+        index["ascend"] = {"baseline": ascend_context.baseline_version(), "map_version": ascend_context.ensure_map().get("version"),
+                           "commit": m.get("commit"), "commit_date": m.get("commit_date")}
     write_json(rdir / "index.json", index)
     rebuild_all_ranges(cfg)
     if stats["failed"]:
