@@ -164,7 +164,7 @@ data/
 {"range": "v3.8.0..v3.9.0", "project": "triton", "frozen": true, "generated_at": "…",
  "from_sha": "…", "to_sha": "…", "total_commits": 684,
  "features": [
-   {"id": "…", "name": "…", "what": "一句话", "verdict": "需要适配", "one_thing": "是",
+   {"id": "…", "name": "…", "what": "一句话", "verdict": "需要适配", "verdict_reason": "…", "one_thing": "是",
     "layers": ["…"], "areas": ["…"], "first_seen": "…", "last_seen": "…", "confidence": 1.0,
     "commit_count": 9, "impact_level": "medium", "impact_kind": "interface", "effort": "M"}
  ],

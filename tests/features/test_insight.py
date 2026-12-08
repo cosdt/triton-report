@@ -99,7 +99,7 @@ def test_a_changed_patched_file_needs_adaptation_whatever_the_model_said():
     hits = [{"path": "python/triton/compiler/compiler.py", "patches": ["triton-ascend-3.6.0.patch"]}]
     irrelevant = insight.settle_patch(insight.coerce(ANSWER | {"verdict": "与昇腾无关"}), hits)
     assert irrelevant["verdict"] == "需要适配" and irrelevant["impact"]["kind"] == "patch" and irrelevant["impact"]["level"] == "medium"
-    assert irrelevant["verdict_reason"] == "改动了被 Ascend patch 直接修改的上游文件（python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）），合入时要 rebase patch。"
+    assert irrelevant["verdict_reason"] == "改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。"
     assert irrelevant["impact"]["patch_hits"] == hits and irrelevant["adaptation"]["steps"][0]["title"] == "rebase Ascend patch"
     # the model's own, more specific reason is kept next to the fact
     not_needed = insight.settle_patch(insight.coerce(ANSWER | {"verdict": "不需要"}), hits)
@@ -112,6 +112,8 @@ def test_a_changed_patched_file_needs_adaptation_whatever_the_model_said():
     # the same rule for one PR outside every feature
     assert insight.patch_verdict(None, "没有得到明确的结论", hits) == ("需要适配", insight._patch_reason(hits), "patch")
     assert insight.patch_verdict("需要适配", "r", hits)[2] == "patch" and insight.patch_verdict("不需要", "r", []) == ("不需要", "r", None)
+    # the rule is named first, the model's own judgement is kept after it
+    assert insight.patch_verdict("不需要", "合入即可", hits) == ("需要适配", insight._patch_reason(hits) + " 模型只看改动本身时判的是「不需要」：合入即可", "patch")
 
 
 def _rec_sha(pr: int) -> str:
