@@ -3,67 +3,72 @@
  "project": "triton",
  "name": "TMA im2col 模式",
  "definition": "为 NVIDIA TMA 引入 im2col 模式：dialect 侧新增 im2col tensor descriptor 类型与 AsyncTMACopyGlobalToLocalOp 支持，driver 支持创建 im2col descriptor，并统一从 descriptor 类型推断 TMA 模式。不包含其他 TMA 模式。",
- "what": "为 NVIDIA TMA 引入 im2col 模式：新增 im2col tensor descriptor 类型，AsyncTMACopyGlobalToLocalOp 从 descriptor 类型推断 TMA 模式，driver 支持创建 im2col descriptor。",
+ "what": "为 NVIDIA TMA 引入 im2col 模式：新增 im2col tensor descriptor 类型，AsyncTMACopyGlobalToLocalOp 改为从 descriptor 类型推断模式，driver 支持创建 im2col descriptor。",
  "steps": [
-  "第一步：在 TritonNvidiaGPU dialect 为 AsyncTMACopyGlobalToLocalOp 增加 tensorMode 属性、offsets 参数与校验（#9202）",
-  "第二步：新增通用 TT_TensorDescInterface / TT_AnyTensorDescType 及 TTNG_TensorDescIm2ColType 类型（#9225）",
-  "第三步：删除 TensorModeAttr，改为从 descriptor 类型推断 TMA 模式并重写校验逻辑（#9303）",
-  "第四步：NVIDIA driver 支持 fillTMADescriptorIm2col 并在 driver.py 暴露（#9305）"
+  "第一步在 TritonNvidiaGPU dialect 为 AsyncTMACopyGlobalToLocalOp 增加 TILED/IM2COL 模式属性、offsets 参数与校验（#9202）",
+  "第二步新增通用 TensorDescInterface 与 TritonNvidiaGPU 的 TensorDescIm2ColType（#9225）",
+  "第三步删掉模式属性，desc 参数改为 TT_AnyTensorDescType，按 descriptor 类型推断模式（#9303）",
+  "第四步在 NVIDIA driver 中支持创建 im2col descriptor（#9305）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "#9225/#9303 在 lib/Dialect/Triton/IR 与 include/triton/Dialect/Triton 中新增 TT_TensorDescInterface、TT_AnyTensorDescType 并让 TT_TensorDescType 实现该接口，而昇腾 C++ 有 104 个文件包含 Triton Dialect.h、TritonAttrDefs.td 被 patch 修改；接口和类型变化可能让昇腾编译失败或需要补处理。TMA op 与 NVIDIA driver 部分本身与昇腾无关。",
+ "verdict_reason": "#9225 在 include/triton/Dialect/Triton/IR 引入 TT_TensorDescInterface 与 TT_AnyTensorDescType，而 TritonTypes.td 被 triton-ascend-3.6.0.patch 直接修改，patch 需 rebase；昇腾 136 个文件包含 Triton Dialect.h，descriptor 类型接口变化可能影响昇腾 ttir 层对 tensor descriptor 的处理。其余 AsyncTMACopyGlobalToLocalOp、TritonNvidiaGPU dialect 与 nvidia driver 改动昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "TensorDescInterface 是 Triton dialect（TT 层）的接口变更，昇腾的 TritonToStructured / TritonToLLVM 等 passes 直接使用 Triton dialect 的类型与接口；AnyTensorDescType 可能使 descriptor 类型的匹配模式失效，需要核对昇腾对 TT_TensorDescType 的处理。",
-  "kind": "interface",
+  "rationale": "TritonTypes.td 被 Ascend patch 直接修改，且新增 TensorDescInterface/AnyTensorDescType 是昇腾共享的 Triton dialect 定义变化，patch 必须 rebase，并检查昇腾 ttir passes 是否按 TT_TensorDescType 硬匹配 descriptor。",
+  "kind": "patch",
   "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/include/Dialect",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/lib/TritonMemoryAccess"
   ],
   "upstream_interfaces": [
    "TT_TensorDescInterface",
    "TT_AnyTensorDescType",
-   "TT_TensorDescType 的接口实现"
+   "TT_TensorDescType"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend 基线为 3.6.0，合入时 TritonAttrDefs.td / Traits.cpp 等 patch 文件需 rebase。"
+  "context_note": "triton-ascend main 基于上游 3.6.0，合入 3.7.0 时 triton-ascend-3.6.0.patch 需整体 rebase 到新版本。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase Triton dialect 相关 patch",
+    "title": "rebase TritonTypes.td 上的 patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "TritonAttrDefs.td、include/triton/Dialect/Triton 下的类型定义新增了 TensorDescInterface 与 AnyTensorDescType，rebase 昇腾 patch 并确认不冲突。"
+    "detail": "把昇腾对 TritonTypes.td 的修改移到新增 TT_TensorDescInterface / TT_AnyTensorDescType 之后的版本上，解决冲突。"
    },
    {
-    "title": "核对昇腾 passes 对 tensor descriptor 类型的匹配",
+    "title": "检查昇腾 C++ 对 descriptor 类型的匹配",
     "files": [
      "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/TritonToLLVM"
+     "third_party/ascend/lib/TritonMemoryAccess"
     ],
-    "detail": "检查 TritonToStructured / TritonToLLVM 中所有对 TT_TensorDescType 的 isa/dyn_cast 与类型约束，改为在适当处使用 TT_TensorDescInterface，确保 AnyTensorDescType 不会绕过昇腾的类型处理。"
-   },
-   {
-    "title": "昇腾后端重编译与 descriptor 相关测试",
-    "files": [
-     "third_party/ascend/unittest"
-    ],
-    "detail": "重编译后跑 descriptor / rewrite_tensor_descriptor_to_pointer 相关的单元测试与 e2e 用例，确认前端 descriptor 到昇腾 IR 的路径行为不变。"
+    "detail": "搜索对 TT_TensorDescType 的 isa/dyn_cast 硬匹配，若需要覆盖 im2col descriptor（当前昇腾不产生），可改为 TensorDescInterface；否则只需确认编译通过。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 下 Conversion / pytest_ut 中 tensor descriptor 相关测试",
-   "含 tl.make_tensor_descriptor 的 e2e 用例"
+   "重新构建 triton-ascend 并跑 unittest（lit/pytest_ut）确认编译与 ttir passes 正常",
+   "运行 tutorials 中的 tensor descriptor 相关用例"
   ],
   "risks": [
-   "TT_AnyTensorDescType 使原本精确匹配 TT_TensorDescType 的类型检查漏掉新类型，导致昇腾 pass 崩溃或静默错误",
-   "patch 与上游 td/接口改动冲突，rebase 成本上升"
+   "若昇腾 patch 与 #9225 在 TritonTypes.td 同一区域改动，rebase 时可能引入语义冲突"
   ]
  },
  "range": {
@@ -126,13 +131,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1c4530c3d398",
-  "analyzed_at": "2026-12-08T05:46:39Z",
+  "analyzed_at": "2026-12-08T07:39:56Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

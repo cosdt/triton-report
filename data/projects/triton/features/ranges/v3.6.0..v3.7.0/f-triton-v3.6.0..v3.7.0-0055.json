@@ -3,27 +3,53 @@
  "project": "triton",
  "name": "运行时缓存损坏容错",
  "definition": "让运行时缓存读取时能处理损坏的缓存组文件而不是抛出异常。不包含缓存机制的其他改动。",
- "what": "让运行时文件缓存在读取损坏的缓存组（grp）文件时容错返回 None，而不是抛异常。",
+ "what": "让运行时缓存读取时能容忍损坏的缓存组文件，出错返回 None 而不是抛异常。",
  "steps": [
-  "在 python/triton/runtime/cache.py 中把读取 grp 组文件的 open+json.load 包进 try/except，出错返回 None（#8923）。"
+  "把 python/triton/runtime/cache.py 中读取 grp 组文件的 open+json.load 包进 try/except，出错时返回 None（#8923）。"
  ],
  "one_thing": "是",
- "verdict": "不需要",
- "verdict_reason": "只改了 python/triton/runtime/cache.py 的读取容错，昇腾 import triton.runtime 的 cache 模块，合入后直接获得容错行为；cache.py 未被 Ascend patch 直接修改，不需要改昇腾代码。",
+ "verdict": "需要适配",
+ "verdict_reason": "唯一的改动落在 python/triton/runtime/cache.py，而这个文件被 triton-ascend-3.6.0.patch 直接修改；昇腾后端 import triton.runtime.cache，rebase 到 3.7.0 时该处 patch 可能冲突，需要重新对齐。",
  "impact": {
-  "level": "low",
-  "rationale": "",
-  "kind": null,
-  "affected_components": [],
-  "upstream_interfaces": [],
+  "level": "medium",
+  "rationale": "cache.py 被 Ascend patch 直接修改，上游在同一文件改动后 patch 需 rebase；改动本身是容错增强，昇腾合入后无需补实现。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "triton.runtime.cache"
+  ],
   "patch_conflict_risk": "low",
-  "context_note": ""
+  "context_note": "若 Ascend patch 触碰的是 cache.py 中 grp 读取附近区域则冲突风险升高，需在 rebase 时核对。",
+  "patch_hits": [
+   {
+    "path": "python/triton/runtime/cache.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "S",
-  "steps": [],
-  "tests": [],
-  "risks": []
+  "steps": [
+   {
+    "title": "rebase cache.py 上的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把对应 patch 段落到 3.7.0 的 cache.py 上重放，确认与 #8923 的 try/except 改动不冲突，冲突则手工合并并保持昇腾侧修改语义不变。"
+   }
+  ],
+  "tests": [
+   "跑 third_party/ascend/unittest/reuse_ut 和 pytest_ut 中的缓存相关用例，确认缓存读写与复用行为正常",
+   "构造损坏的 grp 缓存文件验证昇腾运行时不抛异常、能回退重建缓存"
+  ],
+  "risks": [
+   "patch 重放时上下文偏移导致冲突，需人工确认昇腾侧改动未被破坏",
+   "昇腾 reuse 模块若依赖 grp 读取失败的异常行为，容错后行为会改变（概率低，需验证）"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -55,13 +81,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "4169358e490e",
-  "analyzed_at": "2026-12-08T05:48:40Z",
+  "analyzed_at": "2026-12-08T07:42:15Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

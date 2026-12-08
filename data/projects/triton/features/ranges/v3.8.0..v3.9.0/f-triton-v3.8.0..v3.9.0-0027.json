@@ -3,28 +3,29 @@
  "project": "triton",
  "name": "前端切片索引语义收紧",
  "definition": "收紧切片索引语义（BC-breaking）：所有维度已索引后再出现全切片时报 too many indices，None/newaxis 只增加输出维度，expand_dims 增加越界检查。不含其他前端修复。",
- "what": "收紧前端切片索引语义：索引维度数超过源张量 rank 时报 too many indices，None/newaxis 只增加输出维度，expand_dims 对越界 axis 报错。",
+ "what": "收紧前端切片索引语义：所有维度已索引后再出现全切片时抛 too many indices，None/newaxis 只增加输出维度，expand_dims 对越界 axis 报错。",
  "steps": [
-  "单步完成：在 core.py 的切片索引逻辑中追踪已索引源维度数并抛 too many indices，None/unsqueeze 只增加输出维度；semantic.expand_dims 越界改为 ValueError；新增回归测试（#10429）"
+  "单个 PR #10429 完成全部收紧：core.py 中追踪已索引的源维度数并在超出源 rank 时 raise ValueError('too many indices')，None/unsqueeze 只增加输出维度，semantic.expand_dims 对越界 axis 抛 ValueError，并新增回归测试。"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/language/core.py 和 semantic.py，昇腾 language 扩展直接 import 这些模块，且两个文件都被 triton-ascend-3.6.0.patch 直接修改；昇腾基线是 3.6.0，升到 3.8/3.9 时 patch 需 rebase，且这是 BC-breaking 的默认行为变化，需验证昇腾 tla/cann 扩展中的切片与 expand_dims 用法是否越界。",
+ "verdict_reason": "改动落在 python/triton/language/core.py 和 semantic.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，昇腾合入时必须 rebase patch；此外这是 BC-breaking 的默认行为变化，昇腾的 language 扩展（cann/tla 直接 import core/semantic）和已有 kernel 的切片写法可能触发新的 too many indices 错误。",
  "impact": {
   "level": "medium",
-  "rationale": "core.py 与 semantic.py 被 Ascend patch 直接修改，上游同文件变化必须 rebase patch；语义收紧本身昇腾合入即可生效，无新增 op/API 需要实现，但要确认昇腾自己的 language 扩展和测试不依赖旧的宽松行为。",
+  "rationale": "#10429 修改了 core.py（切片索引计数）和 semantic.py（expand_dims 越界检查），二者均为 Ascend patch 直接修改的文件，需要 rebase；同时新的报错行为会影响依赖宽松切片语义的昇腾 kernel / 测试。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/language",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/unittest",
+   "third_party/ascend/tutorials"
   ],
   "upstream_interfaces": [
-   "triton.language.core（张量切片索引语义）",
-   "triton.language.semantic.expand_dims"
+   "triton.language.core 切片索引语义（too many indices 校验）",
+   "triton.language.semantic.expand_dims 越界行为"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾当前基线为 3.6.0，该 PR 属 3.8→3.9 区间，需在升级基线时一并 rebase patch。",
+  "context_note": "昇腾 main 对应上游 3.6.0，跨版本合入时该 PR 与 patch 中 core.py/semantic.py 的改动区域可能重叠，需逐处合并。",
   "patch_hits": [
    {
     "path": "python/triton/language/core.py",
@@ -44,28 +45,29 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新基线",
+    "title": "rebase Ascend patch 中的 core.py / semantic.py 改动",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把对 core.py / semantic.py 的 Ascend patch 应用到含 #10429 的新版本上，解决切片索引逻辑附近的冲突，保持昇腾修改不丢。"
+    "detail": "把 patch 应用到含 #10429 的上游源码上，解决 core.py 切片逻辑与 semantic.expand_dims 附近的冲突，保持昇腾新增的语义不变。"
    },
    {
-    "title": "验证昇腾 language 扩展与新语义兼容",
+    "title": "排查昇腾 kernel 与测试中的宽松切片写法",
     "files": [
      "third_party/ascend/language",
-     "third_party/ascend/unittest"
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
     ],
-    "detail": "检查 tla/cann 扩展及昇腾单测中切片与 expand_dims 用法，确认没有依赖旧的 too-many-indices 静默行为或越界 axis 静默追加。"
+    "detail": "运行 language 单测、tutorial 和 unittest，找出依赖旧的 None/全切片宽容行为的用例，改为显式、合法的索引写法。"
    }
   ],
   "tests": [
-   "跑上游新增的 #10429 回归测试（python/test/unit/language 切片索引相关）",
-   "跑 third_party/ascend/unittest 中 tla_ut 与 language 相关用例"
+   "上游 python/test/unit/language 中 #10429 新增的回归测试在昇腾后端下的对应版本",
+   "third_party/ascend/unittest 与 tutorials 全量跑通，确认无 too many indices 误报"
   ],
   "risks": [
-   "patch 在 core.py 切片索引附近与新逻辑冲突，rebase 时可能丢改动",
-   "昇腾 tla/cann 内部若依赖旧宽松语义（越界 expand_dims 静默追加），合入后行为变化"
+   "昇腾 cann/tla 扩展内部若用了超出 rank 后再全切片的写法，会在合入后直接报错",
+   "patch rebase 时 core.py 冲突合并不当可能同时破坏上游新校验和昇腾扩展行为"
   ]
  },
  "range": {
@@ -98,13 +100,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8ee594e4ad1c",
-  "analyzed_at": "2026-12-08T04:07:12Z",
+  "analyzed_at": "2026-12-08T07:31:40Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

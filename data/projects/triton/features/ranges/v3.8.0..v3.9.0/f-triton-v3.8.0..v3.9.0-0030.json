@@ -3,30 +3,28 @@
  "project": "triton",
  "name": "TensorDescriptor stride 对齐校验",
  "definition": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验，并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 类型问题。只含 descriptor 对齐校验改动。",
- "what": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验（静态编译期 + iisan 动态断言），并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 类型问题。",
+ "what": "为 device 侧 tl.make_tensor_descriptor 增加 16 字节 stride 对齐校验（静态 stride 编译期报错，iisan 模式下动态 stride 设备端断言），并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 标量提升问题。",
  "steps": [
-  "#11706：修复 Gluon Hopper TMA 对齐检查中标量被过早装箱导致 unsigned 类型检查失败的问题（#11706）",
-  "#10931：在 semantic.py 中新增静态 stride 对齐检查和 iisan 模式下的动态检查，并在 Gluon Hopper TMA descriptor 路径调用（#10931）"
+  "先修复 Gluon Hopper TMA 对齐检查中常量被过早装箱导致 unsigned 坐标检查失败的问题（#11706）。",
+  "再在 semantic.py 新增静态/动态 stride 的 16 字节对齐校验，并在 Gluon Hopper TMA descriptor 路径接入、更新测试（#10931）。"
  ],
- "one_thing": "是",
+ "one_thing": "是：两个 PR 都是围绕 tensor descriptor 的 stride 对齐校验（一个是 Gluon TMA 检查的修复，一个是前端校验本体）。",
  "verdict": "需要适配",
- "verdict_reason": "semantic.py 被 triton-ascend-3.6.0.patch 直接修改，#10931 在其中新增了 _check_tensor_descriptor_alignment_static 等函数，rebase 时必然冲突；同时昇腾 language 直接 import triton.language.semantic，新的 16 字节 stride 校验会让昇腾上不满足对齐的 make_tensor_descriptor 用例编译报错，需验证昇腾是否适用该约束。",
+ "verdict_reason": "#10931 直接修改了被 triton-ascend-3.6.0.patch 修改的 python/triton/language/semantic.py，patch 必须随之 rebase；并且它给 device 侧 make_tensor_descriptor 加了新的默认校验（静态 stride 不对齐直接抛 ValueError），昇腾后端通过 triton.language 直接继承该行为，且昇腾是否有相同的 16 字节 stride 要求需核实。#11706 只改 Gluon nvidia/hopper/tma.py，昇腾不接入 Gluon，不受影响。",
  "impact": {
   "level": "medium",
-  "rationale": "上游在被 Ascend patch 修改的 python/triton/language/semantic.py 中新增了对齐校验函数，需要 rebase patch；且该默认行为变化（编译期抛 ValueError）直接作用于昇腾前端路径。",
+  "rationale": "semantic.py 是昇腾 patch 直接修改的文件，#10931 在其中新增 _check_tensor_descriptor_alignment_static / _iisan_check_tensor_descriptor_alignment 并改变 make_tensor_descriptor 的默认行为；合入后必须 rebase patch 并确认 16 字节 stride 校验对昇腾 device 侧 descriptor 语义是否正确。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch",
-   "third_party/ascend/language",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/op_dtype_config.py"
   ],
   "upstream_interfaces": [
-   "triton.language.semantic.make_tensor_descriptor",
-   "_check_tensor_descriptor_alignment_static",
-   "_iisan_check_tensor_descriptor_alignment"
+   "triton.language.semantic.make_tensor_descriptor 的新增 16 字节 stride 对齐校验"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为 3.6.0，合入该特性需在 triton-ascend-3.6.0.patch 基础上 rebase semantic.py 的改动。",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.9.0 时 patch 需整体 rebase，semantic.py 上昇腾对 make_tensor_descriptor / descriptor 相关语义的改动（如有）与新校验可能交叠。",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -40,35 +38,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase semantic.py 的 Ascend patch",
+    "title": "rebase semantic.py 上的 Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "合入 #10931 后重打 semantic.py 的 patch，确保新增的对齐检查函数与昇腾的修改共存。"
+    "detail": "将 patch 中对 python/triton/language/semantic.py 的改动重新应用到含 #10931 的上游代码，保留昇腾对 descriptor / dtype 语义的定制，同时保留新的 _check_tensor_descriptor_alignment_static。"
    },
    {
-    "title": "评估 16 字节 stride 对齐约束对昇腾的影响",
+    "title": "核实并按需调整昇腾侧的 stride 对齐要求",
     "files": [
      "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/language"
+     "third_party/ascend/backend/op_dtype_config.py"
     ],
-    "detail": "昇腾 NPU 的 make_tensor_descriptor 是否要求同样的 16 字节非连续 stride 对齐；若不适用需在昇腾路径跳过或放宽该校验，避免合法 kernel 被编译期拒绝。"
-   },
-   {
-    "title": "验证 iisan 动态断言不被昇腾触发",
-    "files": [
-     "third_party/ascend/backend/compiler.py"
-    ],
-    "detail": "昇腾不接入上游 sanitizer，确认 TRITON_INSTRUMENTATION_MODE=iisan 下的设备端断言不会进入昇腾编译路径。"
+    "detail": "确认昇腾 device 侧 make_tensor_descriptor 生成的 TMA/UB 访问是否同样要求非连续 stride 16 字节对齐；若昇腾要求不同（如无此限制或限制更宽），在昇腾 language/backend 中覆盖或放宽该校验，避免上游默认校验误杀昇腾合法 kernel。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_tensor_descriptor.py 移植到 third_party/ascend/unittest 并在昇腾上运行",
-   "make_tensor_descriptor 相关昇腾 e2e 用例回归，重点覆盖非对齐 stride 场景"
+   "python/test/unit/language/test_tensor_descriptor.py（昇腾适配版）",
+   "third_party/ascend/unittest/pytest_ut 下 descriptor 相关用例",
+   "tutorials 中使用 make_tensor_descriptor 的用例（如 09-persistent-matmul.py、10-gather-2d-simd.py）"
   ],
   "risks": [
-   "昇腾若允许非 16 字节对齐 stride，静态校验会误报编译错误",
-   "patch rebase 冲突处理不当可能丢失昇腾在 semantic.py 中的既有修改"
+   "新的编译期 ValueError 会把昇腾上原本可运行的非 16 字节对齐 descriptor kernel 变成编译失败",
+   "iisan（TRITON_INSTRUMENTATION_MODE=iisan）相关断言依赖上游 sanitizer 插桩路径，昇腾不接入，需确认该分支在昇腾后端不会被触发或能安全跳过",
+   "patch rebase 时昇腾对 semantic.py 的自定义改动与新检查函数可能产生合并冲突"
   ]
  },
  "range": {
@@ -114,13 +107,13 @@
  ],
  "confidence": 0.9,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f797f910b2ec",
-  "analyzed_at": "2026-12-08T04:07:27Z",
+  "analyzed_at": "2026-12-08T07:31:57Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

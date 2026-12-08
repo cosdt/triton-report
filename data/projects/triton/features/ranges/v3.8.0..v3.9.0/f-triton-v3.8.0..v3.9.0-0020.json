@@ -3,39 +3,34 @@
  "project": "triton",
  "name": "LLVM 依赖升级与 API 适配",
  "definition": "多次升级 Triton 的 LLVM 依赖并适配上游 MLIR/LLVM API 变更，含一次触发 ptxas bug 的回退及为 LLVM 24 做的 PassInfoMixin 调整。不含 AMD 独立 codegen 库的 LLVM pin。",
- "what": "多次升级 Triton 的 LLVM/MLIR 依赖并适配上游 API 变更（含一次因 ptxas bug 的回退和为 LLVM 24 做的 PassInfoMixin 准备）。",
+ "what": "把 Triton 的 LLVM 依赖多次向前升级并适配随之而来的 MLIR/LLVM API 变化（含一次因 ptxas bug 的回退和为 LLVM 24 做的 PassInfoMixin 准备）。",
  "steps": [
-  "将 LLVM 依赖升级到 llvm-project@850a2b1b，并适配 RegionSuccessor、ROCDL 等 MLIR API 变化（#10739）",
-  "为 LLVM 24 做准备，把 BreakStructPhiNodesPass 的 PassInfoMixin 换成 OptionalPassInfoMixin（#11046）",
-  "将 LLVM pin 固定到 b010a18d，适配 MLIR/LLVM API 并为更严格的 NVPTX 增加 masked 整数除法展开 pass（#11163）",
-  "NFC 清理 WarpSpecialization 中已弃用的 OpBuilder::create<T> 写法（#11315）",
-  "升级到 llvm-project@ce3529423abd，NVPTX shortptr 改为通过 ABI 名称选择，translateLLVMIRToASM/createTargetMachine 等接口增加 abi 参数（#11421）",
-  "因触发 ptxas bug 回退 LLVM 版本升级，恢复 abi 相关签名与 set_short_ptr（#11506）"
+  "升级 LLVM 到 850a2b1b975c，适配 RegionSuccessor、ROCDL barrier/BufferOps 等 API（#10739）",
+  "为 LLVM 24 移除 raw PassInfoMixin 做准备，BreakStructPhiNodesPass 改用 OptionalPassInfoMixin（#11046）",
+  "把 LLVM pin 到 b010a18d，新增 NVIDIA masked div/rem 展开、修 AMD TDMUtility 并适配 LLVMDILocalVariable/RegisterTritonDialects 等 API（#11163）",
+  "[NFC] 把 PartitionBuilder 中弃用的 OpBuilder::create<T> 改为 T::create（#11315）",
+  "升级到 ce3529423abd，shortptr 改经 ABI 名选择，translateLLVMIRToASM/createTargetMachine 增加 abi 参数（#11421）",
+  "回退 #11277 的 LLVM 升级（触发 ptxas bug），恢复 abi 参数相关签名与 set_short_ptr（#11506）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "LLVM pin 与 llvm-info.json 变化会直接改变昇腾构建所用的 LLVM 基线（昇腾还有自己的 llvm_patch_*.patch 需要跟着 rebase）；同时 python/src/llvm.cc 中 createTargetMachine/translateLLVMIRToASM 的签名变化是昇腾 triton_ascend.cc/ascend_ir.cc 绑定和 TritonToLLVM 编译路径依赖的上游 C++ API，且 bin/RegisterTritonDialects.h 被 Ascend patch 直接修改、在 #11163 中发生变化。",
+ "verdict_reason": "#11163 修改了 bin/RegisterTritonDialects.h，该文件被 triton-ascend-3.6.0.patch 直接修改以注册 Ascend dialect，升级时要 rebase patch；同时 cmake/llvm-info.json、python/src/llvm.cc 中 translateLLVMIRToASM/createTargetMachine 签名（先加 abi 参数、后在 #11506 回退）和 attach_datalayout 接口的变化会影响昇腾后端基于上游 LLVM 绑定的编译路径（third_party/ascend/build 构建脚本、backend/compiler.py 调用 triton._C.libtriton）。",
  "impact": {
   "level": "medium",
-  "rationale": "上游 LLVM 版本多次升级并修改昇腾依赖的 C++ API（createTargetMachine、translateLLVMIRToASM 的 abi 参数先加后又回退）、MLIR 接口（RegionSuccessor 等），并改动了被 patch 修改的 RegisterTritonDialects.h；昇腾需同步升级 LLVM 基线、rebase llvm patch 和 triton-ascend patch，并适配自身 TritonToLLVM/绑定代码。",
-  "kind": "interface",
+  "rationale": "特性成员 #11163 改动 bin/RegisterTritonDialects.h（Ascend patch 直接修改的文件），并且 LLVM pin 变化及 python/src/llvm.cc 中 createTargetMachine/translateLLVMIRToASM、attach_datalayout 等接口变化会影响昇腾基于上游 LLVM 构建与绑定的编译链路。",
+  "kind": "patch",
   "affected_components": [
-   "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/backend/launcher_src",
-   "third_party/ascend/triton_ascend.cc",
-   "third_party/ascend/ascend_ir.cc",
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/patch/llvm_patch_*.patch"
+   "third_party/ascend/build/setup_patch.py",
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "translateLLVMIRToASM / createTargetMachine 签名（abi 参数）",
-   "MLIR RegionSuccessor API",
-   "PassInfoMixin → OptionalPassInfoMixin（LLVM 24）",
-   "bin/RegisterTritonDialects.h",
-   "cmake/llvm-info.json LLVM pin"
+   "cmake/llvm-info.json LLVM pin",
+   "triton._C.libtriton 的 translateLLVMIRToASM / createTargetMachine / attach_datalayout 签名",
+   "bin/RegisterTritonDialects.h 的 dialect 注册方式"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，合入 3.9.0 需一次性跨越多次 LLVM 升级，最终状态以 #11506 回退后的版本为准；昇腾的 llvm_patch_f6ded0b.patch 与 proton_patch.patch 均建立在上游 LLVM pin 之上。",
+  "context_note": "triton-ascend main 基于上游 3.6.0，本特性来自 v3.8.0..v3.9.0，跳版本合并时 LLVM pin 已多次变动，需以最终状态（#11506 回退后）为准；昇腾自己的 llvm_patch_*.patch 也要针对新的 LLVM 版本重新验证。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -49,42 +44,41 @@
   "effort": "M",
   "steps": [
    {
-    "title": "升级 LLVM 基线并 rebase LLVM/Proton patch",
-    "files": [
-     "third_party/ascend/patch/llvm_patch_f6ded0b.patch",
-     "third_party/ascend/patch/proton_patch.patch",
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
-    ],
-    "detail": "按 #11506 回退后的 llvm-info.json 版本更新昇腾构建的 LLVM 版本，重放 llvm 与 proton patch，解决 RegionSuccessor 等 API 变化引起的 Proton/昇腾代码编译问题。"
-   },
-   {
-    "title": "适配上游 C++ 绑定与编译接口变化",
-    "files": [
-     "third_party/ascend/triton_ascend.cc",
-     "third_party/ascend/ascend_ir.cc",
-     "third_party/ascend/lib/TritonToLLVM",
-     "third_party/ascend/backend/launcher_src"
-    ],
-    "detail": "对照 python/src/llvm.cc 最终接口（#11421 加 abi 参数、#11506 又回退）确认 createTargetMachine/translateLLVMIRToASM 调用签名；若昇腾代码使用了 deprecated OpBuilder::create<T> 或 PassInfoMixin，按 #11046/#11315 的方式改为 OptionalPassInfoMixin 与 T::create，为后续 LLVM 24 预留。"
-   },
-   {
-    "title": "rebase RegisterTritonDialects.h 上的 Ascend patch",
+    "title": "rebase Ascend patch 到新的上游源码",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "bin/RegisterTritonDialects.h"
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "#11163 改动了被 patch 修改的 RegisterTritonDialects.h，重新应用注册 Ascend dialect 的 patch 并确认 triton-opt 注册正常。"
+    "detail": "#11163 改了 bin/RegisterTritonDialects.h 以适配新 MLIR API，把 Ascend dialect 注册的 patch 段 rebase 到新版本，并重新生成 dev patch。"
+   },
+   {
+    "title": "对齐 LLVM 版本与昇腾 LLVM patch",
+    "files": [
+     "third_party/ascend/patch/llvm_patch_*.patch",
+     "third_party/ascend/build/build_npuir.py"
+    ],
+    "detail": "按上游最终的 llvm-info.json pin（#11506 回退后的版本）同步昇腾构建所用的 LLVM，重放并修正 llvm_patch_*.patch。"
+   },
+   {
+    "title": "核对昇腾后端对 libtriton LLVM 接口的调用",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/ascend_ir.cc",
+     "third_party/ascend/triton_ascend.cc"
+    ],
+    "detail": "确认 createTargetMachine/translateLLVMIRToASM/attach_datalayout 的最终签名（#11421 加 abi 参数后 #11506 回退）与昇腾调用一致，如有差异按最终上游签名修改。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 全量 lit 测试（重点 Conversion/）",
-   "python/test/unit/language 对应昇腾 pytest_ut",
-   "端到端 kernel 编译与运行冒烟，确认 TritonToLLVM 与 launcher 生成在新 LLVM 下正确"
+   "third_party/ascend/unittest 全量 lit/pytest（Conversion、Analysis 等）",
+   "third_party/ascend/tutorials 01~10 端到端跑通",
+   "AOT 工具 third_party/ascend/tools/npu 编译验证",
+   "编译复用(reuse)与 BlockBatching 相关 pytest_ut"
   ],
   "risks": [
-   "新 LLVM 的 NVPTX/AA 问题在昇腾设备侧（bishengir）无对应验证，可能出现昇腾专有编译失败",
-   "多次 LLVM 升级叠加，patch 冲突面大，回退 PR（#11506）使中间状态 API 不一致，容易适配错版本",
-   "OptionalPassInfoMixin 变更在旧 LLVM 上不可用，需确认昇腾实际使用的 LLVM 版本是否支持"
+   "昇腾 AscendNPU-IR 子仓库与新版 LLVM/MLIR API 不兼容，需要额外适配",
+   "patch rebase 后 dialect 注册遗漏导致 triton-opt 无法识别 Ascend dialect",
+   "跳版本合并（3.6.0→3.9.0）时本特性与其他上游改动交织，难以单独验证"
   ]
  },
  "range": {
@@ -168,13 +162,13 @@
  ],
  "confidence": 0.94,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "5d82b4fcb877",
-  "analyzed_at": "2026-12-08T04:06:41Z",
+  "analyzed_at": "2026-12-08T07:31:01Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

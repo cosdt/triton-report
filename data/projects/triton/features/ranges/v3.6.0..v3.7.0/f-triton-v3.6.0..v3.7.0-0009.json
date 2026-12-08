@@ -3,30 +3,19 @@
  "project": "triton",
  "name": "ConSan 缓冲区别名检查",
  "definition": "ConSan sanitizer 的持续工作：引入 BufferRegionAnalysis 并构建 AliasingMatrix 支持缓冲区别名检查，优化编译时间，修复死锁误报，改进 TMEM 分配识别，并在启用时关闭溢出检查。不包含其他 sanitizer。",
- "what": "为 ConSan sanitizer 引入 BufferRegionAnalysis 和 AliasingMatrix 支持缓冲区别名检查，并优化编译时间、修复死锁误报、改进 TMEM 分配识别、启用时关闭溢出检查。",
+ "what": "上游 ConSan sanitizer 引入 BufferRegionAnalysis 与 AliasingMatrix 支持缓冲区别名检查，并优化编译时间、修复死锁误报、改进 TMEM 分配识别、启用时关闭溢出检查。",
  "steps": [
-  "改进 ConSan 插桩 lowering 对所有 tmem 分配的识别（#8787）",
-  "引入独立的 BufferRegionAnalysis 分析 shmem/tmem 缓冲区域，并重构 FunctionBuilder/Utility 接口（#8837）",
-  "在 NVIDIA 后端 compiler.py 中，ConSan 启用时关闭溢出检查（#8940）",
-  "基于 BufferRegion 构建 AliasingMatrix，替换 Instrument dialect 的 buffer 描述 op 并扩展 NVIDIA GPU op 接口，支持别名可见性检查（#8939）",
-  "修复死锁误报：BarrierExpectOp 记为一次 arrive，tma.async_copy 的 barrier 计数改为 0（#9046）",
-  "优化编译时间：buffer 无别名时不生成 alias matrix（#9240）"
+  "改进 ConSan 插桩转 LLVM 时对 tensor memory 分配的识别（#8787）",
+  "新增 BufferRegionAnalysis 及其测试 pass，重构 FunctionBuilder/Utility 接口（#8837）",
+  "在 NVIDIA 后端 compiler.py 中 ConSan 启用时关闭溢出检查（#8940）",
+  "基于 BufferRegion 构建 AliasingMatrix，替换/扩展 TritonInstrument dialect 的 op 与 FunctionBuilder 接口，扩展 TritonNvidiaGPU op 接口（#8939）",
+  "修复死锁误报：BarrierExpectOp 记 arrive 计数、调整 tma.async_copy 的 barrier 计数（#9046）",
+  "优化编译时间：buffer 无别名时不生成 alias matrix，新增 hasNonTrivialAliasing 与缓存路径（#9240）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "ConSan 本身是昇腾不接入的上游 sanitizer，改动主体（TritonInstrument dialect、lib/Analysis/BufferRegion、NVIDIA 后端、TritonInstrumentToLLVM）昇腾都用不到；但该特性改动了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（注册测试/插桩相关 pass），按规则需 rebase triton-ascend-3.6.0.patch，逻辑上昇腾无适配工作。",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "level": "medium",
-  "rationale": "RegisterTritonDialects.h 被该特性修改（注册新的 pass/dialect），而它同时被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，同步上游时 patch 会冲突，需要 rebase；ConSan 相关逻辑本身昇腾不使用。",
-  "kind": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
-  ],
-  "upstream_interfaces": [
-   "bin/RegisterTritonDialects.h"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为 3.6.0，该特性属于 3.6.0..3.7.0 区间，rebase 目标为后续 dev/发布 patch。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -34,27 +23,32 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ]
+  ],
+  "level": "medium",
+  "kind": "patch",
+  "rationale": "全部改动落在 ConSan sanitizer 专属的 TritonInstrument dialect/passes、TritonInstrumentToLLVM lowering、NVIDIA 后端 compiler.py 和上游测试里；昇腾不接入上游 sanitizer（自己的 --enable-sanitizer 与其无关），也不走 lib/Conversion 下的 lowering，且成员 PR 未触及 RegisterTritonDialects.h 或 AxisInfo 等昇腾依赖的接口。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新上游",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "bin/RegisterTritonDialects.h"
+     "third_party/ascend/patch"
     ],
-    "detail": "该特性在 RegisterTritonDialects.h 注册 BufferRegion 测试 pass 及 Instrument 相关内容，与 Ascend dialect 注册的 patch 位置重叠，rebase 时保留双方注册，不改昇腾逻辑。"
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
-  "tests": [
-   "构建 triton-ascend dev 版本确认 patch 干净应用",
-   "third_party/ascend/unittest 冒烟测试"
-  ],
-  "risks": [
-   "RegisterTritonDialects.h 注册列表合并时漏掉 Ascend dialect 注册导致 ascend pass 无法加载"
-  ]
+  "tests": [],
+  "risks": []
  },
  "range": {
   "from": "v3.6.0",
@@ -135,13 +129,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "d9fea53c3bf7",
-  "analyzed_at": "2026-12-08T05:46:19Z",
+  "analyzed_at": "2026-12-08T07:39:36Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

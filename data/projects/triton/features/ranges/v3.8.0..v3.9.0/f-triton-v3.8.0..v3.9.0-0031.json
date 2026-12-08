@@ -3,17 +3,17 @@
  "project": "triton",
  "name": "triton_kernels 算子库改进",
  "definition": "持续改进 triton_kernels：FP4/MX 布局转换融合、matmul 启发式与调优约束、topk 任意宽度、mixed FP8 matmul、元数据修复、去除 PyTorch 导入依赖等。包含 kernels 层的修复与优化；不含 CLC 编译器实现。",
- "what": "持续改进 triton_kernels 算子库：FP4/MX 布局转换融合、matmul 启发式与调优约束、topk 任意宽度、mixed FP8 matmul、元数据修复、去除 PyTorch 导入依赖等。",
+ "what": "持续改进上游 triton_kernels 算子库：FP4/MX 布局转换融合、matmul 启发式与调优约束、topk 任意宽度、mixed FP8 matmul、元数据修复、去除 PyTorch 导入依赖等。",
  "steps": [
-  "修复与清理基础问题：移除空 pad 变通(#10623)、修复 reduce 元数据大张量(#10776)、topk FPSan padding(#10814)、topk stride 不再 constexpr 导致重编译(#10875)",
-  "Blackwell/NVIDIA matmul 启发式与正确性修复：RDNA MXFP4 配置(#10810)、避免输出 TMA 累加(#10873)、激活 scale padding 置零(#11030)、GB300 NVFP4 tile(#11080)、warp 下限(#11253)、NVFP4 tile 选择(#11171)、MXFP 融合输出 tile(#11358)、smem 预算(#11648)、sm_12x TMA scatter(#11862)、FP4 TMA 对齐与 gather scale 索引(#11914,#11928)、bias FMA(#12032)、RDNA XCD(#11992)",
-  "元数据与调优约束：FP4 matmul 元数据(#11286)、swap_xw/group_m/use_output_tma 约束(#11347)、NVFP4 profiler 名称(#11371)、融合通信免本地分配(#11724)",
-  "FP4/MX 布局转换融合系列：减少 MXFP4 转换分配(#11360)、直接写 strided 布局(#11387)、融合正向转换(#11495)、Hopper 紧凑逆转换(#11496)、convert into existing storage(#11504)、Blackwell 布局间直接转换(#11563)、元数据与测试收敛(#11576)、加速 Hopper/Blackwell 转换(#11565)、可广播 scale 指针辅助(#11619)、整数形状计算(#11618)",
-  "新能力与导入优化：topk 任意宽度(#11445)、mixed FP8×FP16/BF16 matmul(#11652)、去除 torch 导入(#11670)、NVFP4 最近偶 scale 舍入(#11668)"
+  "清理与修复基础问题：移除空 pad 变通（#10623）、修复 reduce 元数据巨大中间张量（#10776）、FPSan 下 topk padding 修复（#10814）、topk stride 不再 constexpr 以避免重编译（#10875）",
+  "改进 matmul 启发式与调优：RDNA MXFP4 配置（#10810）、Blackwell 累加禁用输出 TMA（#10873）、激活 scale padding 置零（#11030）、GB300 NVFP4 tile（#11080）、warp 下限提升（#11253）、FP4 matmul 元数据（#11286）、swap_xw/group_m/use_output_tma 约束（#11347）、Blackwell NVFP4/MXFP tile 修复（#11171、#11358）、profiler 名称修复（#11371）",
+  "FP4/MX 布局转换融合与重构：融合 Hopper 位打包与 Blackwell shuffled 转换（#11360）、直接写 strided 布局（#11387）、融合正向 FP4 转换（#11495）、紧凑 Hopper 逆转换（#11496）、convert_layout 支持 out 参数（#11504）、Blackwell 布局直接互转（#11563）、元数据与测试收敛（#11576）、Triton kernel 加速布局转换（#11565）、MX scale 指针辅助（#11619）、整数形状计算（#11618）",
+  "扩展功能：topk 任意宽度（#11445）、FP4 归约 epilogue 共享内存预算修正（#11648）、非缩放 FP8 混合 FP16/BF16 matmul（#11652）、NVFP4 最近偶 scale 舍入（#11668）、fused communication 免本地输出（#11724）、显式 tl.fma bias epilogue（#12032）",
+  "修复与收尾：sm_12x 不走 TMA scatter（#11862）、FP4 TMA 对齐与 gather scale 索引修复（#11914、#11928）、去 torch 导入依赖（#11670）、RDNA 禁用 XCD swizzle（#11992）"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "35 个 PR 全部落在 python/triton_kernels 算子库（matmul/topk/布局转换启发式，主要面向 NVIDIA 与 AMD 后端），昇腾不接入 triton_kernels 算子库，且改动的上游文件没有 Ascend patch 直接修改的。",
+ "verdict_reason": "35 个 PR 几乎全部改动在 python/triton_kernels 下（NVIDIA/AMD 专属的 FP4/MX 布局与 matmul 启发式），昇腾不接入 triton_kernels 算子库；个别触及 python/triton 的改动（#11565 的 triton/_compile_warmup.py、#11670 的 triton.runtime.driver 调用）是新增或库内部使用，不改变昇腾依赖的接口，也没有文件被 Ascend patch 修改。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -329,13 +329,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8db12cdb7957",
-  "analyzed_at": "2026-12-08T04:07:27Z",
+  "analyzed_at": "2026-12-08T07:31:57Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

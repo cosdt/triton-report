@@ -3,27 +3,27 @@
  "project": "triton",
  "name": "前端链式比较支持",
  "definition": "前端支持 Python 风格链式比较（如 0 <= x <= 8），逐对比较相邻操作数并逐元素逻辑 AND 合并，Triton 与 Gluon 均适用。单个新语言能力。",
- "what": "前端支持 Python 风格链式比较（如 0 <= x <= 8），逐对比较并用逐元素 AND 合并，Triton 与 Gluon 均适用。",
+ "what": "前端 code_generator 和解释器支持 Python 风格链式比较（0 <= x <= 8），逐对比较并逐元素逻辑 AND 合并。",
  "steps": [
-  "修改 code_generator.py 的 visit_Compare 支持链式比较，并在 interpreter.py 中新增一致的链式比较语义，同时更新文档与测试（#12002）"
+  "修改 code_generator.py 的 visit_Compare、在 interpreter.py 新增 _InterpreterComparison 与 visit_Compare，并补文档和测试（#12002）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 code_generator.py 和 interpreter.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，昇腾 rebase 时需合并；功能本身昇腾合入后可直接用，无需新增实现。",
+ "verdict_reason": "改动落在 code_generator.py 和 interpreter.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，昇腾 rebase 到 3.9 时必须解决 patch 冲突；语义本身（复用现有布尔 lowering）昇腾合入后即可用，不需要改逻辑。",
  "impact": {
   "level": "medium",
-  "rationale": "链式比较通过上游 code_generator 与 interpreter 实现，昇腾 backend 直接 import 这些模块，功能无需适配；但两个文件均被 Ascend patch 直接修改，visit_Compare 相关改动需 rebase patch。",
+  "rationale": "唯一成员 PR 改了被 Ascend patch 直接修改的 code_generator.py 和 interpreter.py，patch 需 rebase，但功能无需昇腾额外实现。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/ascend_interpreter.py"
+   "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [
-   "triton.compiler.code_generator.CodeGenerator.visit_Compare",
-   "triton.runtime.interpreter.InterpreterEngine.visit_Compare"
+   "triton.compiler.code_generator.visit_Compare",
+   "triton.runtime.interpreter.visit_Compare"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，本特性来自 v3.8..v3.9，升级基线时该改动会随其他 patch 变更一并处理。",
+  "context_note": "昇腾基线 3.6.0，跳到 3.9 时该特性与同区间其他 code_generator/interpreter 改动叠加，冲突风险升高。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -43,22 +43,21 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到含 #12002 的上游",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/backend/ascend_interpreter.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "将 patch 中对 code_generator.py / interpreter.py 的修改 rebase 到新上游，检查昇腾自己的 interpreter（ascend_interpreter.py 基于 interpreter.py）是否继承新的 _InterpreterComparison / visit_Compare 链式语义。"
+    "detail": "把 patch 重新应用到含 #12002 的上游 code_generator.py / interpreter.py 上，保留昇腾原有的 patch 改动与上游新的 visit_Compare。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py、test_frontend.py 中链式比较相关用例在昇腾上通过",
-   "ascend_interpreter 上链式比较的 interpreter 测试",
-   "昇腾既有 pytest_ut 回归"
+   "python/test/unit/language/test_core.py、test_frontend.py 的链式比较新用例在昇腾上通过",
+   "昇腾 interpreter 下运行链式比较用例",
+   "现有 Ascend 单元测试与 tutorial 冒烟"
   ],
   "risks": [
-   "ascend_interpreter 若重写了 visit_Compare 而未跟进，interpreter 模式与编译模式语义不一致",
-   "patch rebase 时 visit_Compare 附近与昇腾自定义前端扩展冲突"
+   "昇腾 patch 若在 visit_Compare 附近有改动，需人工合并",
+   "昇腾 device 侧对 i1 逐元素 AND lowering 若有差异可能导致行为不一致"
   ]
  },
  "range": {
@@ -95,13 +94,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "865db7455796",
-  "analyzed_at": "2026-12-08T04:07:15Z",
+  "analyzed_at": "2026-12-08T07:31:40Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

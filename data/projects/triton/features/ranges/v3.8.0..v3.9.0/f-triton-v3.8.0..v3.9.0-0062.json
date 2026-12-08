@@ -3,28 +3,26 @@
  "project": "triton",
  "name": "移除宿主架构 LLVM target 链接依赖",
  "definition": "移除 Triton 对宿主架构 LLVM target 库的链接依赖，只初始化 NVPTX 与 AMDGPU 两个目标，使新 CPU 架构上的构建可行。只含该构建系统变更。",
- "what": "移除 Triton 对宿主架构 LLVM target 库的链接依赖，只初始化 NVPTX 与 AMDGPU 目标，使新 CPU 架构上的构建可行。",
+ "what": "移除 Triton 对宿主架构 LLVM target 库的链接依赖，只显式初始化 NVPTX 与 AMDGPU 两个目标，使新 CPU 架构上的构建可行。",
  "steps": [
-  "一步完成：在 python/src/llvm.cc 中用 LLVMInitializeNVPTX*/LLVMInitializeAMDGPU* 替换 InitializeAllTargets 等全量初始化，并从 CMakeLists.txt 删除宿主 target 库链接及基于 CMAKE_SYSTEM_PROCESSOR 的 switch（#10732）。"
+  "移除宿主 LLVM target 依赖：在 python/src/llvm.cc 中用 LLVMInitializeNVPTX*/LLVMInitializeAMDGPU* 替换 InitializeAllTargets 等全量初始化，并从 CMakeLists.txt 删除宿主 target 库的链接依赖和基于 CMAKE_SYSTEM_PROCESSOR 的 switch（#10732）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动的 CMakeLists.txt 被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），需 rebase patch；另外 llvm.cc 从 InitializeAllTargets 改为只初始化 NVPTX/AMDGPU，昇腾若依赖宿主（如 aarch64/x86）target 注册会受影响，需核实。",
+ "verdict_reason": "该 PR 修改了顶层 CMakeLists.txt（删除宿主 target 库链接和 CMAKE_SYSTEM_PROCESSOR switch），而 CMakeLists.txt 被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），需要 rebase patch；另外昇腾若依赖全量 target 初始化（triton_ascend.cc/ascend_ir.cc 建在上游 C++ API 上）需确认不再需要宿主 target。",
  "impact": {
   "level": "medium",
-  "rationale": "上游删除了 CMakeLists.txt 中基于 CMAKE_SYSTEM_PROCESSOR 的宿主 target 链接 switch，与 Ascend patch 加入的目标可能冲突，需 rebase；同时 python/src/llvm.cc 只初始化 NVPTX/AMDGPU，昇腾自身绑定（triton_ascend.cc/ascend_ir.cc）若需宿主 LLVM target 注册需自行补初始化。",
+  "rationale": "CMakeLists.txt 是 Ascend patch 直接修改的文件，上游删除宿主 target 链接和处理器 switch 后，triton-ascend-3.6.0.patch 中的 Ascend 目标部分可能冲突需 rebase；llvm.cc 改为仅初始化 NVPTX/AMDGPU 本身不影响昇腾（昇腾走自己的 AscendNPU-IR 路径）。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/triton_ascend.cc",
-   "third_party/ascend/ascend_ir.cc"
+   "third_party/ascend/patch",
+   "third_party/ascend/build"
   ],
   "upstream_interfaces": [
-   "python/src/llvm.cc 中的 LLVM target 初始化（不再调用 InitializeAllTargets）",
-   "CMakeLists.txt 的 target 链接结构"
+   "CMakeLists.txt（宿主 LLVM target 链接段）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，patch 基于 3.6.0 的 CMakeLists.txt；rebase 时确认 Ascend 目标的 LLVM 库链接不依赖被删除的宿主 target 库变量。",
+  "context_note": "triton-ascend main 基线对应上游 3.6.0，升级到 3.9.0 时 setup_patch.py 应用 triton-ascend-3.6.0.patch 到新 CMakeLists.txt，需重新生成对应版本的 patch。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -38,29 +36,21 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新版 CMakeLists.txt",
+    "title": "rebase Ascend 的 CMakeLists.txt patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "将 patch 中加入 Ascend 目标的 hunk 重新应用到删除了宿主 target switch 之后的 CMakeLists.txt，确认 Ascend 编译目标不再引用被删的宿主 target 库。"
-   },
-   {
-    "title": "核实昇腾对宿主 LLVM target 注册的依赖",
-    "files": [
-     "third_party/ascend/triton_ascend.cc",
-     "third_party/ascend/ascend_ir.cc"
-    ],
-    "detail": "上游 llvm.cc 不再调用 InitializeAllTargets；若昇腾的 C++ 侧（如 AscendNPU-IR 输入、host 侧代码生成或 CPU driver 路径）依赖宿主架构 target 注册，需在 triton_ascend.cc 中自行调用对应的 LLVMInitialize* 与 RegisterTargetMachine。"
+    "detail": "在上游 3.9.0 的 CMakeLists.txt 上重新应用 Ascend 目标的改动，确认昇腾目标不依赖被删除的宿主 target 库变量；顺带确认 triton_ascend.cc/ascend_ir.cc 无需宿主 target 初始化。"
    }
   ],
   "tests": [
-   "构建 triton-ascend dev 版本，确认 CMake 配置与链接通过",
-   "运行 third_party/ascend/unittest 下的 lit 单元测试冒烟",
-   "跑一个基础 Python e2e 用例（add/gemm）确认编译运行正常"
+   "third_party/ascend/build 全量构建（应用 patch 后 cmake 配置与编译通过）",
+   "tutorial 冒烟：third_party/ascend/tutorials/01-vector-add.py、02-fused-softmax.py"
   ],
   "risks": [
-   "昇腾自身流程若隐式依赖宿主 target 注册，会在运行时报 'target not registered' 类错误",
-   "patch rebase 后 Ascend 目标与上游新的链接结构不一致导致链接缺失"
+   "patch 中引用的宿主 target 链接行被上游删除导致 patch 应用失败",
+   "若昇腾某处隐式依赖宿主 target 注册，链接/运行时才暴露问题"
   ]
  },
  "range": {
@@ -93,13 +83,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "7afddab84e7e",
-  "analyzed_at": "2026-12-08T04:09:31Z",
+  "analyzed_at": "2026-12-08T07:38:29Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

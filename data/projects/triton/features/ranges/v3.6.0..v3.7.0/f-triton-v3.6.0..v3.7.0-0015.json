@@ -3,24 +3,25 @@
  "project": "triton",
  "name": "fp4_padded descriptor 校验与 lowering",
  "definition": "完善 fp4_padded tensor descriptor：修复 desc.shape 取值并加强描述符校验（128B swizzle、仅 Blackwell 支持），把 fp4 索引换算从中端 pass 移到各后端 lowering 以统一语义。不包含 MXFP 算子库改动。",
- "what": "完善 fp4_padded tensor descriptor：修复 desc.shape 取值并加强校验（128B swizzle、仅 Blackwell），把 fp4 索引换算从中端 pass 移到各后端 lowering。",
+ "what": "完善 fp4_padded tensor descriptor：修复 desc.shape 取值、加强描述符校验（128B swizzle、仅 Blackwell），并把 fp4 索引换算从中端 pass 移到各后端 lowering。",
  "steps": [
-  "修复 fp4_padded descriptor 的 desc.shape 取值并加强校验：TMAUtilities 签名与报错、gluon 布局校验、NVIDIA driver 对 padded 情况展开最后一维（#9012）",
-  "把 TMA 的 fp4_padded 索引换算从中端 pass 移到 TMALowering、LoadStoreOpToLLVM、LowerAref 等后端 lowering，并简化 LowerLoops/TMAStoresPipeline/WSLowerMem 的索引预处理（#9082）"
+  "修复 fp4_padded descriptor 的 desc.shape 取值并加强校验：改 TMAUtilities 签名（接收 Location）、ir.cc 中改为带位置信息的 type_error、gluon 与 nvidia driver 的校验/shape 修正（#9012）",
+  "把 TMA fp4_padded 索引换算从 TMAUtilities 中端 pass 移到 TMALowering / LoadStoreOpToLLVM / LowerAref 等后端 lowering（#9082）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动几乎全部落在 NVIDIA TMA/fp4 路径、TritonGPU/TritonNvidiaGPU lowering 和 Gluon，昇腾不运行；但 #9012 把 python/src/ir.cc 的 assert 改为带位置信息的 type_error，而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+ "verdict_reason": "特性本身是 Blackwell TMA / Gluon 路径，昇腾不运行这些 pass 与 lowering，语义上与昇腾无关；但 #9012 修改了 python/src/ir.cc，而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
  "impact": {
   "level": "medium",
-  "rationale": "#9012 修改了被 Ascend patch 直接修改的 python/src/ir.cc（assert→type_error），patch 需 rebase；其余 fp4/TMA/Gluon 改动昇腾用不到，无逻辑适配。",
+  "rationale": "ir.cc 中 assert 改为带位置信息的 type_error，属于昇腾 patch 直接修改的上游文件；除此之外（TMAUtilities、TritonNvidiaGPU、TritonGPU lowerings、Gluon、nvidia driver）均为昇腾用不到的路径。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "low",
-  "context_note": "triton-ascend 基线为上游 3.6.0，合入 3.7.0 时需同步更新 triton-ascend-3.6.0.patch。",
+  "context_note": "当前基线为上游 3.6.0，升级到 3.7.0 时该 patch 需整体 rebase；本特性在 ir.cc 的改动点较小，冲突风险低。",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -34,19 +35,20 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase ir.cc 相关 patch",
+    "title": "rebase ir.cc 上的 Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/src/ir.cc"
     ],
-    "detail": "上游 #9012 改了 python/src/ir.cc 中 descriptor 校验的报错方式（assert→type_error），检查 Ascend 对 ir.cc 的修改是否与之冲突并重打 patch；确认昇腾后端不依赖旧的 assert 行为。"
+    "detail": "应用上游 #9012 对 ir.cc 的改动后重新生成/调整 Ascend patch 中对 ir.cc 的 hunk，确认 patch 在 setup_patch.py 中可干净应用。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_tensor_descriptor.py（昇腾跑得通的部分）",
-   "third_party/ascend/unittest/pytest_ut 基础用例回归"
+   "执行 build/setup_patch.py 验证 patch 可无冲突应用",
+   "运行 third_party/ascend/unittest 中的基础 pytest_ut / tla_ut 确认编译正常"
   ],
   "risks": [
-   "patch rebase 后 ir.cc 编译错误或报错路径行为差异，导致 descriptor 相关用例报错信息变化"
+   "patch hunk 上下文偏移导致应用失败，需手工调整"
   ]
  },
  "range": {
@@ -97,13 +99,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "bb00767a5844",
-  "analyzed_at": "2026-12-08T05:46:39Z",
+  "analyzed_at": "2026-12-08T07:39:56Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

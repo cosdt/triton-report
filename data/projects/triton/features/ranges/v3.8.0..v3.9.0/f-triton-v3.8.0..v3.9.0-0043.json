@@ -3,32 +3,30 @@
  "project": "triton",
  "name": "解释器与 GPU 语义对齐",
  "definition": "让解释器行为与编译版一致：int1 回绕、整数归约/直方图溢出回绕与 bin 边界、原生 FMA、umulhi、位取反、tf32 舍入、while 条件求值、atomic_load/store 参数修复。只含解释器改动。",
- "what": "让 TRITON_INTERPRET=1 的解释器在 int1 回绕、整数归约/直方图溢出与 bin 边界、umulhi、位取反、FMA、tf32 舍入、while 条件求值、atomic_load/store 等行为上与 GPU 编译版一致。",
+ "what": "把 TRITON_INTERPRET=1 的解释器行为逐项对齐 GPU 编译语义（int1 回绕、整数归约/直方图溢出与 bin 边界、原生 FMA、umulhi、位取反、tf32 舍入、while 条件求值、atomic_load/store 参数修复）。",
  "steps": [
-  "修复解释器 int1 加减回绕（#10923）",
-  "修复 histogram 把等于 num_bins 的值计入最后一个 bin（#11194）",
-  "修复 umulhi 有符号操作数与无符号位取反（#11390、#11210）",
-  "修复 while 循环中 tl.condition 未求值（#11403）",
-  "修复 tl.fma 双重舍入：先用 Fraction 精确模拟，再改为 C++ interpreter.cc 中的原生 fma_fp32/fma_fp64（#11424、#11641）",
-  "修复整数归约溢出抛 OverflowError、atomic_load/store 参数数量不匹配、host TensorDescriptor 的 tf32 舍入（#11531、#11676、#11751）"
+  "先修整数语义：int1 加减按 mod 2 回绕（#10923），histogram 忽略 >= num_bins 的值（#11194），umulhi 有符号操作数修正（#11390），无符号位取反修正（#11210）",
+  "再修控制流与数值：while 中 tl.condition 可被求值（#11403），用 Fraction 精确实现 tl.fma 消除双重舍入（#11424），整数 tl.sum 溢出改为回绕而非抛 OverflowError（#11531）",
+  "然后把 FMA 改为 interpreter.cc 中的原生 C++ 实现 fma_fp32/fma_fp64，替换 Python 模拟（#11641）",
+  "最后修 atomic_load/atomic_store 参数不匹配（#11676），并让 host TensorDescriptor 加载遵循 round_f32_to_tf32（#11751）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动集中在 python/triton/runtime/interpreter.py（部分配套 python/src/interpreter.cc），该文件被 triton-ascend-3.6.0.patch 直接修改，合入上游后需 rebase patch；昇腾有 ascend_interpreter.py 建在上游解释器之上。",
+ "verdict_reason": "昇腾直接 import triton.runtime.interpreter，且 python/triton/runtime/interpreter.py 被 triton-ascend-3.6.0.patch 直接修改；#11641 还把 FMA 下沉到 python/src 的 interpreter.cc 并暴露 _interpreter.fma_fp32/fma_fp64 新绑定。这些上游改动合入后昇腾 patch 需 rebase，且昇腾自有的 ascend_interpreter.py 若依赖解释器内部结构需核对。",
  "impact": {
   "level": "medium",
-  "rationale": "所有成员都改 interpreter.py（#11641 还改 python/src/interpreter.cc），而 interpreter.py 是 Ascend patch 直接修改的上游文件；上游在 InterpreterBuilder.binary_op、ReduceScanOpInterface、TensorDescHandle、_fma_fp64 等处的改动可能与昇腾 patch 的解释器适配改动冲突。",
+  "rationale": "interpreter.py 是昇腾 patch 直接修改的文件，10 个 PR 里有 9 个改它；#11641 改 interpreter.cc 并新增 C++ 绑定，昇腾复用上游解释器绑定则自动获得，但 patch 必须跟上。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/backend/ascend_interpreter.py"
   ],
   "upstream_interfaces": [
-   "triton.runtime.interpreter.InterpreterBuilder / ReduceScanOpInterface / TensorDescHandle",
-   "triton._C.libtriton interpreter 的 fma_fp32/fma_fp64 绑定"
+   "triton.runtime.interpreter.InterpreterBuilder（binary_op/histogram/umulhi/fma/ReduceScanOpInterface/create_atomic_load/create_atomic_store/create_descriptor_load）",
+   "_interpreter.fma_fp32/fma_fp64（interpreter.cc 新绑定）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend-3.6.0.patch 直接修改 python/triton/runtime/interpreter.py，昇腾基线为 3.6.0，需同步 rebase 到 3.9.0。",
+  "context_note": "昇腾基线为上游 3.6.0，interpreter.py 在 3.6.0..3.9.0 区间被多个 PR 高频改动，patch rebase 时需逐段核对。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/interpreter.py",
@@ -39,32 +37,32 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase 解释器相关 patch",
+    "title": "rebase interpreter.py 上的昇腾 patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把对 interpreter.py 的 Ascend patch 变基到含 #10923~#11751 的新版本，逐处检查 int1 回绕、归约转换、FMA 原生实现（删除 _fma_fp64）、TensorDescHandle 新增 round_f32_to_tf32 字段等是否与昇腾改动重叠。"
+    "detail": "把 patch 中对 interpreter.py 的修改重放到含 #10923/#11194/#11210/#11390/#11403/#11531/#11676/#11751 改动的新版本上，解决冲突并确认昇腾对解释器的定制（如 NPU 后端下解释器路径）仍生效。"
    },
    {
-    "title": "验证 ascend_interpreter 与原生 FMA 绑定",
+    "title": "核对 FMA 原生绑定与 ascend_interpreter",
     "files": [
      "third_party/ascend/backend/ascend_interpreter.py",
-     "third_party/ascend/backend/launcher_src",
-     "third_party/ascend/triton_ascend.cc"
+     "third_party/ascend/backend/interpreter.py（经 patch）"
     ],
-    "detail": "确认昇腾解释器路径在 fma 走 _interpreter.fma_fp32/fma_fp64 后仍能工作，必要时在昇腾绑定侧补齐或回退到 Python 实现；检查 npu 相关 dtype 与新 binary_op/to_tensor 路径的兼容性。"
+    "detail": "确认昇腾复用上游 _interpreter.fma_fp32/fma_fp64 绑定可直接工作；若 ascend_interpreter.py 复制了 _fma_fp64/Fraction 旧实现或依赖 create_atomic_load/store 的旧参数签名，需同步修正。"
    }
   ],
   "tests": [
-   "TRITON_INTERPRET=1 下跑 python/test/unit/language/test_core.py 中新增的 int1 回绕、umulhi、reduce 溢出、fma、atomic_load/store 测试",
-   "third_party/ascend/unittest/pytest_ut 中与解释器相关的用例"
+   "TRITON_INTERPRET=1 跑 third_party/ascend/tutorials 下的示例",
+   "python/test/unit/language/test_core.py 中 @pytest.mark.interpreter 标记的测试（test_int1_bin_op_wraparound、test_umulhi、test_math_fma_op、test_atomic_load_store、reduce 回绕）在昇腾解释器路径下运行",
+   "unittest/pytest_ut 与 ascend_interpreter 相关的既有单元测试"
   ],
   "risks": [
-   "上游删除 _fma_fp64 改走 C++ 绑定，若昇腾 patch 曾依赖该 Python 实现会失效",
-   "patch 与上游在同一函数（binary_op、ReduceScanOpInterface.to_tensor）上的改动冲突，需人工合并"
+   "patch rebase 后昇腾对解释器的定制行为被上游修复覆盖或冲突，导致 NPU 解释器结果与设备端不一致",
+   "tf32 舍入（#11751）是 GPU 语义，若昇腾设备端不做 tf32 舍入，解释器与设备行为可能反而出现分歧，需确认是否要在昇腾路径屏蔽 round_f32_to_tf32"
   ]
  },
  "range": {
@@ -173,13 +171,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "95cb61b8bbb3",
-  "analyzed_at": "2026-12-08T04:08:17Z",
+  "analyzed_at": "2026-12-08T07:32:48Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

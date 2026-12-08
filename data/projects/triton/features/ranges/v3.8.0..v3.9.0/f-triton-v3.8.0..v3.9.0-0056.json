@@ -3,27 +3,28 @@
  "project": "triton",
  "name": "统一 pass 插桩接口",
  "definition": "新增 python/triton/_instrumentation.py 提供 is_enabled、register_instrumentation、instrument 等函数，替代各处对 instrumentation_mode 字符串的直接解析与 Proton 自有 monkey-patch。单个新接口。",
- "what": "新增统一的上游 pass 插桩接口 triton._instrumentation，替代各处对 instrumentation_mode 字符串的直接解析和 Proton 自有的 Instrumentation monkey-patch。",
+ "what": "新增 python/triton/_instrumentation.py 统一的 pass 插桩注册与判断接口（is_enabled / register_instrumentation / instrument），替代各处对 instrumentation_mode 字符串的直接解析和 Proton 自有的 monkey-patch 类。",
  "steps": [
-  "新增 python/triton/_instrumentation.py（is_enabled / register_instrumentation / instrument 及 (point, backend) 回调注册），并在 NVIDIA/AMD compiler.py、nvidia driver.py、language/core.py 中改用该接口判断 consan/gsan/fpsan/iisan 模式并触发 load-dialects、ttgpuir-to-llvmir、llvmir-to-llvm 插桩点；同时把 proton/hooks/instrumentation.py 的 Instrumentation 类替换为 register_instrumentation 注册的 InstrumentationHook（#11522）"
+  "单步完成：#11522 新增 _instrumentation.py，在 NVIDIA/AMD compiler.py、nvidia driver.py、language/core.py 中改用该接口判断 consan/gsan/fpsan/iisan 并触发各插桩点，同时把 proton/hooks/instrumentation.py 的 Instrumentation 类替换为通过 register_instrumentation 注册回调的 InstrumentationHook。"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "成员 PR 改动了两个被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）和 third_party/proton/proton/hooks/instrumentation.py（proton_patch.patch 修改 37 个 Proton 文件接入昇腾 MSPTI/CANN）；且 Proton 的 Instrumentation 类被整体替换为 InstrumentationHook，昇腾 patch 里的插桩 hook 逻辑需要 rebase 到新接口上。",
+ "verdict_reason": "该 PR 修改了被 Ascend patch 直接修改的两个上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）和 third_party/proton/proton/hooks/instrumentation.py（proton_patch.patch 修改 37 个 Proton 文件接入昇腾 MSPTI/CANN 插桩 hook）。昇腾 patch 若一行不改直接 rebase 会在这些文件上冲突，且昇腾自有的 --enable-sanitizer 编译选项与 Proton 插桩 hook 的对接逻辑需要核对。",
  "impact": {
   "level": "medium",
-  "rationale": "core.py 与 proton/hooks/instrumentation.py 都是 Ascend patch 直接修改的文件，其中 Proton Instrumentation 类被替换，proton_patch.patch 的对应 hunk 必然冲突，需按 register_instrumentation 新接口重新组织昇腾的 MSPTI/CANN 插桩 hook。",
+  "rationale": "core.py 与 proton/hooks/instrumentation.py 均为 Ascend patch 直接修改的文件，上游在其中把 instrumentation_mode 字符串解析改为统一接口，昇腾 rebase 3.9.0 时必须同步调整 patch；昇腾自己的 sanitizer 选项虽不走 ConSan/GSan/FpSan，但 Proton 插桩 hook 类被重构，昇腾的 MSPTI/CANN 接入代码要跟着 register_instrumentation 回调方式调整。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/patch/proton_patch.patch",
    "third_party/ascend/lib/ProtonToHIVM"
   ],
   "upstream_interfaces": [
-   "python/triton/_instrumentation.py (register_instrumentation / instrument / is_enabled)",
-   "third_party/proton/proton/hooks/instrumentation.py InstrumentationHook"
+   "python/triton/_instrumentation.py 的 register_instrumentation / is_enabled / instrument",
+   "proton/hooks/instrumentation.py 的 InstrumentationHook（替代原 Instrumentation monkey-patch 类）"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0，本次升级跨度到 3.9.0；proton_patch.patch 修改 37 个 Proton 文件，instrumentation.py 的类替换会使该文件 patch 无法干净应用。",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.9.0 区间时该 PR 与 patch 的冲突集中在 core.py 的 language 扩展改动和 proton hooks 的昇腾插桩接入改动两处。",
   "patch_hits": [
    {
     "path": "python/triton/language/core.py",
@@ -40,41 +41,33 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase core.py 上的 Ascend patch",
+    "title": "rebase triton-ascend patch 到含 #11522 的上游基线",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "triton-ascend-3.6.0.patch 对 language/core.py 的修改需在新版 core.py（改用 triton._instrumentation 判断插桩模式）上重新应用，确认昇腾 language 扩展（third_party/ascend/language）import 的符号未受影响。"
+    "detail": "重新生成针对上游 3.9.0 的 patch 文件，解决 language/core.py 上昇腾 language 扩展改动与新插桩接口调用的冲突，昇腾不接入 consan/gsan/fpsan，确认 core.py 中新增的 is_enabled 判断对昇腾模式返回关闭即可。"
    },
    {
-    "title": "重构 Proton 插桩 hook 到新接口",
+    "title": "调整 Proton 插桩 hook 的昇腾接入",
     "files": [
      "third_party/ascend/patch/proton_patch.patch",
      "third_party/ascend/lib/ProtonToHIVM"
     ],
-    "detail": "原 proton/hooks/instrumentation.py 的 Instrumentation monkey-patch 类被替换为 register_instrumentation 注册的 InstrumentationHook；昇腾 patch 中的 MSPTI/CANN 驱动与插桩 hook 需改为通过 triton._instrumentation.register_instrumentation 按 (point, backend) 注册回调，并验证 ProtonToHIVM 收到的插桩点语义不变。"
-   },
-   {
-    "title": "验证昇腾后端插桩开关",
-    "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/backend/knobs.py"
-    ],
-    "detail": "确认昇腾后端不直接解析 instrumentation_mode 字符串；如有，迁移到 is_enabled/instrument 接口，保持 knobs 行为一致。"
+    "detail": "proton_patch.patch 对 instrumentation.py 的 MSPTI/CANN 插桩 hook 改动要迁移到新的 InstrumentationHook + register_instrumentation 回调注册框架下，核对 ProtonToHIVM 侧的插桩点命名是否仍匹配。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest/proton_ut/",
-   "python/test/unit 中与 instrumentation 相关的用例在昇腾可跑的子集",
-   "Proton 端到端 profile 冒烟测试（MSPTI/CANN 插桩）"
+   "重新构建后跑 python/test/unit 中 instrumentation 相关单测确认接口行为一致",
+   "跑 third_party/ascend/unittest 下 Proton/ProtonToHIVM 相关 lit 用例",
+   "在昇腾硬件上用 proton profiling 跑 tutorials 中示例（如 02-fused-softmax.py）验证插桩 hook 正常"
   ],
   "risks": [
-   "proton_patch.patch 涉及 37 个文件，instrumentation.py 类替换可能引发连锁冲突，rebase 工作量可能超出预期",
-   "新接口基于 (point, backend) 注册，若昇腾后端未注册对应 backend 名的回调，Proton 插桩可能静默不生效",
-   "昇腾基线从 3.6.0 跨到 3.9.0，本次只是其中一步，插桩相关改动可能与其他 3.7/3.8 变更叠加"
+   "proton_patch.patch 涉及 37 个 Proton 文件，Instrumentation 类被替换可能导致昇腾 hook 注册点遗漏，运行时插桩静默失效",
+   "core.py 冲突解决不当可能破坏昇腾 language 扩展（cann/tla）的注册"
   ]
  },
  "range": {
@@ -113,13 +106,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "217abcf2c54b",
-  "analyzed_at": "2026-12-08T04:09:06Z",
+  "analyzed_at": "2026-12-08T07:38:29Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

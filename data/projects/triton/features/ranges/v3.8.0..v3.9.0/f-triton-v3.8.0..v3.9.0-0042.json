@@ -3,18 +3,19 @@
  "project": "triton",
  "name": "Pipeliner 改进",
  "definition": "改进软件流水线：TMA store 流水线化扩展到 scf.while、ring buffer 对齐不满足时推迟 TMA 转换、gdc_wait 作为调度限制、修复 useStage 计数与不可投机操作谓词化（含回退）。不含 AMD 专属 TDM pipeliner。",
- "what": "改进 NVIDIA 软件流水线（TMA store 扩展到 scf.while、TMA 对齐回退、gdc_wait 调度限制、useStage 修复、谓词化尝试与回退）。",
+ "what": "改进 NVIDIA 后端 TritonGPU 软件流水线（TMA store 扩展到 scf.while、对齐不满足时推迟 TMA 转换、gdc_wait 限制、useStage 计数修复、不可投机操作谓词化及其回退、tensormap op 谓词化）。",
  "steps": [
-  "推迟不满足对齐的 descriptor→TMA 转换：#10898",
-  "修复 Blackwell 共享累加器的 MMA 流水线：#10988",
-  "TMA store 流水线化扩展到 scf.while：#11125",
-  "为 Tensormap 相关 op 增加 PredicatedOpInterface：#10281",
-  "谓词化不可投机操作，随后回滚：#11410、#11427",
-  "修复 useStage 计数与 gdc_wait 调度限制：#11786、#11906"
+  "把 ring buffer 共享内存分配不满足 128 字节对齐的 descriptor load 不再按 TMA 流水线化，推迟到 TMALowering 处理（#10898）",
+  "修复 Blackwell 上共享同一累加器的背靠背 MMA 被错误流水线化（#10988）",
+  "将 TMA store 流水线化从 scf.for 扩展到 scf.while，接口泛化为 LoopLikeOpInterface（#11125）",
+  "给 TensormapCreateOp / TensormapFenceproxyAcquireOp 加 PredicatedOpInterface 以支持谓词化（#10281）",
+  "让 Pipeliner 谓词化不可投机操作（#11410），随后因回归回滚（#11427）",
+  "只对已流水化的 load 增加额外 buffer，修复 useStage 计数（#11786）",
+  "把 tt::GridDependencyWaitOp 当作调度限制，含它的循环不再流水线化（#11906）"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU 的 pipeliner pass（AssignLatencies、LowerLoops、PipeliningUtility、ScheduleLoops 等）及 TritonGPU/TritonNvidiaGPU IR 定义；昇腾没有 ttgir 阶段，不运行这些 pass，也没有 Ascend patch 修改的文件受影响。",
+ "verdict_reason": "全部改动落在 lib/Dialect/TritonGPU/Transforms 的 pipeliner（AssignLatencies / LowerLoops / ScheduleLoops / PipeliningUtility）和 NVIDIA 专属的 Tensormap op；昇腾后端没有 ttgir 阶段，不运行这些 pass，也不使用 TritonNvidiaGPU dialect，且这些上游文件没有被 Ascend patch 修改。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -111,13 +112,13 @@
  ],
  "confidence": 0.96,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "22bfc2fcefff",
-  "analyzed_at": "2026-12-08T04:08:03Z",
+  "analyzed_at": "2026-12-08T07:32:36Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

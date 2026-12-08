@@ -1,21 +1,22 @@
 {
- "version": "2026-12-08",
+ "version": "2026-12-08-2",
+ "verified_against": "triton-lang/triton-ascend main 83178052fc (2026-12-07)",
  "source_repo": "triton-lang/triton-ascend (main)",
  "facts": [
   "编译流程：昇腾后端（third_party/ascend/backend/compiler.py）没有 ttgir 阶段。make_ttir 先跑上游 ttir 层的四个 pass（rewrite_tensor_descriptor_to_pointer、combine、reorder_broadcast、loop_unroll），再跑昇腾自己的 ttir 层 passes（triton_to_structure / llvm / linalg / hivm / hfusion / annotation、triton_control_flow_opt 等）和公共 pass（canonicalize / cse / inliner / licm / dce）。",
-  "所以上游这些代码昇腾用不到：lib/Dialect/TritonGPU 下的 pass、lib/Conversion 下的 TritonGPUToLLVM / TritonInstrumentToLLVM 等 lowering、lib/Analysis 下的 AxisInfo / Allocation / Membar 分析。它们的行为变化不会传到昇腾。",
-  "昇腾 C++ 直接依赖的上游头文件：triton/Dialect/Triton/IR/Dialect.h（104 个文件）、Types.h（14）、OpInterfaces.h（TritonToGraph 的 2 个文件）、Traits.h（1）、Analysis/Utility.h（DynamicCVPipeline 的 2 个文件）。Triton 的 op、属性、trait 的增删和接口变化会让昇腾编译失败或需要补处理。",
-  "昇腾 Python 直接 import 的上游模块：triton.language（core / semantic / math / standard）、triton.knobs、triton.runtime（jit、autotuner、driver、cache、interpreter、errors）、triton.compiler（compiler、errors、code_generator）、triton.backends（compiler、driver）、triton._C.libtriton、triton._utils。",
-  "昇腾不接入：Gluon（ttgir 层的语言，依赖各硬件后端的 gluon 模块）、上游的 sanitizer（ConSan / GSan / FpSan）、triton_kernels 算子库、NVIDIA / AMD 专属的后端和 dialect。"
+  "所以上游这些代码昇腾用不到：lib/Dialect/TritonGPU 下的 pass、lib/Conversion 下的 TritonGPUToLLVM / TritonInstrumentToLLVM 等 lowering、lib/Analysis 下的 Allocation / Membar 分析。它们的行为变化不会传到昇腾。例外：昇腾的 BlockAuto（lib/BlockAuto/Analysis.cpp）用上游的 AxisInfo（ModuleAxisInfoAnalysis），lib/Analysis/AxisInfo 的接口变化要昇腾跟着改。",
+  "昇腾 C++ 直接依赖的上游头文件：triton/Dialect/Triton/IR/Dialect.h（136 个文件）、Types.h（14）、OpInterfaces.h（TritonToGraph 的 2 个文件）、Traits.h（TritonMemoryAccess 的 1 个文件）、Analysis/Utility.h（DynamicCVPipeline 的 2 个文件）。只有 TritonToGraph 的 1 个文件（TransposePointwiseReorderRule.cpp）包含 TritonGPU 的 dialect 头文件。Triton 的 op、属性、trait 的增删和接口变化会让昇腾编译失败或需要补处理。",
+  "昇腾 Python 直接 import 的上游模块：triton.language（core / semantic / math；cann / tla 是昇腾自己的扩展，注册在 triton.language.extra 下）、triton.runtime（jit、autotuner、driver、cache、interpreter、errors）、triton.compiler（compiler、errors、code_generator）、triton.backends（compiler、driver）、triton.knobs、triton._C.libtriton、triton._utils。",
+  "昇腾不接入：Gluon（ttgir 层的语言，依赖各硬件后端的 gluon 模块；backend/reuse/bridge.py 只是对 gluon 函数跳过复用）、上游的 sanitizer（ConSan / GSan / FpSan；昇腾自己的 --enable-sanitizer 编译选项与它们无关）、triton_kernels 算子库、NVIDIA / AMD 专属的后端和 dialect。"
  ],
  "layout": [
   {
    "path": "third_party/ascend/backend",
-   "role": "Python 后端：编译阶段编排(compiler.py)、驱动(driver.py)、launcher 生成(launcher.py)、运行时调优(runtime/)、开关(knobs.py)、后端注册(backend_register.py)"
+   "role": "Python 后端：编译阶段编排(compiler.py)、驱动(driver.py)、launcher 生成(launcher.py)、运行时调优(runtime/)、编译复用(reuse/)、开关(knobs.py)、后端注册(backend_register.py)"
   },
   {
    "path": "third_party/ascend/lib",
-   "role": "C++ MLIR passes：TritonToLLVM / TritonToStructured / TritonToGraph / TritonToLinalg / TritonToHFusion / TritonToHIVM / TritonMemoryAccess / TritonControlFlowOpt / AutoBlockify / DynamicCVPipeline / Dialect 等"
+   "role": "C++ MLIR passes：TritonToLLVM / TritonToStructured / TritonToUnstructure / TritonToGraph / TritonToLinalg / TritonToHFusion / TritonToHIVM / TritonToAnnotation / TritonMemoryAccess / TritonControlFlowOpt / AutoBlockify / BlockAuto / DynamicCVPipeline / DiscreteMaskAccessConversion / ProtonToHIVM / Dialect 等"
   },
   {
    "path": "third_party/ascend/include",
@@ -23,7 +24,7 @@
   },
   {
    "path": "third_party/ascend/AscendNPU-IR",
-   "role": "Ascend NPU IR（设备侧编译输入）"
+   "role": "Ascend NPU IR（设备侧编译输入；子仓库，不在这里展开）"
   },
   {
    "path": "third_party/ascend/language",
@@ -38,6 +39,18 @@
    "role": "对上游源码的 patch 集：triton-ascend-<ver>.patch（发布）、*-dev-*.patch（dev 构建）、llvm_patch_*.patch（LLVM）、proton_patch.patch"
   },
   {
+   "path": "third_party/ascend/tools",
+   "role": "NPU 的 AOT 工具（tools/npu：aot.py、compile.c）"
+  },
+  {
+   "path": "third_party/ascend/build",
+   "role": "构建脚本：setup_patch.py（把 patch 应用到上游源码）、build_npuir.py"
+  },
+  {
+   "path": "third_party/ascend/tutorials",
+   "role": "昇腾的示例教程"
+  },
+  {
    "path": "third_party/ascend/unittest",
    "role": "适配后的单元测试"
   }
@@ -50,7 +63,7 @@
     "third_party/ascend/backend/compiler.py",
     "third_party/ascend/backend/op_dtype_config.py"
    ],
-   "note": "昇腾的 language 扩展直接 import triton.language 的 core / semantic / math / standard；core / math / semantic / standard.py 被 patch 直接修改"
+   "note": "昇腾的 language 扩展直接 import triton.language 的 core / semantic / math / standard；core / math / semantic / standard.py 和 language/__init__.py 被 patch 直接修改"
   },
   {
    "upstream": "python/triton/compiler/**",
@@ -87,7 +100,7 @@
     "third_party/ascend/lib/TritonToLLVM",
     "third_party/ascend/lib/TritonToStructured"
    ],
-   "note": "昇腾的 C++ 在 104 个文件里包含 Triton 的 Dialect.h：op / 属性 / trait 的增删和接口变化会让昇腾编译失败或需要补处理；TritonAttrDefs.td、Traits.cpp 被 patch 修改"
+   "note": "昇腾的 C++ 在 136 个文件里包含 Triton 的 Dialect.h：op / 属性 / trait 的增删和接口变化会让昇腾编译失败或需要补处理；Ops.cpp、Combine.cpp、ReorderBroadcast.cpp（昇腾 make_ttir 运行的 ttir pass）、TritonAttrDefs.td、Traits.cpp 被 patch 修改"
   },
   {
    "upstream": "include/triton/Dialect/Triton/**",
@@ -96,7 +109,7 @@
     "third_party/ascend/lib/TritonToLLVM",
     "third_party/ascend/lib/TritonToStructured"
    ],
-   "note": "同上（头文件侧）"
+   "note": "同上（头文件侧）；TritonTypes.td 被 patch 修改"
   },
   {
    "upstream": "lib/Dialect/TritonGPU/**",
@@ -115,8 +128,11 @@
   },
   {
    "upstream": "lib/Analysis/**",
-   "ascend": [],
-   "note": "昇腾不用上游的 AxisInfo / Allocation / Membar 分析，只有 DynamicCVPipeline 的 2 个文件用到 Analysis/Utility.h；这里的行为变化不会传到昇腾"
+   "ascend": [
+    "third_party/ascend/lib/BlockAuto",
+    "third_party/ascend/lib/DynamicCVPipeline"
+   ],
+   "note": "昇腾不用上游的 Allocation / Membar 分析；BlockAuto 的 Analysis.cpp 用上游的 AxisInfo（ModuleAxisInfoAnalysis），AxisInfo 的接口变化要昇腾跟着改；DynamicCVPipeline 的 2 个文件用到 Analysis/Utility.h。其余分析的行为变化不会传到昇腾"
   },
   {
    "upstream": "lib/CompilerPasses/**",
@@ -159,14 +175,15 @@
     "third_party/ascend/backend/runtime",
     "third_party/ascend/backend/knobs.py"
    ],
-   "note": "昇腾 import triton.runtime 的 jit、autotuner、driver、cache、interpreter、errors；autotuner.py / interpreter.py / jit.py 被 patch 直接修改"
+   "note": "昇腾 import triton.runtime 的 jit、autotuner、driver、cache、interpreter、errors；autotuner.py / interpreter.py / jit.py / cache.py 被 patch 直接修改"
   },
   {
    "upstream": "python/triton/tools/**",
    "ascend": [
-    "third_party/ascend/patch"
+    "third_party/ascend/patch",
+    "third_party/ascend/tools/npu"
    ],
-   "note": "AOT 工具：compile.py / link.py 被 patch 修改"
+   "note": "AOT 工具：compile.py / link.py 被 patch 修改，昇腾另有自己的 tools/npu"
   },
   {
    "upstream": "python/triton/__init__.py",
@@ -180,7 +197,7 @@
    "ascend": [
     "third_party/ascend/backend/knobs.py"
    ],
-   "note": "昇腾有自己的一份 knobs.py，18 处 import triton.knobs；上游开关的增删要同步"
+   "note": "昇腾有自己的一份 knobs.py 并 import triton.knobs；上游开关的增删要同步"
   },
   {
    "upstream": "python/triton/_utils.py",
@@ -199,5 +216,318 @@
   "python/tutorials/",
   "python/examples/",
   "benchmarks/"
+ ],
+ "checks": [
+  {
+   "text": "昇腾后端没有 ttgir 阶段",
+   "pattern": "def make_ttgir\\b",
+   "under": "third_party/ascend/backend",
+   "include": [
+    "*.py"
+   ],
+   "expect": 0
+  },
+  {
+   "text": "make_ttir 在 backend/compiler.py",
+   "pattern": "def make_ttir\\b",
+   "under": "third_party/ascend/backend/compiler.py",
+   "include": [
+    "*.py"
+   ],
+   "expect": 1
+  },
+  {
+   "text": "make_ttir 运行上游的 rewrite_tensor_descriptor_to_pointer",
+   "pattern": "add_rewrite_tensor_descriptor_to_pointer\\(",
+   "under": "third_party/ascend/backend/compiler.py",
+   "include": [
+    "*.py"
+   ],
+   "expect": [
+    1,
+    20
+   ]
+  },
+  {
+   "text": "make_ttir 运行上游的 combine",
+   "pattern": "ttir\\.add_combine\\(",
+   "under": "third_party/ascend/backend/compiler.py",
+   "include": [
+    "*.py"
+   ],
+   "expect": [
+    1,
+    20
+   ]
+  },
+  {
+   "text": "make_ttir 运行上游的 reorder_broadcast",
+   "pattern": "ttir\\.add_reorder_broadcast\\(",
+   "under": "third_party/ascend/backend/compiler.py",
+   "include": [
+    "*.py"
+   ],
+   "expect": [
+    1,
+    20
+   ]
+  },
+  {
+   "text": "make_ttir 运行上游的 loop_unroll",
+   "pattern": "ttir\\.add_loop_unroll\\(",
+   "under": "third_party/ascend/backend/compiler.py",
+   "include": [
+    "*.py"
+   ],
+   "expect": [
+    1,
+    20
+   ]
+  },
+  {
+   "text": "昇腾 C++ 广泛包含 Triton 的 Dialect.h",
+   "pattern": "triton/Dialect/Triton/IR/Dialect\\.h",
+   "under": "third_party/ascend",
+   "include": [
+    "*.cpp",
+    "*.cc",
+    "*.h",
+    "*.hpp"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/"
+   ],
+   "expect": [
+    100,
+    200
+   ]
+  },
+  {
+   "text": "昇腾 C++ 包含 Triton 的 Types.h",
+   "pattern": "triton/Dialect/Triton/IR/Types\\.h",
+   "under": "third_party/ascend",
+   "include": [
+    "*.cpp",
+    "*.cc",
+    "*.h",
+    "*.hpp"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/"
+   ],
+   "expect": [
+    10,
+    30
+   ]
+  },
+  {
+   "text": "昇腾 C++ 用到上游的 Analysis/Utility.h",
+   "pattern": "triton/Analysis/Utility\\.h",
+   "under": "third_party/ascend",
+   "include": [
+    "*.cpp",
+    "*.cc",
+    "*.h",
+    "*.hpp"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/"
+   ],
+   "expect": [
+    1,
+    6
+   ]
+  },
+  {
+   "text": "BlockAuto 用上游的 AxisInfo",
+   "pattern": "triton/Analysis/AxisInfo\\.h",
+   "under": "third_party/ascend/lib/BlockAuto",
+   "include": [
+    "*.cpp",
+    "*.cc",
+    "*.h",
+    "*.hpp"
+   ],
+   "expect": [
+    1,
+    3
+   ]
+  },
+  {
+   "text": "昇腾不用上游的 TritonGPUToLLVM",
+   "pattern": "TritonGPUToLLVM",
+   "under": "third_party/ascend",
+   "include": [
+    "*.cpp",
+    "*.cc",
+    "*.h",
+    "*.hpp"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/"
+   ],
+   "expect": 0
+  },
+  {
+   "text": "昇腾不用上游的 Allocation 分析",
+   "pattern": "triton/Analysis/Allocation\\.h",
+   "under": "third_party/ascend",
+   "include": [
+    "*.cpp",
+    "*.cc",
+    "*.h",
+    "*.hpp"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/"
+   ],
+   "expect": 0
+  },
+  {
+   "text": "昇腾不用上游的 Membar 分析",
+   "pattern": "triton/Analysis/Membar\\.h",
+   "under": "third_party/ascend",
+   "include": [
+    "*.cpp",
+    "*.cc",
+    "*.h",
+    "*.hpp"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/"
+   ],
+   "expect": 0
+  },
+  {
+   "text": "昇腾不接入 Gluon",
+   "pattern": "triton\\.experimental\\.gluon|triton\\.experimental import gluon",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": 0
+  },
+  {
+   "text": "昇腾不接入上游的 sanitizer",
+   "pattern": "triton\\.experimental\\.(consan|gsan|fpsan)",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "expect": 0
+  },
+  {
+   "text": "昇腾不接入 triton_kernels",
+   "pattern": "\\btriton_kernels\\b",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": 0
+  },
+  {
+   "text": "昇腾 import triton.language.core",
+   "pattern": "^\\s*(from|import) triton\\.language\\.core\\b",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": [
+    1,
+    999
+   ]
+  },
+  {
+   "text": "昇腾 import triton.runtime（jit / cache / autotuner）",
+   "pattern": "^\\s*(from|import) triton\\.runtime\\.(jit|cache|autotuner)\\b",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": [
+    3,
+    999
+   ]
+  },
+  {
+   "text": "昇腾 import triton.compiler（compiler / code_generator）",
+   "pattern": "^\\s*(from|import) triton\\.compiler\\.(compiler|code_generator)\\b",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": [
+    2,
+    999
+   ]
+  },
+  {
+   "text": "昇腾 import triton.backends（compiler / driver）",
+   "pattern": "^\\s*(from|import) triton\\.backends\\.(compiler|driver)\\b",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": [
+    2,
+    999
+   ]
+  },
+  {
+   "text": "昇腾 import triton.knobs",
+   "pattern": "^\\s*(from|import) triton\\.knobs\\b",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": [
+    1,
+    999
+   ]
+  },
+  {
+   "text": "昇腾 import triton._utils",
+   "pattern": "^\\s*(from|import) triton\\._utils\\b",
+   "under": "third_party/ascend",
+   "include": [
+    "*.py"
+   ],
+   "exclude": [
+    "third_party/ascend/unittest/",
+    "third_party/ascend/tutorials/"
+   ],
+   "expect": [
+    1,
+    999
+   ]
+  }
  ]
 }

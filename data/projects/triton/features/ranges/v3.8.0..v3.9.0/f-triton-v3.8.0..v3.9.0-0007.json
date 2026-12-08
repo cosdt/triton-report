@@ -3,18 +3,19 @@
  "project": "triton",
  "name": "RemoveLayoutConversions 重物化与转换消除改进",
  "definition": "围绕 RemoveLayoutConversions pass 的持续工作：重物化判定与切片复用、scf.while 传播、冲突消解回退、sanitizer 专用 disable-remat-splitting 选项及多次回退/重落地。只含该 pass 逻辑改动，不含 OptimizeThreadLocality。",
- "what": "围绕 TritonGPU 的 RemoveLayoutConversions pass 持续改进重物化与 layout conversion 消除（悬垂指针修复、reshape/broadcast/while 处理、sanitizer 专用 disable-remat-splitting 选项），并伴随多次回退与重落地。",
+ "what": "围绕上游 TritonGPU RemoveLayoutConversions pass 的一系列修复与改进（remat 映射修复、scf.while 传播、非纯算子禁止 remat、sanitizer 专用选项、冲突消解与多次回退/重落地）。",
  "steps": [
-  "修复 rematMapping 悬垂指针并阻止 layout 前向传播穿过 efficient reshape（#10706, #10593）；随后部分回退 ReshapeOp 展维启发式（#10815）",
-  "为 FPSan/ConSan 增加 disable-remat-splitting 选项并在关闭切分时保留安全提升（#10834, #11003）；同时修复 backward remat 遗漏更新与 while/for/warp-specialize 传播（#11029）",
-  "调整 anchor 与重构：只对 efficient layout 的 reshape 作 anchor，并去重三个 hoistConvert* 驱动函数（#11275, #11291）",
-  "冲突消解与 remat 判定调整：避免 lane 退化 layout 又回滚，禁止对带写副作用的 op 做 block remat（#11309, #11395, #11001）",
-  "修复 scf.while 的 yield 传播，并落地/回退/重落地 dot operand remat 复用（#11558, #11538, #11659, #11940）",
-  "吸收 view 转换与 broadcast 兼容 layout：canUseResultEncoding 返回需固定编码的操作数，BroadcastOp 记录 fixed operand（#11758, #11760）"
+  "修复 rematMapping 悬垂指针并阻止 layout 前向传播穿过 efficient reshape（#10706, #10593）",
+  "回退 #10516 的 reshape 启发式；新增 sanitizer 专用的 disable-remat-splitting 选项并在关闭切分时保留安全提升（#10815, #10834, #11003）",
+  "修复 backward remat 映射更新、只对 efficient layout 的 reshape 作 anchor、去重 hoist 驱动函数（#11029, #11275, #11291）",
+  "尝试避免 lane 退化 layout 并回滚；禁止对有写副作用的非纯算子做 remat（#11309, #11395, #11001）",
+  "修复 scf.while yield 的 layout 传播（#11558）",
+  "尝试复用已有 dot operand remat，先回退再重新落地（#11538, #11659, #11940）",
+  "吸收 view 转换时固定操作数编码；把兼容 layout 吸收进 broadcast（#11758, #11760）"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "全部核心改动在 lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp、TritonGPU 的 Utility.cpp/Passes.td 及 FpSanitizer/NVIDIA compiler 调用点；昇腾没有 ttgir 阶段、不运行 TritonGPU pass，也不接入上游 sanitizer 和 NVIDIA 后端。#11758 改的 canUseResultEncoding 属于 TritonGPU 的 Utility，不在昇腾依赖的 Analysis/Utility.h 之列。",
+ "verdict_reason": "改动几乎全部在 lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp 及其 Utility.h/cpp、Passes.td、FpSanitizer 与 NVIDIA compiler.py 中，均为昇腾没有的 ttgir 阶段、sanitizer 和 NVIDIA 后端路径；#11758 改的是 TritonGPU/Transforms/Utility.h 的 canUseResultEncoding，而非昇腾依赖的 lib/Analysis/AxisInfo，python/src/passes.cc 中 add_remove_layout_conversions 的签名变化昇腾（无 ttgir 阶段）也不调用；这些文件均未被 Ascend patch 修改。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -186,13 +187,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8d779e20739e",
-  "analyzed_at": "2026-12-08T04:05:25Z",
+  "analyzed_at": "2026-12-08T07:29:44Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

@@ -3,19 +3,74 @@
  "project": "triton",
  "name": "AxisInfo 分析修复与增强",
  "definition": "修复并增强 AxisInfo：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 连续性重置、MakeTensorPtr 整除性推导，并让 AxisInfo 提示在内联后保留。只含轴信息分析相关。",
- "what": "修复并增强 AxisInfo 轴信息分析：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 连续性重置、MakeTensorPtr 整除性推导修复，并让 AxisInfo 提示在内联后保留。",
+ "what": "修复并增强 AxisInfo 分析：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 重置连续性、MakeTensorPtr 整除性推导，并让 AxisInfo 提示在内联后保留。",
  "steps": [
-  "内联后保留 AxisInfo 提示：在 TritonInlinerInterface 上实现 handleResult，把 tt.divisibility/contiguity/constancy 复制到内联后的值上（#11150）",
-  "指针 bitcast 专门处理：新增 BitcastOpAxisInfoVisitor，字节宽度变化时重置 contiguity 并 clamp 对齐；PointerType 解析收紧校验（#11314）",
-  "常量传播改用 APInt：constantValue 改为 std::optional<APInt>，新增 ConstantEvaluator 与 IntegerCastOp 访问器，并借此简化 NVIDIA load/store lowering（#11337）",
-  "修复 masked load 的 constancy：对 ptr、mask、other 全部操作数求 gcd，删掉只看 mask 的旧逻辑（#11548）",
-  "修复 MakeTensorPtr/remainder 在 group 边界的 divisibility 计算，结合 contiguity 推导整除性（#11546）"
+  "让 AxisInfo 提示属性在内联 jit 调用后保留：在 TritonInlinerInterface 上实现 handleResult，复制 divisibility/contiguity/constancy 属性（#11150）",
+  "为指针元素宽度 bitcast 增加 AxisInfo 访问器，存储宽度变化时重置 contiguity 并收紧 PointerType 校验（#11314）",
+  "常量传播从 int64_t 改为 APInt，新增 ConstantEvaluator 与 IntegerCastOp 访问器，并简化 NVIDIA load/store lowering（#11337）",
+  "修复 masked load constancy：对所有操作数求 gcd，替换只看 mask 的旧逻辑（#11548）",
+  "修复 MakeTensorPtr/remainder 在结果 group 边界处的 divisibility 计算（#11546）"
  ],
  "one_thing": "是",
- "verdict": "与昇腾无关",
- "verdict_reason": "改动主体在 lib/Analysis/AxisInfo.cpp 与 NVIDIA 的 LoadStoreOpToLLVM.cpp，昇腾后端不运行上游 AxisInfo/Allocation/Membar 分析也不用 TritonGPU lowering，这些行为变化传不到昇腾；#11150 的 handleResult 是 TritonInlinerInterface 内部增强（昇腾跑上游 inliner 会直接受益），#11314 的 PointerType 校验收紧只拒绝非法 pointee 类型，不改 op/属性接口，昇腾合入后无需改代码。",
- "impact": null,
- "adaptation": null,
+ "verdict": "需要适配",
+ "verdict_reason": "#11337 把 AxisInfo.h 中 constantValue 从 std::optional<int64_t> 改为 std::optional<APInt>，而昇腾 BlockAuto 的 lib/BlockAuto/Analysis.cpp 直接使用上游 ModuleAxisInfoAnalysis，接口变化必须跟着改；其余 PR 的分析行为修复会随上游代码一并生效，#11314 收紧的 PointerType 校验也可能影响昇腾 IR。",
+ "impact": {
+  "level": "medium",
+  "rationale": "昇腾 BlockAuto 直接消费上游 AxisInfo，constantValue 类型改为 APInt 是破坏性接口变化；同时 PointerType::getChecked 收紧校验、load constancy/整除性结论变化都会改变传给昇腾的分析结果。",
+  "kind": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+   "third_party/ascend/include/BlockAuto/",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/unittest/Analysis"
+  ],
+  "upstream_interfaces": [
+   "triton::AxisInfo::constantValue (std::optional<APInt>)",
+   "ModuleAxisInfoAnalysis",
+   "PointerType::getChecked 收紧的 pointee 校验",
+   "TritonInlinerInterface::handleResult"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线为上游 3.6.0，合入 3.9.0 需先经过 3.7/3.8 的 AxisInfo 变化；被 patch 修改的上游文件本特性未触及，无 patch rebase 风险。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "适配 constantValue 类型变化",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+    ],
+    "detail": "把所有读取 constantValue 并按 int64_t 使用的代码改为 APInt（用 getSExtValue/getZExtValue 或 APInt 比较），检查 gcd/对齐计算中与 divisibility、contiguity 混算的地方。"
+   },
+   {
+    "title": "复核分析结论变化对 BlockAuto 的影响",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+     "third_party/ascend/unittest/BlockAuto",
+     "third_party/ascend/unittest/Analysis"
+    ],
+    "detail": "masked load constancy gcd、指针 bitcast 重置连续性、MakeTensorPtr 整除性修复会改变 AxisInfo 结论，核对 BlockAuto 的自动分块决策与已有 lit/单测期望是否需要更新。"
+   },
+   {
+    "title": "验证内联提示保留与 PointerType 校验",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/lib/TritonToStructured"
+    ],
+    "detail": "昇腾 make_ttir 运行上游 inliner，确认 multiple_of/max_contiguous 提示保留后昇腾后续 pass 正常；确认收紧的 PointerType 校验不拒绝昇腾生成的合法 IR。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/BlockAuto 与 unittest/Analysis 下的 lit 测试",
+   "上游 test/Analysis/test-alignment.mlir、test/Triton/inline-hints.mlir 对应行为在昇腾上的验证",
+   "tutorials 端到端示例（含 03-matrix-multiplication、09-persistent-matmul）回归"
+  ],
+  "risks": [
+   "APInt 迁移若有符号/位宽处理不当会给出错误常量，导致 BlockAuto 错误分块",
+   "AxisInfo 结论变保守或变激进都可能改变昇腾向量化/对齐相关 pass 的行为"
+  ]
+ },
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -87,13 +142,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1be1081e5e26",
-  "analyzed_at": "2026-12-08T04:09:00Z",
+  "analyzed_at": "2026-12-08T07:38:29Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

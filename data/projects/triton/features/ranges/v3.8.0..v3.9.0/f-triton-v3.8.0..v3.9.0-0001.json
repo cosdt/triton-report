@@ -3,18 +3,20 @@
  "project": "triton",
  "name": "ConSan 并发 sanitizer 持续演进",
  "definition": "持续增强 ConcurrencySanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写与可见性，并多轮优化插桩编译与运行开销。包含 ConSan 分析、插桩代码生成、优化与相关 revert/reland；不包含 GSan/FpSan 与编译器 membar 分析的改动。",
- "what": "持续增强上游 ConSan 并发 sanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写可见性，并多轮优化插桩开销。",
+ "what": "持续增强上游 ConSan 并发 sanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写可见性，并多轮优化插桩编译与运行开销。",
  "steps": [
-  "扩展 ConSan 的建模能力：proxy fence、local gather/scatter、atomic scatter、cluster 可见性限定到 warp 分区（#10668、#10736、#10784、#10864）",
-  "追踪编译器自有 shared scratch（含一次 revert 与后续跨函数版本 #11268，后又临时禁用 #11533、再恢复 #11857）（#10879、#10970、#11268、#11533、#11857）",
-  "修正同步与可见性语义：多 CTA cluster barrier 相位同步、读者与观察者分离、过期 reader visibility、mbarrier 生命周期与按 phase 跟踪、multicast 接收者、cp.async 经 mbarrier 完成、TMA 重叠检测（#11010、#11162、#11200、#11202、#11216、#11244、#11310、#11626、#11852）",
-  "重做别名分析：基于 linear layout 的细粒度地址集合模型（#10948）",
-  "NVIDIA/AMD lowering 侧配合修复：st.async 处理、强制 warp shuffle 改为逐 op 属性、禁用 setmaxnreg、非原子 scatter 写检测、scratch load 竞态修复（#11134、#11175、#11354、#11436、#11459）",
-  "优化插桩编译与运行开销并解耦 membar：helper 融合、流式清零、掩码收窄、单槽切片、masked store、与 membar pass 独立（#11138、#11229、#11446-#11452、#11447-#11450、#11449、#11642、#11597）"
+  "建模扩展第一批：proxy fence 建模与 local gather/scatter/atomic scatter 支持（#10668、#10736、#10784）",
+  "cluster 可见性限定到 warp 分区，并首次尝试追踪编译器 scratch 后因回归回滚（#10864、#10879、#10970）",
+  "同步多 CTA cluster barrier 相位快照，并用 linear layout 重做细粒度别名分析（#11010、#10948）",
+  "强制 warp shuffle 改为逐 convert_layout 属性，融合 helper 函数优化，拒绝重叠无序 TMA，修复 st.async lowering（#11134、#11138、#11162、#11175）",
+  "追踪多播 barrier 接收者、区分读者与 peer 观察者、清除过期读者可见性、精简 helper 特化 key、追踪 barrier 存储生命周期与按 phase 发布（#11202、#11200、#11216、#11229、#11244、#11310）",
+  "插桩时禁用 setmaxnreg，跨函数调用追踪 scratch，检测非原子 scatter 冲突写，同步复制型 scratch load（#11354、#11268、#11436、#11459）",
+  "临时禁用 op-local scratch 插桩，并追踪经 mbarrier 完成的 cp.async（#11533、#11626）",
+  "一批编译/运行开销优化：流式清零大表、收窄掩码位宽、masked store 写 scratch、按证明索引切片更新、仅加载发起观察者视图（#11452、#11451、#11447、#11446、#11448、#11450、#11642、#11449）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件（bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）），合入时要 rebase patch。",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
   "patch_hits": [
    {
@@ -26,7 +28,7 @@
   ],
   "level": "medium",
   "kind": "patch",
-  "rationale": "ConSan 属于上游 sanitizer（TritonInstrument dialect + TritonGPU 层 pass），昇腾不接入；改动集中在 include/lib TritonInstrument、TritonGPUToLLVM lowering、Allocation 分析和 NVIDIA/AMD 的 compiler.py pipeline，均为昇腾用不到的路径。唯一触及昇腾依赖区的是 #11134 给 ConvertLayoutOp 新增可选的 force_warp_shuffle 属性，属增量属性，昇腾不设置它则行为不变，不会导致编译失败或行为不一致。 改动了被 Ascend patch 直接修改的上游文件（bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）），合入时要 rebase patch。",
+  "rationale": "全部改动落在 ConSan/TritonInstrument dialect 与插桩、TritonGPUToLLVM/TritonInstrumentToLLVM lowering、上游 Allocation/Membar 分析以及 NVIDIA/AMD 后端 compiler.py 调度上；昇腾不接入上游 sanitizer，没有 ttgir 阶段、不走这些 lowering 和分析，本特性未触及被 patch 修改的 bin/RegisterTritonDialects.h，也不改昇腾依赖的 AxisInfo/Utility.h 接口。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -362,13 +364,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a98750ee775b",
-  "analyzed_at": "2026-12-08T04:05:01Z",
+  "analyzed_at": "2026-12-08T07:29:09Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

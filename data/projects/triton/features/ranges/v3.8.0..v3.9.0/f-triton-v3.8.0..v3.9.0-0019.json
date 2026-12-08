@@ -3,34 +3,33 @@
  "project": "triton",
  "name": "Python Stable ABI 支持（nanobind 迁移）",
  "definition": "把 Python C++ 绑定从 pybind11 迁移到 nanobind，更新原生交互代码为 Stable ABI 兼容 API，并在 Python 3.12+ 启用 abi3 wheel。只含绑定与 ABI 相关改动。",
- "what": "把 Triton 的 Python C++ 绑定从 pybind11 迁移到 nanobind，并在 Python 3.12+ 上启用 Stable ABI (abi3) wheel。",
+ "what": "把 Triton 的 Python C++ 绑定从 pybind11 迁移到 nanobind，改为 Stable ABI 兼容 API，并在 Python 3.12+ 产出 abi3 wheel。",
  "steps": [
-  "#10283 将 python/src 及各后端的绑定代码从 pybind11 统一改为 nanobind API，构建改为链接 nanobind-static",
-  "#10958 新增 TRITON_STABLE_ABI 选项，把 ir.cc、specialize.cc、Proton 的 CPython 内部访问改为 Stable ABI 兼容 API，产出 cp312-abi3 wheel",
-  "#11536 修复 llvm.cc 中 nanobind 迭代器创建引发的虚假 DeprecationWarning",
-  "#11640 AMD 后端 triton_amd.cc 改用 PyUnicode_AsUTF8AndSize 等稳定 API"
+  "将 python/src 及 nvidia/amd/proton 后端的绑定代码从 pybind11 迁移到 nanobind，更新构建脚本链接 nanobind-static（#10283）",
+  "新增 TRITON_STABLE_ABI CMake 选项，把 ir.cc、specialize.cc、Proton 的 Python.cpp 改为 Stable ABI 兼容 API，产出 cp312-abi3 wheel（#10958）",
+  "修复 llvm.cc 中 nanobind 迭代器引发的虚假 DeprecationWarning（#11536）",
+  "AMD 后端 triton_amd.cc 改用稳定 Python API（#11640）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "被 Ascend patch 直接修改的 CMakeLists.txt、python/src/ir.cc、third_party/proton/CMakeLists.txt、third_party/proton/csrc/Proton.cpp 都在本特性中被改（pybind11→nanobind、新增 TRITON_STABLE_ABI），patch 必须 rebase；且昇腾自己的绑定 triton_ascend.cc、ascend_ir.cc 建在上游 C++ 绑定 API 之上，pybind11→nanobind 的接口变化会让昇腾绑定编译失败。",
+ "verdict_reason": "#10283 把 python/src/ir.cc 等绑定改成 nanobind API，昇腾自己的绑定 triton_ascend.cc、ascend_ir.cc 建在上游 C++ 绑定 API 上，仍是 pybind11，需要迁移；且 ir.cc、CMakeLists.txt、proton 的 CMakeLists.txt/Proton.cpp 都被 Ascend patch 直接修改，必须 rebase。#11640 只涉及 AMD 后端，与昇腾无关。",
  "impact": {
   "level": "high",
-  "rationale": "绑定框架整体替换：上游所有 pybind11 用法改为 nanobind（py::module_、py::rv_policy 等），昇腾的 triton_ascend.cc/ascend_ir.cc 若仍用 pybind11 将无法与 libtriton 一起构建或行为不一致；同时四个被 patch 修改的文件被上游改动，patch 需 rebase。",
+  "rationale": "上游绑定层整体从 pybind11 换成 nanobind，昇腾的 triton_ascend.cc/ascend_ir.cc 要跟着迁移才能与 libtriton 绑定一起构建；被 patch 修改的 ir.cc、CMakeLists.txt、third_party/proton/CMakeLists.txt、Proton.cpp 均需 rebase；proton_patch 还需考虑 TRITON_STABLE_ABI 下的 Py_LIMITED_API 兼容。",
   "kind": "interface",
   "affected_components": [
-   "third_party/ascend/patch",
    "third_party/ascend/triton_ascend.cc",
    "third_party/ascend/ascend_ir.cc",
-   "third_party/ascend/lib/ProtonToHIVM",
-   "third_party/ascend/CMakeLists.txt"
+   "third_party/ascend/CMakeLists.txt",
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/ProtonToHIVM"
   ],
   "upstream_interfaces": [
-   "pybind11 绑定 API → nanobind（python/src/ir.cc、passes.cc 等）",
-   "CMakeLists.txt 的 nanobind-static 链接与 TRITON_STABLE_ABI 选项",
-   "Proton Python 绑定（Proton.cpp / Proton CMakeLists）"
+   "pybind11 绑定 API → nanobind（ir.cc、passes.cc 等 libtriton 模块）",
+   "CMake 中 Triton/后端/Proton 扩展的构建与链接方式（nanobind-static、TRITON_STABLE_ABI）"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0，proton_patch.patch 修改 37 个 Proton 文件，其中 Proton.cpp 与其 CMakeLists 在本特性中被改，rebase 冲突概率高。",
+  "context_note": "昇腾基线为 3.6.0，此特性在 3.8→3.9 区间，rebase 时需连同 3.6→3.8 的中间变化一并处理。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -74,44 +73,30 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch 集",
+    "title": "rebase Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/patch/proton_patch.patch",
-     "CMakeLists.txt",
-     "python/src/ir.cc",
-     "third_party/proton/csrc/Proton.cpp",
-     "third_party/proton/CMakeLists.txt"
+     "third_party/ascend/patch/proton_patch.patch"
     ],
-    "detail": "在升级到含 #10283/#10958 的上游后，把 patch 改到的 nanobind 版本文件上重新应用昇腾改动，Ascend CMake 目标改为链接 nanobind-static 并对接 TRITON_STABLE_ABI。"
+    "detail": "把对 CMakeLists.txt、python/src/ir.cc、third_party/proton/CMakeLists.txt、Proton.cpp 的修改 rebase 到 nanobind 版本，确认新增的 Ascend 目标改用 nanobind 构建方式。"
    },
    {
-    "title": "迁移昇腾自身绑定到 nanobind",
+    "title": "迁移昇腾自己的绑定到 nanobind",
     "files": [
      "third_party/ascend/triton_ascend.cc",
      "third_party/ascend/ascend_ir.cc",
-     "third_party/ascend/backend/launcher_src"
+     "third_party/ascend/CMakeLists.txt"
     ],
-    "detail": "按上游 ir.cc 的方式把 pybind11 用法改为 nanobind（py::module_、类型 caster、ndarray 处理），并按 #10958 改用 Stable ABI 兼容的 CPython API。"
-   },
-   {
-    "title": "构建与运行验证",
-    "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/backend/driver.py"
-    ],
-    "detail": "验证 triton._C.libtriton 的 ir/passes 接口及昇腾绑定在 nanobind 下导入、编译、启动正常。"
+    "detail": "把 triton_ascend.cc、ascend_ir.cc 的 pybind11 代码改为 nanobind API，CMake 中链接 nanobind-static；如需 abi3 则避免 CPython 内部 API。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 全量 lit/pytest 测试",
-   "python/test/unit 中 ir/passes 绑定相关单测",
-   "端到端 kernel 编译与启动（解释器 interpreter.cc 行为一致性）"
+   "构建 wheel 后运行 unittest/pytest_ut 与 tutorials 冒烟，确认 ir/passes 绑定可用",
+   "若启用 TRITON_STABLE_ABI，验证 Proton 昇腾插桩与 ProtonToHIVM 在 abi3 构建下正常"
   ],
   "risks": [
-   "proton_patch.patch 改动文件多，rebase 冲突多且难解",
-   "nanobind 与 pybind11 混用时符号/ABI 冲突，昇腾绑定迁移不彻底会编译失败",
-   "interpreter.cc 输入规范化行为变化可能影响昇腾 ascend_interpreter.py"
+   "nanobind 与 pybind11 混用时 ir 对象（triton::ir）在两个绑定库间的类型传递可能失效，需统一迁移",
+   "proton_patch 涉及 37 个文件且改为 Stable ABI 后可能有 CPython 内部 API 使用需逐一修正"
   ]
  },
  "range": {
@@ -179,13 +164,13 @@
  ],
  "confidence": 0.92,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "e59048c44234",
-  "analyzed_at": "2026-12-08T04:06:33Z",
+  "analyzed_at": "2026-12-08T07:30:53Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

@@ -3,18 +3,18 @@
  "project": "triton",
  "name": "Blackwell TMEM 与 tcgen05 MMA 完善与优化",
  "definition": "扩展 TMEM 沿 M 维切分、非连续 subslice/reinterpret 与 memdesc_reinterpret/subslice 泛化，新增 TMemWaitInsertion 与 tmem_load 归约融合 pass，并优化 TCGen5 MMA（A 操作数复用、K96 细分）与修复 MMAv2/FP4 误编译。不包含 Rubin 专属特性与 kernels 启发式。",
- "what": "完善 Blackwell TMEM 切分/子视图/reinterpret 语义，新增 TMEM wait 插入与 tmem_load 归约融合 pass，并优化/修复 TCGen5 MMA 与 MMAv2/FP4 的误编译。",
+ "what": "围绕 NVIDIA Blackwell 的 TMEM 切分/子视图/reinterpret 语义和 TCGen5 (MMAv5) MMA 做完善：扩展 TMEM 沿 M 切分与非对齐 subslice，泛化 memdesc_reinterpret，新增 tmem_load 归约融合与 TMEMWait 插入 pass，并修复 FP4/MMAv2 若干误编译。",
  "steps": [
-  "修复 Blackwell TMEM 相关 lowering 与调度：2CTA TMEM 分配前插入 cluster barrier（#10735），SM120 上 FP4 MMA 回退分解路径（#10726），新增 sm103+ 的 tmem_load 行归约融合 pass（#10551）",
-  "扩展 TMEM 切分与 memdesc 子视图/reinterpret 语义：允许 TMEM 沿 M 切分及非连续 subslice（#10862），放宽 reinterpret 大小约束（#10855），修复 TMEM layout 修剪迭代器失效（#10897），修复多缓冲 descriptor 子切片（#10856），支持非对齐偏移 subslice 与连续子视图 reinterpret（#10997），允许子视图任意 reshape（#11006），禁止跨 CTA 切片 reinterpret（#11034）",
-  "尝试并回滚共享 accumulator 的背靠背 MMA 流水线修复（#10858、#10971），之后单独修复 TMEM select 生命周期（#11636）和 MMA 输入初始化误删（#11887）",
-  "修复 FP4/NVFP4 MMA 误编译：K-packed×MN-packed 场景统一 SMEM padding（#11151），MN-major packed NVFP4 走反量化路径（#11245），小 BLOCK_K 的 TMA descriptor 布局修复（#11935）",
-  "优化 TCGen5 MMA：跨 N tile 复用 A 操作数（#11345），SM103 上 FP4 MMA 细分 K96（#11438），新增 TTNG_TMEMWaitOp 与 TMemWaitInsertion pass（#11464）",
-  "加强 verifier 与 MMAv2 正确性：TCGen5 指令约束校验（#11595），用 LinearLayout 简化 MMAv2 操作数映射并支持 FP64 大 K（#11664、#11691），拒绝空 CGA 布局（#11894），不支持目标上拒绝 TCGen05 op（#11973）"
+  "前期修补：2CTA TMEM 分配前加 cluster barrier、SM120 的 MN-packed FP4 MMA 回退分解路径、新增 sm103+ 的 tmem_load 行归约融合 pass（#10735、#10726、#10551）",
+  "破坏性重构：允许 TMEM 沿 M 维切分并支持非连续 subslice，放宽并逐步收紧 memdesc_reinterpret/subslice 的 verifier，支持非对齐偏移、任意 reshape、禁止跨 CTA reinterpret（#10862、#10855、#10897、#10856、#10997、#11006、#11034）",
+  "共享 accumulator 的 MMA 流水线修复先合入后回滚（#10858、#10971）",
+  "Blackwell FP4 MMA 修复：K-packed × MN-packed 回退 mxf8f6f4 并统一 padding、NVFP4 MN-major 走反量化路径（#11151、#11245）",
+  "TCGen5 MMA 优化与约束：跨 N tile 复用 A 操作数、SM103 上 K96 细分、新增 TMEMWaitOp 与 TMemWaitInsertion pass、verifier 增加 K 下限与 NVFP4 transpose 检查（#11345、#11438、#11464、#11595）",
+  "收尾修复：MMAv2 用 LinearLayout 简化操作数映射并支持 FP64 大 K、小 K 上转型 kWidth 修复、TMEM select 存活期、累加器清理误删初始化、空 CGA 崩溃、小 BLOCK_K 的 TMA 描述符、非支持目标拒绝 TCGen05（#11664、#11691、#11636、#11887、#11894、#11935、#11973）"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "25 个 PR 全部落在 TritonNvidiaGPU dialect、lib/Dialect/TritonGPU 的 pass 与 IR verifier、NVGPU lowering 和 Gluon blackwell API（python/src/gluon_ir.cc），昇腾没有 ttgir 阶段、不运行这些 pass，也不接入 Gluon；TritonGPU Ops.cpp/Types.cpp 的变化不在昇腾依赖的 Triton dialect 头文件之列，且无 Ascend patch 直接修改的文件。",
+ "verdict_reason": "全部改动落在 lib/Dialect/TritonGPU、lib/Dialect/TritonNvidiaGPU、lib/Conversion 的 TritonGPU→LLVM lowering、third_party/nvidia 后端、Membar/Allocation 分析与 Gluon 测试里；昇腾没有 ttgir 阶段，不运行这些 pass 和 lowering，也不接入 Gluon，且本特性改动的文件没有被 Ascend patch 修改的。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -253,13 +253,13 @@
  ],
  "confidence": 0.92,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "03cf405c751e",
-  "analyzed_at": "2026-12-08T04:07:59Z",
+  "analyzed_at": "2026-12-08T07:32:26Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

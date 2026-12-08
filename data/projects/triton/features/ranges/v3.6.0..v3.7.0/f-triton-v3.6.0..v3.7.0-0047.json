@@ -3,54 +3,47 @@
  "project": "triton",
  "name": "TRITON_DEFAULT_BACKEND 环境变量",
  "definition": "新增 TRITON_DEFAULT_BACKEND 环境变量，允许多个后端驱动同时激活时选择 driver.active 使用的后端，避免报错。不包含其他运行时改动。",
- "what": "新增 TRITON_DEFAULT_BACKEND 环境变量，让 driver.active 在多个后端驱动同时激活时按该变量选择后端而不是报错。",
+ "what": "新增 TRITON_DEFAULT_BACKEND 环境变量，在多个后端驱动同时激活时选择 driver.active 使用哪个后端，避免报错。",
  "steps": [
-  "在 driver.active 中读取 TRITON_DEFAULT_BACKEND，设置了就用指定后端名构造 driver（后端未激活则抛 RuntimeError），未设置则保持原有“恰好一个激活驱动”的逻辑，并更新 README（#9144）。"
+  "在 runtime/driver.py 的 driver.active 中读取 TRITON_DEFAULT_BACKEND，设置时用指定后端名构造 driver（未激活则抛 RuntimeError），未设置时保持原有“恰好一个激活驱动”的逻辑，并更新 README（#9144）。"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/runtime/driver.py 的 driver.active，昇腾通过 triton.runtime.driver 依赖这条路径，且 driver.py 在昇腾 patch 直接修改的文件范围内；上游默认行为（多驱动时的选择逻辑）变了，昇腾 patch 需要 rebase 并确认 TRITON_DEFAULT_BACKEND=ascend 能生效。",
+ "verdict_reason": "改动落在 python/triton/runtime/driver.py，昇腾直接 import triton.runtime.driver（third_party/ascend/backend/driver.py），并且 driver.py 属于被 Ascend patch 直接修改的文件（runtime 层 autotuner.py / interpreter.py / jit.py / cache.py / driver 相关），需要 rebase patch；同时昇腾后端名需能被该环境变量正确选中（如 TRITON_DEFAULT_BACKEND=ascend）。",
  "impact": {
   "level": "medium",
-  "rationale": "driver.active 的新逻辑在昇腾 patch 直接修改的 driver.py 中，patch 必须随之 rebase；本身不引入新 op 或接口。",
+  "rationale": "driver.active 的逻辑变化触及昇腾依赖且被 patch 修改的上游运行时文件；昇腾需 rebase patch 并验证用 TRITON_DEFAULT_BACKEND=ascend 能选中昇腾驱动。",
   "kind": null,
   "affected_components": [
    "third_party/ascend/backend/driver.py",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
    "triton.runtime.driver.active",
    "TRITON_DEFAULT_BACKEND 环境变量"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 对应上游 3.6.0，升级到 3.7.0 时 driver.py 上的 patch 需要按新逻辑 rebase。"
+  "context_note": "昇腾基线为 3.6.0，需确认 setup_patch.py 应用 patch 时 driver.py 冲突情况。"
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase driver.py 相关 patch",
+    "title": "rebase runtime patch 并验证后端选择",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/backend/driver.py"
     ],
-    "detail": "将昇腾对 runtime/driver.py 的 patch 变基到含 TRITON_DEFAULT_BACKEND 逻辑的新版本，确认与 patch 中对 driver 选择逻辑的修改不冲突。"
-   },
-   {
-    "title": "验证 TRITON_DEFAULT_BACKEND=ascend",
-    "files": [
-     "third_party/ascend/backend/driver.py",
-     "third_party/ascend/backend/backend_register.py"
-    ],
-    "detail": "确认后端注册名（如 ascend）可作为 TRITON_DEFAULT_BACKEND 的取值被 driver.active 正确构造，且未激活时的 RuntimeError 行为与昇腾注册流程一致。"
+    "detail": "同步上游 3.7.0 的 driver.py 后 rebase Ascend patch，确认未设置 TRITON_DEFAULT_BACKEND 时行为不变，设置 TRITON_DEFAULT_BACKEND=ascend 时 driver.active 返回昇腾驱动。"
    }
   ],
   "tests": [
-   "在昇腾环境设置 TRITON_DEFAULT_BACKEND=ascend 运行基础 e2e 测试",
-   "不设置该变量时的默认多后端行为回归测试"
+   "python -c 'import triton; triton.runtime.driver.active' 在昇腾环境下的默认行为",
+   "TRITON_DEFAULT_BACKEND=ascend 下运行 tutorials/01-vector-add.py"
   ],
   "risks": [
-   "patch 与 driver.py 新增的环境变量分支合并冲突",
-   "昇腾注册的后端名与上游枚举的入口点名不一致导致设置变量后抛 RuntimeError"
+   "patch 冲突导致 setup_patch.py 应用失败",
+   "多后端共存环境下默认行为变化导致测试选择错误驱动"
   ]
  },
  "range": {
@@ -82,13 +75,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "041a64f1c141",
-  "analyzed_at": "2026-12-08T05:48:26Z",
+  "analyzed_at": "2026-12-08T07:41:51Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

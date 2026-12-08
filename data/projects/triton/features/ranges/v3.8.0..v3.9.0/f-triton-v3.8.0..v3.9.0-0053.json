@@ -3,19 +3,78 @@
  "project": "triton",
  "name": "ExpandDims 向 Reshape 迁移",
  "definition": "引入 expand-dims reshape（仅插入 size-1 维度的 ReshapeOp）概念，把编译器内部创建 ExpandDimsOp 的地方改写为 ReshapeOp，含 slice encoding 推断的回退与受限重落地。不含通用 layout conversion 重物化。",
- "what": "引入“expand-dims reshape”（仅插入 size-1 维度的 ReshapeOp）概念，把编译器内部创建 ExpandDimsOp 的地方改写为 ReshapeOp，并在 legacy 编码路径下为这类 reshape 推断 slice encoding。",
+ "what": "引入“只插入 size-1 维度的 ReshapeOp”这一 expand-dims reshape 概念，把编译器内部创建 ExpandDimsOp 的地方（如 RewriteTensorDescriptorToPointer、DecomposeScaledBlocked 等）改写为 ReshapeOp，并对 reshape 的 slice encoding 推断做了落地—回退—受限重落地。",
  "steps": [
-  "引入 expand-dims reshape 概念：ReshapeOp 新增 getExpandDimsAxis，Gluon/RemoveLayoutConversions/PlanCTA/AMD 等 pass 识别它（#10516）",
-  "把编译器内部创建 ExpandDimsOp 的地方（RewriteTensorDescriptorToPointer、DecomposeScaledBlocked、FpSanitizer、AMD AccelerateAMDMatmul）改为 ReshapeOp（#10555）",
-  "为 reshape 推断 slice encoding（#10796）",
-  "因对 Gluon linear layout 不向后兼容回退 #10796（#11658）",
-  "仅在 legacy 编码路径下重新落地 slice encoding 推断（#11799）"
+  "#10516 引入 expand-dims reshape 概念：为 ReshapeOp 新增 getExpandDimsAxis，并在 ReorderBroadcast/Canonicalize/RemoveLayoutConversions/PlanCTA/AMD CanonicalizePointers 等 pass 中支持它",
+  "#10555 把编译器内部创建 ExpandDimsOp 的地方（RewriteTensorDescriptorToPointer、DecomposeScale 的 broadcastScale、FpSanitizer、AMD AccelerateAMDMatmul）改写为 ReshapeOp",
+  "#10796 为 reshape 增删 size-1 维度时推断 slice encoding，并复用 dstEnc 提示（新增 inferReshapeOpEncodingImpl）",
+  "#11658 因对 Gluon linear layout 不向后兼容，回退 #10796 并更新相关 lit/gluon 测试",
+  "#11799 以受限方式重新落地 #10796：仅 legacy 编码路径推断 slice encoding，LinearEncoding 路径不变"
  ],
  "one_thing": "是",
- "verdict": "与昇腾无关",
- "verdict_reason": "改动集中在 lib/Dialect/TritonGPU（encoding 推断、canonicalize、RemoveLayoutConversions、PlanCTA）、AMD/NVIDIA pass、FpSan 和 Gluon，昇腾没有 ttgir 阶段也不接入 Gluon/sanitizer；唯一可能相关的 RewriteTensorDescriptorToPointer 只是在 ttir pass 内用 ReshapeOp 替代 ExpandDimsOp（两者都是既有 op，无 op/接口增删），昇腾 patch 未触及这些文件，合入后行为不变。",
- "impact": null,
- "adaptation": null,
+ "verdict": "需要适配",
+ "verdict_reason": "#10555 改了 lib/Dialect/Triton/Transforms 的 RewriteTensorDescriptorToPointer（昇腾 make_ttir 运行的 ttir pass，产物从 ExpandDimsOp 变成 ReshapeOp，昇腾后续 ttir passes 必须能处理这种 reshape），#10516 还改了被 triton-ascend-3.6.0.patch 直接修改的 ReorderBroadcast.cpp 和 Ops.cpp 所在区域；slice encoding 推断（#10796/#11658/#11799）在 TritonGPU，昇腾用不到。",
+ "impact": {
+  "level": "medium",
+  "rationale": "被 Ascend patch 直接修改的上游文件（ReorderBroadcast.cpp，且 #10555/#10516 触及 ttir 层 pass）发生变化需 rebase；同时 make_ttir 阶段 IR 形态改变（ExpandDimsOp → ReshapeOp），昇腾自己的 TritonToStructured/TritonToLLVM 等需能消费 expand-dims reshape。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToLLVM"
+  ],
+  "upstream_interfaces": [
+   "triton.reshape / ReshapeOp getExpandDimsAxis（Triton dialect 新增方法）",
+   "RewriteTensorDescriptorToPointer pass 产物 IR（ReshapeOp 取代 ExpandDimsOp）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，本特性在 3.8.0..3.9.0 区间，实际 rebase 发生在追到该版本时。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/ReorderBroadcast.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "上游 ReorderBroadcast.cpp 与 Ops.cpp 被本特性改动，重新应用 triton-ascend patch 并解决冲突，确认昇腾在 ReorderBroadcast 上的自定义逻辑仍生效。"
+   },
+   {
+    "title": "让昇腾 ttir 后续 passes 消费 expand-dims reshape",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "RewriteTensorDescriptorToPointer 现在产出单个 ReshapeOp（插入 size-1 维）而非 ExpandDimsOp；检查昇腾的 triton_to_structure/llvm 等对 ReshapeOp 的处理是否覆盖该形态，必要时补 pattern 或在昇腾 pass 中利用 getExpandDimsAxis 还原为 expand 语义。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下与 rewrite_tensor_descriptor / ttir pass 相关的 lit 与 pytest",
+   "tutorials 中 07-extern-functions.py、10-gather-2d-simd.py 等用到 tensor descriptor 的端到端用例",
+   "对比升级前后 make_ttir 产出的 IR，确认 ExpandDimsOp→ReshapeOp 后编译结果正确"
+  ],
+  "risks": [
+   "昇腾某条 lowering 路径不识别 insert-size-1 维度的 ReshapeOp，导致编译失败或错误布局",
+   "rebase ReorderBroadcast.cpp patch 时昇腾自定义的 reorder 逻辑被上游新增的 ReshapeOp canonicalization 干扰"
+  ]
+ },
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -85,13 +144,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "c3cbfdac784e",
-  "analyzed_at": "2026-12-08T04:08:46Z",
+  "analyzed_at": "2026-12-08T07:38:29Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

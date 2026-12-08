@@ -3,13 +3,13 @@
  "project": "triton",
  "name": "AMD Gluon warp-pipeline 支持",
  "definition": "为 AMD 后端引入 warp-pipeline：Gluon 前端用 warp_pipeline_stage 标记阶段边界，经两个新增 pass lowering 到带条件屏障的代码，使不同 warp 交错执行 load/compute/store 以重叠访存与计算；包含中途的回滚与重新落地及后续依赖分析、barrier 放置与 wait count 修复。不包含 warp specialization。",
- "what": "为 AMD 后端的 Gluon 引入 warp-pipeline：Gluon 用 warp_pipeline_stage 标记阶段边界，经两个新 pass lowering 到带条件屏障的代码，使不同 warp 交错执行 load/compute/store 以重叠访存与计算。",
+ "what": "为 AMD Gluon 引入 warp-pipeline：前端用 warp_pipeline_stage 标记阶段，经两个新 pass lowering 为带条件屏障的交错执行代码，并修复依赖分析与 wait count。",
  "steps": [
-  "首次落地：新增 Gluon warp_pipeline_stage API 及 TritonAMDGPUWarpPipeline、ConvertWarpPipeline 两个 pass 并接入 AMD 编译流程（#8586）",
-  "因构建问题完整回滚上述改动（#8975）",
-  "重新合入 warp-pipeline 支持：gl.amd.warp_pipeline_stage、两个 pass 及注册（#8980）",
-  "让 UpdateAsyncWaitCount 穿越单 block 的 scf.ExecuteRegion 正确计算 wait count（#9126）",
-  "补充修复：按架构处理 warp size、新增 priority 提示、修复依赖分析与 barrier 放置（#9301）"
+  "首次合入 AMD warp-pipeline 支持：Gluon API warp_pipeline_stage、TritonAMDGPUWarpPipeline 与 ConvertWarpPipeline 两个 pass（#8586）",
+  "因构建问题整体回滚该特性（#8975）",
+  "重新落地：gl.amd.warp_pipeline_stage API、两个 lowering pass 及其在 triton_amd.cc / compiler.py 的注册（#8980）",
+  "UpdateAsyncWaitCount 支持穿越单 block 的 scf.ExecuteRegion 以正确计算 wait count（#9126）",
+  "修复与 priority 提示：按架构处理 warp size、新增 priority 参数与 SetPrio、把 AsyncTDMWait/AsyncTDMCopyLocalToGlobal 纳入异步屏障分析（#9301）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
@@ -25,7 +25,7 @@
   ],
   "level": "medium",
   "kind": "patch",
-  "rationale": "改动集中在 AMD 专属的 third_party/amd（TritonAMDGPUToLLVM/Transforms、compiler.py）和 Gluon 前端（gl.amd.warp_pipeline_stage，python/triton/experimental/gluon），昇腾不接入 Gluon 和 AMD 后端；python/src/gluon_ir.cc 的改动昇腾不用，被 patch 修改的 bin/RegisterTritonDialects.h 未被此特性改动。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "全部改动落在 third_party/amd 的 pass 与 lowering（TritonAMDGPUTransforms / TritonAMDGPUToLLVM）、Gluon 前端（python/triton/experimental/gluon）及 AMD backend 的 compiler.py；昇腾既不接入 Gluon 也不使用 AMD 专属 pass，且这些文件没有触及被 Ascend patch 修改的 bin/RegisterTritonDialects.h。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -120,13 +120,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "ce11021d68bb",
-  "analyzed_at": "2026-12-08T05:45:35Z",
+  "analyzed_at": "2026-12-08T07:39:03Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

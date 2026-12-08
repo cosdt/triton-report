@@ -3,27 +3,24 @@
  "project": "triton",
  "name": "编译器升级到 C++20",
  "definition": "把 Triton 编译器构建升级到 C++20 并在各处用新标准库特性现代化代码，无功能变更。只含标准升级与 NFC 现代化。",
- "what": "把 Triton 编译器构建升级到 C++20，并在各模块用 contains、requires、std::ranges 等新特性做 NFC 现代化。",
+ "what": "把 Triton 编译器的构建标准升级到 C++20，并在各处用新标准库特性做无功能变更的现代化重写。",
  "steps": [
-  "在约 55 个文件中把 map/set 的 count/find != end 批量替换为 C++20 的 contains，并将构建标准升级到 C++20，覆盖 Analysis、TritonGPU、WarpSpecialization、AMD/NVIDIA lowering 和 python/src（#11920）",
-  "在 AMD 后端用 requires 子句、std::ranges、命名结构体等 C++20 特性做进一步 NFC 现代化（#12039）"
+  "#11920：将构建升级到 C++20，并在约 55 个文件中把 count/find != end 批量替换为 contains 等新特性（覆盖 Analysis、TritonGPU Pipeliner、WarpSpecialization、AMD/NVIDIA lowering、python/src 等）。",
+  "#12039：在 AMD 后端用 C++20 特性做 NFC 现代化（requires 子句、std::ranges、命名结构体等）。"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "#11920 修改了被 triton-ascend-3.6.0.patch 直接修改的顶层 CMakeLists.txt（C++ 标准变更），以及被 proton_patch.patch 修改的 6 个 Proton 文件（Session.h、Session.cpp、TraceData.cpp、InstrumentationProfiler.cpp、CircularLayoutParser.cpp、TraceWriter.cpp），昇腾合入后必须 rebase 这两个 patch；同时 C++20 标准要求昇腾自己的 C++ 构建（triton_ascend.cc、AscendNPU-IR 构建工具链）也满足，否则编译失败。",
+ "verdict_reason": "#11920 改动了顶层 CMakeLists.txt（设置 C++20 标准），该文件被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），rebase 时有冲突风险；此外昇腾自己的 C++ 代码（third_party/ascend/lib 等）将在 C++20 下编译，需验证而非必然改码。其余 contains/ranges 改动多在昇腾用不到的 TritonGPU/AMD/NVIDIA 路径，不影响昇腾。",
  "impact": {
   "level": "medium",
-  "rationale": "顶层 CMakeLists.txt 与 6 个 proton 文件都被昇腾 patch 直接修改，rebase 不可避免；此外构建标准升到 C++20 影响昇腾全部 C++ 组件的编译环境，#12039 的 AMD 后端现代化与昇腾无关。",
+  "rationale": "CMakeLists.txt 被 Ascend patch 修改，标准升级会改变整个构建（含昇腾目标）的编译标准；TritonGPU/AMD/NVIDIA 的 NFC 改动昇腾不运行。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch",
-   "third_party/ascend/CMakeLists.txt",
-   "third_party/ascend/lib",
-   "third_party/ascend/lib/ProtonToHIVM"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，跳到含 C++20 的版本时，triton-ascend-3.6.0.patch 与 proton_patch.patch 都要在新 CMakeLists.txt / Proton 文件上重新生成；昇腾构建环境（CANN 工具链、gcc/clang 版本）需确认支持 C++20。",
+  "context_note": "昇腾基线为上游 3.6.0，升级到含 #11920 的版本时需 rebase triton-ascend-3.6.0.patch；若昇腾代码用了与 C++20 不兼容的写法需另行修正。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -70,41 +67,33 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到新的顶层 CMakeLists.txt",
+    "title": "rebase 顶层 CMake patch 并确认 Ascend 目标继承 C++20",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "CMakeLists.txt"
     ],
-    "detail": "在上游升级 C++20 标准后的 CMakeLists.txt 上重新应用 Ascend 目标的加法，确认 Ascend 目标继承 C++20 编译选项。"
+    "detail": "将加入 Ascend 目标的 patch 重新应用到升级后的 CMakeLists.txt，确认 Ascend 目标沿用上游 CMAKE_CXX_STANDARD 20，无被覆盖回退。"
    },
    {
-    "title": "rebase proton_patch.patch",
+    "title": "在 C++20 下编译昇腾后端并跑测试",
     "files": [
-     "third_party/ascend/patch/proton_patch.patch"
+     "third_party/ascend/lib",
+     "third_party/ascend/backend/launcher_src"
     ],
-    "detail": "对 Session.h/Session.cpp、TraceData.cpp、InstrumentationProfiler.cpp、CircularLayoutParser.cpp、TraceWriter.cpp 上的 MSPTI/CANN/插桩改动重新生成 patch（主要是 contains 替换引起的上下文冲突）。"
-   },
-   {
-    "title": "验证昇腾 C++ 组件在 C++20 下构建",
-    "files": [
-     "third_party/ascend/triton_ascend.cc",
-     "third_party/ascend/ascend_ir.cc",
-     "third_party/ascend/lib"
-    ],
-    "detail": "检查昇腾自身代码与 CANN 工具链头文件在 C++20 下无冲突（如 register 关键字、std::ranges 等），修正构建配置。"
+    "detail": "完整构建 triton-ascend，确认昇腾 C++ 代码在 C++20（及可能的更严格规则）下编译通过，行为不变。"
    }
   ],
   "tests": [
-   "全量重新构建 triton-ascend 与 proton",
-   "运行 third_party/ascend/unittest 的 lit/pytest 单测",
-   "proton 昇腾 profile 冒烟测试确认 MSPTI hook 仍工作"
+   "完整构建（含 NPU-IR、Proton）",
+   "third_party/ascend/unittest 全量回归",
+   "tutorials 示例跑通"
   ],
   "risks": [
-   "CANN 工具链/旧 gcc 对 C++20 支持不完整导致昇腾侧编译失败",
-   "proton_patch 涉及 37 个文件，与 contains 批量替换叠加后 rebase 工作量偏大",
-   "C++20 下昇腾自身代码中的过时写法（如逗号宏、register）报错"
+   "CMake patch 与标准设置变更冲突需手工合并",
+   "C++20 下某些第三方依赖或编译选项不兼容导致构建失败"
   ]
  },
  "range": {
@@ -155,13 +144,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f63f8010d044",
-  "analyzed_at": "2026-12-08T04:06:49Z",
+  "analyzed_at": "2026-12-08T07:31:11Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

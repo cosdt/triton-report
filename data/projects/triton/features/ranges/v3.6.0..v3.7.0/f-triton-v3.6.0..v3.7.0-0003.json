@@ -3,30 +3,19 @@
  "project": "triton",
  "name": "AMD TDM（tensor descriptor memory）能力",
  "definition": "在 AMD 后端系统化构建并默认启用 TDM 能力：multi-CTA load/store 与 multicast、L2 prefetch、异步 scatter/gather、PaddedShared 支持、host 端 1D-5D descriptor，以及 OOB 形状与 waitcnt 计算等配套修复，并在 Gluon 中暴露相关 API。不包含 NVIDIA TMA。",
- "what": "在 AMD gfx1250 后端系统化构建并默认启用 TDM（tensor descriptor memory）能力，包括 multi-CTA/multicast、L2 prefetch、异步 scatter/gather、PaddedShared、1D-5D host descriptor 及配套修复，并在 Gluon 中暴露 API。",
+ "what": "在 AMD 后端系统化构建并默认启用 gfx1250 的 TDM 能力（multi-CTA/multicast、L2 prefetch、异步 scatter/gather、PaddedShared、host 1D-5D descriptor 及 OOB/waitcnt 修复），并在 Gluon 中暴露 API。",
  "steps": [
-  "为 TDM load/store 增加 multi-CTA 与 multicast 支持，并修复 gfx1250 的 waitcnt 生成（#8790, #8835）",
-  "把 host TDM descriptor 扩展到 1D-5D，抽取 TDMCommon.h 公共计算并修复 dim>2 的 warp 分布 bug（#8977, #8994）",
-  "修复 deduceMinCountBetweeOps 空 else 分支问题，新增 TDMPrefetchOp 及 L2 prefetch 支持，并修复标量指针 cluster load 崩溃（#9034, #9086, #9129）",
-  "在 Gluon 中暴露 TDM L2 prefetch，让 CanonicalizePointers 支持 MakeTensorDescOp（#9148, #9228）",
-  "为 gfx1250 默认启用 TDM：新增 ConvertToTensorOps pass、supportsTDM、pred 改为 I32，并新增 async scatter/gather op 与 Gluon API（#9283, #9299, #9313）",
-  "收尾修复：OOB 形状计入 CGA offset、UpdateAsyncWaitCount 支持 TDM waitcnt、PaddedShared store padding、scatter/gather 的 OOB 处理（#9341, #9352, #9360, #9371）"
+  "为 TDM load/store 增加 multi-CTA 支持并在 CGALayout 含广播基时自动启用 multicast，同时修复 gfx1250 的 waitcnt 指令（#8790, #8835）",
+  "把 host 端 TDM descriptor 从 2D 扩展到 1D-5D，抽出公共头 TDMCommon.h，并修复 dim>2 的 warp 分布 bug 与 deduceMinCountBetweeOps 空 else 分支问题（#8977, #8994, #9034）",
+  "新增 TDM L2 prefetch（TDMPrefetchOp 及 lowering）并在 Gluon 暴露，同时修复标量指针 cluster load 崩溃和 CanonicalizePointers 对 MakeTensorDescOp 的支持（#9086, #9129, #9148, #9228）",
+  "为 gfx1250 默认启用 TDM：新增 ConvertToTensorOps pass、TargetInfo.supportsTDM()、pred 改为 I32（#9283）",
+  "在 Gluon 上增加 TDM 异步 scatter 与 gather（AsyncTDMScatterOp/AsyncTDMGatherOp 及 lowering），并让 UpdateAsyncWaitCount 按实际 intrinsic 数计算 waitcnt（#9299, #9313, #9352）",
+  "修复 TDM 的 OOB 形状调整、Scatter/Gather 越界处理，并为 TDM store 支持受限的 PaddedShared padding（#9341, #9360, #9371）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "功能本身全在 AMD 后端和 Gluon 里，昇腾不运行；但 #9283 新增 TritonAMDGPUConvertToTensorOps pass 并在 bin/RegisterTritonDialects.h 中注册，而该文件被 triton-ascend-3.6.0.patch 直接修改（注册 Ascend dialect），合并时 patch 需 rebase。",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "level": "medium",
-  "rationale": "该特性触及被 Ascend patch 修改的 bin/RegisterTritonDialects.h（新增 AMD pass 注册），需 rebase patch；其余改动在 third_party/amd、Gluon、TritonAMDGPUToLLVM，昇腾不接入。",
-  "kind": "patch",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "bin/RegisterTritonDialects.h（新增 TritonAMDGPUConvertToTensorOps pass 注册）"
-  ],
-  "patch_conflict_risk": "low",
-  "context_note": "triton-ascend-3.6.0.patch 在同一注册点添加 Ascend dialect/pass 注册，上游在同文件追加 AMD pass 时可能产生上下文冲突。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -34,26 +23,32 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ]
+  ],
+  "level": "medium",
+  "kind": "patch",
+  "rationale": "16 个 PR 的改动几乎全部在 third_party/amd（TritonAMDGPUToLLVM/Transforms/Dialect、driver、compiler.py）和 Gluon（gluon tdm.py、gluon_ir.cc、测试），昇腾不接入 AMD 后端和 Gluon；#9086 对 TritonGPU IR Dialect 的小调整属于昇腾用不到的 ttgir 层，且本特性未触及被 Ascend patch 修改的 bin/RegisterTritonDialects.h，也没有改变昇腾依赖的 Triton IR op/接口。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 修改",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch"
     ],
-    "detail": "合并上游 3.7.0 时把 Ascend dialect/pass 注册 hunk 移到新增 AMD TDM pass 注册之后，重新生成 dev/release patch。"
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
-  "tests": [
-   "lit tests：RegisterTritonDialects 相关（ascend_ir / triton-opt 加载 Ascend dialect）",
-   "third_party/ascend/unittest 冒烟，确认 triton-opt 正确注册 Ascend dialect"
-  ],
-  "risks": [
-   "patch 上下文冲突为低风险，但若注册点重排不当会导致 Ascend dialect 未注册、编译失败"
-  ]
+  "tests": [],
+  "risks": []
  },
  "range": {
   "from": "v3.6.0",
@@ -217,13 +212,13 @@
  ],
  "confidence": 0.93,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "09f2e576714b",
-  "analyzed_at": "2026-12-08T05:45:47Z",
+  "analyzed_at": "2026-12-08T07:39:03Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

@@ -3,22 +3,55 @@
  "project": "triton",
  "name": "AMD scaled matmul 与 compact scales",
  "definition": "让 fp4 scaled_upcast/scaled_dot 在 CDNA4/CDNA5 上支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked Gluon API，并修复 XF32 MFMA、DecomposeAMDScaledBlocked 等路径问题。只含 AMD 缩放矩阵乘相关改动。",
- "what": "在 AMD CDNA4/CDNA5（含 GFX1250）上为 fp4 scaled_upcast/scaled_dot 支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked 等 Gluon AMD API，并修复 XF32 MFMA、RDNA 分解、CGA layout 等问题",
+ "what": "为 AMD CDNA4/CDNA5 的 fp4 scaled_upcast/scaled_dot 支持 compact scales，新增 scaled_downcast、load_shared_fp4_repacked 等 Gluon API，并修复 XF32 MFMA、DecomposeAMDScaledBlocked 等路径问题。",
  "steps": [
   "放宽 fp4 scaled_upcast 的 scale 形状检查并在 TritonAMDGPU op 定义/verifier/lowering 中支持 compact scales（#10979）",
-  "Gluon 新增 load_shared_fp4_repacked，支持从 shared memory 加载 K-packed fp4 到 MFMA/WMMA dot operand layout（#11149）",
-  "新增 ScaledDowncastFp4/Fp8 op 及其 lowering，并在 Gluon 中提供 scaled_downcast（#11377）",
-  "CDNA4 scaled_upcast lowering 支持 compact scales 并修复寄存器维度零基导致的越界（#11442）",
-  "修复 scaled_dot scales 的 CGA layout 处理，收紧 DotScaledOp verifier 并提取共享 infer 函数（#11443）",
-  "AccelerateMatmul 转置 dot_scaled 时传递 lhs/rhs_k_pack 标志，RDNA 改走 DecomposeAMDScaledBlocked（#11613、#11629）",
-  "新增 get_scaled_upcast_fp4_scale_layout 布局 helper 并按架构导出（#11470、#11657）",
-  "修复 XF32 MFMA 小 K 越界与 TF32 NaN 保留（#11727、#11783）"
+  "新增 Gluon load_shared_fp4_repacked API（gluon_ir.cc 绑定 + _ops.py + cdna4/gfx1250 导出）（#11149）",
+  "新增 MXFP4/MXFP8 scaled_downcast op、lowering 与 Gluon API，并把 UpcastFpOpInterface 泛化为 CastFpOpInterface（#11377）",
+  "在 CDNA4 scaled_upcast lowering 中支持 compact scales 并修复寄存器维度零基越界（#11442）",
+  "修复 scaled_dot scales 的 CGA layout 处理，收紧 DotScaledOp verifier 并提取共享 infer 函数（#11443，破坏性变更）",
+  "修复 AccelerateMatmul 转置 dot_scaled 时丢失 lhs/rhs_k_pack 标志（#11613）",
+  "让 RDNA 在 AccelerateAMDMatmul 中改走 DecomposeAMDScaledBlocked（#11629）",
+  "新增 scaled_upcast fp4 scale layout 推导 helper，并统一 verifier 与 infer（#11470、#11657）"
  ],
- "one_thing": "不是：主线是 AMD fp4 scaled matmul 的 compact scales 与 Gluon API，但混进了 XF32 MFMA 小 K 越界修复（#11727）和 TF32 NaN 保留（#11783）等独立的 AMD 精度修复",
- "verdict": "与昇腾无关",
- "verdict_reason": "改动几乎全部落在 third_party/amd、TritonAMDGPU dialect/lowering 和 Gluon AMD 模块（python/triton/experimental/gluon），昇腾不接入 Gluon 和 AMD 后端；#11613/#11909 触及的 AccelerateMatmul.cpp、Gather/Reshape 的 EfficientLayoutOpInterface 属于 TritonGPU 层 pass 与 ttgir 层接口，昇腾没有 ttgir 阶段，不运行这些 pass；被改的上游文件中没有被 Ascend patch 直接修改的。",
- "impact": null,
- "adaptation": null,
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：lib/Dialect/Triton/IR/Ops.cpp（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "impact": {
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ],
+  "level": "medium",
+  "kind": "patch",
+  "rationale": "成员 PR 全部落在 AMD 专属后端（third_party/amd、TritonAMDGPU dialect）、Gluon（python/triton/experimental/gluon）以及 TritonGPU 的 pass（AccelerateMatmul、AccelerateAMDMatmul、EfficientLayoutOpInterface、RemoveLayoutConversions）里；昇腾没有 ttgir 阶段、不接入 Gluon 和 AMD 后端，这些改动的行为不会传到昇腾，且本特性未触及被 Ascend patch 修改的上游文件（Ops.cpp 不在改动清单内）。 改动了被 Ascend patch 直接修改的上游文件：lib/Dialect/Triton/IR/Ops.cpp（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "lib/Dialect/Triton/IR/Ops.cpp"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch"
+    ],
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+   }
+  ],
+  "tests": [],
+  "risks": []
+ },
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -148,13 +181,13 @@
  ],
  "confidence": 0.97,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6cbde0ecf36d",
-  "analyzed_at": "2026-12-08T04:06:16Z",
+  "analyzed_at": "2026-12-08T07:30:40Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

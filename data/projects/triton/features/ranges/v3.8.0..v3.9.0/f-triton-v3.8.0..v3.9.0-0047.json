@@ -3,13 +3,13 @@
  "project": "triton",
  "name": "LLVM 命令行选项线程安全",
  "definition": "引入 ScopedLLVMOptions/ExclusiveLLVMOptionAccess 及注册表锁，使 LLVM 命令行选项使用线程安全，并把 NVIDIA/AMD 后端的全局选项改动收敛到 scope 内。",
- "what": "通过新增带注册表锁的 ScopedLLVMOptions/ExclusiveLLVMOptionAccess，使 LLVM 命令行选项的使用线程安全，并把 NVIDIA/AMD 后端的全局选项改动收敛到一次 pipeline 运行的 scope 内。",
+ "what": "引入带注册表锁的 ScopedLLVMOptions/ExclusiveLLVMOptionAccess，使 LLVM 命令行选项的读写线程安全，并把 NVIDIA/AMD 后端剩余的全局选项改动收敛到一次 pipeline 的 scope 内。",
  "steps": [
-  "新增 include/triton/Tools/LLVMOptions.h 与 lib/Tools/LLVMOptions.cpp，实现 ScopedLLVMOptions、ExclusiveLLVMOptionAccess 及全局 Registry（互斥锁+条件变量+用户计数），LLD 链接获取独占访问；同时把 NVIDIA 的 set_short_ptr、AMD 的 expert scheduling 等全局选项改动收敛到 scope 内（#11567）"
+  "一次性完成：新增 include/triton/Tools/LLVMOptions.h 与 lib/Tools/LLVMOptions.cpp（带互斥锁、条件变量、用户计数的全局 Registry，ScopedLLVMOptions/ExclusiveLLVMOptionAccess），LLD 链接取独占访问；NVIDIA 侧移除 triton_nvidia.cc 的 set_short_ptr，改由 compiler.py 的 get_llvm_flags 返回选项传入 attach_datalayout 等调用；AMD 侧新增 get_llvm_flags，expert scheduling 改为 per-function attribute，link_hsaco 内部持 ExclusiveLLVMOptionAccess（#11567）"
  ],
  "one_thing": "是",
  "verdict": "不需要",
- "verdict_reason": "改动主要是新增的 TritonTools 工具类和 NVIDIA/AMD 专属后端（triton_nvidia.cc、third_party/amd、third_party/nvidia）的选项收敛，昇腾不运行这些后端；昇腾合入后新增的 LLVMOptions.h/cpp 与 attach_datalayout 传 flags 属于增量式上游 C++/Python 接口，不改变昇腾依赖的现有行为，也没有触及 Ascend patch 直接修改的文件，一行不改也能正常编译运行，至多做一次合入验证。",
+ "verdict_reason": "该 PR 的行为改动集中在 NVIDIA/AMD 后端的 compiler 与绑定（get_llvm_flags、link_hsaco、triton_nvidia.cc），昇腾不运行；公共部分只是新增 lib/Tools/LLVMOptions 与对应绑定 API，没有改动昇腾直接依赖的 ir.cc、triton.language、runtime 等接口，题目也确认改动的上游文件没有一个被 Ascend patch 修改。昇腾合入后无需改自己的代码，至多验证多线程编译下选项设置无回归。",
  "impact": {
   "level": "low",
   "rationale": "",
@@ -63,13 +63,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6af6feb7d71f",
-  "analyzed_at": "2026-12-08T04:08:27Z",
+  "analyzed_at": "2026-12-08T07:33:02Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

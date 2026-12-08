@@ -3,28 +3,27 @@
  "project": "triton",
  "name": "前端 fp8 常量支持",
  "definition": "在前端语义层支持创建 fp8 常量，修改 semantic.py 中常量的类型转换逻辑。不包含 fp4 相关改动。",
- "what": "前端语义层支持创建 fp8 常量，在 semantic.py 的常量类型转换中新增 fp8 分支（先 create_fp_trunc 再 get_fp32 转回）。",
+ "what": "在前端语义层支持创建 fp8 常量（通过 create_fp_trunc 得到 fp8 值再经 get_fp32 转回创建常量），修改 semantic.py 中常量的类型转换逻辑。",
  "steps": [
-  "单步完成：#8882 在 semantic.py 中新增 fp8 常量分支，dtype 为 fp8 时用 create_fp_trunc 得到 fp8 值再经 get_fp32 转回创建常量。"
+  "在 semantic.py 的常量类型转换逻辑中新增 fp8 分支：先用 create_fp_trunc 得到 fp8 值，再通过 get_fp32 转回以创建常量（#8882）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/language/semantic.py，昇腾 language 扩展直接 import 该模块，且该文件被 triton-ascend-3.6.0.patch 直接修改，合入上游后需要 rebase patch；此外昇腾后端的 op_dtype_config / fp8 类型支持是否覆盖 create_fp_trunc 路径需要验证。",
+ "verdict_reason": "改动的 python/triton/language/semantic.py 被 triton-ascend-3.6.0.patch 直接修改，昇腾合入后需要 rebase patch；逻辑上昇腾合入即可获得 fp8 常量支持，无需改自己的实现，但 create_fp_trunc/get_fp32 这条路径走 ttir 层的 fp8 转换 op，需要确认昇腾后端能处理或验证行为一致。",
  "impact": {
   "level": "medium",
-  "rationale": "semantic.py 被 Ascend patch 直接修改，上游在常量转换逻辑处新增 fp8 分支会与 patch 冲突，需 rebase；同时该路径依赖 create_fp_trunc 与 fp8 dtype 的后端支持，昇腾需确认其 TritonToLinalg/HFusion 路径能处理该 fp8 常量。",
+  "rationale": "semantic.py 被 Ascend patch 直接修改，升级到 3.7.0 时必须 rebase 该 patch；此外 fp8 常量依赖 create_fp_trunc→get_fp32 的 ttir op 链，需验证昇腾 ttgir-free 流水线能否正确 lowering。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/language",
-   "third_party/ascend/backend/op_dtype_config.py"
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "triton.language.semantic 常量创建 / 类型转换逻辑",
-   "semantic.create_fp_trunc"
+   "python/triton/language/semantic.py 的常量类型转换逻辑（to_tensor / fp8 分支）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 对应上游 3.6.0，需整体升级到 3.7.0 基线时同步 rebase patch。",
+  "context_note": "昇腾基线对应上游 3.6.0，rebase patch 时需对照该文件在 3.6.0..3.7.0 的全部改动。",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -38,31 +37,28 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 并验证 fp8 常量路径",
+    "title": "rebase triton-ascend patch 到含 #8882 的 semantic.py",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "python/triton/language/semantic.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "将 triton-ascend patch 中对 semantic.py 的修改 rebase 到包含 #8882 的新基线，确认昇腾 patch 与 fp8 常量分支不冲突。"
+    "detail": "解决 patch 在 semantic.py 常量转换处的冲突，保留昇腾的修改并纳入上游 fp8 分支。"
    },
    {
-    "title": "验证昇腾后端对 fp8 常量的支持",
+    "title": "验证 fp8 常量在昇腾后端的 lowering",
     "files": [
-     "third_party/ascend/backend/op_dtype_config.py",
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/language"
     ],
-    "detail": "写一个创建 fp8 常量的 kernel，确认 create_fp_trunc -> get_fp32 路径在昇腾 ttir 层 passes 和 lowering 下能正常编译运行；若 op_dtype_config 对 fp8 dtype 有白名单限制则补齐。"
+    "detail": "用 tl.full / tl.constexpr 创建 fp8e4m3/e5m2 常量的小用例，确认 create_fp_trunc→get_fp32 产生的 op 能被昇腾 ttir 层 passes 处理并得到正确数值。"
    }
   ],
   "tests": [
-   "新增/运行 fp8 常量创建的端到端 kernel 测试",
-   "third_party/ascend/unittest/pytest_ut 下相关语义测试",
-   "升级基线后跑既有 fp8 相关测试确认无回归"
+   "补/跑 fp8 常量用例（tl.full(dtype=tl.float8e4nv) 等）",
+   "third_party/ascend/unittest 相关 lit/pytest 回归"
   ],
   "risks": [
-   "昇腾 patch 与新增 fp8 分支合并处逻辑冲突，rebase 时需人工判断语义",
-   "fp8 常量经 get_fp32 转回后与昇腾 op_dtype_config 的 dtype 校验不一致导致编译报错",
-   "昇腾设备 fp8 精度行为与上游 NVIDIA 结果不同，需数值验证"
+   "fp8 截断/转回 op 链在昇腾 lowering 中缺失导致编译失败",
+   "数值与上游 fp8 舍入行为不一致"
   ]
  },
  "range": {
@@ -94,13 +90,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8d242c04899d",
-  "analyzed_at": "2026-12-08T05:47:58Z",
+  "analyzed_at": "2026-12-08T07:41:31Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

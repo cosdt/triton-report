@@ -3,27 +3,32 @@
  "project": "triton",
  "name": "triton-ext 插件接口调整",
  "definition": "把基于 TRITON_PLUGIN_PATHS 环境变量的插件加载替换为显式 .extend_with()/extend_dialects_with() API，并统一 pass/builder 函数的 add_/create_ 前缀。只含 triton-ext 接口改动。",
- "what": "把 triton-ext 插件机制从 TRITON_PLUGIN_PATHS 环境变量加载改为显式 .extend_with()/extend_dialects_with() API，并统一 pass/builder 函数的 add_/create_ 前缀。",
+ "what": "把 triton-ext 插件从 TRITON_PLUGIN_PATHS 环境变量加载改为显式 extend_with()/extend_dialects_with() API，并统一 pass/builder 函数的 add_/create_ 前缀。",
  "steps": [
-  "为 libtriton.passes.* 的 pass 函数统一加 add_ 前缀，同步更新插件示例和测试（#10737）",
-  "为 libtriton.ir.builder.* 中的自定义 op builder 统一加 create_ 前缀，更新 DialectPlugin 示例（#10754）",
-  "新增 extend_with / extend_dialects_with 绑定，移除基于环境变量的 loadPlugins()，调整测试（#10775）"
+  "#10737：libtriton.passes.* 的 pass 函数统一加 add_ 前缀（python/src/passes.cc），同步更新插件示例与 custom_stages 测试。",
+  "#10754：libtriton.ir.builder.* 的自定义 op builder 统一加 create_ 前缀（python/src/ir.cc），更新 DialectPlugin 示例。",
+  "#10775：用显式 extend_with()/extend_dialects_with() 替换 TRITON_PLUGIN_PATHS 环境变量加载（passes.cc、ir.cc），移除 loadPlugins() 调用并调整测试。"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "该特性直接修改 python/src/ir.cc（新增 extend_dialects_with、移除 loadPlugins 调用），而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，rebase 时会冲突；同时移除环境变量插件加载是默认行为变化，若昇腾依赖或 patch 涉及该路径需跟随调整。",
+ "verdict_reason": "#10754 与 #10775 直接修改 python/src/ir.cc（builder 命名、移除 loadPlugins() 并新增 extend_dialects_with），而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，rebase 时需确认昇腾 patch 中的自定义 op/builder 注册不受前缀与加载方式变化影响。",
  "impact": {
   "level": "medium",
-  "rationale": "ir.cc 被 Ascend patch 直接修改且本次改动落在同一文件（builder 注册前缀、插件加载入口移除），昇腾 rebase 到含此改动的版本时必须重做该处 patch；昇腾自身不用 triton-ext 插件机制，逻辑上无需新增实现。",
+  "rationale": "ir.cc 被 Ascend patch 直接修改，上游在其中改了自定义 op builder 的命名（加 create_ 前缀）和插件加载入口（移除 loadPlugins、新增 extend_dialects_with）；昇腾若通过 patch 在 ir.cc 注册 Ascend dialect/builder，需要 rebase 并核对命名与注册方式。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/ascend_ir.cc",
+   "third_party/ascend/triton_ascend.cc"
   ],
   "upstream_interfaces": [
-   "python/src/ir.cc 的插件加载与 builder 注册逻辑（loadPlugins 移除、create_ 前缀）"
+   "libtriton.ir.builder.*（自定义 op builder 加 create_ 前缀）",
+   "libtriton.ir.extend_dialects_with / libtriton.passes.extend_with（新增）",
+   "loadPlugins()/TRITON_PLUGIN_PATHS（移除）",
+   "libtriton.passes.* pass 函数名加 add_ 前缀"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾当前基于上游 3.6.0，本特性在 3.8..3.9 区间，仅在未来 rebase/升级基线时触发。",
+  "context_note": "昇腾基线为 3.6.0，该 patch 针对 3.6.0 的 ir.cc；合并时需确认昇腾的 ascend_ir.cc/triton_ascend.cc 是否依赖旧的 builder 命名或环境变量加载方式。",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -37,19 +42,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到新版 ir.cc",
+    "title": "rebase ir.cc 的 Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游升级时，将 patch 中对 python/src/ir.cc 的修改重新应用到已含 extend_dialects_with 和 create_ 前缀的新版本上，确认昇腾自己的绑定（triton_ascend.cc、ascend_ir.cc）不受 builder 命名变化影响。"
+    "detail": "把针对 python/src/ir.cc 的 Ascend patch 改动 rebase 到新版本，解决 create_ 前缀与 loadPlugins() 移除带来的冲突。"
+   },
+   {
+    "title": "核对昇腾自己的绑定与调用点",
+    "files": [
+     "third_party/ascend/ascend_ir.cc",
+     "third_party/ascend/triton_ascend.cc",
+     "third_party/ascend/backend/"
+    ],
+    "detail": "确认昇腾是否依赖 libtriton.ir.builder.* 的旧命名、TRITON_PLUGIN_PATHS 或 passes 的旧函数名；如有则改为新 API/新名称。"
    }
   ],
   "tests": [
-   "昇腾后端编译 smoke 测试（kernel 编译通过）",
-   "third_party/ascend/unittest 下的 pytest_ut / device_ut 基本用例"
+   "运行 python/test/unit/plugins 相关测试确认插件接口行为",
+   "在昇腾上跑 tutorials/01-vector-add.py 等基础用例确认编译与加载正常",
+   "核对 libtriton.passes 中昇腾引用的 pass 函数名与 add_ 前缀一致"
   ],
   "risks": [
-   "若昇腾 C++ 绑定引用了受 create_/add_ 前缀影响的函数名会编译失败，需检查确认（预计没有，昇腾不用插件机制）"
+   "若昇腾 patch 在 ir.cc 中的改动与 create_ 前缀逻辑重叠，rebase 可能引入自定义 op 注册失败",
+   "移除环境变量加载后，依赖 TRITON_PLUGIN_PATHS 的昇腾使用方式会失效"
   ]
  },
  "range": {
@@ -104,13 +120,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "768ee4443948",
-  "analyzed_at": "2026-12-08T04:09:09Z",
+  "analyzed_at": "2026-12-08T07:38:29Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

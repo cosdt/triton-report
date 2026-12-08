@@ -3,30 +3,34 @@
  "project": "triton",
  "name": "FpSan 浮点 sanitizer 增强",
  "definition": "持续改进 FpSanitizer：支持 inline assembly 与 tl.clampf、修正 payload 窄化/宽化语义、优化 MMA 仿真与 scratch 布局，并向 Gluon 暴露 embed/unembed。包含 FpSan 相关回退与重落地；不包含其他 sanitizer。",
- "what": "持续增强上游 FpSan 浮点 sanitizer：支持 tl.clampf 与 inline assembly 插桩、修正 payload 窄化/宽化与常量哈希语义、优化 MMA 仿真与 scratch 布局，并把 embed/unembed 暴露给 Gluon。",
+ "what": "持续增强上游 FpSanitizer：支持 clamp 与 inline assembly、修正 payload 窄化/宽化语义、优化 MMA 仿真与 scratch 布局、新增 homomorphic-casts 开关，并向 Gluon 暴露 embed/unembed。",
  "steps": [
-  "支持 tt.clampf 的 payload 语义（#10707）",
-  "把 payload 窄化改为非同态并保留符号扩展加宽（#10627）",
-  "支持纯 inline assembly 插桩，中间经历落地、回退与重落地（#10857、#10904、#10908）",
-  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关并透传到后端编译与 passes.cc（#11005）",
-  "改进 downcast 丢弃位混合与常量 payload 哈希（#11083、#11101）",
-  "优化 MMA 仿真开销、多 CTA scratch 共享、shadow 指针作用域与向量化 scratch layout（#11159、#11627、#11665、#11974）",
-  "向 Gluon 暴露 fpsan embed/unembed 并提供 triton_kernels 辅助（#11170）",
-  "要求先跑 symbol DCE、统一 E8M0 inline asm fingerprint，以及 Blackwell pass 跳过的添加与回退（#11489、#11716、#11722、#11827）"
+  "修正 payload 语义：窄化不再同态截断（#10627），为 tt.clampf 增加带符号 payload 改写（#10707）",
+  "支持 inline assembly 插桩：先落地（#10857），因 payload 不稳定回退（#10904），再以通用化辅助函数重落地（#10908），后续又移除 E8M0 特例改用通用 fingerprint（#11716）",
+  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关（knobs + passes.cc + AMD/NVIDIA compiler.py 透传，#11005），并改进 downcast 丢弃位的混合（#11083）与常量 payload 哈希（#11101）",
+  "优化 MMA 仿真：去掉多余 TMEM scratch 往返提速 15-25%（#11159），多 CTA 共享 scratch（#11627），修复 warp-specialized shadow 指针作用域（#11665），向量化的 scratch layout 去重复工作（#11974）",
+  "清理与诊断：删除 dead helper、要求先跑 symbol DCE 并诊断需内联调用（#11489）；NVIDIA 侧曾关闭 Blackwell loop fusion/WS（#11722）后回滚（#11827）",
+  "向 Gluon 暴露 gl.fpsan.embed/unembed 并提供 triton_kernels.fpsan 辅助（#11170）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "17 个 PR 的核心改动都在 lib/Dialect/TritonInstrument、lib/Conversion/TritonInstrumentToLLVM、Gluon 和 NVIDIA/AMD 后端编译管线里，昇腾不接入 FpSanitizer，行为变化不会传到昇腾；但该区间改动了被 triton-ascend-3.6.0.patch 直接修改的 python/triton/runtime/jit.py，按规则需 rebase patch。",
+ "verdict_reason": "绝大多数改动在 lib/Dialect/TritonInstrument、TritonInstrumentToLLVM、NVIDIA/AMD 后端和 Gluon/triton_kernels，昇腾不接入上游 FpSan，这些不传到昇腾；但 #11005 改了 python/src/passes.cc 的 add_fp_sanitizer 签名并在 python/triton/knobs.py 新增 fpsan_homomorphic_casts（昇腾有自己的 knobs.py 并需同步上游开关），且本特性触及被 triton-ascend-3.6.0.patch 直接修改的 python/triton/runtime/jit.py，需要 rebase patch。",
  "impact": {
   "level": "medium",
-  "rationale": "FpSanitizer 相关逻辑昇腾完全不运行；唯一的适配工作是被 Ascend patch 修改的 python/triton/runtime/jit.py 在该特性区间有变动，需要 rebase triton-ascend-3.6.0.patch，不涉及逻辑改动。",
+  "rationale": "FpSanitizer 本体昇腾不用，但 jit.py 被 patch 直接修改而本特性改动了它，需 rebase；knobs.py 新增开关按既定规则要同步到 third_party/ascend/backend/knobs.py；passes.cc 的 add_fp_sanitizer 签名变化可能影响昇腾自建绑定所依赖的上游头文件/API，需确认。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/knobs.py",
+   "third_party/ascend/backend/compiler.py"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "triton-ascend main 基于上游 3.6.0，合入 3.8/3.9 代码时 jit.py 上的 patch 需要整体 rebase，冲突风险取决于 patch 触及的 hunk 与该特性改动是否重叠。",
+  "upstream_interfaces": [
+   "knobs.compilation.fpsan_homomorphic_casts（TRITON_FPSAN_HOMOMORPHIC_CASTS）",
+   "python/src/passes.cc add_fp_sanitizer(bool opt) 签名",
+   "python/triton/runtime/jit.py 的相关改动"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，rebase 3.9.0 时 jit.py 上的 triton-ascend-3.6.0.patch 与本特性改动可能冲突；昇腾自己的 --enable-sanitizer 与上游 FpSan 无关，不需要移植 FpSanitizer 逻辑。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/jit.py",
@@ -40,19 +44,38 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 中 jit.py 的 hunk",
+    "title": "rebase jit.py 相关 patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "把针对 python/triton/runtime/jit.py 的 Ascend patch hunk 在新上游代码上重新应用，确认 FpSan 相关改动与昇腾 patch 逻辑无语义冲突。"
+    "detail": "对照上游 3.9.0 的 jit.py 变化重新应用 Ascend patch，确认 runtime jit 行为在昇腾上不变。"
+   },
+   {
+    "title": "同步 knobs 开关",
+    "files": [
+     "third_party/ascend/backend/knobs.py"
+    ],
+    "detail": "在昇腾 knobs.py 中补上游新增的 compilation.fpsan_homomorphic_casts 定义（或确认从 triton.knobs 透传即可），保证 import 和缓存 key 行为与上游一致。"
+   },
+   {
+    "title": "核对 add_fp_sanitizer 绑定签名",
+    "files": [
+     "third_party/ascend/triton_ascend.cc",
+     "third_party/ascend/ascend_ir.cc",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认昇腾自建绑定与 compiler.py 未调用或已适配新版 add_fp_sanitizer(bool) 签名；昇腾不启用 FpSan，仅保证编译通过即可。"
    }
   ],
   "tests": [
-   "合入后运行昇腾 jit/launcher 相关单元测试（unittest/pytest_ut）",
-   "编译并运行一个基础 matmul kernel 验证 JITFunction 路径正常"
+   "昇腾现有单测：python/test/gluon 相关不适用，跑 third_party/ascend/unittest 与 tutorials 01/02/03 冒烟",
+   "jit/launch 相关运行时测试（autotune_ut、device_ut）确认 patch rebase 后行为不变",
+   "import triton.ascend 后检查 knobs 环境变量解析正常"
   ],
   "risks": [
-   "jit.py 改动 hunk 与昇腾 patch 重叠导致 rebase 后行为偏差，需人工核对"
+   "jit.py patch 冲突导致 runtime 启动/绑定失败",
+   "knobs 未同步导致上游新增环境变量在昇腾路径下抛异常或缓存 key 不一致"
   ]
  },
  "range": {
@@ -223,13 +246,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "865ab2637488",
-  "analyzed_at": "2026-12-08T04:05:05Z",
+  "analyzed_at": "2026-12-08T07:29:21Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

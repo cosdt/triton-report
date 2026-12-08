@@ -3,62 +3,67 @@
  "project": "triton",
  "name": "归约 lowering 优化",
  "definition": "优化 reduction 的 lowering：小归约也发 redux.sync、64 位整数归约拆为多条 32 位 redux、三元 min/max 归约树、fabs+min/max 融合、combiner 识别简化。只含 reduction 相关公共与后端 lowering。",
- "what": "优化 reduction 的 lowering：让 NVIDIA/AMD 后端更多使用 redux.sync（小归约、64 位整数归约、三元 min/max、fabs 融合），并简化公共 ReduceOp lowering 与 combiner 识别。",
+ "what": "优化 reduction 的 lowering：公共/后端层面让 combiner 识别更宽、小归约也发 redux、64 位整数归约拆成多条 32 位 redux、三元 min/max 归约树、fabs+redux 融合，并简化 ReduceOpHelper 等代码。",
  "steps": [
-  "#10734 在 Triton IR 层扩展 ReduceOp::getSingleCombiner，对可交换 combiner 接受反向的操作数-块参数映射（#10734）",
-  "#11299、#11302 在 NVIDIA TargetInfo 放宽 FP32 warp reduction 条件并支持三元 min/max 归约树（#11299、#11302）",
-  "#11537 在 TritonGPUToLLVM 规范化中新增 fabs+redux 融合 pattern（#11537）",
-  "#11788、#11813、#11816 在 NVIDIA 后端把 64 位整数 min/max、bitwise、sum 归约拆成多条 32 位 redux.sync（#11788、#11813、#11816）",
-  "#11823 扩展公共 warpReduce/TargetInfo 接口，让 <32 元素的归约也发 redux（#11823）",
-  "#11943、#12011、#12013 简化公共 ReduceOpToLLVM lowering、先识别 combiner 再查 tree arity，并用 getSingleCombiner 简化归约向量化判断与 ReduceOpHelper（#11943、#12011、#12013）"
+  "#10734 让 ReduceOp::getSingleCombiner 对可交换 combiner 接受操作数与块参数的反向映射，为后续 redux 生成铺路（lib/Dialect/Triton/IR/Ops.cpp）。",
+  "#11299、#11302 在 NVIDIA 后端放宽 FP32 warp reduction 条件并引入三元 min/max 归约树（getReductionTreeArity）。",
+  "#11537 在 TritonGPUToLLVM 规范化中新增 FoldAbsIntoReduxPattern，融合 fabs 与 redux.min/max。",
+  "#11788、#11813、#11816 在 NVIDIA 后端把 64 位整数 min/max、位运算、sum 归约拆为多条 32 位 redux.sync。",
+  "#11823 让小于 32 元素的归约也发 redux：扩展 TargetInfoBase/TargetInfo 的 warpReduce 接口（新增 broadcastLaneIdMask），NVIDIA/AMD/Gluon 同步更新。",
+  "#11943、#12011、#12013 收尾：ReduceOp lowering 中先识别 combiner 再查 arity，修复混合 int/float combiner 的向量化判断（lib/Analysis/Utility.cpp），并简化 ReduceOpHelper 与 reduction lowering 代码。"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "#10734 修改了 lib/Dialect/Triton/IR/Ops.cpp 中 ReduceOp::getSingleCombiner 的语义（接受可交换 combiner 的反向映射），这是昇腾 104 个文件依赖的 Triton Dialect 接口；#12011/#12013 改变了 getSingleCombiner / op.getCombineOp() 的调用约定。但其余改动都在 lib/Conversion/TritonGPUToLLVM、lib/Analysis、NVIDIA/AMD 后端，昇腾不运行。",
+ "verdict_reason": "这个特性的绝大部分（NVIDIA/AMD TargetInfo、TritonGPUToLLVM 的 ReduceOpToLLVM/CanonicalizeLLVMIR、Gluon lowering）都在昇腾不运行的路径里，但 #10734 修改了 lib/Dialect/Triton/IR/Ops.cpp 的 ReduceOp::getSingleCombiner，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；同时 getSingleCombiner 行为放宽（接受反向映射）对昇腾 ttir 层调用该接口的代码是可见的语义变化，需要验证。",
  "impact": {
   "level": "medium",
-  "rationale": "getSingleCombiner 是昇腾 ttir 层 reduction 处理可能使用的上游 Triton IR 接口，#10734 改变了其返回行为（可交换 combiner 反向映射也命中），#12011/#12013 让上游 Analysis 与 lowering 统一改用它；昇腾 patch 没有直接改到这些文件，但自己的 reduction 相关 pass 需要对照新的 combiner 识别语义做验证，必要时同步调整。",
-  "kind": "interface",
+  "rationale": "#10734 改动 ReduceOp::getSingleCombiner 的逻辑落在被 Ascend patch 修改的 Ops.cpp 中，patch 需 rebase；getSingleCombiner 语义变化可能影响昇腾侧使用该接口的 pass 行为，需编译并跑归约相关测试。其余 PR 均在昇腾用不到的 TritonGPUToLLVM/NVIDIA/AMD 路径。",
+  "kind": "patch",
   "affected_components": [
-   "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/lib/TritonControlFlowOpt",
-   "third_party/ascend/lib/TritonToLLVM"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/Dialect",
+   "third_party/ascend/lib/TritonToStructured"
   ],
   "upstream_interfaces": [
-   "ReduceOp::getSingleCombiner（lib/Dialect/Triton/IR/Ops.cpp）",
-   "ReduceOp::getCombineOp 的调用约定"
+   "ReduceOp::getSingleCombiner（lib/Dialect/Triton/IR/Ops.cpp）"
   ],
-  "patch_conflict_risk": "low",
-  "context_note": "triton-ascend main 对应上游 3.6.0，rebase 到 3.9.0 时这批 Triton IR 与 Analysis 接口变化需与 patch 集一起核对。"
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend-3.6.0.patch 直接修改 Ops.cpp；合入 v3.8~v3.9 区间代码时该文件的 patch hunk 需 rebase，且基线从 3.6.0 跨到 3.9 还会叠加其他特性的改动。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "核对昇腾 reduction 相关 pass 对 getSingleCombiner 的使用",
+    "title": "rebase Ops.cpp 上的 Ascend patch",
     "files": [
-     "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/TritonControlFlowOpt",
-     "third_party/ascend/lib/TritonToLLVM"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "搜索 getSingleCombiner / combiner 识别逻辑，确认 #10734 放宽后的行为（可交换 combiner 接受反向映射）不会破坏昇腾的归约匹配；若昇腾自己复制了类似判断，可复用上游新逻辑。"
+    "detail": "把 patch 中针对 lib/Dialect/Triton/IR/Ops.cpp 的 hunk 重新应用到含 #10734（getSingleCombiner 放宽反向映射）的新版本上，确认无冲突或手工合并。"
    },
    {
-    "title": "rebase 后跑归约相关单测与端到端测试",
+    "title": "验证昇腾侧 getSingleCombiner 的行为变化",
     "files": [
-     "third_party/ascend/unittest",
-     "python/test/gazebo 或昇腾归约测试"
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/Dialect"
     ],
-    "detail": "验证 sum/min/max 等归约 kernel 在昇腾上结果与 rebase 前一致。"
+    "detail": "检查昇腾 ttir 层 passes 是否调用 ReduceOp::getSingleCombiner；新版本对可交换 combiner 会额外识别反向映射，编译含 min/max/add 等可交换归约的 kernel 确认结果正确。"
    }
   ],
   "tests": [
-   "third_party/ascend/untestest 中的 reduction 相关用例",
-   "tl.sum/tl.max/tl.min 端到端算子测试",
-   "含标量与张量归约的 python/test/unit/language 归约用例"
+   "third_party/ascend/unittest 下的归约相关 lit/pytest（Conversion、pytest_ut）",
+   "tutorials 中 02-fused-softmax、03-matrix-multiplication 等含 tl.sum/tl.max 的示例"
   ],
   "risks": [
-   "getSingleCombiner 行为放宽后，昇腾依赖它做归约识别的 pass 可能匹配到此前不匹配的情形，产生不同代码路径"
+   "Ops.cpp 上的 patch hunk 与 #10734 改动位置重叠导致 rebase 冲突",
+   "getSingleCombiner 行为放宽后昇腾自定义 pass 若依赖旧的严格匹配可能改变归约识别结果"
   ]
  },
  "range": {
@@ -182,13 +187,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "e8190bed49bf",
-  "analyzed_at": "2026-12-08T04:07:46Z",
+  "analyzed_at": "2026-12-08T07:32:12Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

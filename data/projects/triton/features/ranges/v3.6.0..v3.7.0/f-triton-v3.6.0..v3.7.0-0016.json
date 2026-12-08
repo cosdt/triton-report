@@ -3,32 +3,43 @@
  "project": "triton",
  "name": "Gluon/dialect verifier 收紧与布局改进",
  "definition": "收紧 Gluon 与 dialect 的 verifier 并改进错误信息：TMA 相关 op、NVMMASharedEncoding、MMA 布局查找，把 Python 侧校验迁移到 C++ verifier，新增 iisan 运行时插桩；同时包含 TMEM copy/async copy layout 等 lowering 修复与 PaddedShared 多 CTA、TMEM 线性布局打印等布局表示改进。不包含功能性的新 op 与 TMA im2col。",
- "what": "收紧 Gluon 与 Triton/TritonGPU/TritonNvidiaGPU dialect 的 verifier 并改进错误信息，同时修复 TMEM/TMA 相关 lowering miscompile 与布局表示。",
+ "what": "收紧 Gluon 与 Triton/TritonGPU/NvidiaGPU dialect 的 verifier 并改进错误信息（TMA op、NVMMASharedEncoding、MMA 布局查找、LinearEncoding、reduce/scan axis 等），把部分 Python 侧校验迁到 C++ verifier，并顺带修复 TMEM/TMA lowering 的 miscompile 与 PaddedShared 多 CTA 布局表示。",
  "steps": [
-  "为 Gluon 打印场景引入 TensorMemory 线性布局表示（#8682）",
-  "为 NVIDIA TMA op 增加 descriptor/smem 编码校验，为 NVMMASharedEncodingAttr 添加 verifier、MMA 布局查找改为可失败（#8886、#8981）",
-  "修复 TMEMCopyOp lowering 的地址计算 miscompile，TMA 工具函数改为 FailureOr 并给出错误信息（#9018）",
-  "把 Gluon TMA gather/scatter 的 Python 侧断言迁移到 C++ verifier（#9033）",
-  "为 Triton reduce/scan op 添加 axis 与 rank 校验，重构 CGAEncodingAttr 接口与 MemDesc 布局校验（#9061、#9040）",
-  "继续收紧 TMA op verifier 并新增 Gluon iisan 插桩模式，收紧 LinearEncoding 校验，重构 PaddedSharedLayout 的多 CTA 表示（#9112、#9215、#9336）"
+  "让 Gluon 的 to_linear_layout 在打印场景支持 TensorMemory 布局（#8682）",
+  "为 NVIDIA 后端 TMA 相关 op 增加编码校验（#8886）",
+  "收紧 NVMMASharedEncoding/TMA/MMA SMEM 布局查找的 verifier 并改进错误信息（#8981）",
+  "修复 TMEMCopyOp 地址计算 miscompile、TMA 元素/swizzle 校验，并扩展 tcgen05_commit API（#9018）",
+  "把 #8981 的 Gluon TMA gather/scatter Python 断言迁入 C++ verifier（#9033）",
+  "为 Triton reduce/scan op 增加 axis/rank 校验（#9061），拆分 CGAEncodingAttr::getDefault 并新增 MemDescType 布局校验（#9040）",
+  "重构 TMA op verifier 并新增 Gluon iisan 运行时插桩（#9112）",
+  "收紧 LinearEncoding 双射校验（#9215），重构 PaddedSharedLayout 的多 CTA 表示（#9336）"
  ],
- "one_thing": "基本是——主线是收紧 verifier/改进错误信息，但混入了 TMEM lowering miscompile 修复和 PaddedShared 多 CTA 布局表示等非 verifier 的修补",
+ "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：lib/Dialect/Triton/IR/Traits.cpp（triton-ascend-3.6.0.patch）、python/src/ir.cc（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "#9061、#9033、#9112 直接修改了被 triton-ascend-3.6.0.patch 修改的 lib/Dialect/Triton/IR/Ops.cpp，合并时必然冲突需要 rebase；同时 #9061 新增的 reduce/scan op verifier（axis 越界、rank 不一致报错）作用于昇腾也在用的 Triton ttgir 层 op，默认行为变严，需验证昇腾测试不受影响。其余 Gluon/TritonGPU/NvidiaGPU 改动昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "绝大多数改动落在 Gluon、TritonGPU/TritonNvidiaGPU dialect 与 NVIDIA lowering（昇腾不接入）；与昇腾相关的只有 lib/Dialect/Triton/IR/Ops.cpp 里新增的 reduce/scan axis/rank verifier（#9061）和 TMA gather 的校验/错误信息（#9033、#9112），这些只是让非法 IR 更早报错，昇腾合入后直接受益，不需改代码，只需验证现有用例不触发新 verifier。#9336 改的 get_padded_shared_layout 绑定在 gluon 侧，与被 patch 的 python/src/ir.cc 和 Traits.cpp 无直接冲突。 改动了被 Ascend patch 直接修改的上游文件：lib/Dialect/Triton/IR/Traits.cpp（triton-ascend-3.6.0.patch）、python/src/ir.cc（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "Ops.cpp 被 Ascend patch 直接修改，新增的 reduce/scan verifier 是昇腾共享的 Triton dialect 行为变化；Gluon/NVIDIA lowering/LinearEncoding 等改动昇腾不接入。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonControlFlowOpt"
   ],
   "upstream_interfaces": [
-   "lib/Dialect/Triton/IR/Traits.cpp",
-   "python/src/ir.cc"
+   "ReduceOp/ScanOp verifier（axis 越界与 rank 一致性校验，#9061）",
+   "lib/Dialect/Triton/IR/Ops.cpp 中 TMA/gather/scatter verifier（#9033、#9112）"
   ],
-  "patch_conflict_risk": "low",
-  "context_note": "",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.7.0 时 patch 需整体 rebase；Ops.cpp 是 patch 热点文件。",
   "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
    {
     "path": "lib/Dialect/Triton/IR/Traits.cpp",
     "patches": [
@@ -45,9 +56,34 @@
  },
  "adaptation": {
   "effort": "S",
-  "steps": [],
-  "tests": [],
-  "risks": []
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到含新 verifier 的 Ops.cpp",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "解决 #9061/#9033/#9112 对 lib/Dialect/Triton/IR/Ops.cpp 的改动与 patch 的冲突，保持昇腾在 Ops.cpp 上的修改语义不变。"
+   },
+   {
+    "title": "验证 reduce/scan 新 verifier 不误伤昇腾路径",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/unittest"
+    ],
+    "detail": "#9061 让 axis 越界或 rank 不一致的 reduce/scan 直接报错；检查昇腾 passes（TritonToStructured/TritonControlFlowOpt 等）生成的 reduce/scan 是否都满足约束，若昇腾自己的 pass 会产生 axis==rank 之类的中间态需修正。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_reduce.py、test_scan.py 的昇腾适配版本",
+   "third_party/ascend/unittest 全量 lit/pytest",
+   "tutorials/01~10 示例冒烟",
+   "昇腾 own passes 中含 reduce/scan 的 kernel 用例回归"
+  ],
+  "risks": [
+   "新 verifier 更严格，昇腾用户已有 kernel 中 axis 越界/隐式广播的 reduce 会在编译期报错（预期行为但需公告）",
+   "Ops.cpp patch 冲突解决不当会丢失昇腾修改"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -165,13 +201,13 @@
  ],
  "confidence": 0.95,
  "provenance": {
-  "built_at": "2026-12-08T05:45:28Z",
+  "built_at": "2026-12-08T07:38:41Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "ec171e886578",
-  "analyzed_at": "2026-12-08T05:46:45Z",
+  "analyzed_at": "2026-12-08T07:40:17Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

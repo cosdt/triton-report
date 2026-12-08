@@ -3,16 +3,49 @@
  "project": "triton",
  "name": "warp shuffle 转换放宽与 atomic 结果广播优化",
  "definition": "放宽 warp shuffle 转换条件允许读取广播副本的 layout 走 shuffle 路径，并在 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地的 atomic 结果，跳过 shared memory 与结果屏障。只含这两项转换优化。",
- "what": "放宽 warp shuffle 转换条件并用 shuffle 广播 warp 内本地的 atomic 结果，绕过 shared memory 与结果屏障",
+ "what": "放宽 warp shuffle 转换以允许读取广播副本的 layout 走 shuffle 路径，并在 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地的 atomic 结果以跳过 shared memory 和结果屏障。",
  "steps": [
-  "#11646：用 invertAndComposeLocal 放宽 warp shuffle 转换条件，允许读取广播副本的 layout 走 shuffle 路径，同步修改 TritonGPU/AMD/NVIDIA 的 ConvertLayoutOp/MemoryOp lowering 及各调用点",
-  "#11841：新增 getAtomicResultShuffleMask 分析，在 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地 atomic 结果，跳过 scratch 分配与结果屏障，并清理死代码"
+  "放宽 warp shuffle 转换条件：在 Analysis/Utility 中把 invertAndComposeBlockLocal 换成更通用的 invertAndComposeLocal(A, B, localDims)，并修改 NVIDIA/AMD/通用 ConvertLayoutOpToLLVM、MemoryOpToLLVM 及 ConcurrencySanitizer 等调用点（#11646）",
+  "在 NVIDIA/AMD lowering 中用 shuffle 广播 warp 本地 atomic 结果：新增 getAtomicResultShuffleMask，Allocation 不再为这类结果分配 scratch，简化 AMD AtomicRMWOpsEmitter 并删除死代码（#11841）"
  ],
  "one_thing": "是",
- "verdict": "与昇腾无关",
- "verdict_reason": "改动集中在 lib/Conversion/TritonGPUToLLVM、NVIDIA/AMD 专属 lowering 及 lib/Analysis 的 Allocation/Utility；昇腾不走上游 ttgir lowering，也不使用 Allocation/Membar/AxisInfo 分析（仅 DynamicCVPipeline 用到 Analysis/Utility.h，但该文件不在本特性的 patch 冲突列表中，且改动只影响 shuffle 转换的辅助函数）。",
- "impact": null,
- "adaptation": null,
+ "verdict": "需要适配",
+ "verdict_reason": "#11646 把 Analysis/Utility.h 里的 invertAndComposeBlockLocal 改名为 invertAndComposeLocal(A, B, localDims)，而昇腾 DynamicCVPipeline 的 2 个文件直接包含 Analysis/Utility.h，接口变化可能导致编译失败或需要改调用；其余改动在 TritonGPUToLLVM / NVIDIA / AMD lowering 和 Allocation 分析里，昇腾用不到。",
+ "impact": {
+  "level": "medium",
+  "rationale": "昇腾依赖的 Analysis/Utility.h 中 invertAndComposeBlockLocal 被替换为带 localDims 参数的 invertAndComposeLocal，若昇腾代码调用了旧函数会编译失败；#11841 的 shuffle 广播、Allocation scratch 和 lowering 改动都在昇腾不走的路径上。",
+  "kind": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/DynamicCVPipeline",
+   "third_party/ascend/include/DynamicCVPipeline"
+  ],
+  "upstream_interfaces": [
+   "triton/Analysis/Utility.h: invertAndComposeBlockLocal → invertAndComposeLocal(A, B, localDims)"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾 main 对应上游 3.6.0，同步到 3.9.0 时需确认 DynamicCVPipeline 对 Utility.h 的实际调用点是否用到被改名的函数。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "核对并更新 DynamicCVPipeline 对 Utility.h 的调用",
+    "files": [
+     "third_party/ascend/lib/DynamicCVPipeline",
+     "third_party/ascend/include/DynamicCVPipeline"
+    ],
+    "detail": "grep invertAndComposeBlockLocal / invertAndComposeLocal，若有调用则改为新签名并传入昇腾的 local 维度集合；没有调用则只需重新编译验证。"
+   }
+  ],
+  "tests": [
+   "重新编译 triton-ascend C++ 部分",
+   "跑 third_party/ascend/unittest/DynamicCVPipeline_ut 下的 lit 测试",
+   "跑 tutorials 下的端到端示例确认无回归"
+  ],
+  "risks": [
+   "若 DynamicCVPipeline 间接依赖旧行为（转置选择逻辑被重写），仅改签名可能带来语义差异，需用单测确认"
+  ]
+ },
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -59,13 +92,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "b3185f6f0a17",
-  "analyzed_at": "2026-12-08T04:07:52Z",
+  "analyzed_at": "2026-12-08T07:32:25Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }

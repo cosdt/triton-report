@@ -3,18 +3,18 @@
  "project": "triton",
  "name": "同步与屏障分析重构（Membar/BufferRegion/ProxyFence 分析）",
  "definition": "重构 Membar、BufferRegion 与 proxy fence 的分析基础：声明式 shared-memory effects、跨函数调用数据流、linear-layout 细粒度别名与 footprint，并减少冗余 barrier。只含分析层改动；不包含各同步 pass 的插入逻辑与 sanitizer 插桩。",
- "what": "重构同步与屏障分析（Membar/BufferRegion/ProxyFence/ConSan）：改为由声明式 shared-memory effects 推导，支持跨函数调用数据流、细粒度别名与 footprint 复用，并减少冗余 barrier。",
+ "what": "把 Membar、BufferRegion、proxy fence 等同步/别名分析重构为基于声明式 shared-memory effects、跨函数调用数据流和 linear-layout 细粒度别名与 footprint 的统一分析基础，并借此减少冗余 barrier。",
  "steps": [
-  "修复 Membar 对 atomic 的处理，并把 BufferRegion 拆为 BufferRegion/BufferRegionView、泛化多 base offset 分析（#11022、#11045）",
-  "NFC 重构：抽出 CallGraph/PostOrderFunctionAnalysis 工具为跨函数分析做准备；NVIDIA 跳过可交换 shared atomics 间的 barrier（#11129、#11158）",
-  "引入声明式 shared-memory effects：新增 SharedMemoryEffect、TritonGPUMemoryEffects.td、TTG_SharedKind，统一 proxy/barrier 效果分类，重写 FenceInsertion/ProxyFenceInsertion/ConSan hooks（#11126、#11132）",
-  "增强 membar 分析：多缓冲 buffer-index 不相交分析（BufferIndexAnalysis）、warp_specialize 终结符视为同步点、跨函数调用的 shared/TMem/cluster barrier 处理（#10087、#11324、#11389、#11391）",
-  "AMD 后端优化与 BufferRegion 修复：async load 间省略 barrier（GlobalToLocalCopyTrait）、pipeline-prefix 位移、shared 别名推理修复（#11367、#11414、#11431）",
-  "收尾：统一 local barrier 分类、修复 debug 构建 binding、Membar 复用 BufferRegionAnalysis footprint、复用 WS launch barrier、保留跨调用别名、NFC 清理、AMD async-load 过滤方向修正（#11453、#11488、#11468、#11499、#11672、#11671、#11719）"
+  "修复 atomic 处理并泛化 BufferRegion 分析，支持多 base offset 与跨 CTA 子切片（#11022、#11045）",
+  "抽出 CallGraph/PostOrderFunctionAnalysis 等可复用工具，为跨函数分析与 proxy fence 做准备（#11129）",
+  "引入声明式 SharedMemoryEffect/SharedKind 内存效果资源，让同步、proxy fence、ConSan 由效果推导（#11132、#11126）",
+  "增强多缓冲索引不相交分析与局部屏障阶段建模，减少冗余 barrier（#10087、#11324、#11158）",
+  "让 Membar、cluster/TMem barrier 分析支持跨函数调用并复用 BufferRegion footprint（#11389、#11391、#11468、#11499、#11453、#11488）",
+  "修复 BufferRegion 位移、shared 别名与跨调用别名保持等 bug，并清理死代码、调整 AMD async-load 过滤规则（#11414、#11431、#11671、#11672、#11367、#11719）"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动集中在 lib/Analysis、include/triton/Analysis、TritonGPU/TritonNvidiaGPU/TritonAMDGPU dialect 与 ConSan/ProxyFence 等 ttgir 层分析，昇腾没有 ttgir 阶段、不运行上游 Membar/Allocation/AxisInfo 分析，也不接入上游 sanitizer；触及的 Traits.h/Ops.td/TritonGPUMemoryEffects.td 都属于 TritonGPU/AMD dialect 定义，不在昇腾直接依赖的 Triton dialect 头文件之列，且无 Ascend patch 涉及的文件。",
+ "verdict_reason": "全部改动集中在 lib/Analysis 的 Membar/BufferRegion/Allocation/SharedMemoryAliasAnalysis、TritonGPU/NvidiaGPU/AMD 的 pass 与 lowering 以及 ConSan/proton 插桩，昇腾没有 ttgir 阶段、不运行上游 Membar/Allocation 分析，也不接入上游 sanitizer；AxisInfo 与 Analysis/Utility.h 未被改动，TritonGPUOps.td/Traits.h 的改动是给昇腾不处理的 TritonGPU/AMD op 增加效果标注和 trait，且清单显示没有被 Ascend patch 修改的文件。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -213,13 +213,13 @@
  ],
  "confidence": 0.97,
  "provenance": {
-  "built_at": "2026-12-08T04:14:51Z",
+  "built_at": "2026-12-08T07:28:44Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0b7f795af30f",
-  "analyzed_at": "2026-12-08T04:05:22Z",
+  "analyzed_at": "2026-12-08T07:29:44Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "context": "map 2026-12-08-2 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 2
  }
 }
