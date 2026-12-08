@@ -12,12 +12,7 @@ from dataclasses import dataclass, field
 
 import requests
 
-from .config import LLM_API_BASE, LLM_API_KEY_ENV, MODEL_PHASE1, MODEL_PRO
-
-try:
-    from .config import LLM_API_KEY_ENV as _KEY_ENV  # noqa: F401
-except Exception:  # pragma: no cover
-    _KEY_ENV = "LLM_API_KEY"
+from .config import LLM_API_BASE, LLM_API_KEY_ENV
 
 
 class LLMError(RuntimeError):
@@ -143,17 +138,14 @@ def parse_json(text: str) -> object:
     raise LLMError(f"no JSON found in model output: {s[:200]!r}")
 
 
-_COMPACT = ("注意：你上一次的回答因为超过长度上限被截断了。请重新输出完整的 JSON，并严格精简：core 只列构成主体的 "
-            "commit（每个特性不超过 10 个），definition 不超过 40 个字，commits 与 moves 只在确有必要时输出，"
-            "不要重复 clusters 里已经包含的 commit。只输出 JSON。")
-
 # raw answers that could not be parsed (written to features/_debug by the CLI)
 LAST_FAILED: list[str] = []
 
 
-def chat_json(messages: list[dict], model: str, **kw) -> tuple[object, LLMResult]:
+def chat_json(messages: list[dict], model: str, compact: str, **kw) -> tuple[object, LLMResult]:
     """Chat in JSON mode.  If the answer was cut off by ``max_tokens`` (finish_reason
-    ``length``), retry once with an explicit compactness instruction."""
+    ``length``), retry once with the instruction ``compact`` -- worded by the caller for
+    what its answer can do without -- appended to the last user message."""
     res = chat(messages, model, json_mode=True, **kw)
     try:
         return parse_json(res.content), res
@@ -164,7 +156,7 @@ def chat_json(messages: list[dict], model: str, **kw) -> tuple[object, LLMResult
     if messages[-1].get("role") != "user":
         LAST_FAILED.append(res.content)
         raise LLMError(f"truncated JSON output ({len(res.content)} chars) and cannot re-prompt")
-    retry = messages[:-1] + [{"role": "user", "content": messages[-1]["content"] + "\n\n" + _COMPACT}]
+    retry = messages[:-1] + [{"role": "user", "content": messages[-1]["content"] + "\n\n" + compact}]
     second = chat(retry, model, json_mode=True, **kw)
     second.truncation_retries = res.truncation_retries + 1
     for k in ("prompt_tokens", "completion_tokens"):
@@ -177,5 +169,3 @@ def chat_json(messages: list[dict], model: str, **kw) -> tuple[object, LLMResult
         raise
 
 
-__all__ = ["LLMError", "LLMResult", "Usage", "TOTAL", "chat", "chat_json", "parse_json",
-           "MODEL_PHASE1", "MODEL_PRO"]
