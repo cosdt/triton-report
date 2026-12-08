@@ -99,16 +99,26 @@ def test_prompt_shows_the_members_in_order_and_the_ascend_context(tmp_path, monk
     plain = cfg.__class__(**{**cfg.__dict__, "has_ascend_analysis": False, "name": "ta"})
     text = insight.prompt(plain, rec, block)
     assert "verdict" not in text and "昇腾上下文" not in text and '"what"' in text
-    # the flagged PRs are listed with their cards and judged one by one
+    # unassigned product-code PRs are listed with their cards, per-PR patch hits and symbol evidence
     items = [{"sha": _rec_sha(105)}, {"sha": "missing"}]
-    text = insight.flag_prompt(items, recs, {}, context)
-    assert "[1] #105 [BE] commit 105 (#105)（破坏性变更）" in text and "[2] #None " in text and context in text
-    assert insight.parse_judgments({"judgments": [{"id": "2", "verdict": "不需要", "reason": "op", "verdict_reason": "ok"},
-                                                 {"id": 1, "verdict": "也许"}, {"id": 9, "verdict": "不需要"},
-                                                 {"id": 2, "verdict": "需要适配"}]}, 2) == {
-        2: {"verdict": "不需要", "verdict_reason": "ok", "reason": None}}
-    assert insight.parse_judgments({"judgments": [{"id": 1, "verdict": "需要适配", "reason": "op", "verdict_reason": "新增 op"}]}, 1) == {
-        1: {"verdict": "需要适配", "verdict_reason": "新增 op", "reason": "op"}}
+    shared = ascend_context.context_block(["python/triton/language/core.py"], include_patches=False)
+    assert "被 Ascend patch 直接修改的只有" not in shared
+    hits_map = {_rec_sha(105): [{"path": "python/triton/language/core.py", "patches": ["ascend.patch"]}]}
+    syms_map = {_rec_sha(105): "   昇腾源码符号对照：无匹配"}
+    text = insight.unassigned_prompt(cfg, items, recs, {}, shared, hits_map, syms_map)
+    assert "[1] #105 [BE] commit 105 (#105)（破坏性变更）" in text and "[2] #None " in text and shared in text
+    assert "命中的 Ascend patch 文件：python/triton/language/core.py（ascend.patch）" in text and "昇腾源码符号对照：无匹配" in text
+    assert "category（七选一" in text and "verdict（三选一" in text
+    plain_text = insight.unassigned_prompt(plain, items, recs, {})
+    assert "category（七选一" in plain_text and "verdict" not in plain_text
+    assert insight.parse_judgments({"judgments": [{"id": "2", "category": "fix", "verdict": "不需要", "reason": "op", "verdict_reason": "ok"},
+                                                 {"id": 1, "category": "fix", "verdict": "也许"}, {"id": 9, "category": "fix", "verdict": "不需要"},
+                                                 {"id": 2, "category": "new", "verdict": "需要适配"}]}, 2) == {
+        2: {"category": "fix", "verdict": "不需要", "verdict_reason": "ok", "reason": None}}
+    assert insight.parse_judgments({"judgments": [{"id": 1, "category": "api", "verdict": "需要适配", "reason": "op", "verdict_reason": "新增 op"}]}, 1) == {
+        1: {"category": "api", "verdict": "需要适配", "verdict_reason": "新增 op", "reason": "op"}}
+    assert insight.parse_judgments({"judgments": [{"id": 1, "category": "perf"}, {"id": 2, "category": "nope"}]}, 2, ascend=False) == {
+        1: {"category": "perf"}}
 
 
 def test_a_changed_patched_file_needs_adaptation_whatever_the_model_said():
@@ -149,8 +159,8 @@ def test_run_analysis_answers_skips_and_reports(tmp_path, monkeypatch):
     def fake(messages, model, **kw):
         user = messages[-1]["content"]
         calls.append(user)
-        if "请逐个判断" in user:                                       # the flagged PRs
-            return {"judgments": [{"id": 1, "verdict": "需要适配", "reason": "interface", "verdict_reason": "删掉了 tl.foo"}]}, LLMResult("{}", model)
+        if "未归入任何大型主线特性" in user:                                # unassigned product PRs
+            return {"judgments": [{"id": 1, "category": "api", "verdict": "需要适配", "reason": "interface", "verdict_reason": "删掉了 tl.foo"}]}, LLMResult("{}", model)
         if "上一次的回答有问题" not in user:                            # the re-ask is a follow-up turn of the same call
             asked["name"] = _name(user)
         name = asked["name"]
@@ -178,20 +188,26 @@ def test_run_analysis_answers_skips_and_reports(tmp_path, monkeypatch):
     assert set(index["vocab"]) == {"category", "reason", "reason_order", "category_order"} and index["reverted"] == []
     assert index["features"][0]["effort"] == "M" and index["features"][1]["verdict"] is None
     flagged = [p for p in index["other_bucket"]["prs"] if p["breaking"]]
-    assert flagged[0]["verdict"] == "需要适配" and flagged[0]["reason"] == "interface" and flagged[0]["verdict_reason"] == "删掉了 tl.foo"
+    assert flagged[0]["category"] == "api" and flagged[0]["verdict"] == "需要适配" and flagged[0]["reason"] == "interface"
+    assert flagged[0]["verdict_reason"] == "删掉了 tl.foo" and flagged[0]["summary"].startswith("第 105 个 PR")
+    non_prod = [p for p in index["other_bucket"]["prs"] if not p["product"]]
+    assert len(non_prod) == 1 and non_prod[0]["verdict"] is None and non_prod[0]["category"] is None
     assert sum(1 for c in calls if "上一次的回答有问题" in c) == 1          # re-asked once
     assert sum(1 for c in calls if "名称：甲" in c) == 1 and sum(1 for c in calls if "名称：乙" in c) == 1
 
     fail_b = False
     calls.clear()
-    stats = insight.run_analysis(cfg, LABEL, workers=1)              # 甲 is answered, the flagged PR is judged: neither is asked again
-    assert stats["analyzed"] == 1 and stats["skipped"] == 1 and stats["failed"] == [] and stats["flagged"] == 0
+    stats = insight.run_analysis(cfg, LABEL, workers=1)              # 甲 and unassigned #105 are already judged: neither is asked again
+    assert stats["analyzed"] == 1 and stats["skipped"] == 1 and stats["failed"] == [] and stats["unassigned_judged"] == 0
     assert len(calls) == 1 and "名称：乙" in calls[0]
     assert read_json(rdir / "f-t-v1.0.0..v2.0.0-0002.json")["verdict"] == "需要适配"
     assert insight.run_analysis(cfg, LABEL, workers=1, force=True)["analyzed"] == 2
-    # the text survives a rebuild of the range
+    # both feature text and unassigned PR judgments survive a rebuild of the range
     out = materialize.materialize(cfg, LABEL, REVIEW)
     assert out["carried"] == 2 and read_json(rdir / "f-t-v1.0.0..v2.0.0-0001.json")["verdict"] == "需要适配"
+    rebuilt_other = read_json(rdir / "index.json")["other_bucket"]["prs"]
+    assert next(p for p in rebuilt_other if p["pr"] == 105)["category"] == "api"
+    assert next(p for p in rebuilt_other if p["pr"] == 105)["verdict"] == "需要适配"
 
 def test_analysis_stops_when_the_ascend_facts_no_longer_hold(tmp_path, monkeypatch):
     """The verdicts rest on the facts of data/ascend/map.json; when the Ascend code has moved
@@ -316,3 +332,38 @@ def test_an_attempt_the_release_reverted_is_listed_apart_and_given_no_verdict(tm
     out = materialize.materialize(cfg, LABEL, REVIEW)
     assert out["carried"] == 2 and out["features"] == 0 and out["reverted"] == 2
     assert read_json(rdir / "index.json")["reverted"][0]["id"] == gone["id"]
+
+
+def test_unassigned_batch_reasks_invalid_and_enforces_patched_files(tmp_path, monkeypatch):
+    cfg = _setup(tmp_path, monkeypatch)
+    # Give unassigned #105 a patched file; add a second non-breaking unassigned product PR #107 with no patched file
+    recs = read_commit_records(cfg.commits_dir)
+    r105 = recs[_rec_sha(105)]
+    r105["files"] = [{"path": "python/triton/language/core.py", "status": "M", "additions": 2, "deletions": 1}]
+    write_json(cfg.commits_dir / f"{r105['sha']}.json", r105)
+    r107 = dict(r105, sha=_rec_sha(107), pr=107, title="[AMD] Small fix (#107)",
+                files=[{"path": "third_party/amd/a.cpp", "status": "M", "additions": 1, "deletions": 1}],
+                phase1={"version": 5, "changes_product_code": True, "breaking": False})
+    write_json(cfg.commits_dir / f"{r107['sha']}.json", r107)
+    materialize.materialize(cfg, LABEL, REVIEW)
+    index = read_json(cfg.features_dir / "ranges" / LABEL / "index.json")
+    assert index["other_bucket"]["product_count"] == 2 and index["other_bucket"]["non_product_count"] == 1
+    calls = []
+
+    def fake(messages, model, **kw):
+        calls.append(messages[-1]["content"])
+        if len(calls) == 1:
+            # #105 is called irrelevant (patch rule must override); #107 gets bogus reason=patch (must be re-asked!)
+            return {"judgments": [
+                {"id": 1, "category": "fix", "verdict": "与昇腾无关", "reason": None, "verdict_reason": "只改测试"},
+                {"id": 2, "category": "fix", "verdict": "需要适配", "reason": "patch", "verdict_reason": "猜的"},
+            ]}, LLMResult("{}", model)
+        return {"judgments": [{"id": 1, "category": "fix", "verdict": "与昇腾无关", "reason": None, "verdict_reason": "纯 AMD"}]}, LLMResult("{}", model)
+
+    monkeypatch.setattr(insight, "chat_json", fake)
+    ok, missed = insight.judge_unassigned(cfg, index["other_bucket"], workers=1)
+    assert ok == 2 and missed == 0 and len(calls) == 2
+    by_pr = {p["pr"]: p for p in index["other_bucket"]["prs"]}
+    assert by_pr[105]["verdict"] == "需要适配" and by_pr[105]["reason"] == "patch" and by_pr[105]["patch_hits"][0]["path"] == "python/triton/language/core.py"
+    assert by_pr[107]["verdict"] == "与昇腾无关" and by_pr[107]["reason"] is None and by_pr[107]["category"] == "fix"
+    assert by_pr[106]["verdict"] is None and by_pr[106]["product"] is False

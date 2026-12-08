@@ -184,17 +184,23 @@ data/
  ],
  "vocab": {"category": {"new": {"label": "新功能", "definition": "…"}}, "reason": {"op": {"label": "op 变更", "definition": "…"}},
            "category_order": ["new", "…"], "reason_order": ["op", "…"]},
- "other_bucket": {"count": 237, "by_layer": {"非产品代码": 105, "AMD 后端": 38}, "by_area": {"AMD": 61},
-                  "flagged": 2,
+ "other_bucket": {"count": 237, "product_count": 132, "non_product_count": 105,
+                  "by_layer": {"非产品代码": 105, "AMD 后端": 38}, "by_area": {"AMD": 61},
+                  "flagged": 7,
                   "prs": [{"sha": "…", "pr": 11053, "title": "…", "date": "…", "layer": "前端语言",
-                           "breaking": true, "verdict": "需要适配", "reason": "patch", "verdict_reason": "…"}]},
+                           "layers": ["前端语言"], "summary": "卡片中文概要", "product": true,
+                           "breaking": true, "category": "api", "verdict": "需要适配", "reason": "patch",
+                           "verdict_reason": "…", "patch_hits": [{"path": "…", "patches": ["…"]}]}]},
  "stats": {"features": 61, "reverted": 1, "feature_commits": 447, "other_commits": 237, "total_commits": 684, "review": {…}}}
 ```
 
-- `features[]` 只放主体保留特性在列表页要用的字段；详情读特性记录。
+- `features[]` 只放主体保留特性（「明确特性」）在列表页要用的字段；详情读特性记录。
 - `reverted[]` 放在区间结束前已被上游全部回退的尝试（与 `features[]` 隔离，不计入主体特性数与昇腾结论统计；仍然保留特性记录文件可供点开看）。
 - `vocab`：特性类别和昇腾适配原因的代码、显示名、完整定义及展示顺序（来自 `src/features/vocab.py`），确保看板悬浮提示里显示的含义和模型做选择时读到的一字不差。
-- `other_bucket`：不属于任何特性的 commit。`by_layer` 按卡片的主层计数，没有卡片的记为 `非产品代码`；`prs` 列出全部（带 PR 号的可以点进去），其中 `breaking` 为 true 的是改了产品代码又带破坏性变更的 PR，`analyze` 给它们各自的结论与适配原因（`flagged` 是个数）。区间里的每个 commit 要么在某个特性（`features` 或 `reverted`）里，要么在这里。
+- `other_bucket`：未归入大型主线特性的 commit，按 `product` 分为两类：
+  - `product: true`（`product_count`）：改了产品代码、有卡片的 PR（看板展示为「小特性与单点变更」），`analyze` 阶段按 12 条一批用统一上下文 + 逐 PR 符号/patch 证据补齐 `category`、`verdict`、`reason`、`verdict_reason`、`patch_hits`（带 `verdict_version` 与 `context`，重建区间时保留已有结论）。
+  - `product: false`（`non_product_count`）：纯测试 / 文档 / CI / 打包脚本（`layer == "非产品代码"`），不做卡片、不做昇腾分析。
+  区间里的每个 commit 要么在某个特性（`features` 或 `reverted`）里，要么在这里。
 - `frozen`：闭区间为 true，`..HEAD` 的开放区间为 false。
 
 ## 6. 分配账本 `_assignments.json` 与区间列表 `_ranges.json`
