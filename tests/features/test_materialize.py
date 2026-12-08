@@ -40,8 +40,11 @@ def _setup(tmp_path, monkeypatch) -> config.ProjectConfig:
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(ascend_context, "ASCEND_DATA_DIR", tmp_path / "ascend")
     monkeypatch.setattr(ascend_context, "ASCEND_CLONE", tmp_path / "clone")
+    monkeypatch.setattr(ascend_context, "ROOT", tmp_path / "clone")        # a fake Ascend checkout in place of the snapshot
+    monkeypatch.setattr(ascend_context, "_META", None)
     (tmp_path / "clone" / "python" / "triton").mkdir(parents=True)
     (tmp_path / "clone" / "python" / "triton" / "__init__.py").write_text("__version__ = '3.6.0'\n", encoding="utf-8")
+    write_json(tmp_path / "ascend" / "map.json", ascend_context.DEFAULT_MAP | {"checks": []})   # the facts are not checked against a fake checkout
     write_json(tmp_path / "ascend" / "patch_catalog.json",
                {"patch_files": [{"name": "ascend.patch", "target_files": [{"path": "python/triton/language/core.py"}]}]})
     cfg = config.ProjectConfig(name="t", repo="o/t", clone=tmp_path, remote="upstream", main_branch="main",

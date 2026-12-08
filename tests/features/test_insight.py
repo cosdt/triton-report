@@ -2,6 +2,8 @@
 import json
 import re
 import sys
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -170,4 +172,16 @@ def test_run_analysis_answers_skips_and_reports(tmp_path, monkeypatch):
     # the text survives a rebuild of the range
     out = materialize.materialize(cfg, LABEL, REVIEW)
     assert out["carried"] == 2 and read_json(rdir / "f-t-v1.0.0..v2.0.0-0001.json")["verdict"] == "需要适配"
+
+def test_analysis_stops_when_the_ascend_facts_no_longer_hold(tmp_path, monkeypatch):
+    """The verdicts rest on the facts of data/ascend/map.json; when the Ascend code has moved
+    past one of them the analysis says so instead of judging against a stale fact."""
+    cfg = _setup(tmp_path, monkeypatch)
+    materialize.materialize(cfg, LABEL, REVIEW)
+    map_ = ascend_context.ensure_map()
+    write_json(tmp_path / "ascend" / "map.json", map_ | {"checks": [
+        {"text": "make_ttir 在 backend/compiler.py", "pattern": r"def make_ttir\b", "under": "third_party/ascend/backend", "include": ["*.py"], "expect": 1}]})
+    monkeypatch.setattr(insight, "chat_json", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no call must be made")))
+    with pytest.raises(SystemExit, match="既定事实与 triton-ascend main"):
+        insight.run_analysis(cfg, LABEL)
 

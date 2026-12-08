@@ -204,36 +204,42 @@ data/
 
 ## 8. 昇腾上下文 `data/ascend/`
 
-只服务 triton 的逐特性分析。原则：给模型的是确定性的东西——人写下并对照昇腾代码核实过的事实、从昇腾仓读出来的目录内容、确定性解析的 patch 清单——不让它猜。
+只服务 triton 的逐特性分析。原则：给模型的是确定性的东西——人写下并对照昇腾代码核实过的事实、从昇腾代码读出来的目录内容、确定性解析的 patch 清单——不让它猜。
+
+**昇腾代码取最新的 main，不取任何人的工作区**（2026-12-08 起）。此前的分析读的是开发机上的一份 clone：落后 upstream 201 个提交，工作区里还打着 patch，子仓库里带着一份完整的 Triton 拷贝，grep 出来的数字是混的。现在 `ascend_context.snapshot()`：在 clone 里 `git fetch` triton-lang/triton-ascend 的 `main`（clone 只当对象库用，分支和工作区都不动；CI 里给一个 clone，`actions/checkout` 即可），用 `git archive` 把 `third_party/ascend` 和 `python/triton/__init__.py` 导出到 `data/ascend/snapshot/<commit>/`（不入库，只留当前这一份），所有读取——patch 文件、`exists`、目录内容、事实核对——都对着这份快照。取不到远端时分析直接停下并说明原因，`FR_ASCEND_OFFLINE=1` 才退回到上一次取到的状态。
 
 ```json
 // map.json（人工维护；代码里的 DEFAULT_MAP 是初值，落盘后不会被覆盖）
-{"version": "2026-12-08",
+{"version": "2026-12-08-2", "verified_against": "triton-lang/triton-ascend main 83178052fc (2026-12-07)",
  "facts": ["编译流程：昇腾后端没有 ttgir 阶段。make_ttir 先跑上游 ttir 层的四个 pass……",
-           "所以上游这些代码昇腾用不到：lib/Dialect/TritonGPU 下的 pass、lib/Conversion 下的……",
-           "昇腾 C++ 直接依赖的上游头文件：triton/Dialect/Triton/IR/Dialect.h（104 个文件）……",
+           "所以上游这些代码昇腾用不到：……例外：BlockAuto 用上游的 AxisInfo……",
+           "昇腾 C++ 直接依赖的上游头文件：triton/Dialect/Triton/IR/Dialect.h（136 个文件）……",
            "昇腾 Python 直接 import 的上游模块：triton.language…、triton.runtime…",
            "昇腾不接入：Gluon、上游 sanitizer、triton_kernels、NVIDIA / AMD 专属后端"],
  "layout": [{"path": "third_party/ascend/backend", "role": "Python 后端：编译阶段编排……"}],
  "path_rules": [{"upstream": "python/triton/language/**", "ascend": ["third_party/ascend/language"], "note": "……"},
-                {"upstream": "lib/Analysis/**", "ascend": [], "note": "昇腾不用上游的 AxisInfo / Membar 分析……"}],
- "ignore_prefixes": ["python/test/", "docs/", ".github/", "cmake/"]}
+                {"upstream": "lib/Analysis/**", "ascend": ["third_party/ascend/lib/BlockAuto"], "note": "BlockAuto 用上游的 AxisInfo……"}],
+ "ignore_prefixes": ["python/test/", "docs/", ".github/", "cmake/"],
+ "checks": [{"text": "昇腾后端没有 ttgir 阶段", "pattern": "def make_ttgir\\b", "under": "third_party/ascend/backend",
+             "include": ["*.py"], "expect": 0},
+            {"text": "BlockAuto 用上游的 AxisInfo", "pattern": "triton/Analysis/AxisInfo\\.h",
+             "under": "third_party/ascend/lib/BlockAuto", "include": ["*.cpp", "*.h"], "expect": [1, 3]}]}
 ```
 
 每次分析都带给模型的：
 
 - `facts`：全部带上。最重要的是编译流程——昇腾在 ttir 层用自己的 passes 编译，不运行上游 TritonGPU 的 pass、lowering 和分析。没有这条时，模型会把"昇腾继承上游 pass 的行为变化"当成要适配的理由（2026-12-08 第一次全量分析里 ConSan、GSan、Blackwell TMEM 等都因此被判成需要适配）。
-- `layout`：每个目录的职责，括号里列出该目录在昇腾仓里**实际有的**顶层项（现读昇腾仓；子仓库只列子目录）。模型写 `affected_components` 时照这里写，昇腾仓里不存在的路径丢掉。
+- `layout`：每个目录的职责，括号里列出该目录在昇腾代码里**实际有的**顶层项（现读快照；子仓库只列子目录）。模型写 `affected_components` 时照这里写，昇腾里不存在的路径丢掉。
 - `path_rules`：只列这个特性**触及**的上游区域；`ignore_prefixes` 里的路径不触发。`ascend` 为空的规则是明确告诉模型"这块昇腾用不到"。
-- patch 清单（`patch_catalog.json`，由 `_extract_patches.py` 确定性解析）：这个特性改动的上游文件里被 Ascend patch 直接修改的。当前 `triton-ascend-3.6.0.patch` 改 20 个上游文件（language / compiler / runtime 的核心文件、ir.cc、CMakeLists.txt 等），`proton_patch.patch` 改 37 个。
-- 基线版本：读昇腾仓的 `python/triton/__init__.py`（当前 3.6.0）。
-- `context_version()`：`map 版本 / 基线版本 / patch 集合哈希`，记录在特性的 `provenance.context`；三者任一变化，已有的分析不再复用。
+- patch 清单（`patch_catalog.json`，由 `_extract_patches.py` 确定性解析，快照换了就重建）：这个特性改动的上游文件里被 Ascend patch 直接修改的。triton-ascend main 2026-12-07 的 `triton-ascend-3.6.0.patch` 改 26 个上游文件（一个月前是 20 个：新加了 `cache.py`、`language/__init__.py`、`Combine.cpp`、`ReorderBroadcast.cpp`、`Ops.cpp`、`TritonTypes.td`），`proton_patch.patch` 改 37 个。清单后面明写一句：没列出的文件就是没有被 patch 修改（模型曾凭空说 `driver.py` 被 patch 改过）。
+- 基线版本：读快照里的 `python/triton/__init__.py`（当前 3.6.0）。区间目录的 `ascend` 记下结论对着哪个 commit、哪一天的昇腾代码做的。
+- `context_version()`：`map 版本 / 昇腾代码（third_party/ascend 的 git tree）/ 基线版本 / patch 集合哈希`，记录在特性的 `provenance.context`；任一变化，已有的分析不再复用。用 tree 而不是 commit：昇腾仓里只改文档、CI 的提交不会让全部特性重问。
 
-`map.json` 里的每一条事实都是用 grep 在昇腾仓里核对出来的（2026-12-08）；换基线或昇腾仓结构变了要重新核对、改 `version`。`lessons/`（经验库）沿用现有结构，MCP `submit_lesson` 回写。
+**事实不能悄悄过期**：`checks` 把每条事实重述成一次 grep（在哪个目录、哪些文件、期望多少个文件命中；只是描述"用得很广"的计数给一个区间）。`ascend-context` 命令取最新 main、重建 patch 清单、跑一遍 checks、写 `context.json`；`analyze` 开跑前也跑一遍，有一条不成立就拒绝分析并指出是哪一条，等人对照昇腾代码重新核实、改 `map.json`。2026-12-08 在一个月前的 clone 上跑这 22 条，7 条不成立——包括 BlockAuto 已经用上了上游的 AxisInfo、"昇腾不用 TritonGPUToLLVM / Allocation / Membar"在那份带着子仓库拷贝的工作区里根本不成立。
 
 ## 9. 看板聚合 `data/views/`
 
-不再有单独的聚合层：看板直接读 §5.1 的 `index.json`（KPI、特性列表、不归属的改动都在里面）和点开后的特性记录、commit 记录。旧的 `publish.py` 和 `data/views/` 随旧聚类实现一起移除。看板的两个视图（上游投入按规模、昇腾适配按结论）共用这一份 `index.json`，见 [05](05-frontend.md)。
+不再有单独的聚合层：看板直接读 §5.1 的 `index.json`（KPI、特性列表、不归属的改动都在里面）和点开后的特性记录、commit 记录。旧的 `publish.py` 和 `data/views/` 随旧聚类实现一起移除。看板的两个视图（triton 特性按规模、昇腾适配按结论）共用这一份 `index.json`，见 [05](05-frontend.md)。
 
 ## 10. 标签定义（初始版本，Phase 1 评估后校准）
 
