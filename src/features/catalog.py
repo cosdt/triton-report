@@ -52,9 +52,16 @@ def range_cards(cfg: ProjectConfig, label: str) -> list[dict]:
                   key=lambda r: (r.get("committed_at", ""), r["sha"]))
 
 
+# Upstream spells a few [Area] tags more than one way; one spelling is kept for each.
+TAG_SPELLINGS = {"BCBREAKING": "BC BREAKING", "TRITONKERNELS": "TRITON_KERNELS", "BAKCEND": "BACKEND"}
+
+
 def title_tags(rec: dict) -> list[str]:
-    """Title tags in upper case, without repeats: ``[AMD][gfx1250]`` -> ``["AMD", "GFX1250"]``."""
-    return list(dict.fromkeys(str(a).strip().upper() for a in (rec.get("areas") or []) if str(a).strip()))
+    """Title tags in upper case, without repeats, each in one spelling:
+    ``[AMD][gfx1250]`` -> ``["AMD", "GFX1250"]``; ``BC-Breaking`` and ``BAKCEND`` read as
+    ``BC BREAKING`` and ``BACKEND``."""
+    return list(dict.fromkeys(TAG_SPELLINGS.get(re.sub(r"[^A-Z0-9]", "", t), t)
+                              for t in (str(a).strip().upper() for a in (rec.get("areas") or []) if str(a).strip())))
 
 
 def _layer_label(key: str, table: dict[str, str]) -> str:
