@@ -67,7 +67,7 @@
   }
 
   async function findBase() {
-    for (const cand of ['data/', '../data/', '/triton-report/data/']) {
+    for (const cand of ['../data/', '/triton-report/data/', 'data/']) {
       try { const r = await fetch(cand + MANIFEST_OF('triton'), { method: 'HEAD' }); if (r.ok) return cand; } catch (e) { /* next */ }
     }
     return 'data/';
@@ -222,7 +222,7 @@
   }
 
   /** One feature of the Ascend view; its group heading already names the verdict and the kind of work. */
-  const ascendRow = (project, range) => (f) => `<li class="feat-row">
+  const ascendRow = (project, range) => (f) => `<li class="feat-row nosize">
       <div class="feat-main">${featureLink(project, range, f)}${oneThing(f.one_thing) ? '' : ` <span class="tag warn" title="${esc(f.one_thing)}">可能不是一件事</span>`}
         <div class="what" title="${esc(f.verdict_reason || '')}">${esc(f.verdict_reason || '（没有理由）')}</div></div>
       <div class="feat-side"><span class="chips">${levelTag(f.impact_level)}${effortShort(f.effort)}</span>
