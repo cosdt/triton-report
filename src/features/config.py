@@ -78,7 +78,6 @@ TRITON_ASCEND = ProjectConfig(
 # The Ascend backend that triton features are analysed against.
 ASCEND_CLONE = _clone_path("TRITON_ASCEND_REPO_PATH", "/home/zhudada/project/triton-ascend")
 ASCEND_DATA_DIR = DATA_DIR / "ascend"
-VIEWS_DIR = DATA_DIR / "views"
 
 PROJECTS: dict[str, ProjectConfig] = {p.name: p for p in (TRITON, TRITON_ASCEND)}
 
@@ -98,4 +97,4 @@ LLM_API_KEY_ENV = "FR_LLM_API_KEY" if os.environ.get("FR_LLM_API_KEY", "").strip
 LLM_API_BASE = (os.environ.get("FR_LLM_API_BASE") or os.environ.get("LLM_API_BASE")
                 or "https://api.deepseek.com").rstrip("/")
 MODEL_PHASE1 = os.environ.get("FR_MODEL_PHASE1", "deepseek-v4-flash")   # cheap, bulk
-MODEL_PRO = os.environ.get("FR_MODEL_PRO", "deepseek-v4-pro")          # clustering / analysis
+MODEL_PRO = os.environ.get("FR_MODEL_PRO", "deepseek-v4-pro")          # cards, feature list, classification, analysis
