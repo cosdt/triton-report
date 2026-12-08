@@ -48,11 +48,11 @@ Agent 拿到一批待同步 commit
 ```json
 // input
 {"project": "triton", "range": {"from": "v3.8.0", "to": "v3.9.0"} | {"from_date": "...", "to_date": "..."} | "open",
- "filters": {"impact_level": ["high", "medium"], "kind": ["new_feature"], "area": ["Gluon"], "q": "attention"},
+ "filters": {"impact_level": ["high", "medium"], "type": ["new_feature"], "breaking": [true], "area": ["Gluon"], "q": "attention"},
  "limit": 50, "cursor": null}
 // output
 {"project": "triton", "range": {...}, "frozen": true,
- "features": [{"id": "...", "name": "...", "kind": "...", "summary": "一句话", "impact_level": "high",
+ "features": [{"id": "...", "name": "...", "type": "...", "breaking": false, "summary": "一句话", "impact_level": "high",
                "effort": "M", "commit_count": 9, "first_seen": "...", "last_seen": "...", "confidence": 0.86}],
  "other_bucket": {"count": 120}, "next_cursor": null}
 ```
@@ -73,7 +73,7 @@ Agent 拿到一批待同步 commit
 // input
 {"project": "triton", "shas": ["...", "..."]} | {"range": {...}}
 // output
-{"features": [{"id": "...", "name": "...", "kind": "...", "impact_level": "high", "effort": "M",
+{"features": [{"id": "...", "name": "...", "type": "...", "breaking": false, "impact_level": "high", "effort": "M",
                "matched_commits": ["..."], "commit_count": 9, "prerequisites": ["f-..."], "summary": "一句话"}],
  "other": {"8628c4d": "other-AMD", ...},          // 落入"其他变更"的 commit
  "unknown": ["..."],                               // 不在任何已处理区间内的 commit

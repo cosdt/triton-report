@@ -1,7 +1,8 @@
 # 02 triton 流水线
 
-> 状态：草稿。上层文档：[总览](README.md)；数据契约：[01 数据模型](01-data-model.md)。
-> 本文描述上游 triton 的全链路。其中 ingest、commit_analysis、feature_building 三个阶段与 triton-ascend 共用，差异见 [03](03-pipeline-triton-ascend.md)。
+> 状态：**旧方案，仅作历史参考**。2026-12-08 起本文描述的结构聚类实现已从代码里移除；现行流程见 [02c](02c-cards-and-features.md)，数据格式见 [01](01-data-model.md)。
+>
+> 以下为当时的草案，仅作历史参考。
 
 ## 1. 总览
 
@@ -39,13 +40,17 @@ ingest ──► commit_analysis ──► feature_building ──► feature_an
 **目的**：给聚类提供每个 commit 的一句话语义，给分诊提供昇腾相关性初判。便宜模型，批量。
 
 **分诊（跳过 LLM）**
-- 路径规则：只改测试、文档、CI、教程的 commit 直接标 `skip_reason`，`category = infra_docs_tests`。
+- 路径规则：所有文件都是测试、文档、CI、教程、示例、基准、构建脚本、依赖版本固定文件（`cmake/*.json`、`*.bc`）的 commit 直接标 `skip_reason`，`changes_product_code = false`，不送模型。v3.8.0..v3.9.0 的 684 个 commit 中 104 个属于这一类。
+- 路径优先于模型：只要改了 Triton 自己的源码文件（`lib/`、`include/`、`bin/`、`tools/`、`third_party/<vendor>/` 下除测试 / 示例 / 构建以外的源码、`python/triton/`、`python/src/`、`python/triton_kernels/triton_kernels/`、`proton/`、triton-ascend 的 `patch/*.patch`），`changes_product_code` 就是 true，模型说不是也被覆盖。同一个提示词问两遍，模型在 12/632 个 commit 上翻转过（triton_kernels 库、一次改了 55 个源文件的 C++20 升级、构建开关），路径没有这个问题。路径定不了的（`cmake/` 里的非版本文件、顶层脚本、`python/triton/__init__.py`）才由模型判断。
 - 面积规则：`area ∈ {AMD, NVIDIA, ...}` 且路径不含共享目录的，`ascend_relevance = none`，仍产出 `intent`（聚类需要）但可跳过 `touched_interfaces`。
 - 实测 AMD + NVIDIA 占 44%，这部分成本很低。
 
 **批量 Prompt 要点**
 - 一次 20 个 commit，输入：标题、PR 正文摘要、变更文件列表、diff 的 stat（不含全文）。
-- 输出每个 commit：`intent`（一句）、`category`、`touched_modules`、`touched_interfaces`、`ascend_relevance`。
+- 输出每个 commit：`intent`（一句）、`changes_product_code`（是否修改产品代码（编译器 / 运行时 / Python API / 工具，重构也算；只改测试 / CI / 构建 / 文档 / 依赖版本为 false））、`type`（`new_feature / bugfix / improvement / perf / refactor`，按此优先顺序取第一个符合的）、`breaking`（下游是否需要适配；修明显错误的行为和纯新增不算）、`touched_modules`、`touched_interfaces`、`ascend_relevance`。
+- 标签各回答一个问题、互相正交（2026-12-05 起取代单一 `category`）：旧分类把性质（新功能 / 修复 / 性能 / 重构）、破坏性、厂商范围、是否噪声挤在一个单选里，124 个 `[AMD]` commit 有 77 个被标成 `hardware_specific` 而只有 5 个 `new_feature`，109 个 Fix 标题散在 6 个类别里。厂商范围不再问 LLM：标题标签和文件路径说明代码在哪，`ascend_relevance` 说明昇腾是否需要关心。
+- 卡片上直接写明路径的结论（`product code: yes / no / unknown`）：模型不再对已经由路径判定的 commit 二次猜测，只对 unknown 自己判断；它把改了源码的 commit 答成"不改产品代码"的比例从 4% 降到 1% 以下，剩下的由一次只问 type 的小调用补上（`_reask_type`），不留默认标签。
+- 标签没有标准答案，用"同一提示词问两遍的一致率"衡量边界是否清楚（v3.8.0..v3.9.0，579 个改产品代码的 commit）：`changes_product_code` 由路径决定；`type` 两遍一致 87.7%（bugfix 94%、perf 92%、refactor 90%、new_feature 86%、improvement 63%）；`breaking` 97.2%。旧的单选 `category` 只有 69.2%。给 type 规则加关键词判据的版本测出来更低（84.9%），没有采用。
 - 结构化输出，解析失败重试一次，仍失败则该 commit 标 `phase1_error` 并进入告警，不写占位数据。
 
 ## 4. feature_building
@@ -67,7 +72,7 @@ ingest ──► commit_analysis ──► feature_building ──► feature_an
 ### 4.3 语义聚类（pro 模型）
 
 - 输入：候选簇摘要 + 未归属 commit 的 `intent`。
-- 输出：特性列表，每个含名称、一句话定义、成员 sha 及 `core/related` 角色、`kind`、`confidence`。
+- 输出：特性列表，每个含名称、一句话定义、成员 sha 及 `core/related` 角色、`confidence`；特性的 `type` / `breaking` / `ascend_relevance` 落盘时由成员 commit 的 Phase-1 标签推导。
 - 约束：目标 10~30 个；过大的簇（> 80 个 commit）必须拆分；单 commit 的簇除非是独立新特性，否则并入"其他变更"。
 - 多轮：第一轮生成，第二轮自检（重复、过粗、命名质量），必要时第三轮修正。
 

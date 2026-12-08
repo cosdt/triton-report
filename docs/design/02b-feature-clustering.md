@@ -1,7 +1,8 @@
 # 02b 聚类算法
 
-> 状态：草稿。上层文档：[总览](README.md)；在流水线中的位置见 [02 §4](02-pipeline-triton.md)；数据契约见 [01](01-data-model.md)。
-> 两个项目（triton、triton-ascend）共用本文的算法。
+> 状态：**旧方案，仅作历史参考**。2026-12-07 起不再是主线（原因见 [02c §1](02c-cards-and-features.md)），2026-12-08 起代码已移除。
+>
+> 以下为当时的草案，仅作历史参考。上层文档：[总览](README.md)；数据契约见 [01](01-data-model.md)。
 
 ## 1. 定位与原则
 
@@ -23,7 +24,7 @@
 | `files[]`（改动路径） | **最重要的结构信号**：路径共现 |
 | `pr_meta`（正文摘要、label、关联 issue） | 关联 issue 相同 → 边；正文摘要进 LLM 输入 |
 | `phase1.intent`（一句话） | LLM 判断语义的主要依据 |
-| `phase1.category`、`touched_modules` | 预聚类的辅助信号；LLM 输入 |
+| `phase1.type` / `breaking` / `changes_product_code`、`touched_modules` | LLM 输入；`changes_product_code` 还决定噪声：不含任何产品代码 commit 的草案不成为特性 |
 | `diff_stat` | 判断 core/related 的参考（大改动通常是 core） |
 
 一张卡片渲染给 LLM 约 100~150 token。纯测试/文档/CI 的 commit 没有 `intent`（跳过 LLM），按"它改的是哪块代码"挂簇。
@@ -52,7 +53,7 @@ w(i,j) = w_f · min(1, |files_i ∩ files_j| / k)        # 共同改动文件，
 
 ### 3.3 测试 / 文档 / CI 的 commit
 
-它们没有 `intent`，按改动路径挂到"覆盖该路径"的簇，角色记 `related`。挂不上的进"其他变更"。
+所有文件都是测试、文档、CI、教程、示例、构建脚本的 commit 不送 LLM（`skip_reason`，`changes_product_code = false`，规则见 02 §3），按改动路径挂到"覆盖该路径"的簇，角色记 `related`；挂不上的进"其他变更"。改了产品代码同时带测试 / 文档的 commit 照常标注，不在此列。
 
 ### 3.4 输出
 
@@ -87,7 +88,7 @@ LLM 要做的判断只有三类：
 
 ```json
 {"features": [
-   {"name": "Gluon async_copy", "definition": "……", "kind": "new_feature",
+   {"name": "Gluon async_copy", "definition": "……",
     "clusters": ["c17", "c23"], "commit_roles": {"a1b2": "core", "9f8e": "related"},
     "confidence": 0.86}
  ],
@@ -99,6 +100,16 @@ LLM 要做的判断只有三类：
 ### 4.4 自检轮
 
 把 4.3 的结果再交给 LLM 做一次审查，只允许三种操作：合并重复特性、拆分过粗特性、重命名。输出操作列表，应用到结果上。最多两轮。
+
+### 4.4b 噪声按 commit 判定（2026-12-05 起）
+
+"噪声"指 `changes_product_code = false` 的 commit（只改测试、CI、构建、依赖版本、文档、示例）。它由 Phase-1 逐 commit 标注，聚类阶段只在 `semantic.strip_noise` 里按 commit 处理，不再按占比整条降级：
+
+1. 一个草案里没有任何改产品代码的 commit：整条进"其他变更"（一串 CI 预热、一个测试套件不是特性）。
+2. 噪声 commit 不少于 3 个且至少是产品代码 commit 的 2 倍（`NOISE_MIN` / `NOISE_FACTOR`）：这条草案的主题其实是它的产品代码。产品代码留下（预聚类是原子的，与代码同簇的 commit 一起留下），其余噪声进"其他变更"，草案重新命名。
+3. 其余情况不动：特性自己的测试、文档跟着主题走。
+
+被剔除的永远只有噪声 commit，产品代码不会被降级。旧规则（噪声占比 ≥ 50% / 60% 整条降级）在提交运行里把 TheRock 支持和一个 HIP 死锁修复连同粘在它们上面的 CI commit 一起扔进了"其他变更"，这是改成逐 commit 判定的原因。救回（`rescue_stranded_series`）得到的草案和每日增量模式里新建的特性同样要求至少含一个产品代码 commit。
 
 ### 4.5 ID 落实
 

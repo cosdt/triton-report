@@ -34,13 +34,13 @@
 | 区块 | 内容 | 数据 |
 |---|---|---|
 | KPI 卡 | 特性总数；（triton）涉及昇腾的特性数按等级分色、工作量分布 S/M/L；"其他变更"占比；（triton-ascend）`feat` / `fix` 比例 | `views/{project}/{range}.json` |
-| 特性时间线 | 每个特性一条横条（first_seen → last_seen），按影响等级或 kind 着色，点击进详情 | `index.json` |
+| 特性时间线 | 每个特性一条横条（first_seen → last_seen），按影响等级（已分析时）或类型着色，点击进详情 | `index.json` |
 | 分布图 | （triton）影响等级分布；热点区域（按 commit 数的 `area` Top N） | `views` |
 | 版本提示 | （triton）一行文字："triton-ascend main 当前对应上游 3.6.0"（只作阅读上下文，不做差距计算） | `views` |
 
 ### 3.2 特性列表
 
-- 筛选：影响等级（triton）、`kind`、`area`、工作量（triton）、关键词。
+- 筛选：影响等级（triton）、`type`、`area`、工作量（triton）、关键词。
 - 排序：影响、commit 数、时间、名称。
 - 每行：名称、一句话摘要、影响徽标、工作量、commit 数、时间范围、"待确认"标记（低置信度）。
 - 分页或虚拟滚动，一次只加载 `index.json`。

@@ -1,7 +1,6 @@
 # 03 triton-ascend 流水线
 
-> 状态：草稿。上层文档：[总览](README.md)；数据契约：[01 数据模型](01-data-model.md)；共用阶段见 [02 triton 流水线](02-pipeline-triton.md)。
-> 本文只写与 triton 流水线的差异，以及 triton-ascend 特有的处理。
+> 状态：部分过时。共用流程以 [02c](02c-cards-and-features.md) 为准（卡片 → 特性清单 → 逐卡归类 → 复核 → 落盘 → 分析），数据格式见 [01 数据模型](01-data-model.md)。本文里引用 [02b](02b-feature-clustering.md) 聚类的段落已过时；仍然有效的差异只有：triton-ascend 只做特性、不写昇腾结论；release 线与区间的处理；卡片需要自己的层表。
 
 ## 1. 定位
 
