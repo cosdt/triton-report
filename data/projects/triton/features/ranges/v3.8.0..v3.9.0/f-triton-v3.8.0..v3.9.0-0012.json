@@ -3,70 +3,86 @@
  "project": "triton",
  "name": "近似除法 tt.approx_divf",
  "definition": "新增 tt.approx_divf IR op 并通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic；NVIDIA 另把常量分母 FP32 divf 规范化为该形式。不含其他前端语义改动。",
- "what": "新增 tt.approx_divf IR op 并通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic，NVIDIA 另把常量分母 FP32 divf 规范化到该形式。",
+ "what": "新增 tt.approx_divf 近似除法 op 并通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic，NVIDIA 另把常量分母 FP32 divf 规范化到该形式。",
  "steps": [
-  "#11900 定义 TT_ApproxDivFOp，在 TritonOps.td / TritonToTritonGPU 加 pattern，FpSanitizer 泛化 divf pattern；前端 fdiv 增加 approx 参数（math.py、semantic.py），ir.cc 加 create_approx_divf 绑定，interpreter.py 加解释实现；AMD/NVIDIA 各自 lowering 并补测试（#11900）",
-  "#11901 在 NVIDIA 目标上把常量分母 FP32 arith.divf 规范化为乘 tt.approx_divf 倒数，注册 canonicalizer 并补 lit 与前端回归测试（#11901）"
+  "#11900 定义 TT_ApproxDivFOp，在 TritonToTritonGPU 加 GenericOpPattern，前端 fdiv 加 approx 参数（math.py/semantic.py），ir.cc 加 create_approx_divf 绑定，interpreter.py 加解释实现，AMD/NVIDIA lowering 到各自近似除法 intrinsic",
+  "#11901 在 NVIDIA 目标上把常量分母 FP32 divf 规范化为乘以 tt.approx_divf 倒数，并注册到 canonicalizer"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "新增了 Triton dialect op（TritonOps.td 的 TT_ApproxDivFOp）并改了 ir.cc 绑定、math.py、semantic.py、interpreter.py——这四个上游文件都被 triton-ascend-3.6.0.patch 直接修改；昇腾 C++ 大量依赖 Triton IR 头文件，若不实现该 op 的前端语义校验与 ttir 层处理（昇腾用自己的 TritonToStructured/TritonToLLVM），tl.fdiv(approx=True) 在昇腾上要么前端报错要么 lowering 失败。",
+ "verdict_reason": "#11900 在 python/src/ir.cc、language/math.py、language/semantic.py、runtime/interpreter.py 中改动，这四个文件都被 triton-ascend-3.6.0.patch 直接修改，需 rebase patch；同时新增的 tt.approx_divf op 在昇腾 ttir 层的 TritonToStructured/TritonToLLVM passes 中没有处理，tl.fdiv(approx=True) 在昇腾上会失败。#11901 的 NVIDIA 规范化与昇腾无关。",
  "impact": {
   "level": "medium",
-  "rationale": "上游新增 tt.approx_divf op 并暴露 tl.fdiv(..., approx=True)，昇腾合入后 patch 需 rebase，且昇腾自己的 ttir 层 passes 没有 ApproxDivFOp 的处理路径，需要补实现或显式拒绝该模式。",
-  "kind": "code",
+  "rationale": "四个被 Ascend patch 直接修改的上游文件随本特性变化，需 rebase；且新 op tt.approx_divf 需昇腾后端决定如何处理（实现近似除法或报明确错误）。",
+  "kind": "patch",
   "affected_components": [
-   "third_party/ascend/language",
-   "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/lib/Utils",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/ascend_interpreter.py",
    "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/patch"
+   "third_party/ascend/lib/TritonToLLVM"
   ],
   "upstream_interfaces": [
-   "TT_ApproxDivFOp (TritonOps.td)",
-   "tl.fdiv(approx=...) (math.py/semantic.py)",
-   "create_approx_divf (ir.cc)",
-   "interpreter.py 的 approx divf 解释"
+   "tt.approx_divf (ApproxDivFOp)",
+   "triton.language.fdiv(approx=...)",
+   "triton._C.libtriton.ir create_approx_divf"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend 当前对应上游 3.6.0，math.py/semantic.py/interpreter.py/ir.cc 均被 triton-ascend-3.6.0.patch 直接修改，升级到含该特性的版本时这些 patch 需 rebase。"
+  "context_note": "昇腾基线对应上游 3.6.0，本特性在 3.9.0；合入时 patch 需在 math.py/semantic.py 的 fdiv 改动附近 rebase。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/math.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "rebase 涉及的 Ascend patch",
+    "title": "rebase Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "math.py、semantic.py、interpreter.py、ir.cc 上有昇腾 patch，fdiv 签名与 ir.cc 绑定变化后需重新应用并解决冲突。"
+    "detail": "ir.cc、math.py、semantic.py、interpreter.py 被 patch 修改，合入 #11900 后需 rebase，使 approx 参数的 patch 与上游改动合并。"
    },
    {
-    "title": "决定并实现 tt.approx_divf 的昇腾语义",
+    "title": "为 tt.approx_divf 补昇腾侧处理",
     "files": [
      "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/Utils",
-     "third_party/ascend/backend/op_dtype_config.py"
-    ],
-    "detail": "昇腾不走 TritonGPU lowering，需要在 ttir 层 passes 中为 ApproxDivFOp 补处理：映射到昇腾 vdiv/fast 指令，或在 semantic 层对 NPU 目标拒绝 approx=True，避免未处理 op 导致编译崩溃。"
-   },
-   {
-    "title": "补充昇腾前端与解释器行为",
-    "files": [
-     "third_party/ascend/language",
+     "third_party/ascend/lib/TritonToLLVM",
      "third_party/ascend/backend/ascend_interpreter.py"
     ],
-    "detail": "确认 tl.fdiv(approx=True) 的类型校验和 ieee_rounding 互斥逻辑在昇腾 language 扩展与解释器路径下行为一致。"
+    "detail": "昇腾在 ttir 层用自己的 lowering，GenericOpPattern/TritonGPU lowering 不会生效；需在 TritonToStructured/TritonToLLVM 中处理 tt.approx_divf（可先降为精确 divf 或映射到 Ascend 的近似除法指令），并给昇腾 interpreter 加解释实现。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 fdiv approx 相关用例在昇腾上跑通或按预期拒绝",
-   "third_party/ascend/unittest 下新增 tt.approx_divf 的 lit / pytest 用例",
-   "解释器模式（TRITON_INTERPRET=1）下 fdiv approx 的一致性测试"
+   "python/test/unit/language 中 fdiv approx 相关用例的昇腾适配版",
+   "third_party/ascend/unittest 中新增 tt.approx_divf 的 lit 测试",
+   "tl.fdiv(approx=True) 端到端精度对比"
   ],
   "risks": [
-   "昇腾硬件无对应近似除法指令时需明确降级策略，行为可能与 NVIDIA/AMD 不一致",
-   "op_dtype_config.py 与新 op 的 dtype 支持矩阵未同步可能导致运行期错误"
+   "若不做 op 处理，用户写 tl.fdiv(approx=True) 在昇腾上直接编译失败",
+   "降为精确除法会与上游 NVIDIA/AMD 结果数值不一致"
   ]
  },
  "range": {
@@ -83,14 +99,16 @@
    "date": "2026-09-22",
    "title": "[IR] Add ApproxDivFOp and an explicit approximate fdiv mode (#11900)",
    "pr": 11900,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "cf542796f329f9c315039562ce7c7abac78c6a5d",
    "date": "2026-09-22",
    "title": "[NVIDIA] Canonicalize constant fdiv through an approximate reciprocal (#11901)",
    "pr": 11901,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -115,13 +133,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "c39f17a28037",
-  "analyzed_at": "2026-12-08T03:19:32Z",
+  "analyzed_at": "2026-12-08T04:05:53Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

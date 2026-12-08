@@ -3,60 +3,75 @@
  "project": "triton",
  "name": "Histogram 优化与修复",
  "definition": "为小规模 histogram 新增 warp ballot + popcount 实现路径，修复重复计数、multi-CTA 合并、RangeAnalysis 推断与解释器边界/溢出计数等问题，并限制 32 位整数输入。只含 histogram 相关。",
- "what": "为小规模 tl.histogram 新增 warp ballot+popcount lowering 路径，并修复重复计数、multi-CTA 合并、AMD RangeAnalysis 推断和解释器溢出等 histogram 问题，同时把输入限制为 32 位整数。",
+ "what": "为 tl.histogram 强制 32 位整数输入，修复解释器计数溢出、重复计数、multi-CTA 合并与 AMD RangeAnalysis 推断，并为小规模 histogram 新增 warp ballot + popcount 实现路径。",
  "steps": [
-  "修复解释器 histogram 计数溢出：权重固定为 int32（#11139）",
-  "前端强制 tl.histogram 只接受 32 位整数输入，破坏性变更（#10891）",
-  "修复 AMD RangeAnalysis 对 HistogramOp 的空范围推断，避免比较被错误折叠（#11246）",
-  "修复 GPU lowering 中每个输入被重复计数的问题，用 redundancy mask 只计一次（#11767）",
-  "修复 NVIDIA multi-CTA/cluster 布局下的 histogram 合并，插入 cluster barrier（#11775）",
-  "新增 warp ballot + popcount 的小规模 histogram 实现路径并接入 Allocation 分析（#11820）"
+  "解释器计数溢出修复：histogram 权重固定为 int32，补 int8/int16 回归用例（#11139）",
+  "前端强制 tl.histogram 只接受 32 位整数输入，抛 ValueError 并更新错误测试（#10891）",
+  "修复 AMD RangeAnalysis 对 HistogramOp 的空范围推断，避免比较被错误常量折叠（#11246）",
+  "修复 GPU lowering 中输入重复计数，用 redundancy mask 每个输入只计一次（#11767）",
+  "修复 NVIDIA multi-CTA 下 histogram 合并，插入 cluster barrier 并调整 Allocation/Utility（#11775）",
+  "新增小规模 histogram 的 warp ballot + popcount 路径，AMD 在可走 ballot 时交回通用实现（#11820）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "核心优化和修复都在 TritonGPUToLLVM / AMD / Allocation 等昇腾不走的路径，但 #10891 改了 semantic.py 的 histogram 输入检查（限制 32 位整数），#11139 改了 interpreter.py；这两个文件都被 triton-ascend-3.6.0.patch 直接修改，合入时必须 rebase patch。行为上新检查位于公共前端，昇腾合入后自动生效，无需改逻辑。",
+ "verdict_reason": "#10891 改了被 Ascend patch 直接修改的 python/triton/language/semantic.py（32 位整数检查，破坏性变更），#11139 改了同样被 patch 修改的 python/triton/runtime/interpreter.py；其余 GPU lowering/Analysis 改动昇腾用不到，但语义层的行为变化昇腾合入后直接生效。",
  "impact": {
   "level": "medium",
-  "rationale": "semantic.py 和 interpreter.py 被 Ascend patch 直接修改，本特性又改了这两个文件的 histogram 相关代码，rebase 时有冲突可能；TritonGPUToLLVM / Analysis / AMD 的改动与昇腾无关。",
+  "rationale": "semantic.py 和 interpreter.py 均在 triton-ascend-3.6.0.patch 的直接修改范围内，rebase 时可能冲突；32 位整数输入限制成为昇腾上的新默认行为。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language"
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/backend/op_dtype_config.py"
   ],
   "upstream_interfaces": [
-   "triton.language.semantic.histogram（32 位整数输入检查）",
-   "triton.runtime.interpreter.histogram（int32 权重）"
+   "triton.language.semantic histogram 输入 dtype 检查",
+   "triton.runtime.interpreter histogram 计数 dtype"
   ],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为上游 3.6.0，跨多个版本 rebase 到 3.9.0 时这两个被 patch 的文件可能已累积多处改动，冲突概率高于单个 PR。"
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 当前基于上游 3.6.0，本特性来自 v3.8.0..v3.9.0，升级跨度大，patch rebase 需与整体升级一并做。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "rebase Ascend patch 并核对两处改动",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 patch 中对 python/triton/language/semantic.py 和 python/triton/runtime/interpreter.py 的修改 rebase 到含本特性的上游代码上，保留昇腾自己的改动，不改上游新逻辑。"
+    "detail": "上游合入后重打 patch，确认 semantic.py 的 histogram dtype 检查和 interpreter.py 的 int32 权重与昇腾 patch 不冲突；如昇腾 patch 在同一函数附近有改动需手工合并。"
    },
    {
-    "title": "验证 histogram 在昇腾上的行为",
+    "title": "同步昇腾侧 dtype 约束",
     "files": [
-     "third_party/ascend/language",
-     "third_party/ascend/unittest"
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/backend/ascend_interpreter.py"
     ],
-    "detail": "确认昇腾路径上 tl.histogram 对 int8/int16 输入现在报 ValueError 与上游一致；若昇腾后端 histogram lowering 只支持 32 位，则行为正好收紧，无需改代码。"
+    "detail": "确认 op_dtype_config 中 histogram 的 dtype 白名单与上游 32 位整数限制一致（是否允许 int16/int8 需产品决策），ascend_interpreter 若有独立 histogram 实现也固定权重为 int32。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 histogram 回归用例（含 int8/int16 溢出）",
-   "python/test/unit/language/test_compile_errors.py 的 histogram dtype 错误测试",
-   "third_party/ascend/unittest 下 histogram 相关 pytest/device_ut"
+   "python/test/unit/language/test_core.py 中 histogram 相关用例（含 int8/int16 溢出回归）",
+   "python/test/unit/language/test_compile_errors.py 的 histogram dtype 错误用例",
+   "昇腾 interpreter 的 histogram 单测"
   ],
   "risks": [
-   "若昇腾 language 或 lowering 曾依赖非 32 位 histogram 输入，破坏性变更会使既有用例报错，需同步收紧",
-   "patch 冲突处理不当可能丢失昇腾在 semantic.py / interpreter.py 中的自定义逻辑"
+   "破坏性变更：原本用 int16/int8 输入 tl.histogram 的昇腾用例或客户代码会报错",
+   "patch 冲突合并出错导致 semantic 检查与昇腾扩展 op 行为不一致"
   ]
  },
  "range": {
@@ -73,42 +88,48 @@
    "date": "2026-08-01",
    "title": "Fix interpreter histogram count overflow (#11139)",
    "pr": 11139,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "d59ee53cf4728d8f7fe9629af4baaff41f0b7ae7",
    "date": "2026-08-10",
    "title": "[FRONTEND] Enforce the 32-bit integer input contract for tl.histogram (#10891)",
    "pr": 10891,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "f893845b9b91599ebd3b7a9c7f28164f39c7ed94",
    "date": "2026-08-19",
    "title": "[AMD] Fix empty range inference for HistogramOp in RangeAnalysis (#11246)",
    "pr": 11246,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "984600ab6b293d371b7d2feba49c27a3fb6540cc",
    "date": "2026-09-14",
    "title": "[GPU] Count each histogram input once (#11767)",
    "pr": 11767,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "bd536ba3f2b7346b9eae2ae2b3baf5997dc55482",
    "date": "2026-09-14",
    "title": "[BACKEND][NVIDIA] Fix histogram multi-cta (#11775)",
    "pr": 11775,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "39c755e515abcc5d8ecdf813f36a639ca5cea186",
    "date": "2026-09-18",
    "title": "[GPU] Count small histograms with warp ballots (#11820)",
    "pr": 11820,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -136,13 +157,13 @@
  ],
  "confidence": 0.94,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "08298f0eb40b",
-  "analyzed_at": "2026-12-08T03:21:22Z",
+  "analyzed_at": "2026-12-08T04:07:34Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

@@ -3,20 +3,64 @@
  "project": "triton",
  "name": "NVIDIA Rubin 初始支持",
  "definition": "为 Rubin（cc 10.7）添加初始支持：SMEM/TMEM 容量、FP8/FP4 2x MMA 吞吐、4xNVFP4 scale 布局、独立 Gluon rubin 模块、驱动侧属性查询与 cluster barrier multicast 代码生成。不含通用 Blackwell MMA 修复。",
- "what": "为 NVIDIA Rubin（compute capability 10.7）添加初始支持：SMEM/TMEM 容量、FP8/FP4 2x MMA、4xNVFP4 scale 布局、独立 Gluon rubin 模块和 cluster barrier multicast 代码生成。",
+ "what": "为 NVIDIA Rubin（cc 10.7）添加初始支持：SMEM/TMEM 容量、FP8/FP4 2x MMA 吞吐、4xNVFP4 scale 布局、独立 Gluon rubin 模块、驱动属性查询与 cluster barrier multicast 代码生成。",
  "steps": [
-  "添加 Rubin 的基础支持：cc107 目标特性、SMEM/TMEM 容量、FP8/FP4 MMA 与 B buffer 复用等 tcgen05 增强（#10936）",
-  "驱动侧只在 cc 10.7 上查询 oversized shared-memory 属性，避免其他设备报 API 错误（#10957）",
-  "在 Gluon 中新增独立 rubin 模块，把 Rubin 特有功能从 blackwell 命名空间拆出并调整接口（#10953）",
-  "补充 4xNVFP4 scale 布局、e4m3/e5m3 scale，并为 ttng.arrive_barrier 增加 ctaMask 实现 cluster multicast arrive（#10941）",
-  "改进 warp specialization 内 cluster_barrier 代码生成，Rubin 上改用 multicast arrive（#10992）",
-  "NFC：修正 cluster barrier 转换中 peerMask 操作创建顺序不确定的问题（#11103）"
+  "#10936 添加 Rubin（sm107）初始支持：TargetFeatures 新增 cc107 特性判断、TMEM/SMEM 容量扩展、AccelerateMatmul/MMAv5/NVGPUToLLVMPass 按 Rubin 特性重构 scale 描述符与 tcgen05 分配。",
+  "#10957 在 NVIDIA driver.c 中只在 cc 10.7 上查询 oversized shared-memory 设备属性，其他设备沿用原有路径。",
+  "#10953 在 Gluon 中新增独立的 nvidia/rubin 模块，把 Rubin 特有的 TensorMemoryScalesLayout 与 mbarrier.arrive 从 blackwell 命名空间拆出，并调整 TritonNvidiaGPU IR 校验。",
+  "#10941 补充 Rubin MMA 特性与 mbarrier multicast：新增 4xNVFP4 scale 块排布属性及 lowering，为 ttng.arrive_barrier 增加 ctaMask 属性与 verifier。",
+  "#10992 改进 warp specialization 内 cluster_barrier 代码生成：Rubin 上改用 multicast arrive，生成 multicast::cluster::32b PTX。",
+  "#11103 NFC：修复 cluster barrier 转换中 peerMask 操作创建顺序不确定的问题（保证 GCC 下 lit 测试稳定）。"
  ],
  "one_thing": "是",
- "verdict": "与昇腾无关",
- "verdict_reason": "所有改动都在 NVIDIA 专属路径：third_party/nvidia（driver.c、MMAv5、AccelerateMatmul、ClusterOpsToLLVM）、TritonNvidiaGPU dialect、Gluon rubin 模块。昇腾不接入 Gluon，也不依赖 TritonNvidiaGPU IR，昇腾没有 ttgir 阶段，这些 pass 与 lowering 的变化不会传到昇腾。",
- "impact": null,
- "adaptation": null,
+ "verdict": "需要适配",
+ "verdict_reason": "改动主体在 NVIDIA 后端 / Gluon / TritonNvidiaGPU IR，昇腾用不到；但 #10936 为支持 sm107 更新了 python/triton/compiler/compiler.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#10936 修改了被 Ascend patch 直接改动的 python/triton/compiler/compiler.py（新增 sm107 目标支持），合入时 patch 会冲突需要 rebase；其余改动（NVIDIA driver、TritonNvidiaGPU dialect、Gluon rubin）昇腾不运行、不接入。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "python/triton/compiler/compiler.py（sm107 目标更新）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，跨到 3.9 时该 patch 需整体 rebase，compiler.py 的冲突只是其中一处。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 中的 compiler.py 改动",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-*.patch"
+    ],
+    "detail": "在合入 3.9 上游代码后，重放对 python/triton/compiler/compiler.py 的 Ascend 侧修改，确认与 sm107 目标注册不冲突，逻辑无需变化。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend 的基础编译/运行测试（pytest_ut、device_ut 抽样）",
+   "确认 backend_register.py 注册的 Ascend 目标在更新后的 compiler.py 下正常编译 kernel"
+  ],
+  "risks": [
+   "compiler.py 中目标/特性判断逻辑与昇腾自定义目标注册方式冲突，需人工核对合并结果"
+  ]
+ },
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -31,42 +75,48 @@
    "date": "2026-07-17",
    "title": "[NVIDIA] Initial support for Rubin (#10936)",
    "pr": 10936,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4554389c98f07c3aee863b744a338fbcfe923e29",
    "date": "2026-07-19",
    "title": "[BACKEND] Guard Rubin shared-memory attribute query (#10957)",
    "pr": 10957,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "5f0734705f0c8f990465b93bdf610ad2ad810736",
    "date": "2026-07-19",
    "title": "[gluon] Add rubin module (#10953)",
    "pr": 10953,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "694c0c3bd4da68600ed7028f1be65f72df05a56a",
    "date": "2026-07-19",
    "title": "[Rubin] Misc MMA enhancement and `mbarrier.arrive.multicast` support (#10941)",
    "pr": 10941,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "d66def3985bf462eba5e52a121cb135f4212e6f5",
    "date": "2026-07-21",
    "title": "[BACKEND] Improve cluster_barrier codegen within WS (#10992)",
    "pr": 10992,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4fb84866df31a04d917e793fb85e3e0aaa669ce3",
    "date": "2026-07-30",
    "title": "[NVIDIA] NFC: Make cluster barrier peerMask op creation order deterministic (#11103)",
    "pr": 11103,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -93,13 +143,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0dffa7cb3762",
-  "analyzed_at": "2026-12-08T03:19:35Z",
+  "analyzed_at": "2026-12-08T04:06:01Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

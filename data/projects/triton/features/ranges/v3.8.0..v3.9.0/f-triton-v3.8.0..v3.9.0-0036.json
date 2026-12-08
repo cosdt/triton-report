@@ -3,16 +3,18 @@
  "project": "triton",
  "name": "Warp specialization 与非内联函数调用修复",
  "definition": "修复 warp specialization 的一批正确性问题：非对齐 barrier（含回退）、TMEM 释放 barrier 对齐、cloneMultiPartitionDataOps 迭代器失效、寄存器分配、noinline helper 的 warp 数/线程 ID 与共享内存偏移传递，并把 partition 元数据下沉到 IR 层。不含 CLC 的自动 WS 支持。",
- "what": "修复上游 warp specialization 与 noinline 函数调用的一批正确性问题（barrier 对齐、TMEM 释放、寄存器分配、warp 数/线程 ID/共享内存偏移传递等），并把 partition 元数据读取下沉到 TritonGPU IR 层。",
+ "what": "修复 warp specialization 及 noinline 函数调用的一批正确性问题（迭代器失效、barrier 对齐、共享内存偏移、寄存器分配、warp 上下文传递、relayout 崩溃、分区切片判断等），并把 partition 元数据下沉到 TritonGPU IR 层。",
  "steps": [
-  "修复 WS 相关 pass 的崩溃/正确性 bug：cloneMultiPartitionDataOps 迭代器失效（#11067）、WSDataPartition 缺少取反（#9800）、padded warp group 寄存器分配钳制到 24（#11287）、OptimizePartitionWarps 中 convert_layout 重建（#11878）",
-  "把 partition 元数据读取函数从 Transform 层移到 TritonGPU IR 层（Partitioning.h/.cpp）（#11181）",
-  "修复非内联调用的 lowering：共享内存偏移未传递（#11267）、noinline helper 的 warp 数与线程/warp ID 上下文保留（#11673）",
-  "调整 NVIDIA barrier 对齐：TMEM 释放前用非对齐 barrier（#11525）；warp-specialized barrier 改非对齐后因性能回退回滚（#11710、#11830）"
+  "修复 WSDataPartition 中 thenYieldArg 判断缺少取反的 bug（#9800）",
+  "修复 cloneMultiPartitionDataOps 遍历 use 链时迭代器失效导致部分 user 未重定向的问题（#11067）",
+  "把 partition 元数据读取函数从 Transform 层移到 TritonGPU IR 层，供 NVWS IR 使用（#11181）",
+  "修复非内联调用未传递共享内存偏移的问题（#11267）",
+  "TMEM 释放前改用非对齐 barrier（#11525）；noinline helper 保留 warp 上下文，新增 ttg.warp-id-offset 并按偏移修正线程/warp ID（#11673）；warp-specialized barrier 改非对齐后又因性能回退回滚（#11710、#11830）",
+  "修复填充 warp group 的寄存器分配下限（#11287）和分区 warp relayout 中 convert_layout 残留问题（#11878）"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "全部改动落在 lib/Dialect/TritonGPU 的 pass、lib/Conversion/TritonGPUToLLVM lowering、NVGPUToLLVM/NVWS 及 AMD 路径；昇腾没有 ttgir 阶段，不运行这些 pass 和 lowering，也不接入 Gluon，昇腾基线（3.6.0）也不涉及这些文件。",
+ "verdict_reason": "全部改动落在 lib/Dialect/TritonGPU、lib/Conversion/TritonGPUToLLVM、third_party/nvidia 等 warp specialization 相关的 ttgir pass 和 NVIDIA/AMD lowering，昇腾没有 ttgir 阶段，不运行这些 pass 和 lowering；新增的 ttg.warp-id-offset 属性和 Partitioning.h 也不在昇腾依赖的 Triton dialect 头文件里，且无 Ascend patch 冲突文件。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -29,70 +31,80 @@
    "date": "2026-07-28",
    "title": "[WS] Fix use-list iterator invalidation in cloneMultiPartitionDataOps (#11067)",
    "pr": 11067,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "85246adb25f783cf2183f1fd6f84de75f3ce3c9c",
    "date": "2026-08-05",
    "title": "[NVWS] Move partition metadata readers to IR (#11181)",
    "pr": 11181,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "52317baba7586b2143c0b274dd211b70e48f8e5f",
    "date": "2026-08-11",
    "title": "[GPU] Fix shared-memory offsets for non-inlined calls (#11267)",
    "pr": 11267,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "58895270e6230491acc15fe7ba6d4c849e838db1",
    "date": "2026-08-31",
    "title": "[NVIDIA] Use non-aligned barrier before TMEM deallocation (#11525)",
    "pr": 11525,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "543275d4fef9c7fd207aec3210b51d676bc59e85",
    "date": "2026-09-11",
    "title": "[GPU] Preserve warp context in noinline helpers (#11673)",
    "pr": 11673,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "d5b01f5b128c2d2309c0709ff74f1b9ebd3766ad",
    "date": "2026-09-11",
    "title": "Fix alignment of warp-specialized NVIDIA barriers (#11710)",
    "pr": 11710,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "2ff84c3ec392997b5fef81399ca21f1d868834bd",
    "date": "2026-09-16",
    "title": "Revert \"Fix alignment of warp-specialized NVIDIA barriers\" (#11830)",
    "pr": 11830,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "2fcb594d0e2e6c6c394dde5f8ef9bb274d909ab2",
    "date": "2026-09-18",
    "title": "Fix register allocation for padded warp groups (#11287)",
    "pr": 11287,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "0043f382292318f609249c2186930cca094be382",
    "date": "2026-09-21",
    "title": "Fix partition warp relayout for convert_layout (#11878)",
    "pr": 11878,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "458129c97d3bfaaf055e5f29077f5099d1085388",
    "date": "2026-09-22",
    "title": "fix: add missing negation in WSDataPartition thenYieldArg check (#9800)",
    "pr": 9800,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -119,13 +131,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6165eb176045",
-  "analyzed_at": "2026-12-08T03:21:30Z",
+  "analyzed_at": "2026-12-08T04:07:47Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

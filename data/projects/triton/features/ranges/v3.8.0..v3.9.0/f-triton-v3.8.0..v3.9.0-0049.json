@@ -3,81 +3,94 @@
  "project": "triton",
  "name": "tt.ptr 地址空间枚举化",
  "definition": "把 tt.ptr 的地址空间从裸整数改为命名枚举 PtrAddrSpace，IR 按关键字打印、各后端在 type converter 中映射；同时让 HIP 把 tl.const 指针 lower 到常量地址空间、AMD buffer op 汇编携带基址指针类型。只含指针地址空间表示相关。",
- "what": "把 tt.ptr 的地址空间从裸整数改为命名枚举 PtrAddrSpace，IR 按关键字打印、各后端在 type converter 中映射，并顺带让 HIP 把 tl.const 指针 lower 到常量地址空间、AMD buffer op 汇编携带基址指针类型。",
+ "what": "把 tt.ptr 的地址空间从裸整数改为命名枚举 PtrAddrSpace（含新增 Constant(4)），IR 按关键字打印，并让 HIP 用上常量地址空间、AMD buffer op 携带基址指针类型。",
  "steps": [
-  "新增 Constant(4) 地址空间并让 HIP 把 tl.const 指针参数 lower 到 AMDGPU 常量地址空间（#11294）",
-  "把 tt.ptr 地址空间改为命名枚举 PtrAddrSpace，PointerType 存储/解析/打印改关键字拼写，getPointerType/getAddressSpace 等 API 改枚举，前端 pointer_type 的 address_space 改字符串（#11385）",
-  "AMD buffer op 汇编格式携带基址指针类型，删除 getPointerTypeToElement、新增 elementTypeMatchesPointee（#11379）"
+  "在 PtrAddrSpace 中新增 Constant(4)，HIP 后端把 tl.const 指针参数 lower 到 AMDGPU 常量地址空间（#11294）",
+  "把 tt.ptr 地址空间改为命名枚举 PtrAddrSpace，PointerType 按关键字打印/解析，getPointerType/getAddressSpace 等 API 改为枚举，前端 pointer_type 的 address_space 参数改为字符串（#11385）",
+  "让 AMD buffer op 汇编格式携带基址指针类型，删除 getPointerTypeToElement、新增 elementTypeMatchesPointee/verifyBufferWriteBase 并迁移 lit 测试（#11379）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "#11385 改了 Triton Dialect 的 PtrAddrSpace 枚举、PointerType 的解析/打印和 getPointerType/getAddressSpace 等接口，昇腾 C++ 在 104 个文件里包含 Triton Dialect.h 并在 third_party/ascend/lib 的 TritonToStructured/TritonToLLVM 等 pass 里构造和读取 tt.ptr；前端 core.py/semantic.py 又被 triton-ascend-3.6.0.patch 直接修改，pointer_type 的 address_space 改为字符串会与 patch 冲突。",
+ "verdict_reason": "getPointerType/getAddressSpace 等 Triton Dialect 接口改为枚举类型，昇腾 C++ 在 104 个文件里包含 Triton Dialect.h，TritonToStructured/TritonToLLVM 等需要跟着改；且前端 pointer_type 的 address_space 参数改为字符串，被 patch 直接修改的 python/triton/language/semantic.py、core.py 以及 python/src/ir.cc 都变了，需要 rebase patch。",
  "impact": {
-  "level": "high",
-  "rationale": "tt.ptr 地址空间从整数变枚举并改变 API 签名与 IR 打印格式，昇腾自己的 passes 和 patch 过的 language 文件都要跟着改；昇腾 patch 基线在 3.6.0，需一次性 rebase 到含 #11294/#11385/#11379 的上游。",
+  "level": "medium",
+  "rationale": "PointerType 存储/解析改为 PtrAddrSpace 枚举、getPointerType/getAddressSpace API 变化会让昇腾依赖 Triton Dialect.h 的 C++ 编译失败；被 patch 直接修改的 core.py/semantic.py/ir.cc 变了，需 rebase triton-ascend-3.6.0.patch；AMD/HIP 具体映射部分与昇腾无关。",
   "kind": "interface",
   "affected_components": [
    "third_party/ascend/lib/TritonToStructured",
    "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/lib/Utils",
+   "third_party/ascend/lib/Dialect",
    "third_party/ascend/include/Dialect",
-   "third_party/ascend/language",
    "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/unittest"
+   "third_party/ascend/backend/op_dtype_config.py",
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
-   "triton::PtrAddrSpace 枚举（TritonTypeEnums.td）",
-   "triton::getPointerType / getAddressSpace 等 API 签名",
-   "PointerType 的解析与关键字打印格式",
-   "triton.language.core.pointer_type(address_space=str)",
-   "libtriton ir.cc 绑定中与地址空间相关的接口"
+   "triton::PtrAddrSpace (TritonTypeEnums.td)",
+   "triton::PointerType 存储与关键字打印（TritonOps.td）",
+   "mlir::triton::getPointerType / getAddressSpace",
+   "triton.language.pointer_type(address_space: str)",
+   "python/triton/_utils / ast_to_ttir 中地址空间的标记"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0，本特性来自 3.9.0 区间；rebase patch 时需连同 3.6→3.9 之间的其他 Dialect/前端改动一起处理。"
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线是 3.6.0，rebase 到 3.9.0 时该特性与其他改 core.py/semantic.py/ir.cc 的 patch 可能叠加冲突。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "更新昇腾 C++ passes 对 tt.ptr 地址空间的使用",
+    "title": "更新昇腾 C++ 对指针地址空间 API 的调用",
     "files": [
      "third_party/ascend/lib/TritonToStructured",
      "third_party/ascend/lib/TritonToLLVM",
-     "third_party/ascend/lib/Utils",
-     "third_party/ascend/backend/npu_utils.cpp"
+     "third_party/ascend/lib/Dialect",
+     "third_party/ascend/include/Dialect"
     ],
-    "detail": "把所有构造 PointerType、读取/设置地址空间的调用从整数改为 PtrAddrSpace 枚举（昇腾通常只用 Global，若用过自定义整数值需确认合法性），并更新 lit 测试里的 tt.ptr 打印格式。"
+    "detail": "所有构造/读取 tt.ptr 地址空间（getPointerType、getAddressSpace、PointerType::get）的地方改为 PtrAddrSpace 枚举，若需要类似 AMD 的显式映射，在昇腾 type converter 中把枚举映射到自己的地址空间。"
    },
    {
-    "title": "适配前端 language 与 patch",
+    "title": "适配前端 pointer_type 字符串参数",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/language",
      "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/backend/op_dtype_config.py"
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/language"
     ],
-    "detail": "rebase 对 core.py/semantic.py/ir.cc 的 patch，检查昇腾 language 扩展和 op_dtype_config 中 pointer_type/tt.ptr 相关调用是否传整数地址空间，改为字符串参数。"
+    "detail": "检查昇腾 language 扩展和 compiler.py 里构造/解析 pointer_type 的地方，把裸整数地址空间改为字符串；并补充对 Constant 等新增枚举值的处理（忽略或映射）。"
    },
    {
-    "title": "更新单元测试与 filecheck 基线",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/unittest",
-     "third_party/ascend/lib/CMakeLists.txt"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "修正 unittest 里依赖 tt.ptr 旧打印格式（数字地址空间）的 lit 用例，以及任何引用 getPointerTypeToElement 之类已删/改 API 的适配代码。"
+    "detail": "该 patch 直接修改 core.py、semantic.py、ir.cc，这三处都被 #11294/#11385 改动，需要 rebase 到新基线并解决语义冲突。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 的 lit 与 pytest 全量",
-   "python/test/unit/language 的指针相关用例在昇腾上运行",
-   "tl.const / tl.pointer_type(address_space=...) 前端语义在昇腾 interpreter 下验证"
+   "编译并跑 third_party/ascend/unittest 中 lit 单测",
+   "跑 TLA/语言层 pytest（tla_ut、pytest_ut）中涉及 tt.ptr 打印格式的用例",
+   "全量回归 matmul/fused kernel 端到端对比基线"
   ],
-  "risks": [
-   "上游 3.6→3.9 之间 Dialect 还有其他破坏性变更，rebase patch 时可能叠加冲突",
-   "昇腾若曾用非标准整数地址空间表达 UB/L0 等概念，枚举化后无处安放，可能需要自定义扩展",
-   "IR 打印格式变化会导致大量 lit 基线需更新，容易遗漏"
-  ]
+  "risks": []
  },
  "range": {
   "from": "v3.8.0",
@@ -93,21 +106,24 @@
    "date": "2026-08-20",
    "title": "[AMD] Map tl.const pointer args to constant address space (#11294)",
    "pr": 11294,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "bf4ce1b8837332579e7cfcb86bc43f2030832649",
    "date": "2026-08-20",
    "title": "[Backend] Represent tt.ptr address space as a named enum (#11385)",
    "pr": 11385,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "ecbf93456864efe0542faf58fcc00594df54e518",
    "date": "2026-08-20",
    "title": "[AMD] Carry buffer-op base address pointer in the op format (#11379)",
    "pr": 11379,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   }
  ],
  "layers": [
@@ -132,13 +148,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "52f235e57338",
-  "analyzed_at": "2026-12-08T03:22:35Z",
+  "analyzed_at": "2026-12-08T04:08:43Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

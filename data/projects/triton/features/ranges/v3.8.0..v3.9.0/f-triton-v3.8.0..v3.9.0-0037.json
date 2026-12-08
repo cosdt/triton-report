@@ -3,15 +3,15 @@
  "project": "triton",
  "name": "AssignCGALayouts / OptimizeCTALocality 取代 PlanCTA",
  "definition": "用新的 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 取代 NVIDIA 的 PlanCTA，并重组 CUDA 流水线中 CTA layout 分配与优化顺序，修复 batched dot 的 CTA 分配与 BMM warps 分布。不含其他 CTA 相关修复。",
- "what": "用新的 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 取代 NVIDIA 的 PlanCTA，并重组 CUDA 流水线中 CTA layout 的分配与优化顺序，同时修复 batched dot 的 CTA 分配和小更新 BMM 的 MMAV2 warps 分布。",
+ "what": "用 AssignCGALayouts 和 OptimizeCTALocality 两个新 pass 取代 NVIDIA 的 PlanCTA，并调整 CUDA 流水线中 CTA layout 的分配与优化顺序。",
  "steps": [
-  "删除 PlanCTA，新增 AssignCGALayouts.cpp 与 OptimizeCTALocality.cpp 及 Passes.td / Python 绑定，把 layout 重物化辅助逻辑移入 TritonGPU 公共 Utility，并在 NVIDIA compiler.py 中重组流水线（#10325）",
-  "修复 batched dot 的 CGA layout 分配：先按 batch 维分配 CTA，剩余 CTA 再按 M/N 启发式切分，并补 mlir / python 回归测试（#11811）",
-  "修改 getMmaV2WarpsPerCTA，让 MMAV2 warps 沿 batch 维分布以避免重复计算，提升小更新 BMM 性能（#11822）"
+  "删除 PlanCTA，新增 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 及 Passes.td、Python 绑定，并把 layout 重物化辅助逻辑移入 TritonGPU 公共 Utility（#10325）",
+  "修复 batched dot 的 CGA layout 分配：先按 batch 维分配 CTA，再套 M/N 切分启发式（#11811）",
+  "调整 MMAV2 warps 分配，把 warp 沿 batch 维分布以提升小更新量 BMM 性能（#11822）"
  ],
- "one_thing": "是",
+ "one_thing": "基本是；前两步是取代 PlanCTA 这件事，#11822 是顺带混进来的 BMM warps 分布性能改进，与 pass 替换本身不是同一步。",
  "verdict": "与昇腾无关",
- "verdict_reason": "三个 PR 的改动全部落在 lib/Dialect/TritonNvidiaGPU 的 pass、third_party/nvidia/backend/compiler.py 流水线、lib/Dialect/TritonGPU（含 getMmaV2WarpsPerCTA 的 MMAV2 warps 分配）和 lib/Analysis，这些是昇腾用不到的 ttgir/NVIDIA 路径；移入 Utility 的重物化辅助函数只是新增公共函数，昇腾只有 DynamicCVPipeline 用到 Analysis/Utility.h 且不依赖这些新函数，也没有被 Ascend patch 修改的文件受影响。",
+ "verdict_reason": "改动全部落在 TritonNvidiaGPU 的 pass、third_party/nvidia/backend/compiler.py 流水线、TritonGPU 的 IR/Transforms/Utility 和 lib/Analysis，昇腾没有 ttgir 阶段、不运行这些 pass 也不改 NVIDIA 后端，行为变化不会传到昇腾；且没有 Ascend patch 直接修改的文件。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -28,21 +28,24 @@
    "date": "2026-09-03",
    "title": "[TRITONGPU] Simplify the PlanCTA and rename it to AssignCTALayouts (#10325)",
    "pr": 10325,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "55372482a9b8fdeba056af2ba71a0511b25a8315",
    "date": "2026-09-16",
    "title": "[NVIDIA] Fix CGA layout assignment for batched dots (#11811)",
    "pr": 11811,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "bde7dafd6cb2abb9ee97439e8e4bf07f0383c16c",
    "date": "2026-09-16",
    "title": "[TRITONGPU] Significantly improve BMM perf with small updates (#11822)",
    "pr": 11822,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -66,13 +69,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "cdd4db2dcca0",
-  "analyzed_at": "2026-12-08T03:21:36Z",
+  "analyzed_at": "2026-12-08T04:07:48Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

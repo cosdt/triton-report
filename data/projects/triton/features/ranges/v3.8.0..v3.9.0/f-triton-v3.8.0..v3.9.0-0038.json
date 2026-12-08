@@ -3,14 +3,14 @@
  "project": "triton",
  "name": "warp shuffle 转换放宽与 atomic 结果广播优化",
  "definition": "放宽 warp shuffle 转换条件允许读取广播副本的 layout 走 shuffle 路径，并在 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地的 atomic 结果，跳过 shared memory 与结果屏障。只含这两项转换优化。",
- "what": "放宽 warp shuffle 转换条件并让 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地的 atomic 结果，省掉 shared memory 与屏障。",
+ "what": "放宽 warp shuffle 转换条件并用 shuffle 广播 warp 内本地的 atomic 结果，绕过 shared memory 与结果屏障",
  "steps": [
-  "#11646 放宽 warp shuffle 转换条件，用 invertAndComposeLocal 重写 layout 组合逻辑，并在 TritonGPU/AMD/NVIDIA lowering 及 sanitizer 等调用点跟进。",
-  "#11841 新增 getAtomicResultShuffleMask / getAtomicResultScratchSize，在 TritonGPUToLLVM 与 AMD emitter 中用 shuffle 广播 warp 本地 atomic 结果。"
+  "#11646：用 invertAndComposeLocal 放宽 warp shuffle 转换条件，允许读取广播副本的 layout 走 shuffle 路径，同步修改 TritonGPU/AMD/NVIDIA 的 ConvertLayoutOp/MemoryOp lowering 及各调用点",
+  "#11841：新增 getAtomicResultShuffleMask 分析，在 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地 atomic 结果，跳过 scratch 分配与结果屏障，并清理死代码"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动集中在 lib/Conversion 的 TritonGPUToLLVM 及 NVIDIA/AMD 后端 lowering、lib/Analysis 的 Allocation/Utility 分析，昇腾不走这些上游 lowering 与分析；涉及的文件也没有被 Ascend patch 修改。Analysis/Utility.h 虽被 DynamicCVPipeline 引用，但改动是新增/替换 layout 组合辅助函数，接口变化需在 rebase 时确认，但按既定规则属于昇腾用不到的行为。",
+ "verdict_reason": "改动集中在 lib/Conversion/TritonGPUToLLVM、NVIDIA/AMD 专属 lowering 及 lib/Analysis 的 Allocation/Utility；昇腾不走上游 ttgir lowering，也不使用 Allocation/Membar/AxisInfo 分析（仅 DynamicCVPipeline 用到 Analysis/Utility.h，但该文件不在本特性的 patch 冲突列表中，且改动只影响 shuffle 转换的辅助函数）。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -27,14 +27,16 @@
    "date": "2026-09-08",
    "title": "[BACKEND] Allow warpshuffles when warp and block can read off broadcasted copies (#11646)",
    "pr": 11646,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "7f41d1f6ca3a36a8487e49efeec040215a87f78f",
    "date": "2026-09-18",
    "title": "[BACKEND] Broadcast warp-local atomic results with shuffles (#11841)",
    "pr": 11841,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -57,13 +59,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "b3185f6f0a17",
-  "analyzed_at": "2026-12-08T03:21:36Z",
+  "analyzed_at": "2026-12-08T04:07:52Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

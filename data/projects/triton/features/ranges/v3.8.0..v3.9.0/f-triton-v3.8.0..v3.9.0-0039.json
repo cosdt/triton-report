@@ -3,18 +3,18 @@
  "project": "triton",
  "name": "Blackwell TMEM 与 tcgen05 MMA 完善与优化",
  "definition": "扩展 TMEM 沿 M 维切分、非连续 subslice/reinterpret 与 memdesc_reinterpret/subslice 泛化，新增 TMemWaitInsertion 与 tmem_load 归约融合 pass，并优化 TCGen5 MMA（A 操作数复用、K96 细分）与修复 MMAv2/FP4 误编译。不包含 Rubin 专属特性与 kernels 启发式。",
- "what": "围绕 NVIDIA Blackwell 的 TMEM 切分/reinterpret 校验放宽、新增 TMEM 归约融合与 tcgen05_wait 插入 pass，并修复 MMAv2/FP4/TCGen5 的多处误编译与崩溃。",
+ "what": "完善 Blackwell TMEM 切分/子视图/reinterpret 语义，新增 TMEM wait 插入与 tmem_load 归约融合 pass，并优化/修复 TCGen5 MMA 与 MMAv2/FP4 的误编译。",
  "steps": [
-  "先修 Blackwell lowering 与 MMA 的紧急问题：2CTA TMEM 分配前加 cluster barrier、SM120 FP4 MMA 回退分解路径（#10735、#10726）",
-  "新增 sm103+ 的 tmem_load 行归约融合 pass（#10551）",
-  "扩展 TMEM 沿 M 切分、非对齐 subslice、连续子视图 reinterpret，并放宽/收紧 memdesc_reinterpret 校验（#10862、#10855、#10897、#10856、#10997、#11006、#11034）",
-  "修复 Blackwell MMA 误编译：共享 accumulator 的流水线修复及其回滚、FP4 K-packed/MN-packed、NVFP4 MN-major、小 BLOCK_K 的 TMA 描述符（#10858、#10971、#11151、#11245、#11935）",
-  "优化 TCGen5：A 操作数跨 N tile 复用、SM103 K96 细分、新增 TMEMWaitOp 与 TMemWaitInsertion pass（#11345、#11438、#11464）",
-  "收紧 verifier 并修 TMEM 生命周期/MMAv2 问题：TCGen05 指令约束、空 CGA 布局、select 来源的 TMEM lifetime、accumulator cleanup、MMAv2 kWidth 与大 K FP64（#11595、#11894、#11636、#11887、#11691、#11664、#11973）"
+  "修复 Blackwell TMEM 相关 lowering 与调度：2CTA TMEM 分配前插入 cluster barrier（#10735），SM120 上 FP4 MMA 回退分解路径（#10726），新增 sm103+ 的 tmem_load 行归约融合 pass（#10551）",
+  "扩展 TMEM 切分与 memdesc 子视图/reinterpret 语义：允许 TMEM 沿 M 切分及非连续 subslice（#10862），放宽 reinterpret 大小约束（#10855），修复 TMEM layout 修剪迭代器失效（#10897），修复多缓冲 descriptor 子切片（#10856），支持非对齐偏移 subslice 与连续子视图 reinterpret（#10997），允许子视图任意 reshape（#11006），禁止跨 CTA 切片 reinterpret（#11034）",
+  "尝试并回滚共享 accumulator 的背靠背 MMA 流水线修复（#10858、#10971），之后单独修复 TMEM select 生命周期（#11636）和 MMA 输入初始化误删（#11887）",
+  "修复 FP4/NVFP4 MMA 误编译：K-packed×MN-packed 场景统一 SMEM padding（#11151），MN-major packed NVFP4 走反量化路径（#11245），小 BLOCK_K 的 TMA descriptor 布局修复（#11935）",
+  "优化 TCGen5 MMA：跨 N tile 复用 A 操作数（#11345），SM103 上 FP4 MMA 细分 K96（#11438），新增 TTNG_TMEMWaitOp 与 TMemWaitInsertion pass（#11464）",
+  "加强 verifier 与 MMAv2 正确性：TCGen5 指令约束校验（#11595），用 LinearLayout 简化 MMAv2 操作数映射并支持 FP64 大 K（#11664、#11691），拒绝空 CGA 布局（#11894），不支持目标上拒绝 TCGen05 op（#11973）"
  ],
- "one_thing": "是——25 个 PR 都围绕 Blackwell TMEM 与 TCGen05 MMA 的能力扩展、优化与误编译修复（MMAv2 修复也属同一 NVIDIA MMA 维护主题）。",
+ "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动集中在 TritonNvidiaGPU dialect/IR（Ops.td、Dialect、TargetFeatures）、TritonGPU 的 Transforms（AccelerateMatmul、Pipeliner、TMEM allocation）、TritonGPUToLLVM lowering、Membar 分析与 Gluon blackwell API，这些都在昇腾用不到的路径里（无 ttgir 阶段、不接 Gluon、不走上游 lowering/分析）；且没有改动 Ascend patch 涉及的文件。",
+ "verdict_reason": "25 个 PR 全部落在 TritonNvidiaGPU dialect、lib/Dialect/TritonGPU 的 pass 与 IR verifier、NVGPU lowering 和 Gluon blackwell API（python/src/gluon_ir.cc），昇腾没有 ttgir 阶段、不运行这些 pass，也不接入 Gluon；TritonGPU Ops.cpp/Types.cpp 的变化不在昇腾依赖的 Triton dialect 头文件之列，且无 Ascend patch 直接修改的文件。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -31,175 +31,200 @@
    "date": "2026-06-26",
    "title": "Add cluster sync before 2CTA TMEM allocation (#10735)",
    "pr": 10735,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "2ddb39586b5ae5df266c0c31dedcd67e69301f59",
    "date": "2026-07-07",
    "title": "[SM120] Fallback MN-packed FP4 MMA to the decomposition path (#10726)",
    "pr": 10726,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "dd04fadcac3fddc14384166822fdc86f40fe33c7",
    "date": "2026-07-07",
    "title": "[Blackwell] Add pass to combine TMEM load followed by row reduction for sm103+ (#10551)",
    "pr": 10551,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "de48e467f8764248f5dd61ac9f6e8f5a84f50fca",
    "date": "2026-07-13",
    "title": "[BACKEND] Allow to split TMEM along M (#10862)",
    "pr": 10862,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "eea06081b524c7a4ac128aca214be5547e3e2634",
    "date": "2026-07-13",
    "title": "[TritonGPU] Relax memdesc reinterpret size constraint (#10855)",
    "pr": 10855,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "3d6e0508b37773b73235515592506ef261c993fa",
    "date": "2026-07-15",
    "title": "Materialize outDimNames before modifying TMEM layout (#10897)",
    "pr": 10897,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "9e089e37bc38e2c2a71354e3b218987fbf7cccbd",
    "date": "2026-07-18",
    "title": "[Blackwell] Fix incorrectly pipelined back-to-back MMAs sharing the same accumulator (#10858)",
    "pr": 10858,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "156e20ee614e39ff3f1a83ab051560101287a228",
    "date": "2026-07-19",
    "title": "Revert \"[Blackwell] Fix incorrectly pipelined back-to-back MMAs sharing the same accumulator\" (#10971)",
    "pr": 10971,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "38d8235cf67f50286d22e46b6c36bfc6481ff1fd",
    "date": "2026-07-22",
    "title": "[BACKEND] Fix multibuffer descriptor subslices (#10856)",
    "pr": 10856,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "b5c76c8e4af2437ca5949fd5d5985e345fd4b31d",
    "date": "2026-07-22",
    "title": "[BACKEND] Support subslices at nonaligned offsets and reinterprets of contiguosu subviews (#10997)",
    "pr": 10997,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "0845174469ba0c1fcd459d90c5a4cb3fd5a7b17d",
    "date": "2026-07-23",
    "title": "[TritonGPU] Allow arbitrary reshapes of subslices (#11006)",
    "pr": 11006,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "c2211551ac312f58b5681436fdbb91eeb8a48325",
    "date": "2026-07-24",
    "title": "[BACKEND] Disallow reinterpreting a subslice that crosses CTAs (#11034)",
    "pr": 11034,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "4cf21fe8f40049dd95afa2beec02aae84598f1ac",
    "date": "2026-08-03",
    "title": "[Blackwell] Fix FP4 MMA with K-packed x MN-packed operands (#11151)",
    "pr": 11151,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "58e1098c97a7353e75100e489fa6c8eae813d9b5",
    "date": "2026-08-11",
    "title": "[Blackwell] Fix NVFP4 MMA with MN-major packed operand (#11245)",
    "pr": 11245,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e66189cdbed1019b6b59bf7339ec18c6d9e00565",
    "date": "2026-08-18",
    "title": "[NVIDIA] Reuse TCGen5 A operands across N tiles (#11345)",
    "pr": 11345,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "a2d75c0e4d7d81f5085053a76d9b971fc6e706e7",
    "date": "2026-08-24",
    "title": "[NVIDIA] Subtile packed FP4 MMA to K96 on SM103 (#11438)",
    "pr": 11438,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "a47a848f18b1bd3449d5de30801aba0964d18577",
    "date": "2026-08-27",
    "title": "[MEMBAR] Schedule`tcgen05_wait::{ld,st}` (#11464)",
    "pr": 11464,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "1665fa9a96713f0157e5436f247369d83d0a6632",
    "date": "2026-09-05",
    "title": "[NVIDIA] Verify TCGen5 MMA instruction constraints (#11595)",
    "pr": 11595,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "a0af442df17c8acff35b7488deae704277da46d2",
    "date": "2026-09-10",
    "title": "[BACKEND] Use LL to simplify MMAv2 operand mapping and support FP64 large K (#11664)",
    "pr": 11664,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "696c45880d8123c94adbf69e57297403c134edb4",
    "date": "2026-09-11",
    "title": "[NVIDIA] Fix MMAv2 kWidth for small-K upcast operands (#11691)",
    "pr": 11691,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "0002b46dadfc6f8fbe7464c285651311c709fdc6",
    "date": "2026-09-21",
    "title": "Keep selected TMEM descriptors live through their last use (#11636)",
    "pr": 11636,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "d1fc86be1b90ccaef377a9891aa8080e67fc8291",
    "date": "2026-09-21",
    "title": "[NVIDIA] Preserve MMA input initialization during accumulator cleanup (#11887)",
    "pr": 11887,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "8c1e9b398d67f6c5f1a697de2907f9eea15c9e28",
    "date": "2026-09-23",
    "title": "[NVIDIA] Reject empty CGA layouts for two-CTA tensor memory (#11894)",
    "pr": 11894,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "654b1d1499569f6f66ad4db13f6478305874f8f4",
    "date": "2026-09-24",
    "title": "[BAKCEND] Fix FP4 TMA descriptor selection for small block K (#11935)",
    "pr": 11935,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "6f8c7040cfa37c1a49e1eb8964233250bf733881",
    "date": "2026-09-29",
    "title": "[BACKEND] Reject TCGen05 ops on unsupported targets (#11973)",
    "pr": 11973,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -228,13 +253,13 @@
  ],
  "confidence": 0.92,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "03cf405c751e",
-  "analyzed_at": "2026-12-08T03:21:46Z",
+  "analyzed_at": "2026-12-08T04:07:59Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

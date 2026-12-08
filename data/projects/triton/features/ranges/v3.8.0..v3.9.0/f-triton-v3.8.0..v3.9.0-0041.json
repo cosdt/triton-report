@@ -3,16 +3,16 @@
  "project": "triton",
  "name": "packed FP 标量化 workaround（最终回退）",
  "definition": "尝试为 NVIDIA 新增 ScalarizePackedFOpsPass 与 VectorizeExtractedAdds 两个 LLVM workaround 并禁用 packed FP scalarization，最终全部回退恢复原管线。包含两套 pass 的引入与回退；不包含其他 LLVM pass 改动。",
- "what": "为 NVIDIA 引入两个 LLVM workaround pass（packed FP 标量化、extracted-adds 向量化）试图生成 f32x2 指令，随后整体回退恢复原管线",
+ "what": "为 NVIDIA 引入两个 LLVM workaround（packed FP 标量化 ScalarizePackedFOpsPass 与 VectorizeExtractedAdds）以控制 f32x2 指令生成，随后全部回退，恢复原有管线。",
  "steps": [
-  "新增 ScalarizePackedFOpsPass 并在 NVIDIA 后端默认开启（#11458）",
-  "新增 VectorizeExtractedAddsPass 作为 SLPVectorizer workaround 并默认启用（#11502）",
-  "在 NVIDIA 后端禁用 packed FP scalarization（#11513）",
-  "全部回退：删除两个 pass、python/src/llvm.cc 的绑定参数及 NVIDIA 后端配置，恢复原管线（#11514）"
+  "新增 ScalarizePackedFOpsPass 并在 NVIDIA 后端默认开启，合入 #11458",
+  "新增 VectorizeExtractedAdds workaround 以恢复向量 fadd / f32x2 fma，合入 #11502",
+  "在 NVIDIA 后端关闭 packed FP 标量化以修复 bitwise 不一致，合入 #11513",
+  "回退以上全部改动，删除两个 pass、pipeline 参数和测试，恢复 BreakStructPhiNodesPass，合入 #11514"
  ],
  "one_thing": "是",
  "verdict": "与昇腾无关",
- "verdict_reason": "两个 pass 和它们的启用开关只在 lib/Target/LLVMIR、triton-llvm-opt 和 third_party/nvidia/backend/compiler.py 里，且最终被 #11514 全部回退；python/src/llvm.cc 的管线参数仅供 NVIDIA 后端调用，昇腾编译流程不走这些 LLVM pass，这些文件也不在昇腾 patch 修改范围内，净变化对昇腾为零。",
+ "verdict_reason": "改动集中在 lib/Target/LLVMIR、python/src/llvm.cc 的 LLVM 管线 API 参数、triton-llvm-opt 选项和 third_party/nvidia/backend/compiler.py，都是 NVIDIA 专属的 LLVM 级 lowering 路径；昇腾走自己的 TritonToLLVM/HIVM 等管线，不调用这些 pass，且最终 #11514 全部回退，净变化为零。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -29,28 +29,32 @@
    "date": "2026-08-26",
    "title": "[Backend] Add LLVM pass to break up <2 x float> vectors (#11458)",
    "pr": 11458,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "192c9543f2131fbf6efa7d75d033b5603d8cf364",
    "date": "2026-08-28",
    "title": "[Backend] Add another SLPVectorizer workaround :( (#11502)",
    "pr": 11502,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "c5afd63e2633b33fb28313d6aa57bbe8fd340be3",
    "date": "2026-08-28",
    "title": "[BACKEND] Disable packed FP scalarization on NVIDIA (#11513)",
    "pr": 11513,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "9628c80f2b854b74a07fdf0138b7ed6ccee70b07",
    "date": "2026-08-29",
    "title": "[BAKCEND] Revert LLVM vectorization workarounds (#11514)",
    "pr": 11514,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -60,8 +64,7 @@
   "运行时与驱动"
  ],
  "areas": [
-  "BACKEND",
-  "BAKCEND"
+  "BACKEND"
  ],
  "paths": [
   "lib/Target/LLVMIR",
@@ -74,13 +77,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6956807eeb83",
-  "analyzed_at": "2026-12-08T03:21:48Z",
+  "analyzed_at": "2026-12-08T04:08:00Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

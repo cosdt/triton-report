@@ -3,49 +3,62 @@
  "project": "triton",
  "name": "归约 lowering 优化",
  "definition": "优化 reduction 的 lowering：小归约也发 redux.sync、64 位整数归约拆为多条 32 位 redux、三元 min/max 归约树、fabs+min/max 融合、combiner 识别简化。只含 reduction 相关公共与后端 lowering。",
- "what": "优化 NVIDIA/AMD 后端 reduction 的 lowering：更多场景发 redux.sync（小归约、64 位整数归约拆 32 位、三元 min/max 树、fabs 融合），并简化公共的 ReduceOpHelper / ReduceOpToLLVM。",
+ "what": "优化 reduction 的 lowering：让 NVIDIA/AMD 后端更多使用 redux.sync（小归约、64 位整数归约、三元 min/max、fabs 融合），并简化公共 ReduceOp lowering 与 combiner 识别。",
  "steps": [
-  "#10734 让 ReduceOp::getSingleCombiner 对可交换 combiner 接受反向操作数映射，这是唯一触及 lib/Dialect/Triton/IR 的公共 IR 改动",
-  "#11299、#11302、#11537、#11788、#11813、#11816 在 NVIDIA 后端扩展 redux：FP32 Blackwell/Rubin 归约、三元 min/max 树、fabs+redux 融合、64 位 min/max 与位运算及 sum 拆成多条 32 位 redux",
-  "#11823 扩展公共 ReduceOpToLLVM 与 TargetInfoBase::warpReduce 接口（broadcastLaneIdMask、createReduxIdentity），让 <32 元素的归约也发 redux，NVIDIA/AMD TargetInfo 同步",
-  "#11943、#12011、#12013 简化公共 reduction lowering：先识别 combiner 再查 arity、修复混合 combiner 的向量化判断（lib/Analysis/Utility.cpp）、用 ScratchConfig 等重构 ReduceOpHelper"
+  "#10734 在 Triton IR 层扩展 ReduceOp::getSingleCombiner，对可交换 combiner 接受反向的操作数-块参数映射（#10734）",
+  "#11299、#11302 在 NVIDIA TargetInfo 放宽 FP32 warp reduction 条件并支持三元 min/max 归约树（#11299、#11302）",
+  "#11537 在 TritonGPUToLLVM 规范化中新增 fabs+redux 融合 pattern（#11537）",
+  "#11788、#11813、#11816 在 NVIDIA 后端把 64 位整数 min/max、bitwise、sum 归约拆成多条 32 位 redux.sync（#11788、#11813、#11816）",
+  "#11823 扩展公共 warpReduce/TargetInfo 接口，让 <32 元素的归约也发 redux（#11823）",
+  "#11943、#12011、#12013 简化公共 ReduceOpToLLVM lowering、先识别 combiner 再查 tree arity，并用 getSingleCombiner 简化归约向量化判断与 ReduceOpHelper（#11943、#12011、#12013）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "绝大多数改动在 TritonGPUToLLVM / NVIDIA / AMD TargetInfo 和 lib/Analysis，昇腾不走这些路径；但 #10734 改了 lib/Dialect/Triton/IR/Ops.cpp 里 ReduceOp::getSingleCombiner 的行为（昇腾 104 个文件包含该 Dialect，且 #12011/#12013 已依赖新的可交换反向映射语义），昇腾基于 3.6.0 基线，升级时若自己的 reduction 相关 pass 用到 getSingleCombiner 需验证行为一致性。",
+ "verdict_reason": "#10734 修改了 lib/Dialect/Triton/IR/Ops.cpp 中 ReduceOp::getSingleCombiner 的语义（接受可交换 combiner 的反向映射），这是昇腾 104 个文件依赖的 Triton Dialect 接口；#12011/#12013 改变了 getSingleCombiner / op.getCombineOp() 的调用约定。但其余改动都在 lib/Conversion/TritonGPUToLLVM、lib/Analysis、NVIDIA/AMD 后端，昇腾不运行。",
  "impact": {
   "level": "medium",
-  "rationale": "公共 IR 接口 ReduceOp::getSingleCombiner 的语义被放宽（接受可交换 combiner 的反向映射），上游 reduction 分析与 lowering 已依赖它；昇腾 ttir 层自己的 reduction pass 若调用该接口，返回的 combiner 可能与之前不同。",
+  "rationale": "getSingleCombiner 是昇腾 ttir 层 reduction 处理可能使用的上游 Triton IR 接口，#10734 改变了其返回行为（可交换 combiner 反向映射也命中），#12011/#12013 让上游 Analysis 与 lowering 统一改用它；昇腾 patch 没有直接改到这些文件，但自己的 reduction 相关 pass 需要对照新的 combiner 识别语义做验证，必要时同步调整。",
   "kind": "interface",
   "affected_components": [
    "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/lib/Utils",
+   "third_party/ascend/lib/TritonControlFlowOpt",
    "third_party/ascend/lib/TritonToLLVM"
   ],
   "upstream_interfaces": [
-   "ReduceOp::getSingleCombiner (lib/Dialect/Triton/IR/Ops.cpp)"
+   "ReduceOp::getSingleCombiner（lib/Dialect/Triton/IR/Ops.cpp）",
+   "ReduceOp::getCombineOp 的调用约定"
   ],
   "patch_conflict_risk": "low",
-  "context_note": "该文件未被 Ascend patch 直接修改，rebase 风险低；主要风险是语义变化传到昇腾自己的 reduction 相关 pass。"
+  "context_note": "triton-ascend main 对应上游 3.6.0，rebase 到 3.9.0 时这批 Triton IR 与 Analysis 接口变化需与 patch 集一起核对。"
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "检查昇腾 C++ 中对 getSingleCombiner 的使用",
+    "title": "核对昇腾 reduction 相关 pass 对 getSingleCombiner 的使用",
     "files": [
      "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/Utils"
+     "third_party/ascend/lib/TritonControlFlowOpt",
+     "third_party/ascend/lib/TritonToLLVM"
     ],
-    "detail": "grep getSingleCombiner，若有调用点，确认对可交换 combiner 反向映射的新返回值（lhs/rhs 顺序）不会影响昇腾 reduction lowering 的正确性；如昇腾自己有类似匹配逻辑，可对齐上游简化。"
+    "detail": "搜索 getSingleCombiner / combiner 识别逻辑，确认 #10734 放宽后的行为（可交换 combiner 接受反向映射）不会破坏昇腾的归约匹配；若昇腾自己复制了类似判断，可复用上游新逻辑。"
+   },
+   {
+    "title": "rebase 后跑归约相关单测与端到端测试",
+    "files": [
+     "third_party/ascend/unittest",
+     "python/test/gazebo 或昇腾归约测试"
+    ],
+    "detail": "验证 sum/min/max 等归约 kernel 在昇腾上结果与 rebase 前一致。"
    }
   ],
   "tests": [
-   "昇腾 reduction 相关单元测试（third_party/ascend/unittest 中 reduction / tl.reduce 用例）",
-   "python 级 tl.sum/tl.max/tl.min 含可交换与非可交换 combiner 的端到端测试"
+   "third_party/ascend/untestest 中的 reduction 相关用例",
+   "tl.sum/tl.max/tl.min 端到端算子测试",
+   "含标量与张量归约的 python/test/unit/language 归约用例"
   ],
   "risks": [
-   "若昇腾某 pass 假定 getSingleCombiner 只返回正向映射，反向映射会导致生成的归约操作数顺序变化，可能影响有符号性敏感的 combiner（如减法）——但上游仅对 IsCommutative trait 放宽，风险低。"
+   "getSingleCombiner 行为放宽后，昇腾依赖它做归约识别的 pass 可能匹配到此前不匹配的情形，产生不同代码路径"
   ]
  },
  "range": {
@@ -62,77 +75,88 @@
    "date": "2026-06-28",
    "title": "[Backend] Recognise reversed operand-argument mapping in ReduceOp::getSingleCombiner for commutative combiners (#10734)",
    "pr": 10734,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4fa6ce6f86d398cc8e582f869d22096e481ca85c",
    "date": "2026-08-13",
    "title": "[NVIDIA] Enable FP32 warp reductions on datacenter Blackwell and Rubin (#11299)",
    "pr": 11299,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "fe79f7557c012f5e9fdb4e321985eac9f46dcc9c",
    "date": "2026-08-13",
    "title": "[NVIDIA] Enable ternary min/max reductions (#11302)",
    "pr": 11302,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "57d94efc5318446b759101ed1a59e509bd90432b",
    "date": "2026-09-02",
    "title": "[BACKEND] Canonicalize abs + redux.{min,max} (#11537)",
    "pr": 11537,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "d61ec7f6d033697a88afe257bf496f60896c7eb6",
    "date": "2026-09-15",
    "title": "[NVIDIA] Use redux for 64-bit integer min/max reductions (#11788)",
    "pr": 11788,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "cc47464909c44acbb1c6747a4655a790d1368289",
    "date": "2026-09-16",
    "title": "[NVIDIA] Use redux for 64-bit bitwise reductions (#11813)",
    "pr": 11813,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e2e356723ce35f46b5144373b145c55c4d712237",
    "date": "2026-09-16",
    "title": "[NVIDIA] Use redux for 64-bit integer sum reductions (#11816)",
    "pr": 11816,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "92d654e2094db0d390db1f4e2992aa47f48e2556",
    "date": "2026-09-18",
    "title": "[Backend] Emit redux for < 32 elements (#11823)",
    "pr": 11823,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "a0f70642fac7277a27099ea59291ac30cc60f199",
    "date": "2026-09-28",
    "title": "[GPU] Recognize reduction combiners before querying tree arity (#11943)",
    "pr": 11943,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "3931812707d1f7f60a2c591f943ecf050ef48d96",
    "date": "2026-09-30",
    "title": "[BACKEND] Fix reduction vectorization and layout reassociation (#12011)",
    "pr": 12011,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "cedae8dfdfe1bcce78793f2bff6757a1d81d8dfc",
    "date": "2026-09-30",
    "title": "[BACKEND] Simplify ReduceOpHelper and reduction lowering (#12013)",
    "pr": 12013,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -158,13 +182,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "e8190bed49bf",
-  "analyzed_at": "2026-12-08T03:21:27Z",
+  "analyzed_at": "2026-12-08T04:07:46Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

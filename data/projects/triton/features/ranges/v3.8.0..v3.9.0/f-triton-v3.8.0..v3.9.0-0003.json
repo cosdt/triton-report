@@ -3,21 +3,58 @@
  "project": "triton",
  "name": "FpSan 浮点 sanitizer 增强",
  "definition": "持续改进 FpSanitizer：支持 inline assembly 与 tl.clampf、修正 payload 窄化/宽化语义、优化 MMA 仿真与 scratch 布局，并向 Gluon 暴露 embed/unembed。包含 FpSan 相关回退与重落地；不包含其他 sanitizer。",
- "what": "持续增强上游 FpSan 浮点 sanitizer（clamp/inline assembly 支持、payload 语义修正、MMA 仿真与 scratch 优化、向 Gluon 暴露 embed/unembed），并含两次回退与重落地。",
+ "what": "持续增强上游 FpSan 浮点 sanitizer：支持 tl.clampf 与 inline assembly 插桩、修正 payload 窄化/宽化与常量哈希语义、优化 MMA 仿真与 scratch 布局，并把 embed/unembed 暴露给 Gluon。",
  "steps": [
-  "支持 tt.clampf 与修正 payload 窄化/宽化语义（#10707, #10627）",
-  "支持 inline assembly 插桩，先落地再回退再 reland（#10857, #10904, #10908）",
-  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关并纳入缓存 key、透传 AMD/NVIDIA 后端（#11005）",
-  "改进 downcast 丢弃位混合与常量 payload 混合常数（#11083, #11101）",
-  "优化 MMA 仿真（去 TMEM scratch 往返）、共享多 CTA scratch、修 shadow pointer 作用域、优化向量化 scratch layout（#11159, #11627, #11665, #11974）",
-  "清理死代码并诊断需内联调用、移除 E8M0 asm 特例、临时关闭又恢复 Blackwell 融合与 warp specialization（#11489, #11716, #11722, #11827）",
-  "向 Gluon 暴露 fpsan embed/unembed 并加 triton_kernels 辅助（#11170）"
+  "支持 tt.clampf 的 payload 语义（#10707）",
+  "把 payload 窄化改为非同态并保留符号扩展加宽（#10627）",
+  "支持纯 inline assembly 插桩，中间经历落地、回退与重落地（#10857、#10904、#10908）",
+  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关并透传到后端编译与 passes.cc（#11005）",
+  "改进 downcast 丢弃位混合与常量 payload 哈希（#11083、#11101）",
+  "优化 MMA 仿真开销、多 CTA scratch 共享、shadow 指针作用域与向量化 scratch layout（#11159、#11627、#11665、#11974）",
+  "向 Gluon 暴露 fpsan embed/unembed 并提供 triton_kernels 辅助（#11170）",
+  "要求先跑 symbol DCE、统一 E8M0 inline asm fingerprint，以及 Blackwell pass 跳过的添加与回退（#11489、#11716、#11722、#11827）"
  ],
  "one_thing": "是",
- "verdict": "与昇腾无关",
- "verdict_reason": "几乎所有改动落在 lib/Dialect/TritonInstrument 的 FpSanitizer、TritonInstrumentToLLVM/FpSanToLLVM、NVIDIA/AMD 后端 compiler.py、Gluon 与 triton_kernels——昇腾均不接入（上游 sanitizer、Gluon、算子库、其他硬件后端均明确不使用）。#11005 仅新增 knobs.compilation.fpsan_homomorphic_casts 开关，昇腾的 knobs.py 不引用该开关，不会导致编译失败或行为不一致。",
- "impact": null,
- "adaptation": null,
+ "verdict": "需要适配",
+ "verdict_reason": "17 个 PR 的核心改动都在 lib/Dialect/TritonInstrument、lib/Conversion/TritonInstrumentToLLVM、Gluon 和 NVIDIA/AMD 后端编译管线里，昇腾不接入 FpSanitizer，行为变化不会传到昇腾；但该区间改动了被 triton-ascend-3.6.0.patch 直接修改的 python/triton/runtime/jit.py，按规则需 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "FpSanitizer 相关逻辑昇腾完全不运行；唯一的适配工作是被 Ascend patch 修改的 python/triton/runtime/jit.py 在该特性区间有变动，需要 rebase triton-ascend-3.6.0.patch，不涉及逻辑改动。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend main 基于上游 3.6.0，合入 3.8/3.9 代码时 jit.py 上的 patch 需要整体 rebase，冲突风险取决于 patch 触及的 hunk 与该特性改动是否重叠。",
+  "patch_hits": [
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 中 jit.py 的 hunk",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把针对 python/triton/runtime/jit.py 的 Ascend patch hunk 在新上游代码上重新应用，确认 FpSan 相关改动与昇腾 patch 逻辑无语义冲突。"
+   }
+  ],
+  "tests": [
+   "合入后运行昇腾 jit/launcher 相关单元测试（unittest/pytest_ut）",
+   "编译并运行一个基础 matmul kernel 验证 JITFunction 路径正常"
+  ],
+  "risks": [
+   "jit.py 改动 hunk 与昇腾 patch 重叠导致 rebase 后行为偏差，需人工核对"
+  ]
+ },
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -32,119 +69,136 @@
    "date": "2026-06-24",
    "title": "[FPSAN] Support clamp payload semantics (#10707)",
    "pr": 10707,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "70e0929eeb8aa930db3a88404fd0a81ebe8d0c7e",
    "date": "2026-06-25",
    "title": "[FPSAN] Make payload downcasts non-homomorphic (#10627)",
    "pr": 10627,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "5e1c7de1077ef6cb844c40d2d088ee93c4f678c2",
    "date": "2026-07-13",
    "title": "[FPSAN] Support inline assembly (#10857)",
    "pr": 10857,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "3c6bc11c17f2c7e702e1b29695673b2e12eda7c7",
    "date": "2026-07-16",
    "title": "reland \"[FPSAN] pure inline assembly instrumentation\" (#10908)",
    "pr": 10908,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "8d08ee6825b30416c6e41e028380ef36210944d3",
    "date": "2026-07-16",
    "title": "[FPSAN] Revert pure inline assembly instrumentation (#10904)",
    "pr": 10904,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e30883a6c10dbcab63ac2264940e1e1e59aebb9f",
    "date": "2026-07-21",
    "title": "Add fpsan_homomorphic_casts flag (#11005)",
    "pr": 11005,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4a4243f426fb45703a37124bce7e5e2b19c09ac5",
    "date": "2026-07-28",
    "title": "[FPSAN] Mix every discarded downcast bit (#11083)",
    "pr": 11083,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "7d25bd000d6a48818228ee94e395d8f0fb198e34",
    "date": "2026-07-30",
    "title": "[FPSan] Reduce constant payload valuations (#11101)",
    "pr": 11101,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "12771d749ff36382cde7201644cf0d4bf55c0b49",
    "date": "2026-08-04",
    "title": "[FPSAN] Reduce MMA emulation overhead (#11159)",
    "pr": 11159,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "180f3ebdf3880aee5641d77ab911052e8fef0ab1",
    "date": "2026-08-04",
    "title": "[Gluon] Expose FPSan embedding operations (#11170)",
    "pr": 11170,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "c4b6eebae5cf6e413b49d351778160675279963a",
    "date": "2026-08-28",
    "title": "[FPSan] Remove dead helpers and diagnose calls requiring inlining (#11489)",
    "pr": 11489,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "c1ee5d751cea1017fcbaa4d8ab2752068d480933",
    "date": "2026-09-08",
    "title": "[FPSan] Share emulation scratch across all CTAs (#11627)",
    "pr": 11627,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "02f77b2e9d82aaa5b2e35cc67e20e64d3fd41133",
    "date": "2026-09-11",
    "title": "[FPSan] Fix shadow pointer scope for captured TMEM views (#11665)",
    "pr": 11665,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "273fb299a5d4b954ec52924eb173d95fa7c7714c",
    "date": "2026-09-12",
    "title": "[FPSan] Disable Blackwell loop fusion and warp specialization (#11722)",
    "pr": 11722,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "5caf081322fdfc32943a935af721b002145f1987",
    "date": "2026-09-12",
    "title": "[FPSan] Use generic fingerprints for E8M0 inline assembly (#11716)",
    "pr": 11716,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "6a28e790c4306ee7a2479a49447d80b308da1117",
    "date": "2026-09-16",
    "title": "Revert \"[FPSan] Disable Blackwell loop fusion and warp specialization\" (#11827)",
    "pr": 11827,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "072983377d8cdcec4b1e0add05a9875bb618e1f7",
    "date": "2026-09-26",
    "title": "[FPSan] Avoid redundant per-thread work in vectorized scratch layouts (#11974)",
    "pr": 11974,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -169,13 +223,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "865ab2637488",
-  "analyzed_at": "2026-12-08T03:18:48Z",
+  "analyzed_at": "2026-12-08T04:05:05Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

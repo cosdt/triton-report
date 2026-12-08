@@ -3,74 +3,108 @@
  "project": "triton",
  "name": "L2 cache policy 支持",
  "definition": "把 cache_modifier/eviction_policy 重构为 TT_CachePolicyAttr 与 NVIDIA 专用 TTNG_CachePolicyAttr，在 Gluon load/store 与 TMA 操作中暴露 cache_policy，并修复 NVIDIA cp.async 的 fractional policy/ptxas bug 与代码生成。只含 cache policy 相关改动。",
- "what": "把 tt.load/store 的 cache_modifier/eviction_policy 重构为 TT_CachePolicyAttr / TTNG_CachePolicyAttr 属性，在 Gluon 与 NVIDIA 后端中暴露并修复 cp.async 和 TMA 的 L2 cache policy 代码生成。",
+ "what": "把 tt.load/store 的 cache_modifier/eviction_policy 重构为 TT_CachePolicyAttr（及 NVIDIA 专用 TTNG_CachePolicyAttr），在 Gluon 与 NVIDIA 后端中暴露并修复 L2 cache policy 的代码生成。",
  "steps": [
-  "先在 NVIDIA lowering 中把 L2 cache policy 寄存器提升到向量化循环外（#11033）",
-  "IR 层破坏性重构：新增 TT_CachePolicyAttr / TTNG_CachePolicyAttr 替换 tt.load/store 与 TritonGPU 的 cache/evict 字段，并在 Gluon 各后端暴露 cache_policy（#11482）",
-  "NVIDIA cp.async 先禁用 fractional policy 并尊重 cache modifier（#11660），再在 PTX>=9.4 上恢复（#11848）",
-  "修复 fraction 的 PTX 浮点语法问题（#11948）",
-  "为 Gluon TMA 操作支持 cachePolicy 属性并贯通 lowering（#12000）"
+  "先在 NVIDIA LoadStore lowering 中把 L2 policy 寄存器生成提到向量化循环外（#11033）",
+  "在 IR 层新增 TT_CachePolicyAttr / TTNG_CachePolicyAttr 与接口，替换 tt.load/store 及 TritonGPU 的 cache/evict 字段，重构 Combine、RewriteTensorDescriptorToPointer、LowerLoops，并在 Gluon 各后端暴露 cache_policy（#11482）",
+  "NVIDIA cp.async 先禁用 fractional policy 并尊重 cache modifier，随后在 PTX>=9.4 时恢复 fractional policy（#11660、#11848）",
+  "修复 cache-policy fraction 的 PTX 浮点语法（#11948）",
+  "为 Gluon TMA 各操作增加 cachePolicy 属性支持并在 TMALowering 等处透传（#12000）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "#11482 删除了 tt.load/store 的 cache/eviction 字段并新增 TT_CachePolicyAttr，而昇腾 104 个 C++ 文件包含 Triton Dialect.h，TritonAttrDefs.td 又被 triton-ascend-3.6.0.patch 直接修改；ir.cc、core.py、semantic.py、interpreter.py 同样被 patch 修改，合入后昇腾必须 rebase patch 并在自己的 passes 中补对 cachePolicy 属性的读写处理。",
+ "verdict_reason": "#11482 删除了 tt.load/tt.store 的 cache/evict 字段并换成 cachePolicy 属性，还改了 TritonAttrDefs.td、core.py、semantic.py、ir.cc 这些被 Ascend patch 直接修改的文件；昇腾的 TritonToLLVM/TritonToStructured 等 104 个包含 Triton Dialect.h 的文件若引用了旧字段会编译失败，language 侧的 cache_modifier/eviction_policy 语义路径也要跟上。NVIDIA lowering 与 Gluon 部分与昇腾无关。",
  "impact": {
-  "level": "medium",
-  "rationale": "tt.load/store 接口从 cache/eviction 字段变为 cachePolicy 属性，昇腾 C++ passes 和被 patch 的上游文件都需要跟进；但 Gluon/NVIDIA lowering 部分昇腾用不到。",
+  "level": "high",
+  "rationale": "tt.load/store 的 op 接口变化（cache/evict -> cachePolicy）会影响昇腾所有处理 load/store 的 C++ passes 与 Python semantic 路径，且触碰多个被 patch 的上游文件。",
   "kind": "interface",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/lib/TritonToLLVM",
    "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/include/Dialect",
-   "third_party/ascend/lib/Dialect",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/lib/Utils",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/op_dtype_config.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/unittest"
   ],
   "upstream_interfaces": [
-   "tt.load / tt.store 的 cache/eviction 字段（被 TT_CachePolicyAttr 替换）",
-   "TritonAttrDefs.td 新增 TT_CachePolicyAttr 与 DialectCachePolicyInterface",
-   "python/src/ir.cc 属性绑定"
+   "tt.load / tt.store 的 cache/evict 字段被 TT_CachePolicyAttr 取代",
+   "triton.language core.py / semantic.py 的 cache_modifier/eviction_policy 处理",
+   "TritonAttrDefs.td 新增 TT_CachePolicyAttr"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0，本次是破坏性 IR 变更，rebase 时 TritonAttrDefs.td、ir.cc、core.py、semantic.py、interpreter.py 五个被 patch 文件都会冲突。"
+  "context_note": "昇腾基线在 3.6.0，本特性来自 3.9.0；合入前需先经过 3.6→3.9 的累计 rebase，patch 直接修改的 core.py/semantic.py/ir.cc/TritonAttrDefs.td 都在本特性改动范围内。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonAttrDefs.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "rebase 受影响的 patch",
+    "title": "rebase Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "TritonAttrDefs.td、python/src/ir.cc、core.py、semantic.py、interpreter.py 上昇腾的改动要移到新接口（cachePolicy 属性）之上。"
+    "detail": "对 TritonAttrDefs.td、core.py、semantic.py、ir.cc、interpreter.py 的 patch 块按本特性改动重放并解决冲突。"
    },
    {
-    "title": "更新昇腾 C++ passes 对 load/store 的属性访问",
+    "title": "更新 C++ passes 对 load/store 属性的访问",
     "files": [
      "third_party/ascend/lib/TritonToLLVM",
      "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/include/Dialect",
-     "third_party/ascend/lib/Dialect"
+     "third_party/ascend/lib/Utils"
     ],
-    "detail": "凡是读写 getCache()/getEvict() 的地方改为解析 cachePolicy 属性，并确认 ttgir-free 流程下 ttir 层 passes（rewrite_tensor_descriptor_to_pointer、combine 等）上游改动与昇腾 passes 兼容。"
+    "detail": "把所有读取 getCache/getEvict 或 cacheModifier/evictionPolicy 的地方改为读 cachePolicy 属性（TT_CachePolicyAttr），决定昇腾对 cache policy 的映射或忽略策略，保证编译通过且语义不回归。"
    },
    {
-    "title": "核对 Python 侧 cache_modifier/eviction_policy 语义",
+    "title": "对齐 Python language 语义",
     "files": [
      "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/op_dtype_config.py",
      "third_party/ascend/language"
     ],
-    "detail": "确认 semantic.py 新的 cache_policy 参数在昇腾前端被接受并正确透传到 IR，必要时在 op_dtype_config/校验中补处理。"
+    "detail": "跟随 core.py/semantic.py 中 cache_modifier/eviction_policy 新的构造路径（CachePolicy 对象），如有昇腾自定义 op 接受这两个参数需同步。"
    }
   ],
   "tests": [
-   "unittest/Conversion、lit 用例中涉及 load/store 属性的用例",
-   "python 端带 cache_modifier/eviction_policy 参数的单元测试（pytest_ut）",
-   "core.py / semantic.py 相关 patch 的回归测试"
+   "third_party/ascend/unittest 中编译/Conversion 相关 lit 用例（load/store 带 cache_modifier 的用例）",
+   "python 端 unit test：tl.load/tl.store 带 cache_modifier/eviction_policy 在 NPU 上跑通",
+   "重新生成/编译 triton-ascend C++ 确认无编译错误"
   ],
   "risks": [
-   "patch 冲突集中在 5 个文件，rebase 时容易漏掉昇腾自定义属性的合并",
-   "上游 Combine/RewriteTensorDescriptorToPointer 改用 cachePolicy 后，昇腾 ttir 阶段若仍生成旧字段会在 combine 阶段崩溃"
+   "漏改某处旧字段访问导致昇腾 C++ 编译失败",
+   "NPU 对 cache policy 语义与 NVIDIA 不同，若直接映射新属性可能改变默认行为",
+   "3.6→3.9 累计差异使 patch 冲突面大于本特性本身"
   ]
  },
  "range": {
@@ -87,42 +121,48 @@
    "date": "2026-07-24",
    "title": "[NVIDIA] move L2 cache policy register out of the load/store vectorization loop (#11033)",
    "pr": 11033,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "f9f66876174b589677497cf3123f953ca0b45e7e",
    "date": "2026-09-07",
    "title": "[Gluon] Expose rich cache policies (#11482)",
    "pr": 11482,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "9c17b7a4e7b75a07e8906d2ddbb0758119fee3aa",
    "date": "2026-09-09",
    "title": "[Backend] Ignore fractional cache policy for cp.async + respect cache modifier (#11660)",
    "pr": 11660,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "18f4ddc0c8f006a9563a530eddf270ae02c5f6ee",
    "date": "2026-09-18",
    "title": "[NVIDIA] Restore fractional cache policies for cp.async (#11848)",
    "pr": 11848,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "69f74bf35ce97a30bc54d6b0bcf19cc0a5b651d9",
    "date": "2026-09-25",
    "title": "[BAKCEND] Preserve floating-point syntax for cache-policy fractions (#11948)",
    "pr": 11948,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "6c14a3d5e824fcab6e8c4f7ea137ccd839c87140",
    "date": "2026-09-30",
    "title": "[Gluon][NVIDIA] Support L2 cache policies on TMA transfers (#12000)",
    "pr": 12000,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -133,8 +173,7 @@
  "areas": [
   "NVIDIA",
   "GLUON",
-  "BACKEND",
-  "BAKCEND"
+  "BACKEND"
  ],
  "paths": [
   "python/triton/experimental/gluon",
@@ -148,13 +187,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "edaeef1e9f29",
-  "analyzed_at": "2026-12-08T03:19:53Z",
+  "analyzed_at": "2026-12-08T04:06:14Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

@@ -3,75 +3,90 @@
  "project": "triton",
  "name": "tl.atomic_poll 操作",
  "definition": "新增 tl.atomic_poll：由单线程在硬件层自旋轮询、一次 barrier 同步 block，并泛化为支持张量指针、返回同 shape/layout 的布尔张量。含其依赖的 impure inline asm 广播修复与回退；不含通用 atomic 修复。",
- "what": "新增 tl.atomic_poll：由单线程在硬件层自旋轮询内存直到条件满足，一次 barrier 同步整个 block，并泛化为支持张量指针、返回同 shape 的布尔张量；期间尝试修复 impure inline asm 的重复副作用后又回退。",
+ "what": "新增 tl.atomic_poll 操作：由单线程在硬件层自旋轮询并一次 barrier 同步，后泛化为支持张量指针、返回布尔张量；中间的 inline asm 去重修复最终被回退。",
  "steps": [
-  "新增 TT_AtomicPollOp 定义、tl.atomic_poll 前端 API（core.py/semantic.py/Gluon）、NVIDIA/AMD 侧 lowering 与 GSan 插桩（#10723）",
-  "修复非纯 elementwise inline asm 在 layout 重物化下重复产生副作用的问题，引入 owner 执行 + shared memory 广播（#11511）",
-  "把 atomic_poll 从标量指针泛化为张量指针，结果为同 shape/layout 的布尔张量，同步更新 verifier、semantic、解释器、Allocation、GSan（#11540）",
-  "回退 #11511 的 inline asm 副作用去重，仅保留 atomic_poll 用的 broadcast 辅助函数（#11564）"
+  "#10723 新增 TT_AtomicPollOp 定义、tl.atomic_poll 前端 API、AtomicPollOpConversion lowering 及分析/pass 适配。",
+  "#11511 尝试修复非纯 inline asm 在重复执行下的副作用去重，引入共享 broadcast 辅助函数。",
+  "#11540 将 atomic_poll 泛化为支持张量指针，结果为同 shape/layout 的布尔张量，同步更新 verifier、前端、解释器、scratch 分配与 GSan 插桩。",
+  "#11564 回退 #11511 的 inline asm 去重优化，但保留 atomic_poll 使用的 broadcast 辅助函数。"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "该特性在 include/triton/Dialect/Triton 的 TritonOps.td 中新增了 AtomicPollOp 并修改了 inline_asm 的语义文档，同时改了昇腾 patch 直接修改的 core.py、semantic.py、interpreter.py；昇腾若想提供 tl.atomic_poll 或在 rebase 后保持 patch 可应用、语义一致，需补实现或 rebase patch；#11511 的 NVIDIA lowering 部分与昇腾无关。",
+ "verdict_reason": "特性在 include/triton/Dialect/Triton/TritonOps.td 新增了 TT_AtomicPollOp（op/trait 变化会影响包含 Dialect.h 的 104 个昇腾文件），且 core.py、semantic.py、interpreter.py、ir.cc 均被 Ascend patch 直接修改，需要 rebase；同时昇腾若要支持该新 op 需在自己的 TritonToStructured/TritonToLLVM 中补实现。",
  "impact": {
   "level": "medium",
-  "rationale": "新增了 Triton dialect op（AtomicPollOp）和 tl.atomic_poll API，并改动了被昇腾 patch 修改的 core.py/semantic.py/interpreter.py；昇腾要支持该 op 需在语义层和 TritonToStructured/TritonToLLVM 等 lowering 中补实现，否则前端调用会失败；即使暂不支持，rebase 到 3.9 时 patch 也会冲突。",
-  "kind": "interface",
+  "rationale": "TritonOps.td 新增 AtomicPollOp 及广播辅助改动会波及昇腾 C++ 依赖的 Triton dialect；core.py/semantic.py/interpreter.py/ir.cc 被 patch 直接修改，需 rebase patch。昇腾后端无该 op 的 lowering，若不补实现则使用 tl.atomic_poll 的内核在昇腾上会失败。",
+  "kind": "patch",
   "affected_components": [
-   "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/backend/op_dtype_config.py",
-   "third_party/ascend/lib/TritonToStructured",
-   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/patch",
    "third_party/ascend/language",
-   "third_party/ascend/patch"
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToLLVM"
   ],
   "upstream_interfaces": [
-   "TritonOps.td 新增 TT_AtomicPollOp",
-   "python/triton/language/core.py tl.atomic_poll API",
-   "python/triton/language/semantic.py atomic_poll 语义",
-   "python/triton/runtime/interpreter.py atomic_poll 解释执行",
-   "TargetInfoBase::getAtomicSyncScope/getGlobalTimer 接口"
+   "TT_AtomicPollOp / tl.atomic_poll",
+   "getAtomicScratchBroadcastMask",
+   "TritonOps.td 中 inline asm 的 pure 语义文档"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0，core.py/semantic.py/interpreter.py/ir.cc 均被 triton-ascend-3.6.0.patch 直接修改，合入这批改动时需 rebase 这些 patch。"
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾 main 当前对应上游 3.6.0，本特性落在 3.8~3.9 区间，需在整体升级到 3.9 时一并 rebase triton-ascend-3.6.0.patch 对 core.py/semantic.py/interpreter.py/ir.cc 的改动。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "rebase 受影响的 patch",
+    "title": "rebase Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "core.py、semantic.py、interpreter.py、ir.cc 在本特性中被修改，需在升级到 3.9 基线时解决 patch 冲突并保持昇腾原有改动语义。"
+    "detail": "core.py、semantic.py、interpreter.py、ir.cc 上新增了 atomic_poll 相关代码且 #11564 又回退了部分文档改动，需在升级上游时重做这些文件的 patch 合并。"
    },
    {
-    "title": "决定 atomic_poll 支持策略",
+    "title": "决定对 tl.atomic_poll 的支持策略",
     "files": [
+     "third_party/ascend/language",
      "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/backend/op_dtype_config.py",
      "third_party/ascend/lib/TritonToStructured",
      "third_party/ascend/lib/TritonToLLVM"
     ],
-    "detail": "若支持 tl.atomic_poll：在 op_dtype_config 中登记合法 dtype（16/32/64 位整数），并在 ttir 层 lowering 中实现单线程轮询 + block 同步（可映射到昇腾的 atomic 原语与 barrier）；若暂不支持，需在前端给出明确报错而非编译崩溃。"
-   },
-   {
-    "title": "对齐语义层与解释器行为",
-    "files": [
-     "third_party/ascend/language",
-     "third_party/ascend/backend/ascend_interpreter.py"
-    ],
-    "detail": "确保昇腾解释器和语言扩展对 atomic_poll（标量与张量指针、acquire/relaxed 语义、超时）的行为与上游一致。"
+    "detail": "昇腾没有 ttgir lowering 路径，若用户在内核中使用 tl.atomic_poll，需在昇腾自己的 TritonToStructured/TritonToLLVM 中实现该 op 的 lowering，或在 semantic 层显式拒绝并给出清晰报错。"
    }
   ],
   "tests": [
-   "为 tl.atomic_poll 新增昇腾单元测试（标量/张量指针、超时路径）",
-   "跑 third_party/ascend/unittest 下的 pytest_ut/device_ut 回归",
-   "验证 patch rebase 后 lit/pytest 全量通过"
+   "third_party/ascend/unittest 下编译构建通过（C++ 侧 Dialect.h 依赖）",
+   "language 层单元测试回归（core/semantic/interpreter 相关）",
+   "新增 tl.atomic_poll 在昇腾上的行为或报错测试"
   ],
   "risks": [
-   "昇腾硬件无直接等价的单线程自旋轮询原语，lowering 可能需要拆成 atomic load + 循环，性能语义与上游不同",
-   "patch 冲突集中在语义层核心文件，rebase 时容易引入昇腾语义回归"
+   "回退 PR #11564 与 patch 冲突叠加，rebase 时容易误留 #11511 的已被删除的文档/接口",
+   "若不实现该 op 的 lowering，依赖新 API 的用户内核在昇腾上会静默走到未实现的路径而崩溃"
   ]
  },
  "range": {
@@ -88,28 +103,32 @@
    "date": "2026-06-26",
    "title": "[Language] Add tl.atomic_poll operation (#10723)",
    "pr": 10723,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e3727de537f80af2147309ce20b58cdec95d8362",
    "date": "2026-09-01",
    "title": "[BACKEND] Avoid duplicated side effects in inline assembly (#11511)",
    "pr": 11511,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "d66e9c0980615247fa193e52eba8f265fa06f48c",
    "date": "2026-09-02",
    "title": "[BACKEND] Generalize atomic_poll to tensor pointers (#11540)",
    "pr": 11540,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "f4b2da9547fcc6ff8b5e7003ab8ee946be766f63",
    "date": "2026-09-02",
    "title": "[BAKCEND] Revert inline assembly side-effect deduplication (#11564)",
    "pr": 11564,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -120,8 +139,7 @@
  ],
  "areas": [
   "BACKEND",
-  "LANGUAGE",
-  "BAKCEND"
+  "LANGUAGE"
  ],
  "paths": [
   "lib/Analysis",
@@ -135,13 +153,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "74450f965d75",
-  "analyzed_at": "2026-12-08T03:19:31Z",
+  "analyzed_at": "2026-12-08T04:05:53Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

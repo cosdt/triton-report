@@ -3,43 +3,53 @@
  "project": "triton",
  "name": "tl.clamp 支持整数",
  "definition": "让 tl.clamp 从仅支持浮点扩展到支持整数类型。只含该算子类型扩展。",
- "what": "让 tl.clamp 从仅支持浮点扩展到支持整数类型，整型分支在 semantic.py 中展开为 minimum(maximum(x, min), max)。",
+ "what": "让 tl.clamp 从仅支持浮点扩展到支持整数类型，整型时展开为 minimum(maximum(x, min), max)。",
  "steps": [
-  "在 semantic.py 的 clamp 语义中新增整型 dtype 分支并更新前端测试，合入 #12005。"
+  "在 python/triton/language/semantic.py 的 clamp 中加入整型 dtype 分支（#12005），并更新 test_core.py、test_frontend.py 与 Gluon 测试"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动只在 python/triton/language/semantic.py 的 clamp 语义里加整型分支（展开为 minimum/maximum），昇腾 language 直接 import 该模块，功能本身合入即可用；但 semantic.py 被 triton-ascend-3.6.0.patch 直接修改，rebase 时该文件的 patch 需要跟进。",
+ "verdict_reason": "唯一改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，合入时必须 rebase patch；昇腾合入后 clamp 整数支持即可用，无需新增实现。",
  "impact": {
   "level": "medium",
-  "rationale": "改动落在被 Ascend patch 直接修改的 semantic.py 上，上游函数体变化会导致 patch 上下文冲突，需要 rebase，但不需改昇腾逻辑。",
+  "rationale": "semantic.py 是 Ascend patch 直接修改的上游文件，#12005 改动该文件的 clamp 实现会导致 patch 冲突，需要 rebase；逻辑上昇腾 language 直接复用 triton.language.semantic，rebase 后即可获得整数 clamp 能力。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language"
   ],
   "upstream_interfaces": [
-   "python/triton/language/semantic.py (clamp 语义)"
+   "triton.language.semantic.clamp"
   ],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为上游 3.6.0，跟进到含 #12005 的版本时需重打 patch。"
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 当前对应上游 3.6.0，合入该 PR 需先同步到含 #12005 的上游基线并重放 patch。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 semantic.py 部分",
+    "title": "rebase Ascend patch 到含 #12005 的上游",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游同步后重新生成/调整对 python/triton/language/semantic.py 的 patch，确认昇腾对 clamp 相关语义（如有）与新增整型分支不冲突。"
+    "detail": "将 patch 重放到更新后的 python/triton/language/semantic.py，解决 clamp 函数附近的冲突，保留昇腾已有的修改。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 clamp 相关用例",
-   "昇腾 pytest_ut 中的 language 语义测试"
+   "跑 python/test/unit/language/test_core.py 中 clamp 相关测试（昇腾设备上）",
+   "third_party/ascend/unittest 下相关 pytest"
   ],
   "risks": [
-   "若昇腾 patch 也改了 clamp 附近代码，合并后需人工检查整型 clamp 在昇腾后端的展开行为是否正确。"
+   "patch 与 clamp 改动上下文重叠，rebase 时可能漏掉昇腾在 semantic.py 中的自定义分支",
+   "昇腾对 minimum/maximum 整数路径的 op_dtype_config 若有限制，整型 clamp 可能触发 dtype 限制"
   ]
  },
  "range": {
@@ -56,7 +66,8 @@
    "date": "2026-09-29",
    "title": "[Frontend] Support integers in tl.clamp (#12005)",
    "pr": 12005,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -72,13 +83,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0bd9d09e9167",
-  "analyzed_at": "2026-12-08T03:21:01Z",
+  "analyzed_at": "2026-12-08T04:07:20Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

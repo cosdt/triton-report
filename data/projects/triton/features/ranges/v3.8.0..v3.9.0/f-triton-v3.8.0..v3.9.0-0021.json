@@ -3,44 +3,55 @@
  "project": "triton",
  "name": "AMD 独立 codegen 共享库",
  "definition": "把 AMDGCN 代码生成与 ELF 组装打包成独立 LLVM pin 的 triton_amd_codegen 共享库，使 AMD 后端可独立于核心 LLVM 更新，并配套 subarch triple 与 MIR 调度 DAG 生成改进。只含该拆分及配套。",
- "what": "把 AMDGCN 代码生成与 ELF 组装拆成独立 LLVM pin 的 triton_amd_codegen 共享库，并配套 subarch triple、MIR 调度 DAG 生成等 AMD 后端改进。",
+ "what": "把 AMDGCN 代码生成与 ELF 组装拆成独立 LLVM pin 的 triton_amd_codegen 共享库，并配套 subarch triple 与 MIR 调度 DAG 改进。",
  "steps": [
-  "先让 AMD 后端改用带 subarch 的 amdgcn target triple（#11532）",
-  "把 AMDGCN codegen 与 ELF 组装打包成独立 LLVM pin 的 triton_amd_codegen 共享库，核心 LLVM 以 bitcode 传入，并新增 codegen_path knob 与 cmake/CI 配置（#11485）",
-  "把 AMD CodeGen 使用的 LLVM 更新到 d26ff26e，新增 enableFPContraction 并升级 named barrier 地址空间（#11916）",
-  "改进 translate_to_mir 流程，用 MIRDAG DAGBuilder 从 MIR 直接生成调度 DAG，移除旧的 dump_sched_dag 接口（#11251）"
+  "改用带 subarch 的 amdgcn target triple，新增 getAMDTargetTriple/attach_target_triple 接口并更新测试（#11532）",
+  "新增 amdgpu_codegen.cc 共享库与 C ABI，compiler.py 通过 ctypes 加载，新增 TRITON_AMD_CODEGEN_PATH knob、LLVM pin 配置与 CI（#11485）",
+  "AMD CodeGen LLVM 更新到 d26ff26e，改用 enableFPContraction，升级 named barrier 地址空间（#11916）",
+  "用 MIRDAG DAGBuilder 直接从 MIR 生成调度 DAG，删除旧 dump_sched_dag 路径（#11251）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动主体在 AMD 专属路径（third_party/amd、amdgpu_codegen.cc），昇腾不运行；但 #11485 改了顶层 CMakeLists.txt（新增共享库目标），该文件被 triton-ascend-3.6.0.patch 直接修改，升级基线时 patch 需 rebase。",
+ "verdict_reason": "功能本身只在 AMD 后端，昇腾不运行；但 #11485 改了顶层 CMakeLists.txt（新增共享库目标），而该文件被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），rebase 时会冲突，需要重新整理 patch。",
  "impact": {
   "level": "medium",
-  "rationale": "#11485/#11251 对 CMakeLists.txt 与 python/src/llvm.cc 的改动会与 Ascend patch（triton-ascend-3.6.0.patch 修改顶层 CMake 加入 Ascend 目标）冲突，需要 rebase；逻辑上昇腾不使用 triton_amd_codegen、dump_sched_dag 或 TRITON_AMD_CODEGEN_PATH，无需改代码。",
+  "rationale": "CMakeLists.txt 被 Ascend patch 直接修改，上游新增 amdgpu_codegen 共享库等构建目标后需 rebase patch；python/src/llvm.cc 新增 to_bitcode、删除 dumpSchedulingDAG 属于 AMD 专用路径，昇腾不调用，无需逻辑修改。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "仅顶层 CMake 的目标列表附近有文本冲突风险，昇腾不依赖被删除的 dumpSchedulingDAG 接口。"
+  "upstream_interfaces": [
+   "CMakeLists.txt 构建目标新增（triton_amd_codegen）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，合入 3.9.0 时 patch 需整体 rebase，此改动只是其中一处冲突点。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到新 CMakeLists.txt",
+    "title": "rebase triton-ascend patch 到含 triton_amd_codegen 的新 CMakeLists.txt",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-<ver>.patch",
+     "CMakeLists.txt"
     ],
-    "detail": "上游 CMakeLists.txt 新增了 triton_amd_codegen 共享库与 AMD LLVM pin 相关目标，重新应用加入 Ascend 目标的 patch 并确认 dev 版 patch 同步。"
+    "detail": "在上游新增 amdgpu_codegen 共享库目标后重新应用 Ascend 目标的 patch，确认 Ascend 编译目标与新增目标无冲突。"
    }
   ],
   "tests": [
-   "构建 triton-ascend（CMake 配置与编译通过）",
-   "python/triton 的 Ascend 基础 e2e 测试抽样"
+   "完整构建 triton-ascend（dev 构建）确认 CMake 配置与编译通过",
+   "跑 third_party/ascend/unittest 冒烟用例确认无行为变化"
   ],
   "risks": [
-   "如果构建脚本把 AMD codegen 目标设为必选，Ascend-only 构建可能需要额外关闭该目标"
+   "patch 中 Ascend 目标插入点与上游新增目标相邻导致合并冲突，需人工调整位置"
   ]
  },
  "range": {
@@ -57,28 +68,32 @@
    "date": "2026-09-01",
    "title": "[AMD] Use subarchitecture-aware target triples (#11532)",
    "pr": 11532,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "24bb8414f7c34625c8cd8490e5d6e2d66f5cdce3",
    "date": "2026-09-11",
    "title": "[BACKEND] Package separately pinned AMD LLVM codegen (#11485)",
    "pr": 11485,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "6264aa33593b2ff792762fe79bbcdf1e103c2b62",
    "date": "2026-09-23",
    "title": "[AMD] Update CodeGen to triton-lang/llvm-project@d26ff26e (#11916)",
    "pr": 11916,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "43f6091b348e3314b50fd0b47f2e5a9fb9b24d5e",
    "date": "2026-09-29",
    "title": "[AMD] Improve translate_to_mir compilation flow (#11251)",
    "pr": 11251,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -102,13 +117,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "cd878bd3e81a",
-  "analyzed_at": "2026-12-08T03:20:19Z",
+  "analyzed_at": "2026-12-08T04:06:41Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

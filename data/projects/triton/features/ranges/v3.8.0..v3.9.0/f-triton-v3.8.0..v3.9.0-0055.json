@@ -3,32 +3,19 @@
  "project": "triton",
  "name": "AxisInfo 分析修复与增强",
  "definition": "修复并增强 AxisInfo：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 连续性重置、MakeTensorPtr 整除性推导，并让 AxisInfo 提示在内联后保留。只含轴信息分析相关。",
- "what": "修复并增强上游 AxisInfo 轴信息分析（常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 连续性重置、MakeTensorPtr 整除性推导），并让 AxisInfo 提示属性在内联后保留。",
+ "what": "修复并增强 AxisInfo 轴信息分析：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 连续性重置、MakeTensorPtr 整除性推导修复，并让 AxisInfo 提示在内联后保留。",
  "steps": [
-  "让 tt.divisibility/contiguity/constancy 提示在 jit 函数内联后得以保留（#11150）",
-  "为指针 bitcast 增加专门的 AxisInfo 访问器，并收紧 PointerType 解析校验（#11314）",
-  "将 AxisAnalysis 常量传播从 int64_t 改为 APInt，并据此简化 NVIDIA 后端 load/store lowering（#11337）",
-  "修复 masked load 的 constancy 分析，对所有操作数求 gcd（#11548）",
-  "修复 MakeTensorPtrOp/remainder 在结果 group 边界处的 divisibility 计算（#11546）"
+  "内联后保留 AxisInfo 提示：在 TritonInlinerInterface 上实现 handleResult，把 tt.divisibility/contiguity/constancy 复制到内联后的值上（#11150）",
+  "指针 bitcast 专门处理：新增 BitcastOpAxisInfoVisitor，字节宽度变化时重置 contiguity 并 clamp 对齐；PointerType 解析收紧校验（#11314）",
+  "常量传播改用 APInt：constantValue 改为 std::optional<APInt>，新增 ConstantEvaluator 与 IntegerCastOp 访问器，并借此简化 NVIDIA load/store lowering（#11337）",
+  "修复 masked load 的 constancy：对 ptr、mask、other 全部操作数求 gcd，删掉只看 mask 的旧逻辑（#11548）",
+  "修复 MakeTensorPtr/remainder 在 group 边界的 divisibility 计算，结合 contiguity 推导整除性（#11546）"
  ],
  "one_thing": "是",
- "verdict": "不需要",
- "verdict_reason": "改动主体在 lib/Analysis/AxisInfo.cpp 和 NVIDIA 的 LoadStoreOpToLLVM.cpp，昇腾不使用上游 AxisInfo 分析和 TritonGPU lowering，行为变化不会传到昇腾。#11150 的 handleResult 是 TritonInlinerInterface 的纯新增，昇腾跑上游 inliner 可直接受益；#11314 收紧 PointerType 校验属公共 IR 定义（点态类型须为整数/浮点），昇腾使用同一 dialect，行为与上游一致，无需改代码，只需回归验证。",
- "impact": {
-  "level": "low",
-  "rationale": "",
-  "kind": null,
-  "affected_components": [],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": ""
- },
- "adaptation": {
-  "effort": "S",
-  "steps": [],
-  "tests": [],
-  "risks": []
- },
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动主体在 lib/Analysis/AxisInfo.cpp 与 NVIDIA 的 LoadStoreOpToLLVM.cpp，昇腾后端不运行上游 AxisInfo/Allocation/Membar 分析也不用 TritonGPU lowering，这些行为变化传不到昇腾；#11150 的 handleResult 是 TritonInlinerInterface 内部增强（昇腾跑上游 inliner 会直接受益），#11314 的 PointerType 校验收紧只拒绝非法 pointee 类型，不改 op/属性接口，昇腾合入后无需改代码。",
+ "impact": null,
+ "adaptation": null,
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -43,35 +30,40 @@
    "date": "2026-08-09",
    "title": "Preserve AxisInfo hints on inlined jit call results (#11150)",
    "pr": 11150,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "3ca155e005df8807053faa04a194e67594ab46b2",
    "date": "2026-08-14",
    "title": "[AxisAnalysis] Handle pointer element-size bitcasts (#11314)",
    "pr": 11314,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "6606ea06c6ee904aa9ad31cdba491bc1c90b4d1a",
    "date": "2026-08-19",
    "title": "[AxisAnalysis] Perform constant propagation using APInt (#11337)",
    "pr": 11337,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "36cb2499e0e7a61c406efaff1957048f1481cd99",
    "date": "2026-09-02",
    "title": "[Analysis] Account for masked load's `other` constancy (#11548)",
    "pr": 11548,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4af25c84e8cd9672cac1ad2eb4301fe86f612c9a",
    "date": "2026-09-02",
    "title": "[Analysis] Fix remainder divisibility at result group boundaries (#11546)",
    "pr": 11546,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -95,13 +87,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1be1081e5e26",
-  "analyzed_at": "2026-12-08T03:22:49Z",
+  "analyzed_at": "2026-12-08T04:09:00Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

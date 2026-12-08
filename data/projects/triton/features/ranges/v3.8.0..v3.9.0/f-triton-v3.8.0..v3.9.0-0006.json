@@ -3,22 +3,58 @@
  "project": "triton",
  "name": "跨 CTA cluster barrier 与 proxy fence 插入",
  "definition": "完善多 CTA kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：CTA/cluster 作用域区分、mbarrier release/acquire、双缓冲与 allocate 预留、from_cta arrive/expect 语义及若干正确性修复。包含 NVIDIA 多 CTA 同步插入相关改动；不包含 ConSan 对 barrier 的建模。",
- "what": "完善 NVIDIA 多 CTA（cluster）kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：区分 CTA/cluster 作用域 fence、mbarrier 双缓冲与预留、from_ctas 语义及一批跨 CTA 同步正确性修复。",
+ "what": "完善 NVIDIA 后端多 CTA kernel 的 ClusterBarrierInsertion / ProxyFenceInsertion：区分 CTA/cluster 作用域的 fence、mbarrier 双缓冲与预留、from_cta arrive/expect 语义、跨 CTA 同步的正确性修复，并移除 ClusterArrive/ClusterWait op。",
  "steps": [
-  "支持 local_gather 消费多 CTA subslice，并引入 mapDShared 等 lowering 支持（#10559）",
-  "对 warp-specialized 的合成 cluster mbarrier 做双缓冲，避免延迟 CTA 错过 phase（#10669）",
-  "为多 CTA kernel 退出前插入终止 cluster barrier，并让 ConSan 建模 cluster barrier 做死锁检测（#10656）",
-  "ProxyFenceInsertion 区分 CTA 与 cluster 作用域，为跨 CTA 异步操作插入 cluster 级 fence（#10843）",
-  "尝试对所有 mbarrier 发出 .{release,acquire}.cluster（#10922），因性能回退回滚（#10972），再恢复其中正确的跨 CTA 判定并修复谓词/类型（#10975）",
-  "为 WS 原子操作预留 cluster mbarrier（#10914）；新增 mbarrier arrive/expect 的 from_cta 参数并更名 multicast_cta（#10926）",
-  "重写 ProxyFenceInsertion，引入基于 BufferRegionAnalysis 的细粒度别名分析并统一 cluster/CTA 为单 pass（#11128）；新增 mbarrier 生命周期提升 pass 并抽取 MBarrierUtilities（#10727）",
-  "移除 ClusterArrive/ClusterWait op，统一用 ClusterBarrierOp（#11051）；修复 cluster_barrier phase 竞争（#11334）"
+  "支持 local_gather 消费多 CTA subslice，放开 memdesc_subslice 沿 CTA 维切分（#10559）",
+  "对 warp-specialized 合成 cluster mbarrier 做双缓冲并预留 WS mbarrier（#10669, #10914）",
+  "为多 CTA kernel 插入退出前的终止 cluster barrier，并让 ConSan 建模 cluster barrier（#10656）",
+  "ProxyFenceInsertion 区分 CTA/cluster 作用域（#10843），后续用细粒度别名分析重写并统一为单 pass（#11128）",
+  "发出 .release/.acquire.cluster 后因性能回退回滚，再恢复跨 CTA 同步正确性修复（#10922, #10972, #10975）",
+  "为 arrive/expect 新增 from_cta 掩码并把 cta_mask 改名 multicast_cta（#10926）",
+  "新增 HoistMBarrierLifecycle pass，提升 cross-CTA mbarrier init/invalidation 出循环（#10727）",
+  "从 dialect 中移除 ClusterArrive/ClusterWait op，统一用 ClusterBarrierOp（#11051）"
  ],
  "one_thing": "是",
- "verdict": "与昇腾无关",
- "verdict_reason": "改动几乎全部落在 lib/Dialect/TritonNvidiaGPU、TritonNvidiaGPUToLLVM lowering、Membar/Allocation 分析和 Gluon mbarrier（python/triton/experimental），这些都在昇腾用不到的区域内：昇腾无 ttgir 阶段、不跑上游 NVIDIA pass/lowering、不接入 Gluon 与 ConSan。#10926 改的是 TritonNvidiaGPUOps.td（非昇腾依赖的 Triton dialect 头文件），#11128 的 compiler.py 缓存改动配合 NVIDIA 后端测试，不触及昇腾 patch 的 triton.compiler.compiler。",
- "impact": null,
- "adaptation": null,
+ "verdict": "需要适配",
+ "verdict_reason": "绝大部分改动在 TritonNvidiaGPU 的 pass、NVIDIA lowering、ConSan 与 Gluon 中，昇腾不运行；但 #11128 改了 python/triton/compiler/compiler.py（按 PID 缓存 module），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；#11051 删除的 op 在 TritonNvidiaGPU dialect 中，昇腾不依赖。",
+ "impact": {
+  "level": "medium",
+  "rationale": "功能本身是 NVIDIA 专属的 cluster barrier/proxy fence 工作，昇腾没有 ttgir 阶段也不接入 ConSan/Gluon；唯一适配点是被 Ascend patch 修改的 python/triton/compiler/compiler.py 发生了变动（#11128 的 module 缓存），需要 rebase patch，不涉及逻辑改动。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应上游 3.6.0，跨到 3.9.0 时 compiler.py 可能叠加多个特性的改动，patch rebase 需要整体处理。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到包含 #11128 的上游 compiler.py",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "确认 Ascend patch 对 python/triton/compiler/compiler.py 的修改（ASTSource/编译编排相关）在 #11128 引入的按 PID 缓存 module 逻辑之上仍能干净应用，冲突则手工合并，不改变昇腾逻辑。"
+   }
+  ],
+  "tests": [
+   "昇腾后端编译流程冒烟测试（third_party/ascend/backend/compiler.py 相关 pytest）",
+   "third_party/ascend/unittest 下的 pytest_ut / tla_ut 基础用例"
+  ],
+  "risks": [
+   "compiler.py 在 3.8–3.9 区间被多个特性改动，rebase 后需验证昇腾 make_ttir 编排行为不变"
+  ]
+ },
  "range": {
   "from": "v3.8.0",
   "to": "v3.9.0",
@@ -33,126 +69,144 @@
    "date": "2026-06-25",
    "title": "[NVIDIA] Support local gather from multi-CTA subslices (#10559)",
    "pr": 10559,
-   "votes": "复核补入"
+   "votes": "复核补入",
+   "breaking": false
   },
   {
    "sha": "24cefad68d271d594d7d66d86a37e8ab5fe6dcbc",
    "date": "2026-06-27",
    "title": "[NVIDIA] Double-buffer synthetic cluster barriers (#10669)",
    "pr": 10669,
-   "votes": "复核补入"
+   "votes": "复核补入",
+   "breaking": false
   },
   {
    "sha": "8c8f04f6423311f3bee6dfbdccf5c6c38a8550df",
    "date": "2026-07-09",
    "title": "[NVIDIA] Synchronize multi-CTA kernels at exit (#10656)",
    "pr": 10656,
-   "votes": "复核补入"
+   "votes": "复核补入",
+   "breaking": false
   },
   {
    "sha": "fbb15d2d5efb21c6c7890b7e1d3057a3083264e7",
    "date": "2026-07-13",
    "title": "[NVIDIA] Use cluster proxy fence for multi-CTA CLC (#10843)",
    "pr": 10843,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "56cac4e804f7d71f56e1f74bcd8889bbd6a58eac",
    "date": "2026-07-17",
    "title": "[BACKEND] Emit .{release,acquire}.cluster in barrier ops (#10922)",
    "pr": 10922,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "777b12dd6a3e8e60da5194fee8182a75482e7365",
    "date": "2026-07-17",
    "title": "[NVIDIA] Allocate WS mbarriers for atomic ordering (#10914)",
    "pr": 10914,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "96bc7e783a19958182794f477d5f72f9a77d5924",
    "date": "2026-07-19",
    "title": "[BACKEND] Revert cluster-scoped ordering for all mbarriers (#10972)",
    "pr": 10972,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "63f3fd78b7f871cf3ba25e409422e902e7d8eca5",
    "date": "2026-07-20",
    "title": "[BACKEND] Several cross-CTA synchronisation fixes (#10975)",
    "pr": 10975,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "ed9deeb5860bc20f2dd41d1a9357e54c223b81b6",
    "date": "2026-07-21",
    "title": "[MultiCTA] Add `from_ctas` to arrive / expect (#10926)",
    "pr": 10926,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "2062702ea69d77cf3b39c32a2eb87cb6b889d0d9",
    "date": "2026-08-12",
    "title": "[NVIDIA] Make ProxyFenceInsertion better (#11128)",
    "pr": 11128,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "310241f824a4d8c80305f1b60d773c5e2f098003",
    "date": "2026-08-13",
    "title": "[TRITONGPU][NVIDIA] Hoist cross cta mbarrier invalidation/initialization out of loops (#10727)",
    "pr": 10727,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "9f81dba970af15ce61f8a91a8b44d52bec231584",
    "date": "2026-08-13",
    "title": "[DIALECT][NVIDIA] Remove ClusterArrive and ClusterWait operations from the Triton NVIDIA GPU dialect (#11051)",
    "pr": 11051,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "e94782fb9de49a834cd64a36cbcba4dfd99c881b",
    "date": "2026-08-17",
    "title": "[NVIDIA] Fix phase race in cluster_barrier (#11334)",
    "pr": 11334,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "dff2f7d03532e9ca0598c728c60c204ae7555fc9",
    "date": "2026-08-22",
    "title": "[MEMBAR] process share mem dependency for op with scratch buffer (#11396)",
    "pr": 11396,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "c55f21c069e662133a20252af52fbd45e73528bc",
    "date": "2026-08-23",
    "title": "[MEMBAR] Track aliased shared memory effects (#11411)",
    "pr": 11411,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "5c955485e4b8f9f44d0a9d2f17c8ca37f35d2196",
    "date": "2026-08-24",
    "title": "[MEMBAR] Improve cross CTA membar handling missing ops (#11401)",
    "pr": 11401,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "c0901bf1cc481116a54df08bad5721ec60393965",
    "date": "2026-08-26",
    "title": "[Membar] Preserve memory state across relaxed cluster barriers (#11462)",
    "pr": 11462,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "2db093e69e8c94d718969d4c1693802b6aad974d",
    "date": "2026-08-28",
    "title": "[MEMBAR] Add cross-CTA load/store and gather/scatter utilities for improved memory access handling (#11479)",
    "pr": 11479,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -181,13 +235,13 @@
  ],
  "confidence": 0.93,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "5d06660f5261",
-  "analyzed_at": "2026-12-08T03:19:04Z",
+  "analyzed_at": "2026-12-08T04:05:22Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

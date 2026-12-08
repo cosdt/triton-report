@@ -3,69 +3,68 @@
  "project": "triton",
  "name": "解释器与 GPU 语义对齐",
  "definition": "让解释器行为与编译版一致：int1 回绕、整数归约/直方图溢出回绕与 bin 边界、原生 FMA、umulhi、位取反、tf32 舍入、while 条件求值、atomic_load/store 参数修复。只含解释器改动。",
- "what": "让 TRITON_INTERPRET 解释器在 int1 回绕、整数归约/直方图、FMA、umulhi、位取反、tf32 舍入、while 条件、atomic_load/store 等行为上与 GPU 编译结果一致。",
+ "what": "让 TRITON_INTERPRET=1 的解释器在 int1 回绕、整数归约/直方图溢出与 bin 边界、umulhi、位取反、FMA、tf32 舍入、while 条件求值、atomic_load/store 等行为上与 GPU 编译版一致。",
  "steps": [
-  "修正 int1 加减回绕语义（#10923）",
-  "修正直方图 bin 边界（#11194）",
-  "修正 umulhi 有符号操作数（#11390）与无符号位取反（#11210）",
+  "修复解释器 int1 加减回绕（#10923）",
+  "修复 histogram 把等于 num_bins 的值计入最后一个 bin（#11194）",
+  "修复 umulhi 有符号操作数与无符号位取反（#11390、#11210）",
   "修复 while 循环中 tl.condition 未求值（#11403）",
-  "先用 Fraction 实现 fma 精确舍入（#11424），后改为 interpreter.cc 中原生 fma_fp32/fma_fp64（#11641）",
-  "修复整数归约溢出回绕（#11531）、atomic_load/store 参数不匹配（#11676）、host descriptor 的 tf32 舍入（#11751）"
+  "修复 tl.fma 双重舍入：先用 Fraction 精确模拟，再改为 C++ interpreter.cc 中的原生 fma_fp32/fma_fp64（#11424、#11641）",
+  "修复整数归约溢出抛 OverflowError、atomic_load/store 参数数量不匹配、host TensorDescriptor 的 tf32 舍入（#11531、#11676、#11751）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "10 个 PR 中至少 8 个直接修改 python/triton/runtime/interpreter.py，而该文件被 triton-ascend-3.6.0.patch 直接修改；昇腾有自己的 ascend_interpreter.py，合入时必须 rebease 该 patch 并确认语义修复与昇腾解释器路径兼容。#11641 还新增了 interpreter.cc 的 fma 绑定（python/src），昇腾绑定建在上游 C++ API 之上。",
+ "verdict_reason": "改动集中在 python/triton/runtime/interpreter.py（部分配套 python/src/interpreter.cc），该文件被 triton-ascend-3.6.0.patch 直接修改，合入上游后需 rebase patch；昇腾有 ascend_interpreter.py 建在上游解释器之上。",
  "impact": {
   "level": "medium",
-  "rationale": "改动落在被 Ascend patch 直接修改的 interpreter.py 上，且 #11641 改了 interpreter.cc 绑定；合入时 patch 必然冲突需 rebase，逻辑本身无需昇腾重写。",
+  "rationale": "所有成员都改 interpreter.py（#11641 还改 python/src/interpreter.cc），而 interpreter.py 是 Ascend patch 直接修改的上游文件；上游在 InterpreterBuilder.binary_op、ReduceScanOpInterface、TensorDescHandle、_fma_fp64 等处的改动可能与昇腾 patch 的解释器适配改动冲突。",
   "kind": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/ascend_interpreter.py",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/ascend_interpreter.py"
   ],
   "upstream_interfaces": [
-   "triton.runtime.interpreter.InterpreterBuilder（binary_op、histogram、umulhi、ReduceScanOpInterface、create_atomic_load/store、create_descriptor_load）",
-   "triton._C.libtriton interpreter 新增 fma_fp32/fma_fp64 绑定"
+   "triton.runtime.interpreter.InterpreterBuilder / ReduceScanOpInterface / TensorDescHandle",
+   "triton._C.libtriton interpreter 的 fma_fp32/fma_fp64 绑定"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "triton-ascend 当前基线为 3.6.0，需先跨越多个上游版本 rebase triton-ascend-3.6.0.patch；解释器相关修复集中在 interpreter.py 单文件，冲突面集中。"
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend-3.6.0.patch 直接修改 python/triton/runtime/interpreter.py，昇腾基线为 3.6.0，需同步 rebase 到 3.9.0。",
+  "patch_hits": [
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新版 interpreter.py",
+    "title": "rebase 解释器相关 patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "解决 Ascend patch 与 #10923/#11194/#11210/#11390/#11403/#11424→#11641/#11531/#11676/#11751 在 interpreter.py 上的冲突，逐 hunk 核对昇腾 patch 的意图是否仍成立。"
+    "detail": "把对 interpreter.py 的 Ascend patch 变基到含 #10923~#11751 的新版本，逐处检查 int1 回绕、归约转换、FMA 原生实现（删除 _fma_fp64）、TensorDescHandle 新增 round_f32_to_tf32 字段等是否与昇腾改动重叠。"
    },
    {
-    "title": "对齐 ascend_interpreter.py 行为",
+    "title": "验证 ascend_interpreter 与原生 FMA 绑定",
     "files": [
-     "third_party/ascend/backend/ascend_interpreter.py"
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/backend/launcher_src",
+     "third_party/ascend/triton_ascend.cc"
     ],
-    "detail": "确认昇腾自己的解释器入口是否复用上游 InterpreterBuilder；对 int1 回绕、直方图、umulhi、fma 等修复做行为验证，必要时同步修改。"
-   },
-   {
-    "title": "验证 C++ 绑定构建",
-    "files": [
-     "third_party/ascend/backend/triton_ascend.cc",
-     "third_party/ascend/backend/ascend_ir.cc"
-    ],
-    "detail": "#11641 在 interpreter.cc 新增 fma 绑定，确认上游 libtriton 重建后昇腾自有绑定编译与链接正常。"
+    "detail": "确认昇腾解释器路径在 fma 走 _interpreter.fma_fp32/fma_fp64 后仍能工作，必要时在昇腾绑定侧补齐或回退到 Python 实现；检查 npu 相关 dtype 与新 binary_op/to_tensor 路径的兼容性。"
    }
   ],
   "tests": [
-   "TRITON_INTERPRET=1 跑上游 test_core.py 中新增的 test_int1_bin_op_wraparound、test_umulhi、test_math_fma_op、test_atomic_load_store",
-   "third_party/ascend/unittest/pytest_ut 中涉及 interpreter 的用例",
-   "昇腾 patch 应用后的完整 dev 构建与 lit 测试"
+   "TRITON_INTERPRET=1 下跑 python/test/unit/language/test_core.py 中新增的 int1 回绕、umulhi、reduce 溢出、fma、atomic_load/store 测试",
+   "third_party/ascend/unittest/pytest_ut 中与解释器相关的用例"
   ],
   "risks": [
-   "patch 冲突高发，rebase 时可能误丢昇腾在 interpreter.py 中的定制逻辑",
-   "Fraction 版 fma（#11424）被 #11641 删除，若昇腾 patch 参考过该实现需改用原生绑定",
-   "解释器修复以 GPU 语义为准，NPU 上 fma/tf32 舍入行为可能与 GPU 不完全一致，需验证而非照搬期望值"
+   "上游删除 _fma_fp64 改走 C++ 绑定，若昇腾 patch 曾依赖该 Python 实现会失效",
+   "patch 与上游在同一函数（binary_op、ReduceScanOpInterface.to_tensor）上的改动冲突，需人工合并"
   ]
  },
  "range": {
@@ -82,70 +81,80 @@
    "date": "2026-07-18",
    "title": "[INTERPRETER] Make int1 add/sub wrap around like the GPU (#10923)",
    "pr": 10923,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "cd513e2798db0f4675b3d1205c8e76eb3381a0b3",
    "date": "2026-08-07",
    "title": "[INTERPRETER] Fix interpreter histogram counting values equal to num_bins (#11194)",
    "pr": 11194,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4d2adc492bcd03db2d7844f17ed0f229a7f57965",
    "date": "2026-08-21",
    "title": "[INTERPRETER] Fix umulhi for signed operands (#11390)",
    "pr": 11390,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "70926d0a76cb2ff01b002ff3319409980ffebed5",
    "date": "2026-08-21",
    "title": "[INTERPRETER] Fix unsigned inversion in the interpreter (#11210)",
    "pr": 11210,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "0bd37f36094f133555bbd6130be9868d9b688351",
    "date": "2026-08-26",
    "title": "[INTERPRETER] Evaluate tl.condition in while loops (#11403)",
    "pr": 11403,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "84741926ac8913b3b8f192f650d49c54d2032493",
    "date": "2026-08-27",
    "title": "[INTERPRETER] Fix double rounding in tl.fma (#11424)",
    "pr": 11424,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "5c88256de5dfd6a64896421a9b4816515144e664",
    "date": "2026-09-01",
    "title": "[INTERPRETER] Fix integer overflow in tl.sum (#11531)",
    "pr": 11531,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e587c2f650fe2c1346f6f56432d3ffb3793dcb27",
    "date": "2026-09-08",
    "title": "[INTERPRETER] Implement fused multiply-add (FMA) for float32 and float64 types (#11641)",
    "pr": 11641,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "8a51a348f1a863c5b0d6a9f06c77902a0bba1705",
    "date": "2026-09-10",
    "title": "[interpreter] fix argument count mismatch in create_atomic_load/create_atomic_store (#11676)",
    "pr": 11676,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "87b82772805aa07cdc484a3242f6bb2fd4cb8ad0",
    "date": "2026-09-14",
    "title": "[INTERPRETER] Honor round_f32_to_tf32 on host tensor descriptor loads (#11751)",
    "pr": 11751,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -164,13 +173,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "95cb61b8bbb3",
-  "analyzed_at": "2026-12-08T03:22:06Z",
+  "analyzed_at": "2026-12-08T04:08:17Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

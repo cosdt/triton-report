@@ -3,20 +3,20 @@
  "project": "triton",
  "name": "AMD scaled matmul 与 compact scales",
  "definition": "让 fp4 scaled_upcast/scaled_dot 在 CDNA4/CDNA5 上支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked Gluon API，并修复 XF32 MFMA、DecomposeAMDScaledBlocked 等路径问题。只含 AMD 缩放矩阵乘相关改动。",
- "what": "让 AMD CDNA4/CDNA5 的 scaled matmul 支持 compact scales 与 MXFP4/MXFP8 缩放转换（新增 scaled_downcast、load_shared_fp4_repacked 等 Gluon/AMD API），并修复 XF32 MFMA、scaled dot 分解等路径问题。",
+ "what": "在 AMD CDNA4/CDNA5（含 GFX1250）上为 fp4 scaled_upcast/scaled_dot 支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked 等 Gluon AMD API，并修复 XF32 MFMA、RDNA 分解、CGA layout 等问题",
  "steps": [
-  "#10979、#11442：让 fp4 scaled_upcast 在 CDNA4/CDNA5 上支持 compact scales，放宽 Gluon 检查、扩展 TritonAMDGPU op verifier 与 ScaledUpcastToLLVM lowering",
-  "#11149：新增 Gluon API load_shared_fp4_repacked，从 shared memory 加载 M/N-packed fp4 到 K-packed dot operand layout",
-  "#11377：新增 MXFP4/MXFP8 的 scaled_downcast（新 op ScaledDowncastFp4/Fp8、CastFpOpInterface 泛化、Gluon API）",
-  "#11443：修复 CDNA5 上 scaled_dot scales 的 CGA layout 处理，收紧 DotScaledOp verifier",
-  "#11613、#11629：修复 AccelerateMatmul 转置丢 k_pack 标志的崩溃，并让 RDNA 改走 DecomposeAMDScaledBlocked 分解路径",
-  "#11470、#11657：新增并按架构导出 scaled_upcast_fp4 的 scale layout 推导 helper，统一 verifier 与 infer 逻辑",
-  "#11727、#11783：修复 XF32 MFMA 小 K 越界问题并在 CDNA3 tf32 matmul 中保留 NaN",
-  "#11909：dot 分解时直接生成合法 packed scaled_upcast 布局，新增 EfficientLayoutOpInterface"
+  "放宽 fp4 scaled_upcast 的 scale 形状检查并在 TritonAMDGPU op 定义/verifier/lowering 中支持 compact scales（#10979）",
+  "Gluon 新增 load_shared_fp4_repacked，支持从 shared memory 加载 K-packed fp4 到 MFMA/WMMA dot operand layout（#11149）",
+  "新增 ScaledDowncastFp4/Fp8 op 及其 lowering，并在 Gluon 中提供 scaled_downcast（#11377）",
+  "CDNA4 scaled_upcast lowering 支持 compact scales 并修复寄存器维度零基导致的越界（#11442）",
+  "修复 scaled_dot scales 的 CGA layout 处理，收紧 DotScaledOp verifier 并提取共享 infer 函数（#11443）",
+  "AccelerateMatmul 转置 dot_scaled 时传递 lhs/rhs_k_pack 标志，RDNA 改走 DecomposeAMDScaledBlocked（#11613、#11629）",
+  "新增 get_scaled_upcast_fp4_scale_layout 布局 helper 并按架构导出（#11470、#11657）",
+  "修复 XF32 MFMA 小 K 越界与 TF32 NaN 保留（#11727、#11783）"
  ],
- "one_thing": "是",
+ "one_thing": "不是：主线是 AMD fp4 scaled matmul 的 compact scales 与 Gluon API，但混进了 XF32 MFMA 小 K 越界修复（#11727）和 TF32 NaN 保留（#11783）等独立的 AMD 精度修复",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动全部落在 AMD 专属的 third_party/amd、TritonAMDGPU dialect、Gluon（python/triton/experimental/gluon）以及 lib/Dialect/TritonGPU 的 AccelerateMatmul pass；昇腾没有 ttgir 阶段、不运行 TritonGPU pass、不接入 Gluon，EfficientLayoutOpInterface 也只加在 TritonGPU 侧。",
+ "verdict_reason": "改动几乎全部落在 third_party/amd、TritonAMDGPU dialect/lowering 和 Gluon AMD 模块（python/triton/experimental/gluon），昇腾不接入 Gluon 和 AMD 后端；#11613/#11909 触及的 AccelerateMatmul.cpp、Gather/Reshape 的 EfficientLayoutOpInterface 属于 TritonGPU 层 pass 与 ttgir 层接口，昇腾没有 ttgir 阶段，不运行这些 pass；被改的上游文件中没有被 Ascend patch 直接修改的。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -33,84 +33,96 @@
    "date": "2026-07-20",
    "title": "[AMD][GLUON] Allow compact scales for fp `scaled_upcast' (#10979)",
    "pr": 10979,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "1e06ced702941bdfa9070042cc6c8e01935ed4ef",
    "date": "2026-08-03",
    "title": "[AMD][Gluon] Add `load_shared_fp4_repacked` in Gluon (#11149)",
    "pr": 11149,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "87cc744f7da242838d15059d006daa7970c54d42",
    "date": "2026-08-21",
    "title": "[AMD][GLUON] Add scaled_downcast for MXFP4/MXFP8 (#11377)",
    "pr": 11377,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "2419165d7985d57c9a12333f481a0c01afffd260",
    "date": "2026-08-25",
    "title": "[AMD] Allow compact scales in scaled_upcast on CDNA4 (#11442)",
    "pr": 11442,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4313a23cc565aea332ea3876411733a1f1cba9e8",
    "date": "2026-08-25",
    "title": "[AMD][GLUON] Fix and simplify CGA layout handling of scaled_dot scales (#11443)",
    "pr": 11443,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "20601f01437c2e84b1a6b845ce7219b1d66c606a",
    "date": "2026-09-06",
    "title": "[AccelerateMatmul] Forward lhs/rhs_k_pack flags when transposing a scaled dot (#11613)",
    "pr": 11613,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "07f19f148e065e527d72160c7782bade58f9fc82",
    "date": "2026-09-07",
    "title": "[AMD] Use AMD dot_scaled decomposition path for RDNA (#11629)",
    "pr": 11629,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "27d35bfaf2f1431c172629488cf84bd6c1cb139a",
    "date": "2026-09-08",
    "title": "[AMD][GLUON] Add helper for scaled_upcast fp4 layout (#11470)",
    "pr": 11470,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "8eaca83b5a185f1e265341f900912befbc5e025f",
    "date": "2026-09-12",
    "title": "[AMD] Fix XF32 MFMA lowering for small K (#11727)",
    "pr": 11727,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e9c94a3f2bb1a0f04ed2cfc11a8f9e851bb7d062",
    "date": "2026-09-17",
    "title": "[AMD][Gluon] Export scaled_upcast layout helper for every supported arch (#11657)",
    "pr": 11657,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e9e7b2ba5622e34e86b4f02c2a4d26bcf9e954b3",
    "date": "2026-09-18",
    "title": "[AMD] Preserve NaNs in AMD TF32 matmuls (#11783)",
    "pr": 11783,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "23b7630da4bee9c0326b9c27721ad6c26bab0433",
    "date": "2026-09-30",
    "title": "[AMD] Emit packed scaled_upcast layout for dot decomposition (#11909)",
    "pr": 11909,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -136,13 +148,13 @@
  ],
  "confidence": 0.97,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6cbde0ecf36d",
-  "analyzed_at": "2026-12-08T03:19:53Z",
+  "analyzed_at": "2026-12-08T04:06:16Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

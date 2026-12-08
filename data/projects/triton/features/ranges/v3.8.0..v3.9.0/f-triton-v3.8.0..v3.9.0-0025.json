@@ -3,70 +3,98 @@
  "project": "triton",
  "name": "前端类型提升语义统一",
  "definition": "统一标量/张量二元运算、除法取模对低比特浮点、tl.minimum/maximum constexpr 参数与 bf16 提升的类型提升规则（含 BC-breaking 调整），为 cumsum/cumprod 增加 dtype 参数。不含 softmax keep_dims 改动。",
- "what": "统一前端 semantic/core 的类型提升规则：低比特浮点除法取模提升 fp32、scalar-tensor binop 直接采用张量类型、min/max 与 constexpr 不再过早 to_tensor、删除过时的 bf16 提升，并给 cumsum/cumprod 加 dtype 参数。",
+ "what": "统一前端类型提升语义：标量-张量二元运算统一规则、删除 div/mod 与 bf16 的过时 float32 提升规则、修复 minimum/maximum 的 constexpr 提升和 constexpr 过早 to_tensor，并为 cumsum/cumprod 增加 dtype 参数。",
  "steps": [
-  "先修复 fp8 等低比特浮点在除法/取模下不提升 float32 的问题（#10883）",
-  "统一 scalar 与张量二元运算的提升语义，删除 div/mod 的特殊分支（#11121）",
-  "修复 tl.minimum/tl.maximum 对 constexpr 参数的类型提升（#11472）",
-  "删除过时的 bfloat16→float32 提升规则，给 cumsum/cumprod 增加 dtype 参数，NVIDIA 后端补 bf16 元素操作（#11473）",
-  "修复 constexpr 在进入 semantic 前被过早 to_tensor 的问题，semantic 新增 _cast_to_computation_type 与 ternary_op_type_checking_impl（#11913）"
+  "#10883 先在 semantic.py 中把 fp8 的除法/取模提升到 float32，并补文档和单测",
+  "#11121 统一 scalar-tensor binop 的提升语义：直接采用张量类型，并删除 div/mod 的 float32 特殊分支",
+  "#11472 修复 tl.minimum/tl.maximum 的提升，constexpr 不再被提前转成 float32 tensor",
+  "#11473 移除 bf16→fp32 自动提升，cumsum/cumprod 增加 dtype 参数（#11473，NVIDIA 侧顺带补 BF16 元素操作）",
+  "#11913 修复 constexpr 过早 to_tensor：core.py/math.py/gluon 改用 _unwrap_if_constexpr，semantic 新增 _cast_to_computation_type 与 ternary_op_type_checking_impl"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "改动全部落在昇腾直接依赖且被 triton-ascend-3.6.0.patch 直接修改的 core.py/math.py/semantic.py/standard.py；其中删除 bf16 提升、div/mod 不再特殊提升 fp32、constexpr 语义传参是 BC-breaking 的默认行为变化，昇腾 patch 与 language 扩展（import core/semantic）需要 rebase 并验证行为。",
+ "verdict_reason": "改动集中在 python/triton/language 的 core/math/semantic/standard.py，这些文件均被 triton-ascend-3.6.0.patch 直接修改且被昇腾 language 扩展直接 import；多处 BC-breaking（div/mod 不再提升 fp32、bf16 不再提升 fp32、minimum/maximum 与 constexpr 提升变化）会改变昇腾 kernel 的默认行为，cumsum/cumprod 的 dtype 参数等新 API 昇腾侧也需要核对语义。",
  "impact": {
   "level": "medium",
-  "rationale": "四个被改的上游文件都带昇腾 patch，且语义变化（bf16 提升删除、constexpr 传原始值进 semantic、cumsum/cumprod 新增 dtype 参数）会改变昇腾 kernel 的类型推断结果，昇腾自己的 op_dtype_config 和 language 扩展需要对照验证。",
+  "rationale": "四个被改的上游前端文件（core.py、math.py、semantic.py、standard.py）都在 Ascend patch 的修改范围内，rebase 必然冲突；同时提升规则的变化是 BC-breaking，昇腾自己的 language 扩展（cann/kernels/tla）和依赖这些 semantic 的代码需要核对并适配新行为。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language",
-   "third_party/ascend/backend/op_dtype_config.py"
+   "third_party/ascend/language/",
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "triton.language.core（minimum/maximum、cumsum/cumprod dtype 参数、_unwrap_if_constexpr）",
-   "triton.language.semantic（binary_op_type_checking_impl、_cast_to_computation_type、ternary_op_type_checking_impl）",
-   "triton.language.standard（_pick_sum_dtype）"
+   "triton.language.semantic 的类型提升规则（computation_type_impl、minimum/maximum 签名）",
+   "triton.language.core 的 minimum/maximum 与 constexpr unwrap 行为",
+   "triton.language.standard 的 cumsum/cumprod dtype 参数",
+   "semantic.py 新增 _cast_to_computation_type / ternary_op_type_checking_impl"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾基线是上游 3.6.0，本特性跨 3.8→3.9，rebase patch 时需连带 3.6→3.8 之间这些文件的其他变化。"
+  "context_note": "昇腾基线对应上游 3.6.0，这批改动落在 3.8..3.9；升级时需先 rebase triton-ascend-3.6.0.patch 中对 core/math/semantic/standard.py 的改动，再验证 BC-breaking 行为变化。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/math.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/standard.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到 core/math/semantic/standard",
+    "title": "rebase 前端 patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "解决昇腾对这四个文件的修改与新提升逻辑的冲突，保持昇腾自有 op 的 dtype 处理与新规则一致。"
+    "detail": "将 patch 中对 core.py、math.py、semantic.py、standard.py 的修改重放到新上游代码上，解决与本特性改动的冲突。"
    },
    {
-    "title": "核对昇腾 language 扩展与 op_dtype_config 的类型提升行为",
+    "title": "核对昇腾 language 扩展的类型提升行为",
     "files": [
-     "third_party/ascend/language/cann",
-     "third_party/ascend/backend/op_dtype_config.py"
+     "third_party/ascend/language/cann/",
+     "third_party/ascend/language/kernels/",
+     "third_party/ascend/language/tla/"
     ],
-    "detail": "删除 bf16 自动提升、div/mod fp32 规则变化后，检查昇腾扩展 op 和 dtype 配置是否依赖旧行为，必要时显式 cast。"
+    "detail": "检查是否有代码依赖旧的 bf16→fp32 或 div/mod→fp32 提升行为、或依赖 minimum/maximum 的 constexpr 语义，按新规则修正；必要时在昇腾 op_dtype_config.py 中对齐。"
    },
    {
-    "title": "验证 NPU 上 bf16/fp8 kernel 的数值与 dtype",
+    "title": "验证 cumsum/cumprod dtype 参数",
     "files": [
-     "third_party/ascend/unittest",
+     "third_party/ascend/language/",
      "third_party/ascend/backend/compiler.py"
     ],
-    "detail": "跑相关 pytest/lit，确认 bf16 cumsum/cumprod、fp8 除法、min/max constexpr 在昇腾后端产出正确 dtype 与结果。"
+    "detail": "确认 standard.py 新签名在昇腾 lowering 下正常工作，昇腾若有覆盖版本需补 dtype 参数。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_frontend.py（上游对应测试移植或复跑）",
-   "third_party/ascend/unittest 下 bf16/fp8 相关 pytest_ut 与 device_ut",
-   "昇腾 e2e kernel 回归（含 cumsum/cumprod、min/max）"
+   "python/test/unit/language/test_frontend.py 与 test_fp8_div_mod_promotion",
+   "third_party/ascend/unittest/pytest_ut 中涉及 dtype/提升的单测",
+   "昇腾端 e2e kernel 测试中含 bf16、fp8、cumsum/cumprod、minimum/maximum 的用例"
   ],
   "risks": [
-   "默认行为 BC-breaking：现有昇腾 kernel 可能因 bf16 不再提升 fp32 而精度下降或编译报错",
-   "constexpr 以原始 Python 值进入 semantic，昇腾扩展 op 若假设已是 tensor 会出错",
-   "cumsum/cumprod 签名变化影响调用方与昇腾 tla/kernels 封装"
+   "BC-breaking 提升规则改变既有昇腾 kernel 的数值行为，用户 kernel 结果精度可能变化",
+   "patch rebase 冲突较多（四个文件），合并出错会导致前端 import 失败",
+   "昇腾低精度（fp8/bf16）后端支持与上游新规则不匹配时可能暴露新的 lowering 问题"
   ]
  },
  "range": {
@@ -83,35 +111,40 @@
    "date": "2026-07-23",
    "title": "[BC Breaking] fix(language): promote fp8 division and modulo to float32 (#10883)",
    "pr": 10883,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "498ecbbcbae5b5b5f52880006fcf3b0d49269898",
    "date": "2026-07-31",
    "title": "[Frontend] Have consistent upcasting semantics for scalar - tensor binops (#11121)",
    "pr": 11121,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "2a179bcd004031d1f29146af460289ca09a3b152",
    "date": "2026-09-10",
    "title": "[BC-Breaking][Frontend] Fix min/max type promotion (#11472)",
    "pr": 11472,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "b8ccfc1d7d564950807e78a0617f433d14f2172e",
    "date": "2026-09-12",
    "title": "[BC-breaking][Frontend] Remove outdated bfloat16 promotion rules (#11473)",
    "pr": 11473,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "2a4c9f1cd3302c5c15590ea305d5ad44a03b2746",
    "date": "2026-09-23",
    "title": "[Frontend] Fix constexprs being prematurely to_tensor'd (#11913)",
    "pr": 11913,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -121,7 +154,6 @@
  ],
  "areas": [
   "FRONTEND",
-  "BC-BREAKING",
   "BC BREAKING"
  ],
  "paths": [
@@ -135,13 +167,13 @@
  ],
  "confidence": 0.93,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "7fa76e509d20",
-  "analyzed_at": "2026-12-08T03:20:48Z",
+  "analyzed_at": "2026-12-08T04:07:09Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

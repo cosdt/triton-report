@@ -3,17 +3,17 @@
  "project": "triton",
  "name": "NVIDIA packed 算术与打包转换指令",
  "definition": "新增 ttng.packed_arith op 与 Gluon packed 算术 API（add2/fma2），并在 Blackwell+ 上用原生打包 BF16/FP8/FP4 转换指令与整数位操作优化转换 lowering。包含 packed 指令的 IR、lowering 与前端暴露；不包含已被回退的 LLVM 标量化 workaround。",
- "what": "在 NVIDIA Blackwell/Rubin 上新增 ttng.packed_arith 打包算术 op、Gluon 前端 API，并用原生打包转换指令优化 BF16/FP8/FP4/S8 的转换 lowering。",
+ "what": "为 Blackwell/Rubin 新增 ttng.packed_arith op、Gluon packed 算术 API（add2/fma2 等），并用原生打包 PTX 指令优化 BF16/FP8/FP4/S8 转换的 lowering。",
  "steps": [
-  "在 TritonNvidiaGPU dialect 新增 ttng.packed_arith op、签名表校验与直接发射 packed PTX 的 lowering，并补 FpSan 插桩 pattern（#11002）",
-  "在 Gluon 中暴露 packed 算术 API（add2/fma2 等），替换原 float2 Python 封装并更新示例（#11084）",
-  "在 Blackwell+ 上改用原生打包 BF16/FP8 转换指令（#11340）",
-  "为 fp4 到 bf16/f16 upcast 添加原生 PTX 实现，替代 inline asm 模拟路径（#11647）",
+  "新增 ttng.packed_arith op、签名表驱动的 verify 和 NVIDIA lowering（PackedArithOpConversion），并在 FpSan 中加插桩 pattern（#11002）",
+  "在 Gluon 中暴露 packed 算术 API（blackwell 的 add2/fma2 等、rubin 的 add4 等），删除手写的 Float2Tensor Python 封装并更新示例（#11084）",
+  "在 Blackwell+ 上用原生打包 BF16/FP8 转换指令替代逐个转换（#11340）",
+  "为 fp4 到 bf16/f16 的 upcast 添加原生 PTX cvt 实现，并给相关 pattern 传入 TargetInfo（#11647）",
   "把 SM90+ 的打包 S8-to-BF16 转换从内联 PTX 改写为 LLVM IR 表达（#11810）"
  ],
- "one_thing": "不是：#11340/#11647/#11810 是三个独立的转换指令优化，只是同属 Blackwell 打包数值转换这一主题，与 packed_arith op 本身并非同一步。",
+ "one_thing": "是——围绕 NVIDIA Blackwell/Rubin 打包算术与打包转换指令这一个主题的 IR、lowering 与 Gluon 暴露几步。",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动全部落在 TritonNvidiaGPU dialect、TritonNVIDIAGPUToLLVM lowering、FpSan 和 Gluon（python/triton/experimental/gluon），昇腾既不接入 Gluon 和上游 sanitizer，也不运行 NVIDIA 专属 lowering；未触及昇腾依赖的 Triton dialect 头文件或 Python 接口，也没有被 Ascend patch 修改的文件。",
+ "verdict_reason": "改动全部落在 TritonNvidiaGPU dialect（include/triton/Dialect/TritonNvidiaGPU）、NVIDIA lowering（third_party/nvidia/lib/TritonNVIDIAGPUToLLVM）、Gluon（python/triton/experimental/gluon）和上游 FpSan 中，这些昇腾都不接入；没有触及昇腾依赖的 Triton dialect 头文件、triton.language 或运行时，也没有被 Ascend patch 修改的文件。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -30,35 +30,40 @@
    "date": "2026-07-28",
    "title": "[NVIDIA] Add packed arithmetic operation (#11002)",
    "pr": 11002,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "07a1b120fc47bddb859c641772b2ae0ca0ae5fae",
    "date": "2026-07-29",
    "title": "[Gluon] Add native packed arithmetic API (#11084)",
    "pr": 11084,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "caba8a558064b495d4b9862d2d942dcec075d0e6",
    "date": "2026-08-18",
    "title": "[NVIDIA] Use native packed BF16/FP8 conversions (#11340)",
    "pr": 11340,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "d79fe6d666ff174a4a182ec157f7d760416b1977",
    "date": "2026-09-08",
    "title": "[BACKEND] Add native upcast fp4 to bf16/f16 (#11647)",
    "pr": 11647,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "43b41e745ae08f06bb990fa46217d346d7c3658d",
    "date": "2026-09-16",
    "title": "[NVIDIA] Express packed S8-to-BF16 conversion in LLVM IR (#11810)",
    "pr": 11810,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -84,13 +89,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8f55dfcbf408",
-  "analyzed_at": "2026-12-08T03:21:48Z",
+  "analyzed_at": "2026-12-08T04:07:59Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

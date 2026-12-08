@@ -3,73 +3,83 @@
  "project": "triton",
  "name": "GSan 竞争检测器增强",
  "definition": "持续增强 GSan：建模 atomic release、mbarrier、多 CTA cluster barrier、PDL/GDC 与 CUDA graph 依赖，新增 write-once 分配与矩形 TMA 访问描述并降低插桩开销。包含 GSan 变换与运行库；不包含 ConSan/FpSan。",
- "what": "持续增强 GSan 竞争检测器：完善 atomic release、mbarrier/cluster barrier、PDL/GDC、CUDA graph 依赖的建模，新增 write-once 分配与矩形 TMA 访问描述以降低开销。",
+ "what": "持续增强上游 GSan 竞争检测器（GSan 变换与运行库）：建模 atomic release、cluster/mbarrier、PDL/GDC 与 CUDA graph 依赖，并新增 write-once 分配和矩形 TMA 访问描述以降低开销。",
  "steps": [
-  "改进 atomic release 建模并加固运行库、暴露 kernel warmup（#10677, #10642）",
-  "修复 GSan atomic lowering，引入 AtomicOpInterface 统一判断（#10944）",
-  "把 GDC 操作改为 IR 节点（TT_GridDependencyWaitOp/LaunchDependentsOp），支持 PDL 同步建模，涉及 semantic.py、ir.cc（#11020）",
-  "优化与修复运行库：锁延迟获取、广播寄存器去重、gdc_wait 竞态、mbarrier 相位修复（#11187, #11172, #11199, #11303）",
-  "建模 cluster barrier/mbarrier 并弱化其 acquire-release 语义，新增 gsan.reset()（#11135, #11351, #11342）",
-  "降低插桩开销与扩展分配：矩形 TMA 访问描述符、write-once 分配、fabric 测试跳过（#11297, #11774, #11919）",
-  "支持 CUDA graph 内核依赖图，隐藏参数改为 launch table/index（#12023）"
+  "改进 atomic release 的 vector clock 建模并加固运行库、暴露 kernel warmup（#10677、#10642）",
+  "修复 GSan atomic op 的 lowering：引入 AtomicOpInterface 统一 atomic 处理（#10944）",
+  "把 GDC 操作改为 IR 节点并让 GSan 支持 PDL，重写流同步机制（#11020）",
+  "降低运行与编译开销：每次张量访问只加一次锁、去重广播寄存器（#11187、#11172）",
+  "修复 gdc_wait 与 mbarrier 初始化相关的竞态/相位问题，并弱化 mbarrier 语义（#11199、#11303、#11351）",
+  "建模 cluster barrier 与 mbarrier、改用矩形 TMA 访问描述符（#11135、#11297）",
+  "增加 gsan.reset()、write-once 分配、fabric 能力查询，以及显式 CUDA graph 依赖支持（#11342、#11774、#11919、#12023）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "主体在 GSan（昇腾不接入），但 #11020 在 TritonOps.td 新增 TT_GridDependencyWaitOp 等公共 op 并改了 semantic.py、ir.cc——这两个文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时会冲突；#10944/#11135 还改了公共的 TritonOpInterfaces.td 与 lib/Analysis/Utility.cpp 接口。",
+ "verdict_reason": "GSan 本身昇腾不接入，TritonInstrument dialect、TritonInstrumentToLLVM、GSanLibrary.cu 和 NVIDIA 后端改动都与昇腾无关；但 #11020 改了被 Ascend patch 直接修改的 python/triton/language/semantic.py 和 python/src/ir.cc，#11020/#10944 还在 TritonOps.td 新增 GDC op 并在 TritonOpInterfaces.td 引入 AtomicOpInterface（昇腾 TritonToGraph 依赖 OpInterfaces.h），rebase 时必须处理。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾不运行 GSan，也不需要实现新 GDC op，但 patch 过的 semantic.py、ir.cc 被修改，需要 rebase patch；昇腾 C++ 直接依赖 TritonOps.td 所在的 Dialect.h，op 增删需确认编译通过。",
+  "rationale": "核心改动在昇腾不运行的 GSan 路径，但特性触及被 patch 修改的 semantic.py 和 ir.cc，需要 rebase patch；新增 TT_GridDependencyWaitOp/LaunchDependentsOp 与 AtomicOpInterface 属增量，一般不破坏昇腾编译，但 TritonToGraph 用到 OpInterfaces.h，需确认无回归。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch",
-   "third_party/ascend/lib/Utils",
-   "third_party/ascend/lib/TritonToLLVM"
+   "third_party/ascend/lib/TritonToGraph"
   ],
   "upstream_interfaces": [
-   "TT_GridDependencyWaitOp / TT_GridDependencyLaunchDependentsOp（TritonOps.td）",
-   "AtomicOpInterface（TritonOpInterfaces.td）",
-   "python/triton/language/semantic.py 的 gdc_wait/gdc_launch_dependents 接入",
-   "python/src/ir.cc"
+   "python/src/ir.cc 中新增 GDC op 的绑定",
+   "python/triton/language/semantic.py 中 gdc_wait/griddepcontrol 相关实现",
+   "TritonOpInterfaces.td 新增 AtomicOpInterface",
+   "TritonOps.td 新增 TT_GridDependencyWaitOp / TT_GridDependencyLaunchDependentsOp"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend-3.6.0.patch 直接修改 semantic.py 与 ir.cc，从 3.6.0 升到 3.9.0 时这两个文件的 patch 大概率需要手工 rebase。"
+  "context_note": "triton-ascend-3.6.0.patch 直接修改 semantic.py 与 ir.cc，本特性中 #11020 对这两个文件的改动会造成 rebase 冲突；昇腾当前基线为上游 3.6.0，跳版本合入需一并处理区间内其他对同文件的改动。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase 对 semantic.py、ir.cc 的 patch",
+    "title": "rebase Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "在 #11020 改动（gdc 相关 op 接入、ir.cc 新 op 绑定）之上重放昇腾 patch，解决冲突，保证构建通过。"
+    "detail": "解决 semantic.py 与 ir.cc 上昇腾 patch 与 #11020 改动的冲突，保留昇腾自己的改动同时带入上游新增 GDC op 绑定。"
    },
    {
-    "title": "核对 Triton dialect 增量对昇腾编译的影响",
+    "title": "验证新 op / 接口不影响昇腾编译",
     "files": [
-     "third_party/ascend/lib/TritonToLLVM",
-     "third_party/ascend/lib/Utils",
-     "third_party/ascend/lib/TritonToStructured"
-    ],
-    "detail": "确认昇腾各 pass 对新增 TT_GridDependencyWaitOp/LaunchDependentsOp 与 AtomicOpInterface 的处理：遇未知 op 是否报错；GDC 语义昇腾可不支持，但不应使通用 canonicalize/dce 或 pattern 匹配崩溃；若有 isa<AtomicRMWOp/AtomicCASOp> 式判断，评估是否改用 AtomicOpInterface。"
-   },
-   {
-    "title": "升级基线并回归",
-    "files": [
-     "third_party/ascend/unittest",
+     "third_party/ascend/lib/TritonToGraph/",
      "third_party/ascend/backend/compiler.py"
     ],
-    "detail": "在升级到 3.9.0 基线后跑完整单元测试与 e2e，确认 ttgir-free 编译流程行为不变。"
+    "detail": "确认新增的 TT_GridDependencyWaitOp/LaunchDependentsOp 与 AtomicOpInterface 不破坏 TritonToGraph（依赖 OpInterfaces.h）及昇腾 passes 的编译；若有 op 遍历逻辑需确认对未处理的新 op 有合理行为（如 PDL 相关 op 在昇腾上不生成，可忽略）。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 全量 lit/pytest",
-   "包含 atomics 与 control flow 的 e2e kernel 回归",
-   "确认 triton.language.gdc_wait 在昇腾上按旧行为报不支持而非崩溃"
+   "third_party/ascend/unittest 全量编译与 lit 测试",
+   "昇腾 e2e pytest 回归（确认 ttir 层 passes 不受新 op 接口影响）",
+   "patch 应用干净性验证（dev 与发布 patch 均可无冲突/已解决冲突应用）"
   ],
   "risks": [
-   "rebase 冲突处理不当导致 semantic.py 中昇腾改动丢失",
-   "上游 Utility.cpp 新增 atomicNeedsClusterBarrier 等函数改变了 Membar/Allocation 的公共头，昇腾若间接包含可能编译失败"
+   "patch 冲突解决不当可能丢失昇腾在 semantic.py/ir.cc 中的修改",
+   "若上游后续在 semantic 层默认生成 GDC op，昇腾后端可能遇到不认识的 op"
   ]
  },
  "range": {
@@ -86,105 +96,120 @@
    "date": "2026-06-24",
    "title": "[GSan] Support chaining releases with atomic rmw (#10677)",
    "pr": 10677,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "daacda37177119ead0d5ab17aa1438fa12654102",
    "date": "2026-06-25",
    "title": "[GSAN] Harden runtime and expose kernel warmup (#10642)",
    "pr": 10642,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "068f82ae357b33b077c263678b868284bd1f18ac",
    "date": "2026-07-20",
    "title": "[GSan] Fix GSAN atomic lowerings (#10944)",
    "pr": 10944,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "e957c4546f67d10ca4d6f861b2865509413643d0",
    "date": "2026-07-23",
    "title": "[GSan][IR] Make GDC ops IR nodes, and support PDL in GSan (#11020)",
    "pr": 11020,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "707fc2ca2952084b2bf4aa0fbaeabb97ebd22a08",
    "date": "2026-08-05",
    "title": "[GSan] Lock once per tensor access (#11187)",
    "pr": 11187,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "aaf3c940c54f358038e9862d8f5c3a20c46ec4be",
    "date": "2026-08-05",
    "title": "[GSan] Deduplicate broadcast register accesses (#11172)",
    "pr": 11172,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "d2c7e35a2b91e602a36207aa7e93c90dfd211455",
    "date": "2026-08-07",
    "title": "[GSan] Fix race in gdc_wait handling (#11199)",
    "pr": 11199,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "76940ad348795521b3dc9f6c79acd7309ff924e3",
    "date": "2026-08-12",
    "title": "[GSan] Model cluster synchronization (#11135)",
    "pr": 11135,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "505f6152fed7fc63b3113fe20508bc55d6ff93ee",
    "date": "2026-08-14",
    "title": "[GSan] Fix initial mbarrier phase state (#11303)",
    "pr": 11303,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "3277063a6660954e0e59563f28a77677c12a65d7",
    "date": "2026-08-17",
    "title": "[GSan] Avoid materializing full pointer tensors for TMA accesses (#11297)",
    "pr": 11297,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "a9bb2506d59704dfd4d65907eba4f6d7a7eaa705",
    "date": "2026-08-19",
    "title": "[GSan] Weaken mbarrier semantics (#11351)",
    "pr": 11351,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "ef08c7fc412737f1663dbfc38a8bed3e9fbf82da",
    "date": "2026-08-19",
    "title": "[GSan] Add gsan.reset() (#11342)",
    "pr": 11342,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "2cfa16702a3ad04e3f4d4f34f4791c4ecfcde7e5",
    "date": "2026-09-23",
    "title": "[GSan] Add write_once allocations (#11774)",
    "pr": 11774,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "b7fdaf802b0455004e27ad782c5beb21c6d58660",
    "date": "2026-09-23",
    "title": "[GSan] Skip fabric tests on unsupported devices (#11919)",
    "pr": 11919,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "c5c826de2dc826b644c6da081ba1db6986898c82",
    "date": "2026-10-01",
    "title": "[GSan] Support graphs of kernel dependencies (#12023)",
    "pr": 12023,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -209,13 +234,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "41fc021c7692",
-  "analyzed_at": "2026-12-08T03:18:48Z",
+  "analyzed_at": "2026-12-08T04:05:05Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }

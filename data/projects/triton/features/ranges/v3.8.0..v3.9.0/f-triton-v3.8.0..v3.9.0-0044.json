@@ -3,71 +3,101 @@
  "project": "triton",
  "name": "Gluon 语言持续改进",
  "definition": "Gluon 的持续演进：支持 .glir 离线编译与 GluonASTSource 导出、aggregate 类型参与运算符解析、auto layout 传播用距离消歧、inline asm 描述符操作数、cumsum/cumprod 导出、descriptor reinterpret 公开化与 API 清理（BC-breaking）。不含 AMD/NVIDIA 专属模块工作。",
- "what": "持续改进 Gluon 语言与编译链路：支持 .glir 离线编译与 GluonASTSource 公开导出、aggregate 类型参与运算符解析、auto layout 传播用距离消歧、inline asm 描述符操作数、cumsum/cumprod 导出，以及若干 BC-breaking 的 API 清理。",
+ "what": "围绕 Gluon 语言持续演进：API 清理（移除 multi-CTA 低层指令、废弃 async_load/store 别名、descriptor reinterpret 公开化）、支持 .glir 离线编译与 GluonASTSource 导出、aggregate 运算符分派、auto layout 距离消歧、inline asm 描述符操作数及 cumsum/cumprod 导出。",
  "steps": [
-  "移除低层 multi-CTA 指令并让 @aggregate 类型参与 code_generator 的运算符解析（#10960, #10990）",
-  "BC-breaking 清理 Gluon API：移除 async_load/store 的 bc 别名、_reinterpret 重命名为 reinterpret、允许离线构造 FP4 descriptor（#11112, #11131, #11198）",
-  "让 triton.compile 支持 .glir 源并在 IRSource/stage 中引入 Language.GLUON 与 glir 阶段（#11628）",
-  "为 Gluon 新增带描述符操作数的每线程 inline asm，新增 TTG_InlineAsmOp 与 DialectInlineAsmInterface（#11623）",
-  "改进 auto layout 传播：mayVary 改为 distance，新增 SameResultsType trait 并挂到相关 op（#11685）",
-  "公开导出 GluonASTSource 并在 Gluon 中导出 cumsum/cumprod（#11806, #12007）"
+  "清理破坏性 API：移除低层 multi-CTA 指令（#10960）、彻底废弃 async_load/store 旧别名（#11112）、把 descriptor _reinterpret 重命名为公开 reinterpret（#11131）",
+  "前端语言与 Gluon 语义增强：让 @aggregate 类型参与 code_generator 的运算符解析（#10990），允许离线构造 FP4 descriptor（#11198）",
+  "打通 .glir 离线编译：triton.compile 的 IRSource 识别 .glir 并注册 glir 阶段（#11628），随后公开导出 GluonASTSource（#11806）",
+  "IR 层增强：新增 TTG_InlineAsmOp 与 DialectInlineAsmInterface 支持 inline asm 描述符操作数（#11623）；用 distance 替代 mayVary 改进 auto layout 传播并新增 SameResultsType trait（#11685）",
+  "导出 cumsum/cumprod 便捷函数并补文档与测试（#12007）"
  ],
  "one_thing": "是",
  "verdict": "需要适配",
- "verdict_reason": "特性主体在 Gluon（昇腾不接入），但 #11628 改了被 Ascend patch 直接修改的 compiler.py（IRSource 引入 .glir/Language.GLUON 与 stage 解析扩展），#10990 重写了同样被 patch 修改的 code_generator.py 的 _apply_binary_method，#11685 在 Traits.h/Traits.cpp 新增 SameResultsType trait；昇腾基线是 3.6.0，同步时这些 patch 必须先 rebase 才能编译，逻辑上昇腾后端无需支持 glir 阶段但需确认 make_ttir/ASTSource 路径不受运算符分派重写影响。",
+ "verdict_reason": "成员 PR 修改了被 Ascend patch 直接修改的上游文件：#10990 重写了 code_generator.py 的二元运算符分派，#11628 改了 compiler.py 的 IRSource 与 stage 解析，#11685/#11623 改了 Triton dialect 的 Traits 与 IR 定义（昇腾 104 个文件包含 Dialect.h）；昇腾基于 3.6.0 patch 需 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "主要风险是被 triton-ascend-3.6.0.patch 修改的上游文件（compiler.py、code_generator.py、Traits.cpp）在本区间被改动，patch 需 rebase；TTG_InlineAsmOp、TritonGPU lowering、glir 阶段注册都在昇腾用不到的路径上，无需实现。",
+  "rationale": "code_generator.py、compiler.py、core.py/semantic.py 等 patch 过的文件被修改，rebase 时 patch 冲突风险实在；IR 侧新增 trait/op（SameResultsType、TTG_InlineAsmOp）是纯增量，昇腾 C++ 包含 Triton Dialect.h 但不必然需要改逻辑。",
   "kind": "patch",
   "affected_components": [
    "third_party/ascend/patch",
    "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/lib/Dialect",
-   "third_party/ascend/include/Dialect"
+   "third_party/ascend/lib/Dialect"
   ],
   "upstream_interfaces": [
-   "triton.compiler.compiler.IRSource（Language.GLUON / .glir stage 解析）",
-   "triton.compiler.code_generator._apply_binary_method 运算符分派",
-   "Triton Traits.h/Traits.cpp 新增 SameResultsType trait"
+   "python/triton/compiler/code_generator.py 的 _apply_binary_method 运算符分派逻辑",
+   "python/triton/compiler/compiler.py 的 IRSource / Language / stage 解析",
+   "Triton dialect Traits（新增 SameResultsType）与 TTG_InlineAsmOp"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，同步 3.9.0 时 compiler.py / code_generator.py 的本地 patch 与 #11628 / #10990 大概率冲突，需先 rebase 再验证 make_ttir 与 ASTSource 行为不变。"
+  "context_note": "昇腾基线对应上游 3.6.0，本区间为 3.8.0..3.9.0，实际 rebase 时尚需跨越 3.6→3.8 的其他变更；Gluon 本身昇腾不接入，gluon 目录下的改动无影响。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Traits.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
   "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到 3.9.0",
+    "title": "rebase triton-ascend patch 集到新上游",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "重点解决 compiler.py（IRSource/stage 解析扩展到 glir）和 code_generator.py（_apply_binary_method 重写）上的冲突，保持昇腾对 ASTSource/make_ttir 的修改语义不变。"
+    "detail": "重放对 code_generator.py、compiler.py、core.py、semantic.py、Traits.cpp 的 patch；重点处理 #10990 重写 _apply_binary_method 与 #11628 改 IRSource 后昇腾 patch 中对应 hunk 的冲突。"
    },
    {
-    "title": "确认昇腾后端对 glir/Language.GLUON 的处理",
+    "title": "校验昇腾后端 make_ttir 与编译器接口一致性",
     "files": [
      "third_party/ascend/backend/compiler.py",
      "third_party/ascend/backend/backend_register.py"
     ],
-    "detail": "昇腾后端不注册 stages['glir']，对 .glir 源应自然报不支持；检查 IRSource 的 hash/stage 逻辑变化不破坏 .ttir/.py 源的编译路径。"
+    "detail": "确认 ASTSource/IRSource 与 stage 解析变化后昇腾后端注册仍工作；确认昇腾不需要注册 glir stage（不接入 Gluon）。"
    },
    {
-    "title": "验证 aggregate 运算符分派重写对昇腾 ttir 路径无影响",
+    "title": "编译验证 Triton dialect 新 trait/op 对昇腾 C++ 的影响",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/language"
+     "third_party/ascend/lib/Dialect",
+     "third_party/ascend/lib/TritonToStructured"
     ],
-    "detail": "跑昇腾 language 扩展与常规 kernel，确认 code_generator 的运算符解析重写不改变非 Gluon 路径行为。"
+    "detail": "新增 SameResultsType/TTG_InlineAsmOp 为纯增量，重新编译确认包含 Dialect.h 的 104 个文件无破坏；如昇腾有 op 遍历/switch 需确认不遗漏新 op。"
    }
   ],
   "tests": [
-   "昇腾 patch 应用后全量构建（C++ 编译通过，Traits.h 变更不破坏 104 个包含 Triton Dialect.h 的文件）",
-   "third_party/ascend/unittest 的 pytest_ut / tla_ut / generalization_cases",
-   "常规 triton.compile(.py / .ttir 源) 端到端 kernel 冒烟测试"
+   "python/test/下昇腾适配的单测与 pytest_ut 回归（third_party/ascend/unittest）",
+   "一个最小 @aggregate / binary op 的端到端 kernel 验证 code_generator rebase 后行为",
+   "编译冒烟：包含 Triton dialect 的昇腾 C++ 全量构建通过"
   ],
   "risks": [
-   "code_generator 运算符分派重写引入行为差异，昇腾 patch 中 constexpr/aggregate 相关修改需重新对齐",
-   "同步跨度 3.6.0→3.9.0，本特性之外的上游改动叠加放大 rebase 冲突"
+   "code_generator.py patch 与 #10990 的大规模分派重写冲突，需人工合并并验证昇腾 language 扩展的运算符语义不变",
+   "compiler.py IRSource/stage 改动可能影响昇腾后端对 ASTSource 的使用方式"
   ]
  },
  "range": {
@@ -84,70 +114,80 @@
    "date": "2026-07-20",
    "title": "[Gluon] Remove low-level multi-CTA instructions (#10960)",
    "pr": 10960,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "9d90c62ae81507c624a01d3bb99a6bc17034eac8",
    "date": "2026-07-23",
    "title": "[Gluon] Support aggregate operator dispatch (#10990)",
    "pr": 10990,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "a1af74b25bcc14827c85af6970e83ca259ba5f98",
    "date": "2026-07-30",
    "title": "[Gluon][BC-Breaking] Fully deprecate bc aliases for async_load/store (#11112)",
    "pr": 11112,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "18e7b43799a848c2bc12496e3f022e6d01978194",
    "date": "2026-07-31",
    "title": "[BC Breaking] [Gluon] Rename descriptor reinterpret API (#11131)",
    "pr": 11131,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": true
   },
   {
    "sha": "a41a23d70db92ddea5e34b8de50fb8ce20d85ac2",
    "date": "2026-08-07",
    "title": "[gluon] Allow offline FP4 descriptor construction (#11198)",
    "pr": 11198,
-   "votes": "2/3"
+   "votes": "2/3",
+   "breaking": false
   },
   {
    "sha": "af5988717c8e185dae5e11c6e36794064ad2d3db",
    "date": "2026-09-08",
    "title": "[Frontend] Enable triton.compile for gluon IR (#11628)",
    "pr": 11628,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "4e33d6ddd0d5b497f630fce0335613a630735575",
    "date": "2026-09-10",
    "title": "[Gluon] Add per-thread inline assembly with descriptor operands (#11623)",
    "pr": 11623,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "5cb4ad8e55d522fd3339a10df1cb28bab176fb15",
    "date": "2026-09-10",
    "title": "[Gluon] Improve auto layout propagation (#11685)",
    "pr": 11685,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "84f99580abd493fe2907cb0e8182ab86fcc18493",
    "date": "2026-09-16",
    "title": "[Gluon] Expose GluonASTSource for offline compilation (#11806)",
    "pr": 11806,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   },
   {
    "sha": "90d1c9c419854d1e428cc57de0a72fe24bef589c",
    "date": "2026-09-29",
    "title": "[Gluon] Expose cumprod/cumsum (#12007)",
    "pr": 12007,
-   "votes": "3/3"
+   "votes": "3/3",
+   "breaking": false
   }
  ],
  "layers": [
@@ -158,7 +198,6 @@
  ],
  "areas": [
   "GLUON",
-  "BC-BREAKING",
   "BC BREAKING",
   "FRONTEND"
  ],
@@ -174,13 +213,13 @@
  ],
  "confidence": 0.97,
  "provenance": {
-  "built_at": "2026-12-08T03:50:18Z",
+  "built_at": "2026-12-08T04:14:51Z",
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8428ee839631",
-  "analyzed_at": "2026-12-08T03:22:16Z",
+  "analyzed_at": "2026-12-08T04:08:23Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
-  "analysis_version": 1
+  "analysis_version": 2
  }
 }
