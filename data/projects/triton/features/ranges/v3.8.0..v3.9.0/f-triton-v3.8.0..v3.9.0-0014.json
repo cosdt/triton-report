@@ -1,143 +1,98 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0014",
  "project": "triton",
- "name": "Reshape slice-encoding inference",
- "kind": "improvement",
- "summary": "reshape 中 slice 编码的推断与保留，修复 Gluon DistributedLinearLayout 场景",
+ "name": "CLC（Cluster Launch Control）核心支持",
+ "definition": "在 NVIDIA 后端落地核心 CLC：tile kernel 转 CLC 形式及 lowering pass、自动 warp specialization、结果缓冲布局约束、from_cta mbarrier 语义，并在 triton_kernels matmul 中接入 CLC opt-flags 模式。不含 tensormap 谓词化等 pipeliner 改动。",
+ "what": "在 NVIDIA 后端落地 CLC（Cluster Launch Control）核心支持：tile kernel 转 CLC 形式与 lowering、CLC 的自动 warp specialization、结果缓冲 contiguous layout 约束，并在 triton_kernels matmul 中接入 CLC opt-flags 模式。",
+ "steps": [
+  "添加核心 CLC 支持：新增 TTNG_CLCTryCancelSyncOp、TritonNvidiaGPUToCLCPass 与 LowerCLCPass 及 NVIDIA 编译选项（#11124）",
+  "为 CLC 增加自动 warp specialization：归一化 scf.while 中的 tt.warp_specialize，把分区/调度基础设施泛化到 LoopLikeOpInterface（#11116）",
+  "在 triton_kernels matmul 中添加 CLC opt-flags 模式（#11176）",
+  "为 CLC 模式开启内层 K 循环 warp specialization（#11493）",
+  "要求 CLC 结果缓冲与 mbarrier 使用 contiguous shared-memory layout，校验集中到 trait verifier（#11501）"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "全部改动落在 NVIDIA 后端（third_party/nvidia、TritonNvidiaGPU dialect/passes）、TritonGPU 的 pass 与 trait verifier（mbarrier、warp specialization）以及 triton_kernels 算子库；昇腾没有 ttgir 阶段、不接入 triton_kernels，也不使用 mbarrier/CLC 相关 op，#11501 删除的 verifyBarrierType 等 Utility 函数也不在昇腾依赖范围内。",
+ "impact": null,
+ "adaptation": null,
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-01",
- "last_seen": "2026-09-16",
+ "first_seen": "2026-08-04",
+ "last_seen": "2026-08-30",
  "commits": [
   {
-   "sha": "b75cf6c899908c8ca2e546a7dea921969fe69af3",
-   "date": "2026-07-01",
-   "title": "Support expand-dims reshapes (#10516)",
-   "pr": 10516,
-   "role": "core",
-   "area": "lib/Dialect"
+   "sha": "9f6f9e0866e70f3dd8cde1a3365681916d20401a",
+   "date": "2026-08-04",
+   "title": "[NVIDIA] Add core Triton CLC support (#11124)",
+   "pr": 11124,
+   "votes": "3/3"
   },
   {
-   "sha": "d1126b44549eaf63bf3a2103894629f426c4e491",
-   "date": "2026-07-01",
-   "title": "Generalize broadcast-reduce dot combine (#10545)",
-   "pr": 10545,
-   "role": "related",
-   "area": "lib/Dialect"
+   "sha": "2e5ace0605bd5005da5c907a25de14d9d1707a98",
+   "date": "2026-08-05",
+   "title": " [NVWS][CLC] Add warp-specilaization to CLC (#11116)",
+   "pr": 11116,
+   "votes": "3/3"
   },
   {
-   "sha": "517f94e5c421bb8582a98e976787e7c8cd76dafc",
-   "date": "2026-07-01",
-   "title": "Block forward propagation through efficient reshapes (#10593)",
-   "pr": 10593,
-   "role": "related",
-   "area": "lib/Dialect"
+   "sha": "b0a08963c76edfe690b45fdb689febf4f7556e12",
+   "date": "2026-08-05",
+   "title": "Add CLC mode to triton_kernels matmul (#11176)",
+   "pr": 11176,
+   "votes": "3/3"
   },
   {
-   "sha": "dc267ee15e7188f1077f5507841f0aa765d19971",
-   "date": "2026-07-01",
-   "title": "Replace compiler internal expand dims with reshape (#10555)",
-   "pr": 10555,
-   "role": "related",
-   "area": "lib/Dialect"
+   "sha": "d5349472b7d68a245e9077433b30c8437da3e1ad",
+   "date": "2026-08-28",
+   "title": "[triton_kernels] Enable CLC inner-loop warp specialization (#11493)",
+   "pr": 11493,
+   "votes": "3/3"
   },
   {
-   "sha": "932ceaa2b1b52d5fade0934d561033d2d7bd5ddb",
-   "date": "2026-07-06",
-   "title": "[AMD] CanonicalizePointers: fix asymmetric select on tensor result (#10804)",
-   "pr": 10804,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "3f12c4582f97c2688146a7ebe17197ef5577ba8b",
-   "date": "2026-07-07",
-   "title": "Generalize split and join layout handling (#10749)",
-   "pr": 10749,
-   "role": "core",
-   "area": "lib/Dialect"
-  },
-  {
-   "sha": "1e92b02581262b3f8d1f9987b933da45d79eac63",
-   "date": "2026-07-08",
-   "title": "Partially revert #10516 (#10815)",
-   "pr": 10815,
-   "role": "related",
-   "area": "lib/Dialect"
-  },
-  {
-   "sha": "dda7f27bdf520048bdbcdb53add2e7661aa7932a",
-   "date": "2026-08-13",
-   "title": "[BACKEND] Fix use-after-free in RewriteStore/ScatterPattern (#11288)",
-   "pr": 11288,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "7ff97e310935b4a79794878dbc911f9af25d38d9",
-   "date": "2026-09-02",
-   "title": "[BC BREAKING] Remove zero register bases from blocked layouts  (#11541)",
-   "pr": 11541,
-   "role": "related",
-   "area": "BC BREAKING"
-  },
-  {
-   "sha": "cf1cb9448b101337abdac0084ba2fa440d3d3385",
-   "date": "2026-09-08",
-   "title": "Infer slice encodings for reshapes (#10796)",
-   "pr": 10796,
-   "role": "related",
-   "area": "test/TritonGPU"
-  },
-  {
-   "sha": "661a3467163312f7f52d295b53caa9458b657e0d",
-   "date": "2026-09-09",
-   "title": "Revert \"Infer slice encodings for reshapes\" (#11658)",
-   "pr": 11658,
-   "role": "related",
-   "area": "test/TritonGPU"
-  },
-  {
-   "sha": "16a0089b128e85dbe3f5098847a0091c0a238ce6",
-   "date": "2026-09-16",
-   "title": "Infer slice encodings for legacy reshapes (#11799)",
-   "pr": 11799,
-   "role": "core",
-   "area": "test/TritonGPU"
+   "sha": "95c417addbf71dbbaaa603cacfaea5a199c5dda1",
+   "date": "2026-08-30",
+   "title": "[OPS] Require contiguous layouts for CLC and mbarriers (#11501)",
+   "pr": 11501,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义",
+  "算子库与基准"
+ ],
  "areas": [
-  "AMD",
-  "BACKEND",
-  "BC BREAKING",
-  "lib/Dialect",
-  "test/TritonGPU"
+  "NVIDIA",
+  "NVWS",
+  "CLC",
+  "TRITON_KERNELS",
+  "OPS"
  ],
  "paths": [
+  "lib/Dialect/TritonGPU/Transforms",
+  "include/triton/Dialect/TritonGPU",
+  "third_party/nvidia/lib/Dialect",
+  "test/NVWS",
   "test/TritonGPU",
-  "lib/Dialect",
-  "include/triton",
-  "third_party/amd",
-  "unittest/Dialect",
-  "test/Triton",
-  "python/test",
-  "test/Conversion"
+  "test/TritonNvidiaGPU",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "lib/Dialect/TritonNvidiaGPU/Transforms"
  ],
- "confidence": 0.7,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c027",
-   "c056",
-   "c200"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "f7d22832baed",
+  "analyzed_at": "2026-12-08T03:19:39Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

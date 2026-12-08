@@ -1,125 +1,124 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0026",
  "project": "triton",
- "name": "OptimizeThreadLocality reductions",
- "kind": "perf",
- "summary": "线程局部性归约重写的扩展与误编译修复",
+ "name": "softmax keep_dims 修复与 keyword-only 参数支持",
+ "definition": "修复 tl.softmax 把调用者 keep_dims 透传给内部归约导致的错误归一化，为前端/JIT/解释器增加 keyword-only 参数支持，并恢复已废弃的 keep_dims 关键字以保兼容。只含这条事件链。",
+ "what": "修复 tl.softmax 沿错误轴归一化（内部归约固定 keep_dims=True），恢复已废弃的 keep_dims 关键字以保兼容，并为前端编译器/JIT/解释器增加 keyword-only 参数支持。",
+ "steps": [
+  "#11409 修复 softmax 归一化轴错误：core.py / standard.py 中内部归约硬编码 keep_dims=True 并移除签名中的 keep_dims，删掉 triton_kernels 的变通写法，新增 test_softmax。",
+  "#11430 恢复 tl.softmax / tensor.softmax 的 keyword-only keep_dims=None（已废弃、被忽略，非 None 时发 deprecation warning）。",
+  "#11418 为 code_generator.py、runtime/jit.py、interpreter.py 增加 keyword-only 参数支持，并把 softmax 的 ieee_rounding 改为 keyword-only。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "行为本身昇腾合入即可用，但该特性修改的 code_generator.py、core.py、standard.py、jit.py、interpreter.py 都被 triton-ascend-3.6.0.patch 直接修改，昇腾必须 rebase 这些 patch 才能编译/行为与上游一致；keyword-only 参数支持若昇腾 patch 有自己的参数处理逻辑也可能冲突。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游改动落在被 Ascend patch 直接修改的五个文件上，rebase 时需确认昇腾对 softmax 签名、参数收集和解释器 kwargs 过滤的 patch 不与 keyword-only 支持冲突；昇腾 language 扩展若重载 softmax 也需与新签名对齐。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "tl.softmax / tensor.softmax 签名（keyword-only keep_dims、ieee_rounding）",
+   "code_generator.py kwonlyargs 参数收集",
+   "runtime/jit.py dynamic_func 生成",
+   "interpreter.py kwargs 过滤"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，需先合入到 3.9.0 区间再 rebase patch。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到含 #11409/#11430/#11418 的上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "重放对 code_generator.py、core.py、standard.py、jit.py、interpreter.py 的改动，保留昇腾逻辑并接纳 kwonlyargs 收集与 softmax 新签名。"
+   },
+   {
+    "title": "核对昇腾 language / 后端对 softmax 与 keyword-only 参数的处理",
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "若昇腾有 softmax 重载或自定义参数处理，改为 keyword-only ieee_rounding / keep_dims=None 并固定内部归约 keep_dims=True。"
+   }
+  ],
+  "tests": [
+   "上游 test_standard.py::test_softmax 移植到昇腾 unittest",
+   "带 keyword-only 参数（含 * 分隔）的 kernel 编译与运行",
+   "Ascend interpreter 下 softmax 与 kwonly 参数行为",
+   "全量 pytest_ut / tla_ut 回归"
+  ],
+  "risks": [
+   "patch 冲突解决不当导致 softmax 归一化轴错误复现",
+   "昇腾自有 softmax 变体未同步 keep_dims/ieee_rounding 签名",
+   "解释器路径 kwargs 过滤遗漏 kwonlyargs 导致运行时报错"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-13",
- "last_seen": "2026-09-21",
+ "first_seen": "2026-08-23",
+ "last_seen": "2026-08-24",
  "commits": [
   {
-   "sha": "2c008494e0cb54d0b4bbd8333c56cd59d0558183",
-   "date": "2026-07-13",
-   "title": "[BACKEND] Fix gather locality for larger index tensors (#10838)",
-   "pr": 10838,
-   "role": "related",
-   "area": "BACKEND"
+   "sha": "31b1bf9aed2714af9a816d023b405499e8b27883",
+   "date": "2026-08-23",
+   "title": "[FRONTEND] Fix tl.softmax normalizing along the wrong axis (#11406) (#11409)",
+   "pr": 11409,
+   "votes": "3/3"
   },
   {
-   "sha": "2e1ab9531c2777f774632d88b9cf7f82ff5eaa54",
-   "date": "2026-07-14",
-   "title": "[NFC][BACKEND] Fix CGA layout naming in the backend (#10881)",
-   "pr": 10881,
-   "role": "related",
-   "area": "NFC"
-  },
-  {
-   "sha": "72b9963d16689c8e1371483e4397e0748778b6d7",
-   "date": "2026-08-05",
-   "title": "Fix incorrect reordering in OptimizeThreadLocality (#11186)",
-   "pr": 11186,
-   "role": "related",
-   "area": "lib/Dialect"
-  },
-  {
-   "sha": "eda33d4c252988bc7eccb6d42a7f51f9c3226929",
-   "date": "2026-08-11",
-   "title": "[OptimizeThreadLocality] Handle reduce op outside accumulator loop (#11269)",
-   "pr": 11269,
-   "role": "core",
-   "area": "OptimizeThreadLocality"
-  },
-  {
-   "sha": "e3674d2b8a86c9e4dd859e1710abedcb8d8d54fd",
+   "sha": "78e68216cb64fbb2d683b5ff6905cf81ef7eb3ac",
    "date": "2026-08-24",
-   "title": "[OptimizeThreadLocality] Rewrite the pattern matcher on the reduce path (#11370)",
-   "pr": 11370,
-   "role": "core",
-   "area": "OptimizeThreadLocality"
+   "title": "[FRONTEND] Restore tl.softmax keep_dims argument for BC (#11430)",
+   "pr": 11430,
+   "votes": "3/3"
   },
   {
-   "sha": "f8851de139c8217548db3da9a06df9f879fe724c",
-   "date": "2026-08-29",
-   "title": "[BAKCEND] Temporarily revert thread locality reduction changes (#11516)",
-   "pr": 11516,
-   "role": "related",
-   "area": "BAKCEND"
-  },
-  {
-   "sha": "657a12b0d708dc654005c05420ab7b3b05f3dd2f",
-   "date": "2026-08-29",
-   "title": "[OptimizeThreadLocality] Support rank-one, non-innermost-axis, and cross CTA reduce (#11503)",
-   "pr": 11503,
-   "role": "core",
-   "area": "OptimizeThreadLocality"
-  },
-  {
-   "sha": "70ded9cd47397aebcca3494b54c96f953a90777f",
-   "date": "2026-09-14",
-   "title": "[OptimizeThreadLocality] Handle multi-use thread locality results (#11682)",
-   "pr": 11682,
-   "role": "related",
-   "area": "OptimizeThreadLocality"
-  },
-  {
-   "sha": "4a07b061464ab9a3fd44e4ffe3f018108f4c808c",
-   "date": "2026-09-18",
-   "title": "[TritonGPU] Fixed OptimizeThreadLocality crashes on reduction -> unary loop updates (#11637)",
-   "pr": 11637,
-   "role": "related",
-   "area": "TritonGPU"
-  },
-  {
-   "sha": "591f849d6fdd47f26d1f544d0630e4171df89d38",
-   "date": "2026-09-21",
-   "title": "[TritonGPU] Skip thread-locality rewrite when the accumulator is read in-loop (#11842)",
-   "pr": 11842,
-   "role": "related",
-   "area": "TritonGPU"
+   "sha": "8ce2ac12d21648f0f787ecc7576a26c4b34be3cd",
+   "date": "2026-08-24",
+   "title": "[BC Breaking][FRONTEND] Support keyword-only args in triton (#11418)",
+   "pr": 11418,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "前端语言",
+  "算子库与基准",
+  "运行时与驱动"
+ ],
  "areas": [
-  "BACKEND",
-  "BAKCEND",
-  "NFC",
-  "OptimizeThreadLocality",
-  "TritonGPU",
-  "lib/Dialect"
+  "FRONTEND",
+  "BC BREAKING"
  ],
  "paths": [
-  "lib/Dialect",
-  "test/TritonGPU",
-  "python/test",
-  "lib/Analysis",
-  "lib/Conversion",
-  "third_party/nvidia",
-  "unittest/Dialect"
+  "python/triton/language",
+  "python/test/unit/language",
+  "python/triton/runtime",
+  "python/triton_kernels/triton_kernels/topk_details",
+  "python/test/unit/runtime",
+  "python/triton/compiler"
  ],
- "confidence": 0.8,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c116"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "0d380c157d3d",
+  "analyzed_at": "2026-12-08T03:20:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

@@ -1,99 +1,78 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0037",
  "project": "triton",
- "name": "CLC (cluster launch control)",
- "kind": "new_feature",
- "summary": "引入 CLC 核心 ops 与 lowering，并扩展 CLC 调度的自动 warp specialization 和 kernel 内事件插桩",
+ "name": "AssignCGALayouts / OptimizeCTALocality 取代 PlanCTA",
+ "definition": "用新的 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 取代 NVIDIA 的 PlanCTA，并重组 CUDA 流水线中 CTA layout 分配与优化顺序，修复 batched dot 的 CTA 分配与 BMM warps 分布。不含其他 CTA 相关修复。",
+ "what": "用新的 AssignCGALayouts 与 OptimizeCTALocality 两个 pass 取代 NVIDIA 的 PlanCTA，并重组 CUDA 流水线中 CTA layout 的分配与优化顺序，同时修复 batched dot 的 CTA 分配和小更新 BMM 的 MMAV2 warps 分布。",
+ "steps": [
+  "删除 PlanCTA，新增 AssignCGALayouts.cpp 与 OptimizeCTALocality.cpp 及 Passes.td / Python 绑定，把 layout 重物化辅助逻辑移入 TritonGPU 公共 Utility，并在 NVIDIA compiler.py 中重组流水线（#10325）",
+  "修复 batched dot 的 CGA layout 分配：先按 batch 维分配 CTA，剩余 CTA 再按 M/N 启发式切分，并补 mlir / python 回归测试（#11811）",
+  "修改 getMmaV2WarpsPerCTA，让 MMAV2 warps 沿 batch 维分布以避免重复计算，提升小更新 BMM 性能（#11822）"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "三个 PR 的改动全部落在 lib/Dialect/TritonNvidiaGPU 的 pass、third_party/nvidia/backend/compiler.py 流水线、lib/Dialect/TritonGPU（含 getMmaV2WarpsPerCTA 的 MMAV2 warps 分配）和 lib/Analysis，这些是昇腾用不到的 ttgir/NVIDIA 路径；移入 Utility 的重物化辅助函数只是新增公共函数，昇腾只有 DynamicCVPipeline 用到 Analysis/Utility.h 且不依赖这些新函数，也没有被 Ascend patch 修改的文件受影响。",
+ "impact": null,
+ "adaptation": null,
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-30",
- "last_seen": "2026-09-23",
+ "first_seen": "2026-09-03",
+ "last_seen": "2026-09-16",
  "commits": [
   {
-   "sha": "84cae05df02548bf0bb0a286d65b4943a1acbb2f",
-   "date": "2026-07-30",
-   "title": "[NVIDIA] Fix TMA shared-memory subviews (#11064)",
-   "pr": 11064,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "64c974fda6bac26ec742e3e566e65848ba53b07f",
+   "date": "2026-09-03",
+   "title": "[TRITONGPU] Simplify the PlanCTA and rename it to AssignCTALayouts (#10325)",
+   "pr": 10325,
+   "votes": "3/3"
   },
   {
-   "sha": "9f6f9e0866e70f3dd8cde1a3365681916d20401a",
-   "date": "2026-08-04",
-   "title": "[NVIDIA] Add core Triton CLC support (#11124)",
-   "pr": 11124,
-   "role": "core",
-   "area": "NVIDIA"
+   "sha": "55372482a9b8fdeba056af2ba71a0511b25a8315",
+   "date": "2026-09-16",
+   "title": "[NVIDIA] Fix CGA layout assignment for batched dots (#11811)",
+   "pr": 11811,
+   "votes": "3/3"
   },
   {
-   "sha": "85246adb25f783cf2183f1fd6f84de75f3ce3c9c",
-   "date": "2026-08-05",
-   "title": "[NVWS] Move partition metadata readers to IR (#11181)",
-   "pr": 11181,
-   "role": "related",
-   "area": "NVWS"
-  },
-  {
-   "sha": "2e5ace0605bd5005da5c907a25de14d9d1707a98",
-   "date": "2026-08-05",
-   "title": " [NVWS][CLC] Add warp-specilaization to CLC (#11116)",
-   "pr": 11116,
-   "role": "related",
-   "area": "NVWS"
-  },
-  {
-   "sha": "0aa8bdaec801baa78e68a451b575422f7b0b2d48",
-   "date": "2026-08-07",
-   "title": "[NVIDIA] Update libdevice to the CUDA 12.9 version (#11189)",
-   "pr": 11189,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "1665fa9a96713f0157e5436f247369d83d0a6632",
-   "date": "2026-09-05",
-   "title": "[NVIDIA] Verify TCGen5 MMA instruction constraints (#11595)",
-   "pr": 11595,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "8c1e9b398d67f6c5f1a697de2907f9eea15c9e28",
-   "date": "2026-09-23",
-   "title": "[NVIDIA] Reject empty CGA layouts for two-CTA tensor memory (#11894)",
-   "pr": 11894,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "bde7dafd6cb2abb9ee97439e8e4bf07f0383c16c",
+   "date": "2026-09-16",
+   "title": "[TRITONGPU] Significantly improve BMM perf with small updates (#11822)",
+   "pr": 11822,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "NVIDIA 后端",
+  "编译 pass",
+  "IR 定义"
+ ],
  "areas": [
-  "NVIDIA",
-  "NVWS"
+  "TRITONGPU",
+  "NVIDIA"
  ],
  "paths": [
-  "lib/Dialect",
-  "third_party/nvidia",
-  "include/triton",
-  "test/NVWS",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
   "test/TritonNvidiaGPU",
-  "python/test",
-  "test/TritonGPU",
-  "python/tutorials"
+  "include/triton/Dialect/TritonGPU",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Dialect/TritonGPU/Transforms",
+  "include/triton/Tools",
+  "lib/Analysis"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c084",
-   "c036"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "cdd4db2dcca0",
+  "analyzed_at": "2026-12-08T03:21:36Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

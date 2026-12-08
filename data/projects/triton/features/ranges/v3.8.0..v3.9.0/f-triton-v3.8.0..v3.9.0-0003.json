@@ -1,125 +1,181 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0003",
  "project": "triton",
- "name": "triton_kernels MXFP4 layout conversion",
- "kind": "perf",
- "summary": "Hopper/Blackwell MXFP4 存储布局的高性能直接转换与 out= 转换接口",
+ "name": "FpSan 浮点 sanitizer 增强",
+ "definition": "持续改进 FpSanitizer：支持 inline assembly 与 tl.clampf、修正 payload 窄化/宽化语义、优化 MMA 仿真与 scratch 布局，并向 Gluon 暴露 embed/unembed。包含 FpSan 相关回退与重落地；不包含其他 sanitizer。",
+ "what": "持续增强上游 FpSan 浮点 sanitizer（clamp/inline assembly 支持、payload 语义修正、MMA 仿真与 scratch 优化、向 Gluon 暴露 embed/unembed），并含两次回退与重落地。",
+ "steps": [
+  "支持 tt.clampf 与修正 payload 窄化/宽化语义（#10707, #10627）",
+  "支持 inline assembly 插桩，先落地再回退再 reland（#10857, #10904, #10908）",
+  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关并纳入缓存 key、透传 AMD/NVIDIA 后端（#11005）",
+  "改进 downcast 丢弃位混合与常量 payload 混合常数（#11083, #11101）",
+  "优化 MMA 仿真（去 TMEM scratch 往返）、共享多 CTA scratch、修 shadow pointer 作用域、优化向量化 scratch layout（#11159, #11627, #11665, #11974）",
+  "清理死代码并诊断需内联调用、移除 E8M0 asm 特例、临时关闭又恢复 Blackwell 融合与 warp specialization（#11489, #11716, #11722, #11827）",
+  "向 Gluon 暴露 fpsan embed/unembed 并加 triton_kernels 辅助（#11170）"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "几乎所有改动落在 lib/Dialect/TritonInstrument 的 FpSanitizer、TritonInstrumentToLLVM/FpSanToLLVM、NVIDIA/AMD 后端 compiler.py、Gluon 与 triton_kernels——昇腾均不接入（上游 sanitizer、Gluon、算子库、其他硬件后端均明确不使用）。#11005 仅新增 knobs.compilation.fpsan_homomorphic_casts 开关，昇腾的 knobs.py 不引用该开关，不会导致编译失败或行为不一致。",
+ "impact": null,
+ "adaptation": null,
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
  "first_seen": "2026-06-24",
- "last_seen": "2026-09-08",
+ "last_seen": "2026-09-26",
  "commits": [
   {
-   "sha": "cc0812e3dc0a7243faa424298a9bbe68cf558879",
+   "sha": "9c795a41fc8601acc75cfdf7e63a1f607033ae30",
    "date": "2026-06-24",
-   "title": "Remove obsolete empty pad workarounds (#10623)",
-   "pr": 10623,
-   "role": "related",
-   "area": "python/triton_kernels"
+   "title": "[FPSAN] Support clamp payload semantics (#10707)",
+   "pr": 10707,
+   "votes": "3/3"
   },
   {
-   "sha": "2ddf835cf63ab52507ddd513489915b5b039fd60",
-   "date": "2026-08-21",
-   "title": "[KERNELS] Reduce MXFP4 layout conversion allocations (#11360)",
-   "pr": 11360,
-   "role": "core",
-   "area": "KERNELS"
+   "sha": "70e0929eeb8aa930db3a88404fd0a81ebe8d0c7e",
+   "date": "2026-06-25",
+   "title": "[FPSAN] Make payload downcasts non-homomorphic (#10627)",
+   "pr": 10627,
+   "votes": "3/3"
   },
   {
-   "sha": "cd925d1d15b2a2f02e0a1a2f2018a9726c0c4612",
-   "date": "2026-08-24",
-   "title": "[KERNELS] Convert Hopper and Blackwell FP4 directly to strided layouts (#11387)",
-   "pr": 11387,
-   "role": "core",
-   "area": "KERNELS"
+   "sha": "5e1c7de1077ef6cb844c40d2d088ee93c4f678c2",
+   "date": "2026-07-13",
+   "title": "[FPSAN] Support inline assembly (#10857)",
+   "pr": 10857,
+   "votes": "3/3"
   },
   {
-   "sha": "109194a613933119f72f1dc08bf648cef4efc000",
+   "sha": "3c6bc11c17f2c7e702e1b29695673b2e12eda7c7",
+   "date": "2026-07-16",
+   "title": "reland \"[FPSAN] pure inline assembly instrumentation\" (#10908)",
+   "pr": 10908,
+   "votes": "3/3"
+  },
+  {
+   "sha": "8d08ee6825b30416c6e41e028380ef36210944d3",
+   "date": "2026-07-16",
+   "title": "[FPSAN] Revert pure inline assembly instrumentation (#10904)",
+   "pr": 10904,
+   "votes": "3/3"
+  },
+  {
+   "sha": "e30883a6c10dbcab63ac2264940e1e1e59aebb9f",
+   "date": "2026-07-21",
+   "title": "Add fpsan_homomorphic_casts flag (#11005)",
+   "pr": 11005,
+   "votes": "3/3"
+  },
+  {
+   "sha": "4a4243f426fb45703a37124bce7e5e2b19c09ac5",
+   "date": "2026-07-28",
+   "title": "[FPSAN] Mix every discarded downcast bit (#11083)",
+   "pr": 11083,
+   "votes": "3/3"
+  },
+  {
+   "sha": "7d25bd000d6a48818228ee94e395d8f0fb198e34",
+   "date": "2026-07-30",
+   "title": "[FPSan] Reduce constant payload valuations (#11101)",
+   "pr": 11101,
+   "votes": "3/3"
+  },
+  {
+   "sha": "12771d749ff36382cde7201644cf0d4bf55c0b49",
+   "date": "2026-08-04",
+   "title": "[FPSAN] Reduce MMA emulation overhead (#11159)",
+   "pr": 11159,
+   "votes": "3/3"
+  },
+  {
+   "sha": "180f3ebdf3880aee5641d77ab911052e8fef0ab1",
+   "date": "2026-08-04",
+   "title": "[Gluon] Expose FPSan embedding operations (#11170)",
+   "pr": 11170,
+   "votes": "3/3"
+  },
+  {
+   "sha": "c4b6eebae5cf6e413b49d351778160675279963a",
    "date": "2026-08-28",
-   "title": "[KERNELS] Fuse forward FP4 layout conversion (#11495)",
-   "pr": 11495,
-   "role": "related",
-   "area": "KERNELS"
+   "title": "[FPSan] Remove dead helpers and diagnose calls requiring inlining (#11489)",
+   "pr": 11489,
+   "votes": "3/3"
   },
   {
-   "sha": "7acd3f0bdfb50a746e7a9cc71df80f52555cfa59",
-   "date": "2026-08-28",
-   "title": "[KERNELS] Fuse compact Hopper FP4 inverse layout conversion (#11496)",
-   "pr": 11496,
-   "role": "related",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "e3ed292bbe20de638d8cd63799ad06d24e466aa2",
-   "date": "2026-09-01",
-   "title": "[KERNELS] Allow layout conversion into existing storage (#11504)",
-   "pr": 11504,
-   "role": "core",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "e08ec196b4abae13c40ee73fbffe9ad70db7582c",
-   "date": "2026-09-02",
-   "title": "[KERNELS] Convert between Blackwell FP4 layouts directly (#11563)",
-   "pr": 11563,
-   "role": "related",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "7bbd1ab7c7f2a1cb8d6436d0264367a23ef5ae60",
-   "date": "2026-09-03",
-   "title": "[KERNELS] Consolidate Blackwell FP4 layout metadata and tests (#11576)",
-   "pr": 11576,
-   "role": "related",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "5198bceaf9939c6e1d266d0bc0dc47cface0d2c3",
-   "date": "2026-09-04",
-   "title": "[KERNELS] Accelerate Blackwell and Hopper layout conversions (#11565)",
-   "pr": 11565,
-   "role": "core",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "1fc17492f4d0d57f542e579169add77887748bcc",
+   "sha": "c1ee5d751cea1017fcbaa4d8ab2752068d480933",
    "date": "2026-09-08",
-   "title": "[KERNELS] Add broadcastable MX scale pointer helpers (#11619)",
-   "pr": 11619,
-   "role": "related",
-   "area": "KERNELS"
+   "title": "[FPSan] Share emulation scratch across all CTAs (#11627)",
+   "pr": 11627,
+   "votes": "3/3"
   },
   {
-   "sha": "27964b60119c9d3f1c3aa5ba8fc49173f04cabed",
-   "date": "2026-09-08",
-   "title": "[KERNELS] Keep scale layout shape calculations in integer arithmetic (#11618)",
-   "pr": 11618,
-   "role": "related",
-   "area": "KERNELS"
+   "sha": "02f77b2e9d82aaa5b2e35cc67e20e64d3fd41133",
+   "date": "2026-09-11",
+   "title": "[FPSan] Fix shadow pointer scope for captured TMEM views (#11665)",
+   "pr": 11665,
+   "votes": "3/3"
+  },
+  {
+   "sha": "273fb299a5d4b954ec52924eb173d95fa7c7714c",
+   "date": "2026-09-12",
+   "title": "[FPSan] Disable Blackwell loop fusion and warp specialization (#11722)",
+   "pr": 11722,
+   "votes": "3/3"
+  },
+  {
+   "sha": "5caf081322fdfc32943a935af721b002145f1987",
+   "date": "2026-09-12",
+   "title": "[FPSan] Use generic fingerprints for E8M0 inline assembly (#11716)",
+   "pr": 11716,
+   "votes": "3/3"
+  },
+  {
+   "sha": "6a28e790c4306ee7a2479a49447d80b308da1117",
+   "date": "2026-09-16",
+   "title": "Revert \"[FPSan] Disable Blackwell loop fusion and warp specialization\" (#11827)",
+   "pr": 11827,
+   "votes": "3/3"
+  },
+  {
+   "sha": "072983377d8cdcec4b1e0add05a9875bb618e1f7",
+   "date": "2026-09-26",
+   "title": "[FPSan] Avoid redundant per-thread work in vectorized scratch layouts (#11974)",
+   "pr": 11974,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "插桩与 sanitizer",
+  "编译 pass",
+  "NVIDIA 后端",
+  "运行时与驱动"
+ ],
  "areas": [
-  "KERNELS",
-  "python/triton_kernels"
+  "FPSAN",
+  "GLUON"
  ],
  "paths": [
-  "python/triton_kernels",
-  "python/triton"
+  "lib/Dialect/TritonInstrument/Transforms",
+  "test/TritonGPU",
+  "python/test/gluon",
+  "docs/programming-guide/chapter-3",
+  "third_party/nvidia/backend",
+  "include/triton/Dialect/TritonInstrument",
+  "python/src",
+  "third_party/amd/backend"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c017",
-   "c018"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "865ab2637488",
+  "analyzed_at": "2026-12-08T03:18:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

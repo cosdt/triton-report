@@ -1,102 +1,136 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0010",
  "project": "triton",
- "name": "tl.atomic_load/store and atomic_poll",
- "kind": "new_feature",
- "summary": "新增专用原子读写与自旋轮询前端算子及其全栈下降支持",
+ "name": "atomic_load / atomic_store 新操作",
+ "definition": "新增专用 atomic_load 与 atomic_store 操作替代 atomic_rmw 表达原子读写，贯通前端、IR、lowering、sanitizer 与解释器，lowering 改为 inline asm 并支持 128 位向量化。不含 atomic_poll。",
+ "what": "新增专用 atomic_load/atomic_store 操作替代 atomic_rmw 表达原子读写，贯通前端、IR、lowering、sanitizer 与解释器，并把 lowering 改为 inline asm、支持 128 位向量化。",
+ "steps": [
+  "#11591 定义 TT_AtomicLoadOp/TT_AtomicStoreOp 与 AtomicOpInterface，加入 tl.atomic_load/atomic_store 前端语义、interpreter 支持，并在 TritonGPUToLLVM/GSan/AMD/NVIDIA 中新增转换和更新相关分析 pass。",
+  "#11650 修正 atomic_load 在 TritonGPUToLLVM lowering 中 fence 的插入位置，并更新 AMD/GSan 测试 CHECK。",
+  "#11821 在 TargetInfoBase 新增 loadRelaxed/storeRelaxed 等接口，把 atomic_load/store 的 lowering 改为 inline ptx/asm，修复挂起 miscompile 并支持 128 位向量化。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "#11591 在 TritonOps.td 新增了 op 与 AtomicOpInterface，并在被昇腾 patch 修改的 core.py、semantic.py、interpreter.py 中加入 tl.atomic_load/atomic_store；昇腾后端在 ttir 层用自己的 TritonToStructured/TritonToLLVM，需要为新 op 补转换，否则用户写 tl.atomic_load 会在昇腾上编译失败。而 #11650/#11821 只改 TritonGPUToLLVM 与 NVIDIA/AMD lowering，昇腾用不到。",
+ "impact": {
+  "level": "medium",
+  "rationale": "新 op 进入 Triton dialect 且前端默认暴露 tl.atomic_load/atomic_store，昇腾的编译流程和 C++ passes（104 个文件含 Dialect.h）必须能处理新 op，否则 rebase 到 3.9 后编译失败或运行时报 unimplemented；同时 core.py/semantic.py/interpreter.py/ir.cc/RegisterTritonDialects.h 与 patch 冲突需 rebase。",
+  "kind": "code",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/Utils",
+   "third_party/ascend/language",
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "TT_AtomicLoadOp / TT_AtomicStoreOp (TritonOps.td)",
+   "AtomicOpInterface",
+   "tl.atomic_load / tl.atomic_store (triton.language)"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend-3.6.0.patch 直接修改了 core.py、semantic.py、interpreter.py、ir.cc、RegisterTritonDialects.h，本次改动落在同一批文件，rebase 到 3.9 时需处理冲突。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在昇腾 lowering 中支持新 op",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/Utils"
+    ],
+    "detail": "为 TT_AtomicLoadOp/TT_AtomicStoreOp 增加 pattern 或在 triton_to_structure 等阶段将其转换为昇腾已有的原子读表示，复用现有 atomic_rmw 的处理路径。"
+   },
+   {
+    "title": "语义/前端与 patch rebase",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/language"
+    ],
+    "detail": "rebase core.py/semantic.py/interpreter.py/ir.cc/RegisterTritonDialects.h 上的 patch，按需为 atomic_load/atomic_store 补 dtype 配置和昇腾 language 透出。"
+   },
+   {
+    "title": "补测试",
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "增加 atomic_load/atomic_store 在昇腾上的编译与端到端正确性测试。"
+   }
+  ],
+  "tests": [
+   "test_unit_atomics / core atomic 相关 pytest",
+   "third_party/ascend/unittest 下新增 atomic_load/store 的 lit 与设备测试",
+   "解释器模式下 tl.atomic_load/atomic_store 行为验证"
+  ],
+  "risks": [
+   "新 op 未覆盖时昇腾编译报错 'unimplemented op'",
+   "向量化原子读写昇腾硬件支持能力与上游不同，需限制元素宽度",
+   "patch 与上游同文件改动冲突导致 rebase 工作量增大"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-06-26",
+ "first_seen": "2026-09-08",
  "last_seen": "2026-09-17",
  "commits": [
-  {
-   "sha": "8bf4c663603ad5eb54f371580ecdb6c94a404395",
-   "date": "2026-06-26",
-   "title": "[Language] Add tl.atomic_poll operation (#10723)",
-   "pr": 10723,
-   "role": "core",
-   "area": "Language"
-  },
-  {
-   "sha": "c57bbbd8c1d83a8388baa508cf1286bfdad1695d",
-   "date": "2026-07-10",
-   "title": "[BACKEND] Insert CTA barriers for atomic memory semantics (#10816)",
-   "pr": 10816,
-   "role": "core",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "d66e9c0980615247fa193e52eba8f265fa06f48c",
-   "date": "2026-09-02",
-   "title": "[BACKEND] Generalize atomic_poll to tensor pointers (#11540)",
-   "pr": 11540,
-   "role": "core",
-   "area": "BACKEND"
-  },
   {
    "sha": "af85fc304db54b8dd0d96e9889fa1ed9dd47f4e7",
    "date": "2026-09-08",
    "title": "[Backend] Fix atomic_load fence placement (#11650)",
    "pr": 11650,
-   "role": "related",
-   "area": "Backend"
+   "votes": "3/3"
   },
   {
    "sha": "cbd1e7df8a58d3ddab53f84da23040b05a46cb7b",
    "date": "2026-09-09",
    "title": "[Language] Add dedicated atomic_{load,store} ops (#11591)",
    "pr": 11591,
-   "role": "core",
-   "area": "Language"
-  },
-  {
-   "sha": "ebe1f76f113a3892d44128fe4d1b24d0224bdb16",
-   "date": "2026-09-14",
-   "title": "[NVIDIA] Cap vector atomics at 128 bits (#11766)",
-   "pr": 11766,
-   "role": "related",
-   "area": "NVIDIA"
+   "votes": "3/3"
   },
   {
    "sha": "6254d1e2cf2283d1d8ac078483e7c3eee68f7f4d",
    "date": "2026-09-17",
    "title": "[Backend] Lower atomic_{load,store} with inline ptx (#11821)",
    "pr": 11821,
-   "role": "core",
-   "area": "Backend"
+   "votes": "3/3"
   }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "AMD 后端",
+  "IR 定义"
  ],
  "areas": [
   "BACKEND",
-  "Backend",
-  "Language",
-  "NVIDIA"
+  "LANGUAGE"
  ],
  "paths": [
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
   "test/Conversion",
-  "python/test",
-  "lib/Conversion",
-  "python/triton",
-  "include/triton",
-  "lib/Dialect",
-  "third_party/amd",
-  "third_party/nvidia"
+  "lib/Dialect/TritonGPU/Transforms",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Conversion/TritonInstrumentToLLVM",
+  "test/Conversion/amd"
  ],
- "confidence": 0.85,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c002",
-   "c006",
-   "c078"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8d29f0742655",
+  "analyzed_at": "2026-12-08T03:19:26Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

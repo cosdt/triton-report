@@ -1,6 +1,13 @@
 {
- "version": "2026-11-30",
+ "version": "2026-12-08",
  "source_repo": "triton-lang/triton-ascend (main)",
+ "facts": [
+  "编译流程：昇腾后端（third_party/ascend/backend/compiler.py）没有 ttgir 阶段。make_ttir 先跑上游 ttir 层的四个 pass（rewrite_tensor_descriptor_to_pointer、combine、reorder_broadcast、loop_unroll），再跑昇腾自己的 ttir 层 passes（triton_to_structure / llvm / linalg / hivm / hfusion / annotation、triton_control_flow_opt 等）和公共 pass（canonicalize / cse / inliner / licm / dce）。",
+  "所以上游这些代码昇腾用不到：lib/Dialect/TritonGPU 下的 pass、lib/Conversion 下的 TritonGPUToLLVM / TritonInstrumentToLLVM 等 lowering、lib/Analysis 下的 AxisInfo / Allocation / Membar 分析。它们的行为变化不会传到昇腾。",
+  "昇腾 C++ 直接依赖的上游头文件：triton/Dialect/Triton/IR/Dialect.h（104 个文件）、Types.h（14）、OpInterfaces.h（TritonToGraph 的 2 个文件）、Traits.h（1）、Analysis/Utility.h（DynamicCVPipeline 的 2 个文件）。Triton 的 op、属性、trait 的增删和接口变化会让昇腾编译失败或需要补处理。",
+  "昇腾 Python 直接 import 的上游模块：triton.language（core / semantic / math / standard）、triton.knobs、triton.runtime（jit、autotuner、driver、cache、interpreter、errors）、triton.compiler（compiler、errors、code_generator）、triton.backends（compiler、driver）、triton._C.libtriton、triton._utils。",
+  "昇腾不接入：Gluon（ttgir 层的语言，依赖各硬件后端的 gluon 模块）、上游的 sanitizer（ConSan / GSan / FpSan）、triton_kernels 算子库、NVIDIA / AMD 专属的后端和 dialect。"
+ ],
  "layout": [
   {
    "path": "third_party/ascend/backend",
@@ -35,15 +42,6 @@
    "role": "适配后的单元测试"
   }
  ],
- "key_interfaces": [
-  "third_party/ascend/backend/compiler.py: 编译阶段（make_ir / ttir / ttgir / llir ...）的 Ascend 实现与 pass pipeline 注册",
-  "third_party/ascend/backend/backend_register.py: 后端发现与注册（对应上游 python/triton/backends）",
-  "third_party/ascend/backend/driver.py: 设备驱动、utils、内存与启动句柄",
-  "third_party/ascend/backend/launcher.py + launcher_src/: 内核 launcher 的 C 源码生成",
-  "third_party/ascend/backend/runtime/: autotuner、costmodel_runtime、cv_autotune、tile_generator 等运行时",
-  "third_party/ascend/backend/op_dtype_config.py: 各 op 的 dtype 支持矩阵",
-  "third_party/ascend/language/: language/core.py 与 semantic.py 中 op 的 Ascend 侧语义/实现"
- ],
  "path_rules": [
   {
    "upstream": "python/triton/language/**",
@@ -52,7 +50,7 @@
     "third_party/ascend/backend/compiler.py",
     "third_party/ascend/backend/op_dtype_config.py"
    ],
-   "note": "核心 language 语义变化通常需要 Ascend 侧同步实现；core/math/semantic/standard.py 被 patch 直接修改"
+   "note": "昇腾的 language 扩展直接 import triton.language 的 core / semantic / math / standard；core / math / semantic / standard.py 被 patch 直接修改"
   },
   {
    "upstream": "python/triton/compiler/**",
@@ -60,7 +58,7 @@
     "third_party/ascend/backend/compiler.py",
     "third_party/ascend/backend/backend_register.py"
    ],
-   "note": "编译器驱动与代码生成器；code_generator.py / compiler.py / errors.py 被 patch 直接修改"
+   "note": "昇腾后端 import triton.compiler.compiler（ASTSource）、errors、code_generator，并实现自己的 make_ttir；code_generator.py / compiler.py / errors.py 被 patch 直接修改"
   },
   {
    "upstream": "python/triton/backends/**",
@@ -70,7 +68,7 @@
     "third_party/ascend/backend/launcher.py",
     "third_party/ascend/backend/backend_register.py"
    ],
-   "note": "后端接口（compiler/driver/launcher 三件套）的契约变化直接影响 Ascend 后端"
+   "note": "后端接口（compiler / driver / launcher）的契约变化直接影响昇腾后端，昇腾 import triton.backends.compiler 和 triton.backends.driver"
   },
   {
    "upstream": "python/src/**",
@@ -79,7 +77,7 @@
     "third_party/ascend/backend/runtime",
     "third_party/ascend/backend/driver.py"
    ],
-   "note": "C++ 绑定与运行时（ir.cc、runtime、driver）；python/src/ir.cc 被 patch 直接修改"
+   "note": "C++ 绑定：昇腾 import triton._C.libtriton 的 ir / passes，自己的绑定（triton_ascend.cc、ascend_ir.cc）建在上游 C++ API 上；ir.cc 被 patch 直接修改"
   },
   {
    "upstream": "lib/Dialect/Triton/**",
@@ -89,7 +87,7 @@
     "third_party/ascend/lib/TritonToLLVM",
     "third_party/ascend/lib/TritonToStructured"
    ],
-   "note": "Triton IR op/attribute/trait 变化：Ascend lowering（TritonToLLVM / ToStructured）需要跟进；TritonAttrDefs.td、Traits.cpp 被 patch 修改"
+   "note": "昇腾的 C++ 在 104 个文件里包含 Triton 的 Dialect.h：op / 属性 / trait 的增删和接口变化会让昇腾编译失败或需要补处理；TritonAttrDefs.td、Traits.cpp 被 patch 修改"
   },
   {
    "upstream": "include/triton/Dialect/Triton/**",
@@ -101,30 +99,36 @@
    "note": "同上（头文件侧）"
   },
   {
+   "upstream": "lib/Dialect/TritonGPU/**",
+   "ascend": [],
+   "note": "昇腾没有 ttgir 阶段，不运行这些 pass；只有 TritonToGraph 的 1 个文件包含 TritonGPU 的 dialect 头文件"
+  },
+  {
+   "upstream": "include/triton/Dialect/TritonGPU/**",
+   "ascend": [],
+   "note": "同上：昇腾用不到"
+  },
+  {
+   "upstream": "lib/Conversion/**",
+   "ascend": [],
+   "note": "上游 TritonGPUToLLVM / TritonInstrumentToLLVM 等 lowering 昇腾不走，昇腾在 ttir 层用自己的 TritonToStructured / TritonToLLVM"
+  },
+  {
    "upstream": "lib/Analysis/**",
-   "ascend": [
-    "third_party/ascend/lib/TritonMemoryAccess",
-    "third_party/ascend/lib/AutoBlockify",
-    "third_party/ascend/lib/DynamicCVPipeline"
-   ],
-   "note": "分析 pass（axis info、allocation、membar）的行为变化会被 Ascend passes 继承"
+   "ascend": [],
+   "note": "昇腾不用上游的 AxisInfo / Allocation / Membar 分析，只有 DynamicCVPipeline 的 2 个文件用到 Analysis/Utility.h；这里的行为变化不会传到昇腾"
   },
   {
    "upstream": "lib/CompilerPasses/**",
    "ascend": [
-    "third_party/ascend/lib/TritonControlFlowOpt",
-    "third_party/ascend/lib/TritonMemoryAccess",
     "third_party/ascend/backend/compiler.py"
    ],
-   "note": "上游 pass pipeline 变化需确认 Ascend pipeline 中对应顺序"
+   "note": "昇腾在 ttir 层只用了上游的 rewrite_tensor_descriptor_to_pointer / combine / reorder_broadcast / loop_unroll 四个 pass 和公共 pass；ttgpuir 的 pass 不用"
   },
   {
-   "upstream": "third_party/nvidia/backend/**",
-   "ascend": [
-    "third_party/ascend/backend/compiler.py",
-    "third_party/ascend/lib/TritonToLLVM"
-   ],
-   "note": "NVIDIA 后端的 pass pipeline / lowering 思路常被其他后端参照；纯 CUDA 逻辑可忽略"
+   "upstream": "python/triton/experimental/**",
+   "ascend": [],
+   "note": "Gluon 和上游的 sanitizer（consan / gsan / fpsan）昇腾不接入"
   },
   {
    "upstream": "bin/**",
@@ -143,9 +147,10 @@
   {
    "upstream": "third_party/proton/**",
    "ascend": [
+    "third_party/ascend/patch",
     "third_party/ascend/lib/ProtonToHIVM"
    ],
-   "note": "profiler；proton_patch.patch 修改 proton 以接入 Ascend"
+   "note": "proton_patch.patch 修改 37 个 Proton 文件以接入昇腾（MSPTI、CANN 驱动、插桩 hook）"
   },
   {
    "upstream": "python/triton/runtime/**",
@@ -154,7 +159,14 @@
     "third_party/ascend/backend/runtime",
     "third_party/ascend/backend/knobs.py"
    ],
-   "note": "运行时驱动接口 / 环境开关"
+   "note": "昇腾 import triton.runtime 的 jit、autotuner、driver、cache、interpreter、errors；autotuner.py / interpreter.py / jit.py 被 patch 直接修改"
+  },
+  {
+   "upstream": "python/triton/tools/**",
+   "ascend": [
+    "third_party/ascend/patch"
+   ],
+   "note": "AOT 工具：compile.py / link.py 被 patch 修改"
   },
   {
    "upstream": "python/triton/__init__.py",
@@ -162,17 +174,30 @@
     "third_party/ascend/backend/knobs.py"
    ],
    "note": "全局 knobs"
+  },
+  {
+   "upstream": "python/triton/knobs.py",
+   "ascend": [
+    "third_party/ascend/backend/knobs.py"
+   ],
+   "note": "昇腾有自己的一份 knobs.py，18 处 import triton.knobs；上游开关的增删要同步"
+  },
+  {
+   "upstream": "python/triton/_utils.py",
+   "ascend": [
+    "third_party/ascend/patch"
+   ],
+   "note": "被 patch 直接修改，昇腾也 import triton._utils"
   }
  ],
  "ignore_prefixes": [
-  "third_party/amd/",
-  "third_party/nvidia/",
   "python/test/",
   "unittest/",
   "docs/",
   ".github/",
   "cmake/",
   "python/tutorials/",
+  "python/examples/",
   "benchmarks/"
  ]
 }

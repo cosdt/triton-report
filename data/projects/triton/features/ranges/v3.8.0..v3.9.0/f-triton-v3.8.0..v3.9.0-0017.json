@@ -1,157 +1,148 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0017",
  "project": "triton",
- "name": "AMD TDM async copies on gfx1250",
- "kind": "hardware_specific",
- "summary": "gfx1250 TDM 融合拷贝、流水线与 Gluon API 支持",
+ "name": "AMD scaled matmul 与 compact scales",
+ "definition": "让 fp4 scaled_upcast/scaled_dot 在 CDNA4/CDNA5 上支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked Gluon API，并修复 XF32 MFMA、DecomposeAMDScaledBlocked 等路径问题。只含 AMD 缩放矩阵乘相关改动。",
+ "what": "让 AMD CDNA4/CDNA5 的 scaled matmul 支持 compact scales 与 MXFP4/MXFP8 缩放转换（新增 scaled_downcast、load_shared_fp4_repacked 等 Gluon/AMD API），并修复 XF32 MFMA、scaled dot 分解等路径问题。",
+ "steps": [
+  "#10979、#11442：让 fp4 scaled_upcast 在 CDNA4/CDNA5 上支持 compact scales，放宽 Gluon 检查、扩展 TritonAMDGPU op verifier 与 ScaledUpcastToLLVM lowering",
+  "#11149：新增 Gluon API load_shared_fp4_repacked，从 shared memory 加载 M/N-packed fp4 到 K-packed dot operand layout",
+  "#11377：新增 MXFP4/MXFP8 的 scaled_downcast（新 op ScaledDowncastFp4/Fp8、CastFpOpInterface 泛化、Gluon API）",
+  "#11443：修复 CDNA5 上 scaled_dot scales 的 CGA layout 处理，收紧 DotScaledOp verifier",
+  "#11613、#11629：修复 AccelerateMatmul 转置丢 k_pack 标志的崩溃，并让 RDNA 改走 DecomposeAMDScaledBlocked 分解路径",
+  "#11470、#11657：新增并按架构导出 scaled_upcast_fp4 的 scale layout 推导 helper，统一 verifier 与 infer 逻辑",
+  "#11727、#11783：修复 XF32 MFMA 小 K 越界问题并在 CDNA3 tf32 matmul 中保留 NaN",
+  "#11909：dot 分解时直接生成合法 packed scaled_upcast 布局，新增 EfficientLayoutOpInterface"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动全部落在 AMD 专属的 third_party/amd、TritonAMDGPU dialect、Gluon（python/triton/experimental/gluon）以及 lib/Dialect/TritonGPU 的 AccelerateMatmul pass；昇腾没有 ttgir 阶段、不运行 TritonGPU pass、不接入 Gluon，EfficientLayoutOpInterface 也只加在 TritonGPU 侧。",
+ "impact": null,
+ "adaptation": null,
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-06",
- "last_seen": "2026-09-29",
+ "first_seen": "2026-07-20",
+ "last_seen": "2026-09-30",
  "commits": [
   {
-   "sha": "7049e17c75ce3f9df69e130a872749926adcdf05",
-   "date": "2026-07-06",
-   "title": "[AMD][gfx1250] Refine control knobs for CodeGen (#10721)",
-   "pr": 10721,
-   "role": "related",
-   "area": "AMD"
+   "sha": "23cffbad325829fdc1403770fcc72558dcccd202",
+   "date": "2026-07-20",
+   "title": "[AMD][GLUON] Allow compact scales for fp `scaled_upcast' (#10979)",
+   "pr": 10979,
+   "votes": "3/3"
   },
   {
-   "sha": "63a5e1f0e91a2376edae52d32e8880df2cf2257b",
-   "date": "2026-07-06",
-   "title": "[AMD][gfx1250] Enable local prefetch schedule in pipeliner (#10763)",
-   "pr": 10763,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "12686b2475c89f5dbdefa15ed2f713a5caf24ce4",
-   "date": "2026-07-14",
-   "title": "[Gluon][AMD][gfx1250] Add explicit fused TDM copy ops (#10628)",
-   "pr": 10628,
-   "role": "core",
-   "area": "Gluon"
-  },
-  {
-   "sha": "e3fe871f2f709d1f48344fbc06974877afbf7416",
-   "date": "2026-07-14",
-   "title": "[AMD][gfx1250] Error out for non-zero padding descriptor (#10870)",
-   "pr": 10870,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "682f467ab85e6e4e0c5050aa44ccf1a47a65f742",
-   "date": "2026-07-15",
-   "title": "[AMD] Pipeline TDM descriptor stores and scatters in loops (#10564)",
-   "pr": 10564,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "f12e94d899d4c202bfc845676d57af2796d5c9aa",
-   "date": "2026-07-17",
-   "title": "[AMD] Fix direct-to-LDS staging for undersized tiles (#10635)",
-   "pr": 10635,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "223ea6487689645dca5736b1e4053340359e42ae",
-   "date": "2026-07-17",
-   "title": "[AMD][gfx1250] Support TDM Fusion and Split for MXFP GEMM (#10913)",
-   "pr": 10913,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "71d121b0690ad2615f19c85a1c29b08b55a9f80e",
-   "date": "2026-07-31",
-   "title": "[MLIR] Use constant-time block splits (#11130)",
-   "pr": 11130,
-   "role": "related",
-   "area": "MLIR"
-  },
-  {
-   "sha": "d890bdb41e4f51d9729524166f15e45681885fae",
+   "sha": "1e06ced702941bdfa9070042cc6c8e01935ed4ef",
    "date": "2026-08-03",
-   "title": "[AMD][gfx1250] Removed branching from tdm-prefetch (#11155)",
-   "pr": 11155,
-   "role": "related",
-   "area": "AMD"
+   "title": "[AMD][Gluon] Add `load_shared_fp4_repacked` in Gluon (#11149)",
+   "pr": 11149,
+   "votes": "3/3"
   },
   {
-   "sha": "b24d7e3a01586070e26d890f5de114065262dc5d",
-   "date": "2026-08-06",
-   "title": "[AMD][gfx1250] Fixed encoding for L2 prefetch (#11195)",
-   "pr": 11195,
-   "role": "related",
-   "area": "AMD"
+   "sha": "87cc744f7da242838d15059d006daa7970c54d42",
+   "date": "2026-08-21",
+   "title": "[AMD][GLUON] Add scaled_downcast for MXFP4/MXFP8 (#11377)",
+   "pr": 11377,
+   "votes": "3/3"
   },
   {
-   "sha": "23689d2aa356d3b8f6869e1867ef0e2576ea52bb",
-   "date": "2026-08-09",
-   "title": "[AMD] Preserve volatile loads during LLVM lowering (#11223)",
-   "pr": 11223,
-   "role": "related",
-   "area": "AMD"
+   "sha": "2419165d7985d57c9a12333f481a0c01afffd260",
+   "date": "2026-08-25",
+   "title": "[AMD] Allow compact scales in scaled_upcast on CDNA4 (#11442)",
+   "pr": 11442,
+   "votes": "3/3"
   },
   {
-   "sha": "9920320f15cc965f0578ee3e8aa198bb72b6d2d9",
+   "sha": "4313a23cc565aea332ea3876411733a1f1cba9e8",
+   "date": "2026-08-25",
+   "title": "[AMD][GLUON] Fix and simplify CGA layout handling of scaled_dot scales (#11443)",
+   "pr": 11443,
+   "votes": "3/3"
+  },
+  {
+   "sha": "20601f01437c2e84b1a6b845ce7219b1d66c606a",
+   "date": "2026-09-06",
+   "title": "[AccelerateMatmul] Forward lhs/rhs_k_pack flags when transposing a scaled dot (#11613)",
+   "pr": 11613,
+   "votes": "2/3"
+  },
+  {
+   "sha": "07f19f148e065e527d72160c7782bade58f9fc82",
+   "date": "2026-09-07",
+   "title": "[AMD] Use AMD dot_scaled decomposition path for RDNA (#11629)",
+   "pr": 11629,
+   "votes": "3/3"
+  },
+  {
+   "sha": "27d35bfaf2f1431c172629488cf84bd6c1cb139a",
+   "date": "2026-09-08",
+   "title": "[AMD][GLUON] Add helper for scaled_upcast fp4 layout (#11470)",
+   "pr": 11470,
+   "votes": "3/3"
+  },
+  {
+   "sha": "8eaca83b5a185f1e265341f900912befbc5e025f",
+   "date": "2026-09-12",
+   "title": "[AMD] Fix XF32 MFMA lowering for small K (#11727)",
+   "pr": 11727,
+   "votes": "3/3"
+  },
+  {
+   "sha": "e9c94a3f2bb1a0f04ed2cfc11a8f9e851bb7d062",
    "date": "2026-09-17",
-   "title": "[AMD][BACEND] Fix multi-cta OOB handling of TDM gather/scatter (#11833)",
-   "pr": 11833,
-   "role": "related",
-   "area": "AMD"
+   "title": "[AMD][Gluon] Export scaled_upcast layout helper for every supported arch (#11657)",
+   "pr": 11657,
+   "votes": "3/3"
   },
   {
-   "sha": "561af66a819fbb9cb3a54ddbd0d1ebb999ba195f",
-   "date": "2026-09-25",
-   "title": "[AMD][GFX1250] TDM copy reordering in the pipeliner (#11929)",
-   "pr": 11929,
-   "role": "core",
-   "area": "AMD"
+   "sha": "e9e7b2ba5622e34e86b4f02c2a4d26bcf9e954b3",
+   "date": "2026-09-18",
+   "title": "[AMD] Preserve NaNs in AMD TF32 matmuls (#11783)",
+   "pr": 11783,
+   "votes": "3/3"
   },
   {
-   "sha": "e618124d95fb0ad8d89e73cd58e6173770716150",
-   "date": "2026-09-29",
-   "title": "[AMD][TEST] Update test_mxfp_gemm_tdm.py to align with Gluon test (#11946)",
-   "pr": 11946,
-   "role": "related",
-   "area": "AMD"
+   "sha": "23b7630da4bee9c0326b9c27721ad6c26bab0433",
+   "date": "2026-09-30",
+   "title": "[AMD] Emit packed scaled_upcast layout for dot decomposition (#11909)",
+   "pr": 11909,
+   "votes": "3/3"
   }
+ ],
+ "layers": [
+  "AMD 后端",
+  "Gluon",
+  "IR 定义",
+  "编译 pass"
  ],
  "areas": [
   "AMD",
-  "Gluon",
-  "MLIR"
+  "GLUON",
+  "ACCELERATEMATMUL"
  ],
  "paths": [
-  "third_party/amd",
-  "test/TritonGPU",
-  "test/Conversion",
-  "lib/Conversion",
-  "include/triton",
-  "python/triton",
-  "python/test",
-  "python/src"
+  "python/triton/experimental/gluon",
+  "test/TritonGPU/amd",
+  "third_party/amd/python/test",
+  "third_party/amd/lib/TritonAMDGPUDialectToLLVM",
+  "third_party/amd/include/Dialect",
+  "third_party/amd/lib/Dialect",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "include/triton/Dialect/TritonGPU"
  ],
- "confidence": 0.8,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 0.97,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c026",
-   "c076",
-   "c128"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "6cbde0ecf36d",
+  "analyzed_at": "2026-12-08T03:19:53Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

@@ -1,120 +1,114 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0021",
  "project": "triton",
- "name": "FP4/scaled-dot correctness",
- "kind": "improvement",
- "summary": "MXFP4/NVFP4 MMA 选择、E8M0 scale 解码与 padded TMA 描述符选择等正确性修复",
+ "name": "AMD 独立 codegen 共享库",
+ "definition": "把 AMDGCN 代码生成与 ELF 组装打包成独立 LLVM pin 的 triton_amd_codegen 共享库，使 AMD 后端可独立于核心 LLVM 更新，并配套 subarch triple 与 MIR 调度 DAG 生成改进。只含该拆分及配套。",
+ "what": "把 AMDGCN 代码生成与 ELF 组装拆成独立 LLVM pin 的 triton_amd_codegen 共享库，并配套 subarch triple、MIR 调度 DAG 生成等 AMD 后端改进。",
+ "steps": [
+  "先让 AMD 后端改用带 subarch 的 amdgcn target triple（#11532）",
+  "把 AMDGCN codegen 与 ELF 组装打包成独立 LLVM pin 的 triton_amd_codegen 共享库，核心 LLVM 以 bitcode 传入，并新增 codegen_path knob 与 cmake/CI 配置（#11485）",
+  "把 AMD CodeGen 使用的 LLVM 更新到 d26ff26e，新增 enableFPContraction 并升级 named barrier 地址空间（#11916）",
+  "改进 translate_to_mir 流程，用 MIRDAG DAGBuilder 从 MIR 直接生成调度 DAG，移除旧的 dump_sched_dag 接口（#11251）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动主体在 AMD 专属路径（third_party/amd、amdgpu_codegen.cc），昇腾不运行；但 #11485 改了顶层 CMakeLists.txt（新增共享库目标），该文件被 triton-ascend-3.6.0.patch 直接修改，升级基线时 patch 需 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#11485/#11251 对 CMakeLists.txt 与 python/src/llvm.cc 的改动会与 Ascend patch（triton-ascend-3.6.0.patch 修改顶层 CMake 加入 Ascend 目标）冲突，需要 rebase；逻辑上昇腾不使用 triton_amd_codegen、dump_sched_dag 或 TRITON_AMD_CODEGEN_PATH，无需改代码。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "仅顶层 CMake 的目标列表附近有文本冲突风险，昇腾不依赖被删除的 dumpSchedulingDAG 接口。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend-3.6.0.patch 到新 CMakeLists.txt",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游 CMakeLists.txt 新增了 triton_amd_codegen 共享库与 AMD LLVM pin 相关目标，重新应用加入 Ascend 目标的 patch 并确认 dev 版 patch 同步。"
+   }
+  ],
+  "tests": [
+   "构建 triton-ascend（CMake 配置与编译通过）",
+   "python/triton 的 Ascend 基础 e2e 测试抽样"
+  ],
+  "risks": [
+   "如果构建脚本把 AMD codegen 目标设为必选，Ascend-only 构建可能需要额外关闭该目标"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-07",
- "last_seen": "2026-09-28",
+ "first_seen": "2026-09-01",
+ "last_seen": "2026-09-29",
  "commits": [
   {
-   "sha": "2ddb39586b5ae5df266c0c31dedcd67e69301f59",
-   "date": "2026-07-07",
-   "title": "[SM120] Fallback MN-packed FP4 MMA to the decomposition path (#10726)",
-   "pr": 10726,
-   "role": "core",
-   "area": "SM120"
+   "sha": "290d7da33057b6b1087e9e73d7acd8e5d0989bb1",
+   "date": "2026-09-01",
+   "title": "[AMD] Use subarchitecture-aware target triples (#11532)",
+   "pr": 11532,
+   "votes": "3/3"
   },
   {
-   "sha": "4cf21fe8f40049dd95afa2beec02aae84598f1ac",
-   "date": "2026-08-03",
-   "title": "[Blackwell] Fix FP4 MMA with K-packed x MN-packed operands (#11151)",
-   "pr": 11151,
-   "role": "related",
-   "area": "Blackwell"
-  },
-  {
-   "sha": "58e1098c97a7353e75100e489fa6c8eae813d9b5",
-   "date": "2026-08-11",
-   "title": "[Blackwell] Fix NVFP4 MMA with MN-major packed operand (#11245)",
-   "pr": 11245,
-   "role": "core",
-   "area": "Blackwell"
-  },
-  {
-   "sha": "2419165d7985d57c9a12333f481a0c01afffd260",
-   "date": "2026-08-25",
-   "title": "[AMD] Allow compact scales in scaled_upcast on CDNA4 (#11442)",
-   "pr": 11442,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "20601f01437c2e84b1a6b845ce7219b1d66c606a",
-   "date": "2026-09-06",
-   "title": "[AccelerateMatmul] Forward lhs/rhs_k_pack flags when transposing a scaled dot (#11613)",
-   "pr": 11613,
-   "role": "related",
-   "area": "AccelerateMatmul"
-  },
-  {
-   "sha": "66aa2f8a62912e821dd974ace5697fe19ac90968",
-   "date": "2026-09-10",
-   "title": "[Triton] Fix E8M0 scale decoding (#11624)",
-   "pr": 11624,
-   "role": "core",
-   "area": "Triton"
-  },
-  {
-   "sha": "696c45880d8123c94adbf69e57297403c134edb4",
+   "sha": "24bb8414f7c34625c8cd8490e5d6e2d66f5cdce3",
    "date": "2026-09-11",
-   "title": "[NVIDIA] Fix MMAv2 kWidth for small-K upcast operands (#11691)",
-   "pr": 11691,
-   "role": "related",
-   "area": "NVIDIA"
+   "title": "[BACKEND] Package separately pinned AMD LLVM codegen (#11485)",
+   "pr": 11485,
+   "votes": "3/3"
   },
   {
-   "sha": "654b1d1499569f6f66ad4db13f6478305874f8f4",
-   "date": "2026-09-24",
-   "title": "[BAKCEND] Fix FP4 TMA descriptor selection for small block K (#11935)",
-   "pr": 11935,
-   "role": "related",
-   "area": "BAKCEND"
+   "sha": "6264aa33593b2ff792762fe79bbcdf1e103c2b62",
+   "date": "2026-09-23",
+   "title": "[AMD] Update CodeGen to triton-lang/llvm-project@d26ff26e (#11916)",
+   "pr": 11916,
+   "votes": "3/3"
   },
   {
-   "sha": "00ea9ca84dc575b8c6bb2cec348122e09cd3398c",
-   "date": "2026-09-28",
-   "title": "[NVIDIA] Only try 128-byte swizzling for padded FP4 descriptors (#11998)",
-   "pr": 11998,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "43f6091b348e3314b50fd0b47f2e5a9fb9b24d5e",
+   "date": "2026-09-29",
+   "title": "[AMD] Improve translate_to_mir compilation flow (#11251)",
+   "pr": 11251,
+   "votes": "3/3"
   }
+ ],
+ "layers": [
+  "AMD 后端",
+  "构建与 CI",
+  "运行时与驱动"
  ],
  "areas": [
   "AMD",
-  "AccelerateMatmul",
-  "BAKCEND",
-  "Blackwell",
-  "NVIDIA",
-  "SM120",
-  "Triton"
+  "BACKEND"
  ],
  "paths": [
-  "lib/Dialect",
-  "third_party/amd",
-  "python/test",
-  "test/TritonGPU",
-  "python/triton_kernels",
-  "include/triton",
-  "python/triton",
-  "python/tutorials"
+  "third_party/amd/backend",
+  ".github/workflows",
+  "third_party/amd/lib/Target",
+  "",
+  "cmake",
+  "python/src",
+  "third_party/amd/backend/codegen",
+  "python/test/unit"
  ],
- "confidence": 0.7,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c060",
-   "c234"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "cd878bd3e81a",
+  "analyzed_at": "2026-12-08T03:20:19Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

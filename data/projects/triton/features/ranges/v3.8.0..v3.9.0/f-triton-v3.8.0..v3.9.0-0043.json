@@ -1,66 +1,176 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0043",
  "project": "triton",
- "name": "Histogram lowering",
- "kind": "perf",
- "summary": "直方图的 warp-ballot 与多 CTA lowering 优化",
+ "name": "解释器与 GPU 语义对齐",
+ "definition": "让解释器行为与编译版一致：int1 回绕、整数归约/直方图溢出回绕与 bin 边界、原生 FMA、umulhi、位取反、tf32 舍入、while 条件求值、atomic_load/store 参数修复。只含解释器改动。",
+ "what": "让 TRITON_INTERPRET 解释器在 int1 回绕、整数归约/直方图、FMA、umulhi、位取反、tf32 舍入、while 条件、atomic_load/store 等行为上与 GPU 编译结果一致。",
+ "steps": [
+  "修正 int1 加减回绕语义（#10923）",
+  "修正直方图 bin 边界（#11194）",
+  "修正 umulhi 有符号操作数（#11390）与无符号位取反（#11210）",
+  "修复 while 循环中 tl.condition 未求值（#11403）",
+  "先用 Fraction 实现 fma 精确舍入（#11424），后改为 interpreter.cc 中原生 fma_fp32/fma_fp64（#11641）",
+  "修复整数归约溢出回绕（#11531）、atomic_load/store 参数不匹配（#11676）、host descriptor 的 tf32 舍入（#11751）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "10 个 PR 中至少 8 个直接修改 python/triton/runtime/interpreter.py，而该文件被 triton-ascend-3.6.0.patch 直接修改；昇腾有自己的 ascend_interpreter.py，合入时必须 rebease 该 patch 并确认语义修复与昇腾解释器路径兼容。#11641 还新增了 interpreter.cc 的 fma 绑定（python/src），昇腾绑定建在上游 C++ API 之上。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动落在被 Ascend patch 直接修改的 interpreter.py 上，且 #11641 改了 interpreter.cc 绑定；合入时 patch 必然冲突需 rebase，逻辑本身无需昇腾重写。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.runtime.interpreter.InterpreterBuilder（binary_op、histogram、umulhi、ReduceScanOpInterface、create_atomic_load/store、create_descriptor_load）",
+   "triton._C.libtriton interpreter 新增 fma_fp32/fma_fp64 绑定"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "triton-ascend 当前基线为 3.6.0，需先跨越多个上游版本 rebase triton-ascend-3.6.0.patch；解释器相关修复集中在 interpreter.py 单文件，冲突面集中。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新版 interpreter.py",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "解决 Ascend patch 与 #10923/#11194/#11210/#11390/#11403/#11424→#11641/#11531/#11676/#11751 在 interpreter.py 上的冲突，逐 hunk 核对昇腾 patch 的意图是否仍成立。"
+   },
+   {
+    "title": "对齐 ascend_interpreter.py 行为",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "确认昇腾自己的解释器入口是否复用上游 InterpreterBuilder；对 int1 回绕、直方图、umulhi、fma 等修复做行为验证，必要时同步修改。"
+   },
+   {
+    "title": "验证 C++ 绑定构建",
+    "files": [
+     "third_party/ascend/backend/triton_ascend.cc",
+     "third_party/ascend/backend/ascend_ir.cc"
+    ],
+    "detail": "#11641 在 interpreter.cc 新增 fma 绑定，确认上游 libtriton 重建后昇腾自有绑定编译与链接正常。"
+   }
+  ],
+  "tests": [
+   "TRITON_INTERPRET=1 跑上游 test_core.py 中新增的 test_int1_bin_op_wraparound、test_umulhi、test_math_fma_op、test_atomic_load_store",
+   "third_party/ascend/unittest/pytest_ut 中涉及 interpreter 的用例",
+   "昇腾 patch 应用后的完整 dev 构建与 lit 测试"
+  ],
+  "risks": [
+   "patch 冲突高发，rebase 时可能误丢昇腾在 interpreter.py 中的定制逻辑",
+   "Fraction 版 fma（#11424）被 #11641 删除，若昇腾 patch 参考过该实现需改用原生绑定",
+   "解释器修复以 GPU 语义为准，NPU 上 fma/tf32 舍入行为可能与 GPU 不完全一致，需验证而非照搬期望值"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-09-14",
- "last_seen": "2026-09-18",
+ "first_seen": "2026-07-18",
+ "last_seen": "2026-09-14",
  "commits": [
   {
-   "sha": "984600ab6b293d371b7d2feba49c27a3fb6540cc",
-   "date": "2026-09-14",
-   "title": "[GPU] Count each histogram input once (#11767)",
-   "pr": 11767,
-   "role": "core",
-   "area": "GPU"
+   "sha": "e331a7c61818aa4c86bc90037edc167c4a98a144",
+   "date": "2026-07-18",
+   "title": "[INTERPRETER] Make int1 add/sub wrap around like the GPU (#10923)",
+   "pr": 10923,
+   "votes": "3/3"
   },
   {
-   "sha": "bd536ba3f2b7346b9eae2ae2b3baf5997dc55482",
-   "date": "2026-09-14",
-   "title": "[BACKEND][NVIDIA] Fix histogram multi-cta (#11775)",
-   "pr": 11775,
-   "role": "core",
-   "area": "BACKEND"
+   "sha": "cd513e2798db0f4675b3d1205c8e76eb3381a0b3",
+   "date": "2026-08-07",
+   "title": "[INTERPRETER] Fix interpreter histogram counting values equal to num_bins (#11194)",
+   "pr": 11194,
+   "votes": "3/3"
   },
   {
-   "sha": "39c755e515abcc5d8ecdf813f36a639ca5cea186",
-   "date": "2026-09-18",
-   "title": "[GPU] Count small histograms with warp ballots (#11820)",
-   "pr": 11820,
-   "role": "core",
-   "area": "GPU"
+   "sha": "4d2adc492bcd03db2d7844f17ed0f229a7f57965",
+   "date": "2026-08-21",
+   "title": "[INTERPRETER] Fix umulhi for signed operands (#11390)",
+   "pr": 11390,
+   "votes": "3/3"
+  },
+  {
+   "sha": "70926d0a76cb2ff01b002ff3319409980ffebed5",
+   "date": "2026-08-21",
+   "title": "[INTERPRETER] Fix unsigned inversion in the interpreter (#11210)",
+   "pr": 11210,
+   "votes": "3/3"
+  },
+  {
+   "sha": "0bd37f36094f133555bbd6130be9868d9b688351",
+   "date": "2026-08-26",
+   "title": "[INTERPRETER] Evaluate tl.condition in while loops (#11403)",
+   "pr": 11403,
+   "votes": "3/3"
+  },
+  {
+   "sha": "84741926ac8913b3b8f192f650d49c54d2032493",
+   "date": "2026-08-27",
+   "title": "[INTERPRETER] Fix double rounding in tl.fma (#11424)",
+   "pr": 11424,
+   "votes": "3/3"
+  },
+  {
+   "sha": "5c88256de5dfd6a64896421a9b4816515144e664",
+   "date": "2026-09-01",
+   "title": "[INTERPRETER] Fix integer overflow in tl.sum (#11531)",
+   "pr": 11531,
+   "votes": "3/3"
+  },
+  {
+   "sha": "e587c2f650fe2c1346f6f56432d3ffb3793dcb27",
+   "date": "2026-09-08",
+   "title": "[INTERPRETER] Implement fused multiply-add (FMA) for float32 and float64 types (#11641)",
+   "pr": 11641,
+   "votes": "3/3"
+  },
+  {
+   "sha": "8a51a348f1a863c5b0d6a9f06c77902a0bba1705",
+   "date": "2026-09-10",
+   "title": "[interpreter] fix argument count mismatch in create_atomic_load/create_atomic_store (#11676)",
+   "pr": 11676,
+   "votes": "3/3"
+  },
+  {
+   "sha": "87b82772805aa07cdc484a3242f6bb2fd4cb8ad0",
+   "date": "2026-09-14",
+   "title": "[INTERPRETER] Honor round_f32_to_tf32 on host tensor descriptor loads (#11751)",
+   "pr": 11751,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "运行时与驱动",
+  "前端语言"
+ ],
  "areas": [
-  "BACKEND",
-  "GPU"
+  "INTERPRETER"
  ],
  "paths": [
-  "lib/Analysis",
-  "lib/Conversion",
-  "test/Conversion",
-  "python/test",
-  "test/TritonNvidiaGPU",
-  "include/triton",
-  "third_party/amd"
+  "python/test/unit/language",
+  "python/triton/runtime",
+  "python/src",
+  "python/test/unit/runtime",
+  "python/test/unit/cuda"
  ],
- "confidence": 0.9,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c007",
-   "c220"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "95cb61b8bbb3",
+  "analyzed_at": "2026-12-08T03:22:06Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

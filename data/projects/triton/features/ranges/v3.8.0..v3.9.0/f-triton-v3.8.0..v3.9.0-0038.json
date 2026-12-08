@@ -1,62 +1,69 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0038",
  "project": "triton",
- "name": "Proton intra-kernel event instrumentation",
- "kind": "new_feature",
- "summary": "为 Proton 增加 pl.allocate_event/start_event/end_event 及跨 warp 的 kernel 内事件插桩、trace 记录与解码，并调整其 lowering 与 warp specialization 的 pass 顺序",
+ "name": "warp shuffle 转换放宽与 atomic 结果广播优化",
+ "definition": "放宽 warp shuffle 转换条件允许读取广播副本的 layout 走 shuffle 路径，并在 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地的 atomic 结果，跳过 shared memory 与结果屏障。只含这两项转换优化。",
+ "what": "放宽 warp shuffle 转换条件并让 NVIDIA/AMD 后端用 shuffle 广播 warp 内本地的 atomic 结果，省掉 shared memory 与屏障。",
+ "steps": [
+  "#11646 放宽 warp shuffle 转换条件，用 invertAndComposeLocal 重写 layout 组合逻辑，并在 TritonGPU/AMD/NVIDIA lowering 及 sanitizer 等调用点跟进。",
+  "#11841 新增 getAtomicResultShuffleMask / getAtomicResultScratchSize，在 TritonGPUToLLVM 与 AMD emitter 中用 shuffle 广播 warp 本地 atomic 结果。"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动集中在 lib/Conversion 的 TritonGPUToLLVM 及 NVIDIA/AMD 后端 lowering、lib/Analysis 的 Allocation/Utility 分析，昇腾不走这些上游 lowering 与分析；涉及的文件也没有被 Ascend patch 修改。Analysis/Utility.h 虽被 DynamicCVPipeline 引用，但改动是新增/替换 layout 组合辅助函数，接口变化需在 rebase 时确认，但按既定规则属于昇腾用不到的行为。",
+ "impact": null,
+ "adaptation": null,
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-08-04",
- "last_seen": "2026-09-09",
+ "first_seen": "2026-09-08",
+ "last_seen": "2026-09-18",
  "commits": [
   {
-   "sha": "75c3f63da9fce95e5c81357838f4481fc1ff55ea",
-   "date": "2026-08-04",
-   "title": "[PROTON] Intra kernel async event profiling (#11122)",
-   "pr": 11122,
-   "role": "core",
-   "area": "PROTON"
+   "sha": "2074a1b8a5cd283ce584f8ebca825c4f0b215fc1",
+   "date": "2026-09-08",
+   "title": "[BACKEND] Allow warpshuffles when warp and block can read off broadcasted copies (#11646)",
+   "pr": 11646,
+   "votes": "3/3"
   },
   {
-   "sha": "491ccd5cef81bba3b7fbdfc2e97a4b3ebfe60a30",
-   "date": "2026-08-07",
-   "title": "[PROTON] Cross warp intra-kernel events (#11142)",
-   "pr": 11142,
-   "role": "core",
-   "area": "PROTON"
-  },
-  {
-   "sha": "4e15616d25f3d8818a5bec92c5620cec16d72bcc",
-   "date": "2026-09-09",
-   "title": "[PROTON] Move Proton lowering before warp specialization (#11523)",
-   "pr": 11523,
-   "role": "related",
-   "area": "PROTON"
+   "sha": "7f41d1f6ca3a36a8487e49efeec040215a87f78f",
+   "date": "2026-09-18",
+   "title": "[BACKEND] Broadcast warp-local atomic results with shuffles (#11841)",
+   "pr": 11841,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
  "areas": [
-  "PROTON"
+  "BACKEND"
  ],
  "paths": [
-  "third_party/proton",
-  "test/Proton",
-  "test/lib",
-  "third_party/amd",
-  "third_party/nvidia"
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/Conversion",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "include/triton/Analysis",
+  "lib/Analysis",
+  "test/Conversion/amd",
+  "include/triton/Tools"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c036"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "b3185f6f0a17",
+  "analyzed_at": "2026-12-08T03:21:36Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

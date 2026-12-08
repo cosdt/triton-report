@@ -1,144 +1,148 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0032",
  "project": "triton",
- "name": "Interpreter correctness",
- "kind": "improvement",
- "summary": "解释器与编译行为对齐：fma、溢出、直方图等修复",
+ "name": "Histogram 优化与修复",
+ "definition": "为小规模 histogram 新增 warp ballot + popcount 实现路径，修复重复计数、multi-CTA 合并、RangeAnalysis 推断与解释器边界/溢出计数等问题，并限制 32 位整数输入。只含 histogram 相关。",
+ "what": "为小规模 tl.histogram 新增 warp ballot+popcount lowering 路径，并修复重复计数、multi-CTA 合并、AMD RangeAnalysis 推断和解释器溢出等 histogram 问题，同时把输入限制为 32 位整数。",
+ "steps": [
+  "修复解释器 histogram 计数溢出：权重固定为 int32（#11139）",
+  "前端强制 tl.histogram 只接受 32 位整数输入，破坏性变更（#10891）",
+  "修复 AMD RangeAnalysis 对 HistogramOp 的空范围推断，避免比较被错误折叠（#11246）",
+  "修复 GPU lowering 中每个输入被重复计数的问题，用 redundancy mask 只计一次（#11767）",
+  "修复 NVIDIA multi-CTA/cluster 布局下的 histogram 合并，插入 cluster barrier（#11775）",
+  "新增 warp ballot + popcount 的小规模 histogram 实现路径并接入 Allocation 分析（#11820）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "核心优化和修复都在 TritonGPUToLLVM / AMD / Allocation 等昇腾不走的路径，但 #10891 改了 semantic.py 的 histogram 输入检查（限制 32 位整数），#11139 改了 interpreter.py；这两个文件都被 triton-ascend-3.6.0.patch 直接修改，合入时必须 rebase patch。行为上新检查位于公共前端，昇腾合入后自动生效，无需改逻辑。",
+ "impact": {
+  "level": "medium",
+  "rationale": "semantic.py 和 interpreter.py 被 Ascend patch 直接修改，本特性又改了这两个文件的 histogram 相关代码，rebase 时有冲突可能；TritonGPUToLLVM / Analysis / AMD 的改动与昇腾无关。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "triton.language.semantic.histogram（32 位整数输入检查）",
+   "triton.runtime.interpreter.histogram（int32 权重）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线为上游 3.6.0，跨多个版本 rebase 到 3.9.0 时这两个被 patch 的文件可能已累积多处改动，冲突概率高于单个 PR。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把 patch 中对 python/triton/language/semantic.py 和 python/triton/runtime/interpreter.py 的修改 rebase 到含本特性的上游代码上，保留昇腾自己的改动，不改上游新逻辑。"
+   },
+   {
+    "title": "验证 histogram 在昇腾上的行为",
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/unittest"
+    ],
+    "detail": "确认昇腾路径上 tl.histogram 对 int8/int16 输入现在报 ValueError 与上游一致；若昇腾后端 histogram lowering 只支持 32 位，则行为正好收紧，无需改代码。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中 histogram 回归用例（含 int8/int16 溢出）",
+   "python/test/unit/language/test_compile_errors.py 的 histogram dtype 错误测试",
+   "third_party/ascend/unittest 下 histogram 相关 pytest/device_ut"
+  ],
+  "risks": [
+   "若昇腾 language 或 lowering 曾依赖非 32 位 histogram 输入，破坏性变更会使既有用例报错，需同步收紧",
+   "patch 冲突处理不当可能丢失昇腾在 semantic.py / interpreter.py 中的自定义逻辑"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-18",
- "last_seen": "2026-09-14",
+ "first_seen": "2026-08-01",
+ "last_seen": "2026-09-18",
  "commits": [
-  {
-   "sha": "e331a7c61818aa4c86bc90037edc167c4a98a144",
-   "date": "2026-07-18",
-   "title": "[INTERPRETER] Make int1 add/sub wrap around like the GPU (#10923)",
-   "pr": 10923,
-   "role": "related",
-   "area": "INTERPRETER"
-  },
   {
    "sha": "9c8287e49bb9cd8ae4942af4b28be982699f390d",
    "date": "2026-08-01",
    "title": "Fix interpreter histogram count overflow (#11139)",
    "pr": 11139,
-   "role": "related",
-   "area": "python/test"
+   "votes": "2/3"
   },
   {
-   "sha": "cd513e2798db0f4675b3d1205c8e76eb3381a0b3",
-   "date": "2026-08-07",
-   "title": "[INTERPRETER] Fix interpreter histogram counting values equal to num_bins (#11194)",
-   "pr": 11194,
-   "role": "related",
-   "area": "INTERPRETER"
-  },
-  {
-   "sha": "ad4fe07f44a14a10c8a562c9afc8125bec6f3b9c",
+   "sha": "d59ee53cf4728d8f7fe9629af4baaff41f0b7ae7",
    "date": "2026-08-10",
-   "title": "[TEST] Remove unsupported narrow integer histogram test for interpreter (#11248)",
-   "pr": 11248,
-   "role": "related",
-   "area": "TEST"
+   "title": "[FRONTEND] Enforce the 32-bit integer input contract for tl.histogram (#10891)",
+   "pr": 10891,
+   "votes": "3/3"
   },
   {
-   "sha": "84c875218416704e5c6548c502540caad39c9353",
+   "sha": "f893845b9b91599ebd3b7a9c7f28164f39c7ed94",
    "date": "2026-08-19",
-   "title": "[TEST] Handle alternate CUDA errors in integer overflow checks (#11349)",
-   "pr": 11349,
-   "role": "related",
-   "area": "TEST"
+   "title": "[AMD] Fix empty range inference for HistogramOp in RangeAnalysis (#11246)",
+   "pr": 11246,
+   "votes": "3/3"
   },
   {
-   "sha": "4d2adc492bcd03db2d7844f17ed0f229a7f57965",
-   "date": "2026-08-21",
-   "title": "[INTERPRETER] Fix umulhi for signed operands (#11390)",
-   "pr": 11390,
-   "role": "core",
-   "area": "INTERPRETER"
-  },
-  {
-   "sha": "70926d0a76cb2ff01b002ff3319409980ffebed5",
-   "date": "2026-08-21",
-   "title": "[INTERPRETER] Fix unsigned inversion in the interpreter (#11210)",
-   "pr": 11210,
-   "role": "related",
-   "area": "INTERPRETER"
-  },
-  {
-   "sha": "0bd37f36094f133555bbd6130be9868d9b688351",
-   "date": "2026-08-26",
-   "title": "[INTERPRETER] Evaluate tl.condition in while loops (#11403)",
-   "pr": 11403,
-   "role": "related",
-   "area": "INTERPRETER"
-  },
-  {
-   "sha": "84741926ac8913b3b8f192f650d49c54d2032493",
-   "date": "2026-08-27",
-   "title": "[INTERPRETER] Fix double rounding in tl.fma (#11424)",
-   "pr": 11424,
-   "role": "core",
-   "area": "INTERPRETER"
-  },
-  {
-   "sha": "5c88256de5dfd6a64896421a9b4816515144e664",
-   "date": "2026-09-01",
-   "title": "[INTERPRETER] Fix integer overflow in tl.sum (#11531)",
-   "pr": 11531,
-   "role": "core",
-   "area": "INTERPRETER"
-  },
-  {
-   "sha": "e587c2f650fe2c1346f6f56432d3ffb3793dcb27",
-   "date": "2026-09-08",
-   "title": "[INTERPRETER] Implement fused multiply-add (FMA) for float32 and float64 types (#11641)",
-   "pr": 11641,
-   "role": "core",
-   "area": "INTERPRETER"
-  },
-  {
-   "sha": "8a51a348f1a863c5b0d6a9f06c77902a0bba1705",
-   "date": "2026-09-10",
-   "title": "[interpreter] fix argument count mismatch in create_atomic_load/create_atomic_store (#11676)",
-   "pr": 11676,
-   "role": "related",
-   "area": "interpreter"
-  },
-  {
-   "sha": "87b82772805aa07cdc484a3242f6bb2fd4cb8ad0",
+   "sha": "984600ab6b293d371b7d2feba49c27a3fb6540cc",
    "date": "2026-09-14",
-   "title": "[INTERPRETER] Honor round_f32_to_tf32 on host tensor descriptor loads (#11751)",
-   "pr": 11751,
-   "role": "related",
-   "area": "INTERPRETER"
+   "title": "[GPU] Count each histogram input once (#11767)",
+   "pr": 11767,
+   "votes": "3/3"
+  },
+  {
+   "sha": "bd536ba3f2b7346b9eae2ae2b3baf5997dc55482",
+   "date": "2026-09-14",
+   "title": "[BACKEND][NVIDIA] Fix histogram multi-cta (#11775)",
+   "pr": 11775,
+   "votes": "3/3"
+  },
+  {
+   "sha": "39c755e515abcc5d8ecdf813f36a639ca5cea186",
+   "date": "2026-09-18",
+   "title": "[GPU] Count small histograms with warp ballots (#11820)",
+   "pr": 11820,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "运行时与驱动",
+  "前端语言"
+ ],
  "areas": [
-  "INTERPRETER",
-  "TEST",
-  "interpreter",
-  "python/test"
+  "GPU",
+  "FRONTEND",
+  "AMD",
+  "BACKEND",
+  "NVIDIA"
  ],
  "paths": [
-  "python/test",
-  "python/triton",
-  "python/src"
+  "lib/Analysis",
+  "python/test/unit/language",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/TritonGPU/amd",
+  "python/test/gluon",
+  "test/Conversion",
+  "test/TritonNvidiaGPU",
+  "python/triton/runtime"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 0.94,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c133",
-   "c156"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "08298f0eb40b",
+  "analyzed_at": "2026-12-08T03:21:22Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

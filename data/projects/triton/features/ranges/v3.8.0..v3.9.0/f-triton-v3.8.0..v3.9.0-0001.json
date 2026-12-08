@@ -1,68 +1,335 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0001",
  "project": "triton",
- "name": "Autotuner improvements",
- "kind": "improvement",
- "summary": "autotuner 配置剪枝、分数 top_k、参数校验与缓存键修复",
+ "name": "ConSan 并发 sanitizer 持续演进",
+ "definition": "持续增强 ConcurrencySanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写与可见性，并多轮优化插桩编译与运行开销。包含 ConSan 分析、插桩代码生成、优化与相关 revert/reland；不包含 GSan/FpSan 与编译器 membar 分析的改动。",
+ "what": "上游 ConcurrencySanitizer（ConSan）持续演进：重做别名分析，建模 mbarrier/cp.async/TMA/proxy fence/编译器 scratch 等并发行为，并多轮优化插桩开销、调整编译 pipeline 的 pass 调度。",
+ "steps": [
+  "建模扩展阶段：实现 proxy fence 建模（#10668）、local gather/scatter 与 atomic scatter 支持（#10736、#10784）、cluster 可见性限定在 warp 分区（#10864）、scratch 追踪（#10879，因回归被 #10970 回滚）",
+  "别名分析重做与结构优化：基于 linear layout 的细粒度别名分析（#10948）、强制 warp shuffle 改为逐 convert_layout 属性（#11134）、helper 函数融合优化（#11138）、多 CTA cluster barrier 相位同步（#11010）",
+  "语义覆盖补强：拒绝重叠无序 TMA（#11162）、st.async lowering 修复与 ConSan 处理（#11175）、多播 mbarrier 追踪（#11202）、读者与 peer 观察者区分（#11200、#11216）、barrier 存储生命周期（#11244）、按 phase 追踪发布（#11310）、跨函数 scratch 追踪（#11268）、非原子 scatter 冲突检测（#11436）",
+  "插桩开销优化：流式清零大表（#11452、#11451）、窄掩码（#11447）、单缓冲/唯一槽切片更新（#11448、#11450、#11642）、按发起观察者加载可见性（#11449）、带掩码 store（#11446）、精简特化 key（#11229）",
+  "工程收尾：cp.async mbarrier 完成追踪（#11626）、read/read proxy 误报修复（#11852）、scratch 检查禁用后恢复（#11533、#11857）、ConSan 与 membar pass 解耦并显式调度（#11597）、禁用 setmaxnreg（#11354）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "ConSan 本体在 TritonInstrument dialect、TritonGPU pass 和 TritonGPUToLLVM lowering 中，昇腾不接入；但 #11597 改动了 bin/RegisterTritonDialects.h（新增 NVIDIA/AMD membar pass 注册），该文件被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，合入时需 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动主要落在昇腾不运行的 TritonInstrument/TritonGPU/TritonGPUToLLVM 路径，但 #11597 向 RegisterTritonDialects.h 增加了 membar pass 注册，与昇腾注册 Ascend dialect 的 patch 同文件冲突，需机械 rebase，不改逻辑。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h（新增 TritonNvidiaGPUMembar / TritonAMDGPUMembar pass 注册）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应 3.6.0，ConSan 相关 TritonInstrument 演进不影响昇腾编译流程；仅 patch rebase。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 中的 RegisterTritonDialects.h 改动",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游在 RegisterTritonDialects.h 新增了 NVIDIA/AMD membar pass 的注册，昇腾 patch 在同文件注册 Ascend dialect，重新生成/调整该文件的 hunk 即可，不改昇腾逻辑。"
+   }
+  ],
+  "tests": [
+   "构建 triton-opt 并确认 Ascend dialect 正常注册",
+   "跑 third_party/ascend/unittest 的 lit/pytest 冒烟用例"
+  ],
+  "risks": [
+   "patch hunk 上下文行漂移导致 apply 失败，需手工对齐（低风险）"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-06-23",
- "last_seen": "2026-09-05",
+ "first_seen": "2026-06-25",
+ "last_seen": "2026-09-21",
  "commits": [
   {
-   "sha": "27c1b01fdce44319d423595e29ac23368584f8a3",
-   "date": "2026-06-23",
-   "title": "fix(autotuner): keep at least one config when a fractional top_k rounds to zero (#10689)",
-   "pr": 10689,
-   "role": "core",
-   "area": "python/test"
+   "sha": "5c2815acec1089ed9a594f479c27b68d054ce87a",
+   "date": "2026-06-25",
+   "title": "[CONSAN] Implementing fence-async-proxy modeling (#10668)",
+   "pr": 10668,
+   "votes": "3/3"
   },
   {
-   "sha": "f151bed97906d677eca69425018f70a834aee385",
+   "sha": "cd51bcc1e840d9969f929a9de2877911f089ffe0",
+   "date": "2026-07-01",
+   "title": "Support local gather and scatter in ConSan (#10736)",
+   "pr": 10736,
+   "votes": "3/3"
+  },
+  {
+   "sha": "cff3a73ce5c7845cfcc2e51465894b2894783b2b",
+   "date": "2026-07-08",
+   "title": "Support local atomic scatter RMW in ConSan (#10784)",
+   "pr": 10784,
+   "votes": "3/3"
+  },
+  {
+   "sha": "6b4c2675933e8db4087cc4d8dc941367530a6dfe",
    "date": "2026-07-14",
-   "title": "fix: include IR overrides in autotune cache keys (#10880)",
-   "pr": 10880,
-   "role": "core",
-   "area": "python/test"
+   "title": "Scope ConSan cluster visibility to warp partitions (#10864)",
+   "pr": 10864,
+   "votes": "3/3"
   },
   {
-   "sha": "b83aa684e4bc7441e3baed0d38a63d4b90540340",
+   "sha": "506382bfd1da7bde8b0bb23321dc4aa2d53e2729",
+   "date": "2026-07-17",
+   "title": "[CONSAN] Track compiler-owned shared scratch (#10879)",
+   "pr": 10879,
+   "votes": "3/3"
+  },
+  {
+   "sha": "98fb0b10d2359385843ec853b7d970a708db2695",
+   "date": "2026-07-19",
+   "title": "Revert \"[CONSAN] Track compiler-owned shared scratch\" (#10970)",
+   "pr": 10970,
+   "votes": "3/3"
+  },
+  {
+   "sha": "4a7cc23cc9c0066d039918e7db6202344f595177",
    "date": "2026-07-22",
-   "title": "fix(autotuner): apply fractional top_k after early pruning (#10967)",
-   "pr": 10967,
-   "role": "core",
-   "area": "python/test"
+   "title": "[ConSan] Synchronize multi-CTA cluster barrier phase snapshots (#11010)",
+   "pr": 11010,
+   "votes": "3/3"
   },
   {
-   "sha": "20e6ba864830b88f56b907fef85cab5097cf3892",
-   "date": "2026-09-05",
-   "title": "[AUTOTUNER] Reject autotune name lists that are not kernel arguments (#11602)",
-   "pr": 11602,
-   "role": "core",
-   "area": "AUTOTUNER"
+   "sha": "b5b00c8957b555eb2c826415acbb154fd51aea88",
+   "date": "2026-07-23",
+   "title": "[ConSan] Fine-grained alias analysis (#10948)",
+   "pr": 10948,
+   "votes": "3/3"
+  },
+  {
+   "sha": "67a5b72ba438f9018215c854b1525ea26fadbcee",
+   "date": "2026-08-01",
+   "title": "[ConSan] Make forced shuffles per conversion (NFC) (#11134)",
+   "pr": 11134,
+   "votes": "3/3"
+  },
+  {
+   "sha": "80c48091e94f9b57b88ed1a77b918865ef823f55",
+   "date": "2026-08-03",
+   "title": "[ConSan] Optimize ConSan by fusing helper functions (#11138)",
+   "pr": 11138,
+   "votes": "3/3"
+  },
+  {
+   "sha": "7d0f4ab14d7e530485c019258943a9c06828af3d",
+   "date": "2026-08-05",
+   "title": "[ConSan] Reject overlapping unordered TMA operations (#11162)",
+   "pr": 11162,
+   "votes": "3/3"
+  },
+  {
+   "sha": "70741191147807e1af1f33f819ad8c14a61f94bc",
+   "date": "2026-08-07",
+   "title": "[NVIDIA] Fix `st.async` handling in lowering and ConSan (#11175)",
+   "pr": 11175,
+   "votes": "3/3"
+  },
+  {
+   "sha": "8af19dc47f5243cfd4ac298775fcb4e5589fcab9",
+   "date": "2026-08-07",
+   "title": "[ConSan] Track multicast barrier recipients (#11202)",
+   "pr": 11202,
+   "votes": "3/3"
+  },
+  {
+   "sha": "997258eb5b39cd6b66fd2490b75b9e1fcecaebbe",
+   "date": "2026-08-07",
+   "title": "[ConSan] Distinguish readers from peer observers (#11200)",
+   "pr": 11200,
+   "votes": "3/3"
+  },
+  {
+   "sha": "7bf87c507768ccb9cd1cf1c20c7b8896cbbfbaa0",
+   "date": "2026-08-10",
+   "title": "[ConSan] Invalidate stale reader visibility (#11216)",
+   "pr": 11216,
+   "votes": "3/3"
+  },
+  {
+   "sha": "faa8c288ddca78215fa130d6850a987711e06f1c",
+   "date": "2026-08-10",
+   "title": "[ConSan] Reduce helper specialization keys (#11229)",
+   "pr": 11229,
+   "votes": "3/3"
+  },
+  {
+   "sha": "9f95cc7fabb183d818dbd0320b1ace9b179e3f28",
+   "date": "2026-08-13",
+   "title": "[ConSan] Track barrier storage lifetimes (#11244)",
+   "pr": 11244,
+   "votes": "3/3"
+  },
+  {
+   "sha": "9e5b3c8a28d207df135622c9d7022e6f8fe0526f",
+   "date": "2026-08-17",
+   "title": "[ConSan] Track mbarrier publications by phase (#11310)",
+   "pr": 11310,
+   "votes": "3/3"
+  },
+  {
+   "sha": "1e878e725dd158b5214ad0ed1960b9eff90b5a66",
+   "date": "2026-08-18",
+   "title": "[ConSan] Disble setmaxnreg in warp specialized regions (#11354)",
+   "pr": 11354,
+   "votes": "3/3"
+  },
+  {
+   "sha": "18a3c974066b637104872056627e9126c51e1fb4",
+   "date": "2026-08-21",
+   "title": "[ConSan] Track compiler-owned scratch across function calls (#11268)",
+   "pr": 11268,
+   "votes": "3/3"
+  },
+  {
+   "sha": "6eea437de8a269c4e327e146bcd2593c55ae651b",
+   "date": "2026-08-26",
+   "title": "[ConSan] Detect conflicting non-atomic local scatter writes (#11436)",
+   "pr": 11436,
+   "votes": "3/3"
+  },
+  {
+   "sha": "743988104de33107cfd0999676c7133ee42a0b7a",
+   "date": "2026-08-26",
+   "title": "[ConSan] Synchronize replicated scratch loads (#11459)",
+   "pr": 11459,
+   "votes": "3/3"
+  },
+  {
+   "sha": "9354a70711fee1afb27bc347d5be1ec3b58503c4",
+   "date": "2026-09-01",
+   "title": "[ConSan] Disable operation-local scratch instrumentation (#11533)",
+   "pr": 11533,
+   "votes": "3/3"
+  },
+  {
+   "sha": "fa7819e8d7e75e5a4646f9e1e3c9eabcff020a4e",
+   "date": "2026-09-08",
+   "title": "[ConSan] Track async-copy completion through mbarriers (#11626)",
+   "pr": 11626,
+   "votes": "3/3"
+  },
+  {
+   "sha": "1175cb427f5ec41873f99162c5842ed8d1314a4a",
+   "date": "2026-09-09",
+   "title": "[ConSan] Stream tracking clears after barrier phase completion (#11452)",
+   "pr": 11452,
+   "votes": "3/3"
+  },
+  {
+   "sha": "174a7baa5600f86da583f8890f1a2ad7a228e6c4",
+   "date": "2026-09-09",
+   "title": "[ConSan] Stream large visibility and tracking clears (#11451)",
+   "pr": 11451,
+   "votes": "3/3"
+  },
+  {
+   "sha": "646165259c343edcc64fed77384df5434d84dfcc",
+   "date": "2026-09-09",
+   "title": "[ConSan] Use narrow masks for small logical thread sets (#11447)",
+   "pr": 11447,
+   "votes": "3/3"
+  },
+  {
+   "sha": "691a6deec4ee15960408f957a973e11528294017",
+   "date": "2026-09-09",
+   "title": "[CONSAN] Make consan and membar passes independent (#11597)",
+   "pr": 11597,
+   "votes": "3/3"
+  },
+  {
+   "sha": "80ba810c79b74f37329ae3ebc8f8be6b428e3e23",
+   "date": "2026-09-09",
+   "title": "[ConSan] Load read visibility for the issuing observer (#11449)",
+   "pr": 11449,
+   "votes": "3/3"
+  },
+  {
+   "sha": "8a5c7ee136408e766f7f20e5366e2c5d7a5c4ec8",
+   "date": "2026-09-09",
+   "title": "[ConSan] Use masked stores for scratch overwrites (#11446)",
+   "pr": 11446,
+   "votes": "3/3"
+  },
+  {
+   "sha": "fd48965cc60c98b8b0ce27512771296622defc0a",
+   "date": "2026-09-09",
+   "title": "[ConSan] Slice proven single-buffer read visibility updates (#11448)",
+   "pr": 11448,
+   "votes": "3/3"
+  },
+  {
+   "sha": "fee3fe608ab32f0277ea6159af8ababfaa01443c",
+   "date": "2026-09-09",
+   "title": "[ConSan] Slice tracking updates for unique barrier slots (#11450)",
+   "pr": 11450,
+   "votes": "3/3"
+  },
+  {
+   "sha": "a9dfd47b6519be55a3168d384ad1cf927e3010dc",
+   "date": "2026-09-10",
+   "title": "[ConSan] Slice proxy and barrier bookkeeping by proven indices (#11642)",
+   "pr": 11642,
+   "votes": "3/3"
+  },
+  {
+   "sha": "c5d635c59d9883b47390b5b1cbb7d99e585c7d0b",
+   "date": "2026-09-18",
+   "title": "[ConSan] Avoid proxy fence errors for shared-memory read/read accesses (#11852)",
+   "pr": 11852,
+   "votes": "3/3"
+  },
+  {
+   "sha": "ee07f7ff302740dbb858b84c7c1ea9f1d1ffc782",
+   "date": "2026-09-21",
+   "title": "[ConSan] Restore scratch checks with masked-store workaround (#11857)",
+   "pr": 11857,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "插桩与 sanitizer",
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义"
+ ],
  "areas": [
-  "AUTOTUNER",
-  "python/test"
+  "CONSAN",
+  "NVIDIA"
  ],
  "paths": [
-  "python/test",
-  "python/triton"
+  "include/triton/Dialect/TritonInstrument",
+  "lib/Dialect/TritonInstrument/IR",
+  "test/TritonGPU",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "python/test/gluon",
+  "test/Conversion",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/TritonGPU/amd"
  ],
- "confidence": 0.8,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c001"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "a98750ee775b",
+  "analyzed_at": "2026-12-08T03:18:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

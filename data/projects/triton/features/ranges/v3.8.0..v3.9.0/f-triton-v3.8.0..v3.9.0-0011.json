@@ -1,211 +1,147 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0011",
  "project": "triton",
- "name": "Multi-CTA cluster barrier & mbarrier",
- "kind": "new_feature",
- "summary": "多 CTA mbarrier 语义、集群屏障插入与 CTA 布局分配改进",
+ "name": "tl.atomic_poll 操作",
+ "definition": "新增 tl.atomic_poll：由单线程在硬件层自旋轮询、一次 barrier 同步 block，并泛化为支持张量指针、返回同 shape/layout 的布尔张量。含其依赖的 impure inline asm 广播修复与回退；不含通用 atomic 修复。",
+ "what": "新增 tl.atomic_poll：由单线程在硬件层自旋轮询内存直到条件满足，一次 barrier 同步整个 block，并泛化为支持张量指针、返回同 shape 的布尔张量；期间尝试修复 impure inline asm 的重复副作用后又回退。",
+ "steps": [
+  "新增 TT_AtomicPollOp 定义、tl.atomic_poll 前端 API（core.py/semantic.py/Gluon）、NVIDIA/AMD 侧 lowering 与 GSan 插桩（#10723）",
+  "修复非纯 elementwise inline asm 在 layout 重物化下重复产生副作用的问题，引入 owner 执行 + shared memory 广播（#11511）",
+  "把 atomic_poll 从标量指针泛化为张量指针，结果为同 shape/layout 的布尔张量，同步更新 verifier、semantic、解释器、Allocation、GSan（#11540）",
+  "回退 #11511 的 inline asm 副作用去重，仅保留 atomic_poll 用的 broadcast 辅助函数（#11564）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "该特性在 include/triton/Dialect/Triton 的 TritonOps.td 中新增了 AtomicPollOp 并修改了 inline_asm 的语义文档，同时改了昇腾 patch 直接修改的 core.py、semantic.py、interpreter.py；昇腾若想提供 tl.atomic_poll 或在 rebase 后保持 patch 可应用、语义一致，需补实现或 rebase patch；#11511 的 NVIDIA lowering 部分与昇腾无关。",
+ "impact": {
+  "level": "medium",
+  "rationale": "新增了 Triton dialect op（AtomicPollOp）和 tl.atomic_poll API，并改动了被昇腾 patch 修改的 core.py/semantic.py/interpreter.py；昇腾要支持该 op 需在语义层和 TritonToStructured/TritonToLLVM 等 lowering 中补实现，否则前端调用会失败；即使暂不支持，rebase 到 3.9 时 patch 也会冲突。",
+  "kind": "interface",
+  "affected_components": [
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/op_dtype_config.py",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/language",
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "TritonOps.td 新增 TT_AtomicPollOp",
+   "python/triton/language/core.py tl.atomic_poll API",
+   "python/triton/language/semantic.py atomic_poll 语义",
+   "python/triton/runtime/interpreter.py atomic_poll 解释执行",
+   "TargetInfoBase::getAtomicSyncScope/getGlobalTimer 接口"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线对应上游 3.6.0，core.py/semantic.py/interpreter.py/ir.cc 均被 triton-ascend-3.6.0.patch 直接修改，合入这批改动时需 rebase 这些 patch。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase 受影响的 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "core.py、semantic.py、interpreter.py、ir.cc 在本特性中被修改，需在升级到 3.9 基线时解决 patch 冲突并保持昇腾原有改动语义。"
+   },
+   {
+    "title": "决定 atomic_poll 支持策略",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLLVM"
+    ],
+    "detail": "若支持 tl.atomic_poll：在 op_dtype_config 中登记合法 dtype（16/32/64 位整数），并在 ttir 层 lowering 中实现单线程轮询 + block 同步（可映射到昇腾的 atomic 原语与 barrier）；若暂不支持，需在前端给出明确报错而非编译崩溃。"
+   },
+   {
+    "title": "对齐语义层与解释器行为",
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "确保昇腾解释器和语言扩展对 atomic_poll（标量与张量指针、acquire/relaxed 语义、超时）的行为与上游一致。"
+   }
+  ],
+  "tests": [
+   "为 tl.atomic_poll 新增昇腾单元测试（标量/张量指针、超时路径）",
+   "跑 third_party/ascend/unittest 下的 pytest_ut/device_ut 回归",
+   "验证 patch rebase 后 lit/pytest 全量通过"
+  ],
+  "risks": [
+   "昇腾硬件无直接等价的单线程自旋轮询原语，lowering 可能需要拆成 atomic load + 循环，性能语义与上游不同",
+   "patch 冲突集中在语义层核心文件，rebase 时容易引入昇腾语义回归"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
  "first_seen": "2026-06-26",
- "last_seen": "2026-09-30",
+ "last_seen": "2026-09-02",
  "commits": [
   {
-   "sha": "60272e4a36cd7f767d820f85b0be0b3fa30f68e4",
+   "sha": "8bf4c663603ad5eb54f371580ecdb6c94a404395",
    "date": "2026-06-26",
-   "title": "Add cluster sync before 2CTA TMEM allocation (#10735)",
-   "pr": 10735,
-   "role": "related",
-   "area": "test/Conversion"
+   "title": "[Language] Add tl.atomic_poll operation (#10723)",
+   "pr": 10723,
+   "votes": "3/3"
   },
   {
-   "sha": "8c8f04f6423311f3bee6dfbdccf5c6c38a8550df",
-   "date": "2026-07-09",
-   "title": "[NVIDIA] Synchronize multi-CTA kernels at exit (#10656)",
-   "pr": 10656,
-   "role": "core",
-   "area": "NVIDIA"
+   "sha": "e3727de537f80af2147309ce20b58cdec95d8362",
+   "date": "2026-09-01",
+   "title": "[BACKEND] Avoid duplicated side effects in inline assembly (#11511)",
+   "pr": 11511,
+   "votes": "3/3"
   },
   {
-   "sha": "56cac4e804f7d71f56e1f74bcd8889bbd6a58eac",
-   "date": "2026-07-17",
-   "title": "[BACKEND] Emit .{release,acquire}.cluster in barrier ops (#10922)",
-   "pr": 10922,
-   "role": "core",
-   "area": "BACKEND"
+   "sha": "d66e9c0980615247fa193e52eba8f265fa06f48c",
+   "date": "2026-09-02",
+   "title": "[BACKEND] Generalize atomic_poll to tensor pointers (#11540)",
+   "pr": 11540,
+   "votes": "3/3"
   },
   {
-   "sha": "96bc7e783a19958182794f477d5f72f9a77d5924",
-   "date": "2026-07-19",
-   "title": "[BACKEND] Revert cluster-scoped ordering for all mbarriers (#10972)",
-   "pr": 10972,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "63f3fd78b7f871cf3ba25e409422e902e7d8eca5",
-   "date": "2026-07-20",
-   "title": "[BACKEND] Several cross-CTA synchronisation fixes (#10975)",
-   "pr": 10975,
-   "role": "core",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "d66def3985bf462eba5e52a121cb135f4212e6f5",
-   "date": "2026-07-21",
-   "title": "[BACKEND] Improve cluster_barrier codegen within WS (#10992)",
-   "pr": 10992,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "ed9deeb5860bc20f2dd41d1a9357e54c223b81b6",
-   "date": "2026-07-21",
-   "title": "[MultiCTA] Add `from_ctas` to arrive / expect (#10926)",
-   "pr": 10926,
-   "role": "core",
-   "area": "MultiCTA"
-  },
-  {
-   "sha": "4fb84866df31a04d917e793fb85e3e0aaa669ce3",
-   "date": "2026-07-30",
-   "title": "[NVIDIA] NFC: Make cluster barrier peerMask op creation order deterministic (#11103)",
-   "pr": 11103,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "5eff6ccb515c4d7c6b9c667b49b2084c24bc945f",
-   "date": "2026-08-03",
-   "title": "[NVIDIA] Skip barriers between commuting shared atomics (#11158)",
-   "pr": 11158,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "592f3fc5016bc05d68b62bc854f572cb62bb723d",
-   "date": "2026-08-11",
-   "title": "[BACKEND][NVIDIA] Clean up TritonGPUToLLVM.cpp (#11219)",
-   "pr": 11219,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "e94782fb9de49a834cd64a36cbcba4dfd99c881b",
-   "date": "2026-08-17",
-   "title": "[NVIDIA] Fix phase race in cluster_barrier (#11334)",
-   "pr": 11334,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "ddf8e6c2edea95a64a624613b94de2e674a25efa",
-   "date": "2026-08-28",
-   "title": "[FIX] Fence mbarrier initialization from its elected issuer (#11498)",
-   "pr": 11498,
-   "role": "related",
-   "area": "FIX"
-  },
-  {
-   "sha": "58895270e6230491acc15fe7ba6d4c849e838db1",
-   "date": "2026-08-31",
-   "title": "[NVIDIA] Use non-aligned barrier before TMEM deallocation (#11525)",
-   "pr": 11525,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "64c974fda6bac26ec742e3e566e65848ba53b07f",
-   "date": "2026-09-03",
-   "title": "[TRITONGPU] Simplify the PlanCTA and rename it to AssignCTALayouts (#10325)",
-   "pr": 10325,
-   "role": "core",
-   "area": "TRITONGPU"
-  },
-  {
-   "sha": "d79fe6d666ff174a4a182ec157f7d760416b1977",
-   "date": "2026-09-08",
-   "title": "[BACKEND] Add native upcast fp4 to bf16/f16 (#11647)",
-   "pr": 11647,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "691a6deec4ee15960408f957a973e11528294017",
-   "date": "2026-09-09",
-   "title": "[CONSAN] Make consan and membar passes independent (#11597)",
-   "pr": 11597,
-   "role": "related",
-   "area": "CONSAN"
-  },
-  {
-   "sha": "159bb8aeec5fa53179e485d40eb2b4dec9bd33ad",
-   "date": "2026-09-11",
-   "title": "[IR] Canonicalize operations with false predicates (#11695)",
-   "pr": 11695,
-   "role": "related",
-   "area": "IR"
-  },
-  {
-   "sha": "55372482a9b8fdeba056af2ba71a0511b25a8315",
-   "date": "2026-09-16",
-   "title": "[NVIDIA] Fix CGA layout assignment for batched dots (#11811)",
-   "pr": 11811,
-   "role": "core",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "cf542796f329f9c315039562ce7c7abac78c6a5d",
-   "date": "2026-09-22",
-   "title": "[NVIDIA] Canonicalize constant fdiv through an approximate reciprocal (#11901)",
-   "pr": 11901,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "350f9626789950b44c08646f5f217bdaedf71537",
-   "date": "2026-09-30",
-   "title": "[BACKEND] Minimise bank conflicts when lowering {ld,st}matrix.trans (#12033)",
-   "pr": 12033,
-   "role": "related",
-   "area": "BACKEND"
+   "sha": "f4b2da9547fcc6ff8b5e7003ab8ee946be766f63",
+   "date": "2026-09-02",
+   "title": "[BAKCEND] Revert inline assembly side-effect deduplication (#11564)",
+   "pr": 11564,
+   "votes": "3/3"
   }
+ ],
+ "layers": [
+  "编译 pass",
+  "前端语言",
+  "IR 定义",
+  "NVIDIA 后端"
  ],
  "areas": [
   "BACKEND",
-  "CONSAN",
-  "FIX",
-  "IR",
-  "MultiCTA",
-  "NVIDIA",
-  "TRITONGPU",
-  "test/Conversion"
+  "LANGUAGE",
+  "BAKCEND"
  ],
  "paths": [
-  "third_party/nvidia",
-  "lib/Dialect",
+  "lib/Analysis",
+  "python/triton/language",
   "test/Conversion",
-  "include/triton",
-  "test/TritonNvidiaGPU",
-  "python/test",
-  "python/examples",
-  "third_party/amd"
+  "lib/Conversion/TritonGPUToLLVM",
+  "python/test/gluon",
+  "include/triton/Dialect/Triton",
+  "python/test/unit/language",
+  "test/TritonNvidiaGPU"
  ],
- "confidence": 0.8,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c028",
-   "c048",
-   "c051",
-   "c061"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "74450f965d75",
+  "analyzed_at": "2026-12-08T03:19:31Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

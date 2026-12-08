@@ -1,60 +1,167 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0020",
  "project": "triton",
- "name": "triton_kernels topk",
- "kind": "new_feature",
- "summary": "topk 支持非 2 的幂与大于 32 的宽度及相关修复",
+ "name": "LLVM 依赖升级与 API 适配",
+ "definition": "多次升级 Triton 的 LLVM 依赖并适配上游 MLIR/LLVM API 变更，含一次触发 ptxas bug 的回退及为 LLVM 24 做的 PassInfoMixin 调整。不含 AMD 独立 codegen 库的 LLVM pin。",
+ "what": "多次升级 Triton 依赖的 LLVM/MLIR 版本并适配上游 API 变化（含一次因 ptxas bug 的回退和为 LLVM 24 做的 PassInfoMixin 调整）",
+ "steps": [
+  "升级到 llvm-project@850a2b1b，适配 RegionSuccessor、ROCDL barrier/BufferOps 等 MLIR/LLVM API 变更（#10739）",
+  "将 BreakStructPhiNodesPass 改用 OptionalPassInfoMixin，为 LLVM 24 预作准备（#11046）",
+  "将 LLVM pin 到 b010a18d，适配 API 变化并为 NVPTX 新增 masked div/rem 展开（#11163）",
+  "清理 WarpSpecialization 中弃用的 OpBuilder::create<T> 写法（#11315）",
+  "升级到 ce3529423abd，translateLLVMIRToASM/createTargetMachine 增加 abi 参数、删除 nvidia.set_short_ptr（#11421）",
+  "回退 #11277 的升级（ptxas bug），恢复 llvm.cc 签名、set_short_ptr 及各后端配套改动（#11506）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "这些 PR 改了 bin/RegisterTritonDialects.h（被 triton-ascend-3.6.0.patch 直接修改，rebase 时会冲突），且 llvm.cc 中 createTargetMachine/translateLLVMIRToASM 的签名在 #11421/#11506 之间变动；昇腾的 C++ 绑定（triton_ascend.cc、ascend_ir.cc）和 TritonToLLVM 等 passes 建在上游 MLIR/LLVM API 上，昇腾合入并同步升级 LLVM 版本时必须跟进这些 API（RegionSuccessor、PassInfoMixin、OpBuilder::create 等）才能编译。",
+ "impact": {
+  "level": "medium",
+  "rationale": "LLVM pin 升级与 API 适配是全仓库性的：RegisterTritonDialects.h 与昇腾 patch 冲突，MLIR API 弃用/变更会波及昇腾 C++ passes 和绑定。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/Utils",
+   "third_party/ascend/triton_ascend.cc",
+   "third_party/ascend/ascend_ir.cc",
+   "third_party/ascend/unittest"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h（被 patch 修改）",
+   "MLIR RegionSuccessor API",
+   "OpBuilder::create<T> 弃用",
+   "PassInfoMixin → OptionalPassInfoMixin",
+   "createTargetMachine/translateLLVMIRToASM 签名（abi 参数）",
+   "cmake/llvm-info.json LLVM pin"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，且用 llvm_patch_*.patch 固定自己的 LLVM；跟进本特性意味着同时升级昇腾自身的 LLVM 基线并 rebase 这些 patch，成本主要取决于昇腾对旧 MLIR API 的使用量。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "升级 LLVM 基线并 rebase 昇腾 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/patch/llvm_patch_*.patch",
+     "cmake/llvm-info.json（上游）"
+    ],
+    "detail": "按 #10739/#11163/#11421/#11506 的最终 pin 更新 LLVM 版本，解决 bin/RegisterTritonDialects.h 上昇腾 patch 的冲突，重打 llvm_patch。"
+   },
+   {
+    "title": "适配昇腾 C++ passes 与绑定的 MLIR API 变更",
+    "files": [
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/Utils",
+     "third_party/ascend/lib/ProtonToHIVM",
+     "third_party/ascend/triton_ascend.cc",
+     "third_party/ascend/ascend_ir.cc"
+    ],
+    "detail": "把 RegionSuccessor::parent()/isParent() 改为基于 operation 的接口、PassInfoMixin 改为 OptionalPassInfoMixin、OpBuilder::create<T> 改为 T::create；若沿用 #11421 而非 #11506 的签名，绑定侧需适配 abi 参数。"
+   },
+   {
+    "title": "更新单元测试与 lit 文件",
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "同步受 API 变更影响的 CHECK 行与测试代码，重跑 Conversion/lit 测试。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 lit/pytest 测试",
+   "TritonToLLVM 相关 conversion 单测",
+   "端到端编译冒烟（编译并运行典型 kernel）"
+  ],
+  "risks": [
+   "昇腾固定自己的 LLVM 版本，若不与上游 pin 同步，本特性多数 API 变更对昇腾不生效，只需处理 patch 冲突；若同步升级则改动面扩大",
+   "proton_patch.patch 修改 37 个 Proton 文件，LLVM 升级可能引入额外 rebase 冲突",
+   "#11421 与 #11506 的反复使接口处于不确定状态，需以最终合入版本为准"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-07",
- "last_seen": "2026-08-25",
+ "first_seen": "2026-07-08",
+ "last_seen": "2026-08-28",
  "commits": [
   {
-   "sha": "559ff2960ff679c6924d457b0b2718704b29f121",
-   "date": "2026-07-07",
-   "title": "[TRITON_KERNELS] Prevent padded top-k experts under FPSan (#10814)",
-   "pr": 10814,
-   "role": "core",
-   "area": "TRITON_KERNELS"
+   "sha": "be7e23cc653162903be98fc24ae8944cbe42810a",
+   "date": "2026-07-08",
+   "title": "[Backend] Bump to llvm/llvm-project@850a2b1b975c (#10739)",
+   "pr": 10739,
+   "votes": "3/3"
   },
   {
-   "sha": "8512cf89a305cd4202a2bc4206d17805128d2c0c",
-   "date": "2026-07-21",
-   "title": "[KERNELS] topk: don't specialize on bitmatrix strides (fixes per-batch-size recompiles) (#10875)",
-   "pr": 10875,
-   "role": "core",
-   "area": "KERNELS"
+   "sha": "a59d32fd4fcd9a50d8361356d415402d753fe0e3",
+   "date": "2026-07-25",
+   "title": "Prefer {Optional,Required}PassInfoMixin (#11046)",
+   "pr": 11046,
+   "votes": "3/3"
   },
   {
-   "sha": "dda532b66d3376593069d726f907a444b912e874",
-   "date": "2026-08-25",
-   "title": "[triton_kernels] Support arbitrary top-k widths (#11445)",
-   "pr": 11445,
-   "role": "core",
-   "area": "triton_kernels"
+   "sha": "640190e9aeaafe540e88e16cad452bb5f5ad4e83",
+   "date": "2026-08-05",
+   "title": "[BACKEND] Pin LLVM at b010a18d (#11163)",
+   "pr": 11163,
+   "votes": "3/3"
+  },
+  {
+   "sha": "73b7b5cc937271d94c47da7084bcf52c708dc7b9",
+   "date": "2026-08-14",
+   "title": "[NFC] Avoid using deprecated `OpBuilder::create<T>` form (#11315)",
+   "pr": 11315,
+   "votes": "2/3"
+  },
+  {
+   "sha": "b5505fe8e30d06861c91203ffe6f9e5d5ffa55b0",
+   "date": "2026-08-24",
+   "title": "[LLVM] Update to llvm/llvm-project@ce3529423abd (#11421)",
+   "pr": 11421,
+   "votes": "3/3"
+  },
+  {
+   "sha": "a1276836315eeb2caf8073a59dda8a74588dae5e",
+   "date": "2026-08-28",
+   "title": "Revert \"[BACKEND] Bump to llvm/llvm-project@941a04e (#11277)\" (#11506)",
+   "pr": 11506,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "构建与 CI",
+  "AMD 后端",
+  "编译 pass",
+  "NVIDIA 后端"
+ ],
  "areas": [
-  "KERNELS",
-  "TRITON_KERNELS",
-  "triton_kernels"
+  "BACKEND",
+  "NFC",
+  "LLVM"
  ],
  "paths": [
-  "python/triton_kernels"
+  "test/Conversion",
+  "test/TritonGPU/amd",
+  "test/Conversion/amd",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "python/src",
+  "cmake",
+  "python/test/unit/language",
+  "test/LLVMIR"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 0.94,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c016"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "5d82b4fcb877",
+  "analyzed_at": "2026-12-08T03:20:16Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

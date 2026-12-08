@@ -1,122 +1,100 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0030",
  "project": "triton",
- "name": "NVIDIA Rubin support",
- "kind": "hardware_specific",
- "summary": "为 NVIDIA Rubin 架构添加初始编译器支持：更大 SMEM/TMEM、tcgen05 增强、MMA scale 布局",
+ "name": "TensorDescriptor stride 对齐校验",
+ "definition": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验，并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 类型问题。只含 descriptor 对齐校验改动。",
+ "what": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验（静态编译期报错 + iisan 模式下的动态设备端断言），并修复 Gluon Hopper TMA 对齐检查的标量提升问题。",
+ "steps": [
+  "#10931：在 semantic.py 新增 _check_tensor_descriptor_alignment_static 与 _iisan_check_tensor_descriptor_alignment，并在 Gluon Hopper TMA descriptor 路径调用，更新相关测试。",
+  "#11706：修复 Gluon nvidia/hopper/tma.py 中对齐检查因过早装箱导致 unsigned 坐标检查失败的问题。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改且昇腾 language 扩展直接 import，合并会产生 patch 冲突；且 16 字节 stride 对齐是 TMA（NVIDIA）的要求，昇腾 NPU 的 make_tensor_descriptor 对齐要求可能不同，直接合入会让昇腾原本合法的 kernel 在编译期抛 ValueError 或需要决定是否调用该检查。Gluon 部分（tma.py）与昇腾无关。",
+ "impact": {
+  "level": "medium",
+  "rationale": "semantic.py 被 Ascend patch 直接修改，上游新增对齐校验函数会产生 patch 冲突需要 rebase；同时该检查是为 TMA 设计的，昇腾需确认 NPU descriptor 是否需要 16 字节对齐，若不需要则要屏蔽或用昇腾自己的对齐规则替代。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "python/triton/language/semantic.py 中的 make_tensor_descriptor 语义检查路径"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，实际落地需在升级到包含 #10931 的版本时处理；Gluon Hopper tma.py 改动昇腾不接入，无需处理。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 并评估对齐校验适用性",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "将 triton-ascend patch rebase 到含 #10931 的 semantic.py 上；确认昇腾 NPU 的 tensor descriptor 是否要求 16 字节非连续 stride 对齐，若不要求则在昇腾路径跳过 _check_tensor_descriptor_alignment_static 或改为昇腾自己的对齐规则（可能涉及 third_party/ascend/backend/op_dtype_config.py 或 compiler.py 的调用点）。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_tensor_descriptor.py 在昇腾上跑一遍",
+   "昇腾自身 descriptor 相关的 device_ut / pytest_ut 用例回归",
+   "验证原本合法的昇腾 kernel（非 16 字节对齐 stride）是否被误报"
+  ],
+  "risks": [
+   "若昇腾 NPU 对 stride 对齐要求与 TMA 不同而直接沿用上游检查，会把昇腾合法用例误判为编译错误",
+   "semantic.py 同时被 patch 修改和上游新增函数，rebase 时容易引入语义漂移"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-17",
- "last_seen": "2026-09-21",
+ "first_seen": "2026-09-11",
+ "last_seen": "2026-09-29",
  "commits": [
   {
-   "sha": "ab592f012f37f2c2ffc9ceda6c5b49b3c37c9036",
-   "date": "2026-07-17",
-   "title": "[NVIDIA] Initial support for Rubin (#10936)",
-   "pr": 10936,
-   "role": "core",
-   "area": "NVIDIA"
+   "sha": "7fe90e2150e67100e9a7234ef84f117fe4daf3b9",
+   "date": "2026-09-11",
+   "title": "[Gluon] Preserve scalar promotion in TMA alignment checks (#11706)",
+   "pr": 11706,
+   "votes": "复核补入"
   },
   {
-   "sha": "694c0c3bd4da68600ed7028f1be65f72df05a56a",
-   "date": "2026-07-19",
-   "title": "[Rubin] Misc MMA enhancement and `mbarrier.arrive.multicast` support (#10941)",
-   "pr": 10941,
-   "role": "core",
-   "area": "Rubin"
-  },
-  {
-   "sha": "4554389c98f07c3aee863b744a338fbcfe923e29",
-   "date": "2026-07-19",
-   "title": "[BACKEND] Guard Rubin shared-memory attribute query (#10957)",
-   "pr": 10957,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "0845174469ba0c1fcd459d90c5a4cb3fd5a7b17d",
-   "date": "2026-07-23",
-   "title": "[TritonGPU] Allow arbitrary reshapes of subslices (#11006)",
-   "pr": 11006,
-   "role": "related",
-   "area": "TritonGPU"
-  },
-  {
-   "sha": "4631efa58d28533353f4a0f7254db7999bc47e97",
-   "date": "2026-08-09",
-   "title": "Preserve AxisInfo hints on inlined jit call results (#11150)",
-   "pr": 11150,
-   "role": "related",
-   "area": "include/triton"
-  },
-  {
-   "sha": "5a495ee2b8fbc06b3fe022e3351c9cc985f7d742",
-   "date": "2026-08-26",
-   "title": "Tune 2CTA block-scale matmul for Rubin (#11423)",
-   "pr": 11423,
-   "role": "related",
-   "area": "python/examples"
-  },
-  {
-   "sha": "f9f66876174b589677497cf3123f953ca0b45e7e",
-   "date": "2026-09-07",
-   "title": "[Gluon] Expose rich cache policies (#11482)",
-   "pr": 11482,
-   "role": "core",
-   "area": "Gluon"
-  },
-  {
-   "sha": "92ff4362dadb301b729395bad07a756dfb1c3cc7",
-   "date": "2026-09-14",
-   "title": "Fix operand layouts when absorbing view conversions (#11758)",
-   "pr": 11758,
-   "role": "related",
-   "area": "include/triton"
-  },
-  {
-   "sha": "0f6b74ca6c49412d2159135abccf83420dbc9d05",
-   "date": "2026-09-21",
-   "title": "Tune Gluon fused MoE for Rubin (#11892)",
-   "pr": 11892,
-   "role": "related",
-   "area": "python/examples"
+   "sha": "ce9338d0f83bc7a1dd4d595ef787178f216b167d",
+   "date": "2026-09-29",
+   "title": "[frontend] Validate 16-byte stride alignment in make_tensor_descriptor (#10931)",
+   "pr": 10931,
+   "votes": "3/3"
   }
  ],
- "areas": [
-  "BACKEND",
+ "layers": [
   "Gluon",
-  "NVIDIA",
-  "Rubin",
-  "TritonGPU",
-  "include/triton",
-  "python/examples"
+  "前端语言",
+  "插桩与 sanitizer"
+ ],
+ "areas": [
+  "GLUON",
+  "FRONTEND"
  ],
  "paths": [
-  "lib/Dialect",
-  "python/triton",
-  "include/triton",
-  "third_party/nvidia",
-  "test/TritonGPU",
-  "python/test",
-  "test/Conversion",
-  "third_party/amd"
+  "python/triton/experimental/gluon",
+  "python/test/gluon",
+  "python/test/unit/language",
+  "python/triton/language"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 0.9,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c058",
-   "c186",
-   "c224",
-   "c061"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "f797f910b2ec",
+  "analyzed_at": "2026-12-08T03:21:14Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

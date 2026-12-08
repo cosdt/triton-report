@@ -1,67 +1,86 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0041",
  "project": "triton",
- "name": "Gluon inline_asm descriptor operands and side-effect handling",
- "kind": "new_feature",
- "summary": "为 Gluon 内联汇编增加 shared/TMEM descriptor 操作数与显式结果布局，并处理非纯 elementwise 内联汇编的 remat/去重与共享内存广播（其中一次去重改动被回退）。",
+ "name": "packed FP 标量化 workaround（最终回退）",
+ "definition": "尝试为 NVIDIA 新增 ScalarizePackedFOpsPass 与 VectorizeExtractedAdds 两个 LLVM workaround 并禁用 packed FP scalarization，最终全部回退恢复原管线。包含两套 pass 的引入与回退；不包含其他 LLVM pass 改动。",
+ "what": "为 NVIDIA 引入两个 LLVM workaround pass（packed FP 标量化、extracted-adds 向量化）试图生成 f32x2 指令，随后整体回退恢复原管线",
+ "steps": [
+  "新增 ScalarizePackedFOpsPass 并在 NVIDIA 后端默认开启（#11458）",
+  "新增 VectorizeExtractedAddsPass 作为 SLPVectorizer workaround 并默认启用（#11502）",
+  "在 NVIDIA 后端禁用 packed FP scalarization（#11513）",
+  "全部回退：删除两个 pass、python/src/llvm.cc 的绑定参数及 NVIDIA 后端配置，恢复原管线（#11514）"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "两个 pass 和它们的启用开关只在 lib/Target/LLVMIR、triton-llvm-opt 和 third_party/nvidia/backend/compiler.py 里，且最终被 #11514 全部回退；python/src/llvm.cc 的管线参数仅供 NVIDIA 后端调用，昇腾编译流程不走这些 LLVM pass，这些文件也不在昇腾 patch 修改范围内，净变化对昇腾为零。",
+ "impact": null,
+ "adaptation": null,
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-09-01",
- "last_seen": "2026-09-10",
+ "first_seen": "2026-08-26",
+ "last_seen": "2026-08-29",
  "commits": [
   {
-   "sha": "4e33d6ddd0d5b497f630fce0335613a630735575",
-   "date": "2026-09-10",
-   "title": "[Gluon] Add per-thread inline assembly with descriptor operands (#11623)",
-   "pr": 11623,
-   "role": "core",
-   "area": "Gluon"
+   "sha": "0c91a25bf19d2a5d07d33e556956f30850d5a966",
+   "date": "2026-08-26",
+   "title": "[Backend] Add LLVM pass to break up <2 x float> vectors (#11458)",
+   "pr": 11458,
+   "votes": "3/3"
   },
   {
-   "sha": "e3727de537f80af2147309ce20b58cdec95d8362",
-   "date": "2026-09-01",
-   "title": "[BACKEND] Avoid duplicated side effects in inline assembly (#11511)",
-   "pr": 11511,
-   "role": "related",
-   "area": "BACKEND"
+   "sha": "192c9543f2131fbf6efa7d75d033b5603d8cf364",
+   "date": "2026-08-28",
+   "title": "[Backend] Add another SLPVectorizer workaround :( (#11502)",
+   "pr": 11502,
+   "votes": "3/3"
   },
   {
-   "sha": "f4b2da9547fcc6ff8b5e7003ab8ee946be766f63",
-   "date": "2026-09-02",
-   "title": "[BAKCEND] Revert inline assembly side-effect deduplication (#11564)",
-   "pr": 11564,
-   "role": "related",
-   "area": "BAKCEND"
+   "sha": "c5afd63e2633b33fb28313d6aa57bbe8fd340be3",
+   "date": "2026-08-28",
+   "title": "[BACKEND] Disable packed FP scalarization on NVIDIA (#11513)",
+   "pr": 11513,
+   "votes": "3/3"
+  },
+  {
+   "sha": "9628c80f2b854b74a07fdf0138b7ed6ccee70b07",
+   "date": "2026-08-29",
+   "title": "[BAKCEND] Revert LLVM vectorization workarounds (#11514)",
+   "pr": 11514,
+   "votes": "3/3"
   }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "构建与 CI",
+  "编译 pass",
+  "运行时与驱动"
  ],
  "areas": [
   "BACKEND",
-  "BAKCEND",
-  "Gluon"
+  "BAKCEND"
  ],
  "paths": [
-  "include/triton",
-  "python/triton",
-  "lib/Conversion",
-  "test/TritonNvidiaGPU",
-  "lib/Analysis",
-  "lib/Dialect",
-  "python/test",
-  "test/Conversion"
+  "lib/Target/LLVMIR",
+  "test/LLVMIR",
+  "third_party/nvidia/backend",
+  "bin",
+  "python/src",
+  "python/test/unit/runtime",
+  ""
  ],
- "confidence": 0.6,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c049"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "6956807eeb83",
+  "analyzed_at": "2026-12-08T03:21:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

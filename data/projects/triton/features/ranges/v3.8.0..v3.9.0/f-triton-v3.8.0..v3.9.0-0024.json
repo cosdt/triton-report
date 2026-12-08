@@ -1,132 +1,128 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0024",
  "project": "triton",
- "name": "AMD target enablement & numeric fixes",
- "kind": "hardware_specific",
- "summary": "RDNA3/4/gfx11 目标特性启用与 AMD 数值转换（fp8/bf16/RTNE）正确性修复",
+ "name": "移除 tt.CatOp",
+ "definition": "彻底移除 tt.CatOp 及 tl.cat 的 can_reorder 路径（BC-breaking），删除 IR 定义、lowering、binding 与测试，并收紧 tl.cat 前置断言。不含其他 IR 移除。",
+ "what": "彻底移除 tt.CatOp 及 tl.cat 的 can_reorder 路径，并收紧 tl.cat 要求两输入形状完全一致。",
+ "steps": [
+  "#11293 删除 tt.CatOp 的 IR 定义、lowering pattern、Python binding 与相关测试，tl.cat 忽略 can_reorder 参数",
+  "#11353 收紧 tl.cat 前置断言：要求两输入张量形状完全一致，错误信息指向 cat 调用点，并新增单元测试"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "tt.CatOp 的 op 定义被删除，而昇腾 104 个文件包含 Triton Dialect.h，昇腾自己的 TritonToStructured/TritonToLLVM 等若处理过 CatOp 会编译失败；同时 ir.cc、semantic.py、core.py 被昇腾 patch 直接修改，删除 create_cat binding 和 cat 实现必然引起 patch rebase 冲突。",
+ "impact": {
+  "level": "medium",
+  "rationale": "CatOp 从 TritonOps.td 删除后，昇腾 C++ 中任何引用 tt::CatOp 的 pass 都会编译失败；ir.cc/semantic.py/core.py 上的昇腾 patch 需 rebase；tl.cat 断言行为改变会直接影响昇腾前端。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/TritonToLinalg"
+  ],
+  "upstream_interfaces": [
+   "tt.CatOp（TritonOps.td 删除）",
+   "triton._C.libtriton ir.create_cat binding（删除）",
+   "tl.cat 的 can_reorder 参数（被忽略）及形状断言（收紧）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线为上游 3.6.0，跳跃到 3.9 需连同其他破坏性变更一起 rebase patch"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "清理昇腾 C++ 中对 tt::CatOp 的引用",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured/",
+     "third_party/ascend/lib/TritonToLLVM/",
+     "third_party/ascend/lib/TritonToLinalg/",
+     "third_party/ascend/lib/TritonToGraph/"
+    ],
+    "detail": "grep tt::CatOp / CatOp，删除或改写相关 pattern（若昇腾此前通过 insert_slice 等方式处理 cat 也需确认）"
+   },
+   {
+    "title": "rebase 被 patch 修改的上游文件",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/src/ir.cc",
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py"
+    ],
+    "detail": "上游删除了 create_cat binding 与 cat 的 can_reorder 实现，昇腾 patch 中这些文件的 hunk 需要重新落位"
+   },
+   {
+    "title": "更新昇腾 tl.cat 相关测试与文档",
+    "files": [
+     "third_party/ascend/unittest/",
+     "third_party/ascend/language/"
+    ],
+    "detail": "移除依赖 can_reorder 行为的用例，新增与上游 test_cat_shape_mismatch 对应的测试"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py::test_cat_shape_mismatch 对应的昇腾用例",
+   "third_party/ascend/unittest 下涉及 cat 的 lit/pytest 用例",
+   "含 tl.cat 的端到端 kernel 编译与运行"
+  ],
+  "risks": [
+   "昇腾自己的 pass 若有 CatOp 特化逻辑被遗漏，编译失败或行为静默变化",
+   "patch rebase 到 3.9 时 ir.cc/semantic.py 冲突较多"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-10",
- "last_seen": "2026-09-30",
+ "first_seen": "2026-08-13",
+ "last_seen": "2026-08-21",
  "commits": [
   {
-   "sha": "e7c7d477f8c29f75cf972dae08ae0d26038f379e",
-   "date": "2026-07-10",
-   "title": "[AMD][BACKEND] Fix f32->bf16 RTNE conversion compile crash (#10842)",
-   "pr": 10842,
-   "role": "related",
-   "area": "AMD"
+   "sha": "8e1e807dc52ab97feb0f36a928eff6238f445c89",
+   "date": "2026-08-13",
+   "title": "[BC breaking] Remove CatOp and ignore can_reorder on tl.cat (#11293)",
+   "pr": 11293,
+   "votes": "3/3"
   },
   {
-   "sha": "7aab98eee6048388731ef838cab72cd166834d94",
-   "date": "2026-07-10",
-   "title": "[AMD][NFC] Remove incorrect fp32->fp8 conversion via f16 intermediate value (#10846)",
-   "pr": 10846,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "8d749c1660d399b71d8a115bd0aacfa7f955d65b",
-   "date": "2026-07-12",
-   "title": "[AMD] Fix fp8 e4m3fnuz/e5m2fnuz NaN (0x80) silently decoding to a finite value (#10747)",
-   "pr": 10747,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "9ab6453a83ac74808b3dd9ecfcd7a4335270b8d0",
-   "date": "2026-08-03",
-   "title": "[AMD] Delegate NaN-propagating min/max to LLVM (#11118)",
-   "pr": 11118,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "2bd47f01cceebcff37d285eecaffe60b6b777372",
-   "date": "2026-08-08",
-   "title": "[AMD] Remove dead code and fix assert precedence (#11221)",
-   "pr": 11221,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "6b4b6332cf129905721a627b6babb0e45d0255ff",
-   "date": "2026-08-14",
-   "title": "[AMD] Stop lowering bf16 multiply to v_dot2_bf16_bf16 (#11227)",
-   "pr": 11227,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "c94564c10eee899713b1f5ef37568103e84b9573",
-   "date": "2026-08-17",
-   "title": "[AMD] Fix buffer atomic min/max data type support matrix (#11018)",
-   "pr": 11018,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "0f77b093091bb773673374370a77c6a65526c3aa",
-   "date": "2026-09-14",
-   "title": "[GPU] Expose unsigned mulhi to LLVM optimization (#11768)",
-   "pr": 11768,
-   "role": "related",
-   "area": "GPU"
-  },
-  {
-   "sha": "a971fe42af31639b7cc99ffe6003523eda9307f5",
-   "date": "2026-09-14",
-   "title": "[AMD] Support GenericLinearLayout in FpToFpOp Conversion (#11791)",
-   "pr": 11791,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "a9eedb6c30ff9a00cf224eb6ad3ba6f0288a0185",
-   "date": "2026-09-22",
-   "title": "[IR] Add ApproxDivFOp and an explicit approximate fdiv mode (#11900)",
-   "pr": 11900,
-   "role": "core",
-   "area": "IR"
-  },
-  {
-   "sha": "661c1deb09c76522533adab47c60df97baad9131",
-   "date": "2026-09-30",
-   "title": "[AMD] NFC: Modernize backend code with C++20 features (#12039)",
-   "pr": 12039,
-   "role": "related",
-   "area": "AMD"
+   "sha": "c2698d07543514cf4f6837199cde5c37a40fec81",
+   "date": "2026-08-21",
+   "title": "[FRONTEND] Require identical operand shapes in `tl.cat` (#11353)",
+   "pr": 11353,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "前端语言",
+  "IR 定义",
+  "编译 pass"
+ ],
  "areas": [
-  "AMD",
-  "GPU",
-  "IR"
+  "BC BREAKING",
+  "FRONTEND"
  ],
  "paths": [
-  "third_party/amd",
-  "test/Conversion",
-  "python/test",
-  "third_party/nvidia",
-  "include/triton",
-  "python/triton",
+  "python/triton/language",
+  "test/TritonGPU/amd",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/TritonGPU/IR",
+  "python/src",
+  "python/test/unit/language",
   "test/TritonGPU",
-  "lib/Conversion"
+  "include/triton/Dialect/TritonGPU"
  ],
- "confidence": 0.6,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c071",
-   "c074"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "42befc598d97",
+  "analyzed_at": "2026-12-08T03:20:36Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

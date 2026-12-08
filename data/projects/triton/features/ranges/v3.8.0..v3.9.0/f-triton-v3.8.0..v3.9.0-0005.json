@@ -1,178 +1,206 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0005",
  "project": "triton",
- "name": "FPSan",
- "kind": "improvement",
- "summary": "浮点 sanitizer 改进：inline asm 插桩、payload 位混合优化、clamp/MMA 建模修复",
+ "name": "同步与屏障分析重构（Membar/BufferRegion/ProxyFence 分析）",
+ "definition": "重构 Membar、BufferRegion 与 proxy fence 的分析基础：声明式 shared-memory effects、跨函数调用数据流、linear-layout 细粒度别名与 footprint，并减少冗余 barrier。只含分析层改动；不包含各同步 pass 的插入逻辑与 sanitizer 插桩。",
+ "what": "把 Membar、BufferRegion 和 proxy fence 这套同步/别名分析重构为基于声明式 shared-memory effects、跨函数调用数据流和 linear-layout 细粒度别名足迹的统一分析基础，并借它减少冗余 barrier。",
+ "steps": [
+  "修复 Membar 对 atomic 的处理并泛化重构 BufferRegion 分析（拆出 BufferRegionView、数据流状态），更新 ConSan hooks（#11022、#11045）",
+  "抽出 CallGraph/PostOrderFunctionAnalysis 工具，为跨函数分析做准备，并让 NVIDIA 对可交换 shared atomic 跳过 barrier（#11129、#11158）",
+  "在 IR 层引入声明式 shared-memory effects：SharedMemoryEffect、Generic/Async/Barrier 三种 SharedKind，并据此重写 fence 插入与 ConSan 的内存效应判定（#11132、#11126）",
+  "增强 Membar 的不相交分析：多缓冲 buffer-index 证明、warp_specialize 终结符视为同步点（#10087、#11324）",
+  "把 Membar、cluster barrier、TMEM barrier 分析改为基于调用图的跨函数数据流，删除旧 MembarOrFenceAnalysis 路径（#11389、#11391）",
+  "AMD 侧用 GlobalToLocalCopyTrait 统一 async load 过滤，并修正过滤方向（#11367、#11719）",
+  "修 BufferRegion 的 pipeline-prefix 位移、shared 别名推理 bug，统一局部屏障分类，复用 warp-specialization launch barrier，Membar 全面复用 BufferRegionAnalysis 足迹，并做清理与 debug 构建修复（#11414、#11431、#11453、#11499、#11468、#11672、#11671、#11488）"
+ ],
+ "one_thing": "是",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "20 个 PR 的主体落在 lib/Analysis（Membar/BufferRegion/Allocation）、TritonGPU/NVIDIA/AMD 的 pass 与 lowering，昇腾没有 ttgir 阶段、不运行这些分析和插入 pass；涉及的 IR 改动（TritonGPUMemoryEffects.td、TritonGPUEnums.td 的 SharedKind、TritonGPU ops 的内存效果标注、GlobalToLocalCopyTrait）都在昇腾不使用的 TritonGPU/TritonAMDGPU dialect 上，且均为增量新增而非接口破坏；passes.cc 的 membar binding 修复（#11488）也不改变昇腾依赖的接口。",
+ "impact": null,
+ "adaptation": null,
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-06-24",
- "last_seen": "2026-09-29",
+ "first_seen": "2026-07-23",
+ "last_seen": "2026-09-22",
  "commits": [
   {
-   "sha": "9c795a41fc8601acc75cfdf7e63a1f607033ae30",
-   "date": "2026-06-24",
-   "title": "[FPSAN] Support clamp payload semantics (#10707)",
-   "pr": 10707,
-   "role": "core",
-   "area": "FPSAN"
+   "sha": "9d93126793d51824dc3ced6218e07e882049cb9f",
+   "date": "2026-07-23",
+   "title": "[MemBar] Fix atomic handling (#11022)",
+   "pr": 11022,
+   "votes": "3/3"
   },
   {
-   "sha": "5e1c7de1077ef6cb844c40d2d088ee93c4f678c2",
-   "date": "2026-07-13",
-   "title": "[FPSAN] Support inline assembly (#10857)",
-   "pr": 10857,
-   "role": "core",
-   "area": "FPSAN"
+   "sha": "c3351aa4abfe4075875bf47da35e53971db11821",
+   "date": "2026-07-27",
+   "title": "[analysis] Generalize and refactor buffer region analysis (#11045)",
+   "pr": 11045,
+   "votes": "3/3"
   },
   {
-   "sha": "d4e1336164f4d50fde7598151db9fa8ba2e09d61",
-   "date": "2026-07-13",
-   "title": "[SANITIZER] Avoid split rematerialization and handle exp (#10834)",
-   "pr": 10834,
-   "role": "related",
-   "area": "SANITIZER"
+   "sha": "bfb6c28b51102e69fa0023cb931d8fbefa764a7f",
+   "date": "2026-07-31",
+   "title": "[analysis] Refactor synchronization and buffer-region analyses (NFC) (#11129)",
+   "pr": 11129,
+   "votes": "3/3"
   },
   {
-   "sha": "8d08ee6825b30416c6e41e028380ef36210944d3",
-   "date": "2026-07-16",
-   "title": "[FPSAN] Revert pure inline assembly instrumentation (#10904)",
-   "pr": 10904,
-   "role": "related",
-   "area": "FPSAN"
+   "sha": "5eff6ccb515c4d7c6b9c667b49b2084c24bc945f",
+   "date": "2026-08-03",
+   "title": "[NVIDIA] Skip barriers between commuting shared atomics (#11158)",
+   "pr": 11158,
+   "votes": "3/3"
   },
   {
-   "sha": "3c6bc11c17f2c7e702e1b29695673b2e12eda7c7",
-   "date": "2026-07-16",
-   "title": "reland \"[FPSAN] pure inline assembly instrumentation\" (#10908)",
-   "pr": 10908,
-   "role": "core",
-   "area": "docs/programming-guide"
+   "sha": "97012402b9c671c40b8c81da25014aa7dfebeb75",
+   "date": "2026-08-05",
+   "title": "[analysis] Derive synchronization from shared-memory effects (#11132)",
+   "pr": 11132,
+   "votes": "3/3"
   },
   {
-   "sha": "4a4243f426fb45703a37124bce7e5e2b19c09ac5",
-   "date": "2026-07-28",
-   "title": "[FPSAN] Mix every discarded downcast bit (#11083)",
-   "pr": 11083,
-   "role": "core",
-   "area": "FPSAN"
+   "sha": "efbff9a315acca5a89a1571273284732418e5f04",
+   "date": "2026-08-05",
+   "title": "[analysis] Classify shared-memory proxy and barrier effects (#11126)",
+   "pr": 11126,
+   "votes": "3/3"
   },
   {
-   "sha": "7d25bd000d6a48818228ee94e395d8f0fb198e34",
-   "date": "2026-07-30",
-   "title": "[FPSan] Reduce constant payload valuations (#11101)",
-   "pr": 11101,
-   "role": "related",
-   "area": "FPSan"
+   "sha": "b580312a0f9b8a1b972f7dca69634e4b8b372583",
+   "date": "2026-08-08",
+   "title": "[Membar] Enhance multi-buffered buffer-index disjointness analysis  (#10087)",
+   "pr": 10087,
+   "votes": "3/3"
   },
   {
-   "sha": "180f3ebdf3880aee5641d77ab911052e8fef0ab1",
-   "date": "2026-08-04",
-   "title": "[Gluon] Expose FPSan embedding operations (#11170)",
-   "pr": 11170,
-   "role": "related",
-   "area": "Gluon"
+   "sha": "37a4b78fc965fb9647aa7114a5324ce6badbe0c3",
+   "date": "2026-08-20",
+   "title": "[Membar] Treat the warp_specialize terminators as CTA sync points (#11324)",
+   "pr": 11324,
+   "votes": "3/3"
   },
   {
-   "sha": "c4b6eebae5cf6e413b49d351778160675279963a",
-   "date": "2026-08-28",
-   "title": "[FPSan] Remove dead helpers and diagnose calls requiring inlining (#11489)",
-   "pr": 11489,
-   "role": "core",
-   "area": "FPSan"
+   "sha": "f4fca2c0bc0e19930d2be76bb06ee7b232b60e86",
+   "date": "2026-08-22",
+   "title": "[MEMBAR] Handle cross call pending memory reads/writes (#11389)",
+   "pr": 11389,
+   "votes": "3/3"
   },
   {
-   "sha": "c1ee5d751cea1017fcbaa4d8ab2752068d480933",
-   "date": "2026-09-08",
-   "title": "[FPSan] Share emulation scratch across all CTAs (#11627)",
-   "pr": 11627,
-   "role": "related",
-   "area": "FPSan"
+   "sha": "97de36a8bba487812661e55ea4c7d0239c8a0dbc",
+   "date": "2026-08-23",
+   "title": "[MEMBAR] Handle cross-call TMem and cluster barriers (#11391)",
+   "pr": 11391,
+   "votes": "3/3"
   },
   {
-   "sha": "02f77b2e9d82aaa5b2e35cc67e20e64d3fd41133",
-   "date": "2026-09-11",
-   "title": "[FPSan] Fix shadow pointer scope for captured TMEM views (#11665)",
-   "pr": 11665,
-   "role": "related",
-   "area": "FPSan"
+   "sha": "28c3718e03483777ddc5b972ae56d79d7a1fb24e",
+   "date": "2026-08-24",
+   "title": "[AMD] Omit barriers between two async loads in Membar filter (#11367)",
+   "pr": 11367,
+   "votes": "2/3"
   },
   {
-   "sha": "273fb299a5d4b954ec52924eb173d95fa7c7714c",
-   "date": "2026-09-12",
-   "title": "[FPSan] Disable Blackwell loop fusion and warp specialization (#11722)",
-   "pr": 11722,
-   "role": "related",
-   "area": "FPSan"
+   "sha": "7f95d0c30d090e6a2b41d485d4e76a64aac144fa",
+   "date": "2026-08-24",
+   "title": "[BufferRegion] Add pipeline-prefix displacements to storage bases (#11414)",
+   "pr": 11414,
+   "votes": "3/3"
   },
   {
-   "sha": "5caf081322fdfc32943a935af721b002145f1987",
-   "date": "2026-09-12",
-   "title": "[FPSan] Use generic fingerprints for E8M0 inline assembly (#11716)",
-   "pr": 11716,
-   "role": "related",
-   "area": "FPSan"
+   "sha": "eaa06d8bfc4ebe887791648bbe3fa3543289678f",
+   "date": "2026-08-25",
+   "title": "[Membar] Fix shared alias reasoning and recover physical footprints (#11431)",
+   "pr": 11431,
+   "votes": "3/3"
   },
   {
-   "sha": "6a28e790c4306ee7a2479a49447d80b308da1117",
-   "date": "2026-09-16",
-   "title": "Revert \"[FPSan] Disable Blackwell loop fusion and warp specialization\" (#11827)",
-   "pr": 11827,
-   "role": "related",
-   "area": "third_party/nvidia"
+   "sha": "f4c8fdb39c05f44c229e3b16d621483edb186dd9",
+   "date": "2026-08-26",
+   "title": "[Analysis] Consolidate local barrier classification (#11453)",
+   "pr": 11453,
+   "votes": "3/3"
   },
   {
-   "sha": "072983377d8cdcec4b1e0add05a9875bb618e1f7",
-   "date": "2026-09-26",
-   "title": "[FPSan] Avoid redundant per-thread work in vectorized scratch layouts (#11974)",
-   "pr": 11974,
-   "role": "related",
-   "area": "FPSan"
+   "sha": "8957b9aac23e526fb1252c7c3b592e6f43c175c8",
+   "date": "2026-08-27",
+   "title": "[Analysis] Fix membar Python binding in debug builds (#11488)",
+   "pr": 11488,
+   "votes": "3/3"
   },
   {
-   "sha": "90d1c9c419854d1e428cc57de0a72fe24bef589c",
-   "date": "2026-09-29",
-   "title": "[Gluon] Expose cumprod/cumsum (#12007)",
-   "pr": 12007,
-   "role": "related",
-   "area": "Gluon"
+   "sha": "b1233aa326fa485b08de8593da2d08cb853c346b",
+   "date": "2026-08-27",
+   "title": "[Analysis] Reuse BufferRegion analysis in Membar (#11468)",
+   "pr": 11468,
+   "votes": "3/3"
+  },
+  {
+   "sha": "4b15f36953116d842602effbddae8d796d64c294",
+   "date": "2026-08-30",
+   "title": "[BACKEND] Reuse the trailing warp-specialization launch barrier (#11499)",
+   "pr": 11499,
+   "votes": "3/3"
+  },
+  {
+   "sha": "18d56608884789b9ba83e63600ee0ecac92b65c6",
+   "date": "2026-09-10",
+   "title": "[NFC] Remove dead synchronization-analysis paths (#11672)",
+   "pr": 11672,
+   "votes": "3/3"
+  },
+  {
+   "sha": "e6d36921152b4b18bcfa7bd44c4a1a748450a4f0",
+   "date": "2026-09-10",
+   "title": "[Analysis] Preserve shared-memory aliases through calls (#11671)",
+   "pr": 11671,
+   "votes": "3/3"
+  },
+  {
+   "sha": "a772561da4d7eceee97b737fe072be45fd08f51a",
+   "date": "2026-09-22",
+   "title": "[AMD] Make the membar async-load filter direction-aware (#11719)",
+   "pr": 11719,
+   "votes": "复核补入"
   }
  ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "NVIDIA 后端",
+  "插桩与 sanitizer"
+ ],
  "areas": [
-  "FPSAN",
-  "FPSan",
-  "Gluon",
-  "SANITIZER",
-  "docs/programming-guide",
-  "third_party/nvidia"
+  "ANALYSIS",
+  "MEMBAR",
+  "AMD",
+  "NVIDIA",
+  "BUFFERREGION",
+  "BACKEND"
  ],
  "paths": [
-  "test/TritonGPU",
-  "lib/Dialect",
-  "python/test",
-  "docs/programming-guide",
-  "third_party/nvidia",
-  "python/triton",
-  "include/triton",
-  "python/src"
+  "lib/Analysis",
+  "include/triton/Analysis",
+  "test/Analysis",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "include/triton/Dialect/TritonGPU",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "test/TritonNvidiaGPU",
+  "test/lib/Analysis"
  ],
- "confidence": 0.8,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 0.97,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c021",
-   "c117",
-   "c126",
-   "c214",
-   "c049"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "0b7f795af30f",
+  "analyzed_at": "2026-12-08T03:19:04Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

@@ -1,128 +1,113 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0022",
  "project": "triton",
- "name": "TMEM subslice & Blackwell MMA lowering",
- "kind": "new_feature",
- "summary": "TMEM 切分与切片支持及 tcgen05 融合下降 pass",
+ "name": "编译器升级到 C++20",
+ "definition": "把 Triton 编译器构建升级到 C++20 并在各处用新标准库特性现代化代码，无功能变更。只含标准升级与 NFC 现代化。",
+ "what": "把 Triton 编译器的 C++ 标准升级到 C++20，并用 contains/requires/std::ranges 等新特性做无功能变更的代码现代化。",
+ "steps": [
+  "升级到 C++20 并在约 55 个文件中把 map/set 的 count/find 模式替换为 contains（#11920）",
+  "在 AMD 后端用 requires、std::ranges、命名结构体等做 NFC 现代化（#12039）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "#11920 改了顶层 CMakeLists.txt（C++ 标准设置）以及多个被 proton_patch.patch 修改的 Proton 文件（InstrumentationProfiler.cpp、Session.cpp 等），昇腾 patch 需要跟随 rebase；同时 Ascend 自身 C++ 代码构建基线升到 C++20，需确认昇腾的工具链（含 AscendNPU-IR 子仓库）支持。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游把编译标准升到 C++20 并现代化了被昇腾 patch 覆盖的文件，昇腾 patch 需要 rebase；行为上无功能变更，昇腾自己的代码不用改逻辑，但构建基线变化需要验证。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/CMakeLists.txt",
+   "third_party/ascend/lib"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend-3.6.0.patch 修改顶层 CMakeLists.txt，proton_patch.patch 修改 37 个 Proton 文件；#11920 触及其中 CMakeLists.txt 和 6 个 Proton 文件。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase 两个 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/patch/proton_patch.patch"
+    ],
+    "detail": "把 CMakeLists.txt 的 Ascend 目标补丁和 Proton 的 MSPTI/CANN 补丁 rebase 到含 C++20 改动的新基线上。"
+   },
+   {
+    "title": "验证昇腾 C++ 代码在 C++20 下编译",
+    "files": [
+     "third_party/ascend/CMakeLists.txt",
+     "third_party/ascend/lib",
+     "third_party/ascend/AscendNPU-IR"
+    ],
+    "detail": "确认编译器（含 AscendNPU-IR 子仓库的工具链）支持 C++20，昇腾各 pass 目标随顶层标准升级后能正常构建。"
+   }
+  ],
+  "tests": [
+   "昇腾全量构建",
+   "third_party/ascend/unittest 的 lit 测试",
+   "pytest_ut / device_ut 冒烟测试"
+  ],
+  "risks": [
+   "昇腾构建环境的旧版编译器或 AscendNPU-IR 工具链可能不完全支持 C++20",
+   "Proton patch 与 contains 批量替换冲突，需手工合并"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-07",
- "last_seen": "2026-09-21",
+ "first_seen": "2026-09-23",
+ "last_seen": "2026-09-30",
  "commits": [
   {
-   "sha": "dd04fadcac3fddc14384166822fdc86f40fe33c7",
-   "date": "2026-07-07",
-   "title": "[Blackwell] Add pass to combine TMEM load followed by row reduction for sm103+ (#10551)",
-   "pr": 10551,
-   "role": "core",
-   "area": "Blackwell"
+   "sha": "872babdc16f00d6f170c9dcd92e2323d4b044442",
+   "date": "2026-09-23",
+   "title": "[Build][NFC] Upgrade to C++20 & use some new features (#11920)",
+   "pr": 11920,
+   "votes": "3/3"
   },
   {
-   "sha": "de48e467f8764248f5dd61ac9f6e8f5a84f50fca",
-   "date": "2026-07-13",
-   "title": "[BACKEND] Allow to split TMEM along M (#10862)",
-   "pr": 10862,
-   "role": "core",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "d6876edb4c37f71c2d410572f28df32683671fb1",
-   "date": "2026-07-21",
-   "title": "[LinearLayout] Refactor LinearLayout utilities (#10946)",
-   "pr": 10946,
-   "role": "related",
-   "area": "LinearLayout"
-  },
-  {
-   "sha": "38d8235cf67f50286d22e46b6c36bfc6481ff1fd",
-   "date": "2026-07-22",
-   "title": "[BACKEND] Fix multibuffer descriptor subslices (#10856)",
-   "pr": 10856,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "c393f1ba4374019b3f565175c99b1566607d6c49",
-   "date": "2026-07-23",
-   "title": "[TritonGPU] Compute allocation sizes from linear layouts (#11024)",
-   "pr": 11024,
-   "role": "core",
-   "area": "TritonGPU"
-  },
-  {
-   "sha": "5987a0af5343b37e6c7cb74ff41242c094efc5cc",
-   "date": "2026-07-27",
-   "title": "[CORE] Avoid side effects in assertions (#11062)",
-   "pr": 11062,
-   "role": "related",
-   "area": "CORE"
-  },
-  {
-   "sha": "12771d749ff36382cde7201644cf0d4bf55c0b49",
-   "date": "2026-08-04",
-   "title": "[FPSAN] Reduce MMA emulation overhead (#11159)",
-   "pr": 11159,
-   "role": "related",
-   "area": "FPSAN"
-  },
-  {
-   "sha": "ce40aeee6058c9d66bc5b80feb13bc3188ecc48a",
-   "date": "2026-08-24",
-   "title": "[TritonGPU] Require byte-addressable shared-memory descriptors (#11422)",
-   "pr": 11422,
-   "role": "related",
-   "area": "TritonGPU"
-  },
-  {
-   "sha": "ecb10d124702d609bccb46add8b8e229a0a18f2b",
-   "date": "2026-09-08",
-   "title": "[BACKEND] Fix invertAndCompose for GeneralLinearLayout (#11645)",
-   "pr": 11645,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "0002b46dadfc6f8fbe7464c285651311c709fdc6",
-   "date": "2026-09-21",
-   "title": "Keep selected TMEM descriptors live through their last use (#11636)",
-   "pr": 11636,
-   "role": "related",
-   "area": "lib/Dialect"
+   "sha": "661c1deb09c76522533adab47c60df97baad9131",
+   "date": "2026-09-30",
+   "title": "[AMD] NFC: Modernize backend code with C++20 features (#12039)",
+   "pr": 12039,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "构建与 CI",
+  "编译 pass",
+  "AMD 后端"
+ ],
  "areas": [
-  "BACKEND",
-  "Blackwell",
-  "CORE",
-  "FPSAN",
-  "LinearLayout",
-  "TritonGPU",
-  "lib/Dialect"
+  "BUILD",
+  "NFC",
+  "AMD"
  ],
  "paths": [
-  "lib/Dialect",
-  "include/triton",
-  "third_party/nvidia",
-  "python/test",
-  "test/TritonNvidiaGPU",
-  "test/TritonGPU",
-  "lib/Analysis",
-  "test/Conversion"
+  "third_party/proton/csrc/lib",
+  "lib/Dialect/TritonGPU/Transforms",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "third_party/proton/csrc/include",
+  "include/triton/Analysis",
+  "lib/Tools"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c053",
-   "c057"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "f63f8010d044",
+  "analyzed_at": "2026-12-08T03:20:27Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

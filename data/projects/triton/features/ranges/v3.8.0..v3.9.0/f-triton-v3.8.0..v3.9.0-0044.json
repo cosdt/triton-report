@@ -1,79 +1,186 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0044",
  "project": "triton",
- "name": "Gluon AMD codegen hints and MFMA fixes",
- "kind": "hardware_specific",
- "summary": "AMD 后端代码生成改进：cd_regclass 选择 AGPR/VGPR 累加器、hint.sched_barrier 调度约束，以及 CDNA5 WMMA 布局、XF32 MFMA lowering 与 NaN 处理等修复。",
+ "name": "Gluon 语言持续改进",
+ "definition": "Gluon 的持续演进：支持 .glir 离线编译与 GluonASTSource 导出、aggregate 类型参与运算符解析、auto layout 传播用距离消歧、inline asm 描述符操作数、cumsum/cumprod 导出、descriptor reinterpret 公开化与 API 清理（BC-breaking）。不含 AMD/NVIDIA 专属模块工作。",
+ "what": "持续改进 Gluon 语言与编译链路：支持 .glir 离线编译与 GluonASTSource 公开导出、aggregate 类型参与运算符解析、auto layout 传播用距离消歧、inline asm 描述符操作数、cumsum/cumprod 导出，以及若干 BC-breaking 的 API 清理。",
+ "steps": [
+  "移除低层 multi-CTA 指令并让 @aggregate 类型参与 code_generator 的运算符解析（#10960, #10990）",
+  "BC-breaking 清理 Gluon API：移除 async_load/store 的 bc 别名、_reinterpret 重命名为 reinterpret、允许离线构造 FP4 descriptor（#11112, #11131, #11198）",
+  "让 triton.compile 支持 .glir 源并在 IRSource/stage 中引入 Language.GLUON 与 glir 阶段（#11628）",
+  "为 Gluon 新增带描述符操作数的每线程 inline asm，新增 TTG_InlineAsmOp 与 DialectInlineAsmInterface（#11623）",
+  "改进 auto layout 传播：mayVary 改为 distance，新增 SameResultsType trait 并挂到相关 op（#11685）",
+  "公开导出 GluonASTSource 并在 Gluon 中导出 cumsum/cumprod（#11806, #12007）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "特性主体在 Gluon（昇腾不接入），但 #11628 改了被 Ascend patch 直接修改的 compiler.py（IRSource 引入 .glir/Language.GLUON 与 stage 解析扩展），#10990 重写了同样被 patch 修改的 code_generator.py 的 _apply_binary_method，#11685 在 Traits.h/Traits.cpp 新增 SameResultsType trait；昇腾基线是 3.6.0，同步时这些 patch 必须先 rebase 才能编译，逻辑上昇腾后端无需支持 glir 阶段但需确认 make_ttir/ASTSource 路径不受运算符分派重写影响。",
+ "impact": {
+  "level": "medium",
+  "rationale": "主要风险是被 triton-ascend-3.6.0.patch 修改的上游文件（compiler.py、code_generator.py、Traits.cpp）在本区间被改动，patch 需 rebase；TTG_InlineAsmOp、TritonGPU lowering、glir 阶段注册都在昇腾用不到的路径上，无需实现。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/lib/Dialect",
+   "third_party/ascend/include/Dialect"
+  ],
+  "upstream_interfaces": [
+   "triton.compiler.compiler.IRSource（Language.GLUON / .glir stage 解析）",
+   "triton.compiler.code_generator._apply_binary_method 运算符分派",
+   "Triton Traits.h/Traits.cpp 新增 SameResultsType trait"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，同步 3.9.0 时 compiler.py / code_generator.py 的本地 patch 与 #11628 / #10990 大概率冲突，需先 rebase 再验证 make_ttir 与 ASTSource 行为不变。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase triton-ascend-3.6.0.patch 到 3.9.0",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "重点解决 compiler.py（IRSource/stage 解析扩展到 glir）和 code_generator.py（_apply_binary_method 重写）上的冲突，保持昇腾对 ASTSource/make_ttir 的修改语义不变。"
+   },
+   {
+    "title": "确认昇腾后端对 glir/Language.GLUON 的处理",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/backend_register.py"
+    ],
+    "detail": "昇腾后端不注册 stages['glir']，对 .glir 源应自然报不支持；检查 IRSource 的 hash/stage 逻辑变化不破坏 .ttir/.py 源的编译路径。"
+   },
+   {
+    "title": "验证 aggregate 运算符分派重写对昇腾 ttir 路径无影响",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/language"
+    ],
+    "detail": "跑昇腾 language 扩展与常规 kernel，确认 code_generator 的运算符解析重写不改变非 Gluon 路径行为。"
+   }
+  ],
+  "tests": [
+   "昇腾 patch 应用后全量构建（C++ 编译通过，Traits.h 变更不破坏 104 个包含 Triton Dialect.h 的文件）",
+   "third_party/ascend/unittest 的 pytest_ut / tla_ut / generalization_cases",
+   "常规 triton.compile(.py / .ttir 源) 端到端 kernel 冒烟测试"
+  ],
+  "risks": [
+   "code_generator 运算符分派重写引入行为差异，昇腾 patch 中 constexpr/aggregate 相关修改需重新对齐",
+   "同步跨度 3.6.0→3.9.0，本特性之外的上游改动叠加放大 rebase 冲突"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-08-06",
- "last_seen": "2026-09-24",
+ "first_seen": "2026-07-20",
+ "last_seen": "2026-09-29",
  "commits": [
   {
-   "sha": "01c5d2ac6af3a314839ac6cc5787f71f90ffdb36",
-   "date": "2026-09-19",
-   "title": "[AMD][gfx950][Gluon] Add cd_regclass to mfma and mfma_scaled (#11792)",
-   "pr": 11792,
-   "role": "core",
-   "area": "AMD"
+   "sha": "e05570c97621951973dbae61639bcb8378d94ed4",
+   "date": "2026-07-20",
+   "title": "[Gluon] Remove low-level multi-CTA instructions (#10960)",
+   "pr": 10960,
+   "votes": "3/3"
   },
   {
-   "sha": "53a6d74758a38367c1e47735ab6484dfec9dba90",
-   "date": "2026-09-24",
-   "title": "[AMD][GLUON] Expose sched barrier (#11932)",
-   "pr": 11932,
-   "role": "core",
-   "area": "AMD"
+   "sha": "9d90c62ae81507c624a01d3bb99a6bc17034eac8",
+   "date": "2026-07-23",
+   "title": "[Gluon] Support aggregate operator dispatch (#10990)",
+   "pr": 10990,
+   "votes": "3/3"
   },
   {
-   "sha": "2dec0d1b482a8e2939554327340a10ae26999c2a",
-   "date": "2026-08-06",
-   "title": "[AMD][Gluon] Fix transposed asymmetric WMMA CTA layout (#11166)",
-   "pr": 11166,
-   "role": "related",
-   "area": "AMD"
+   "sha": "a1af74b25bcc14827c85af6970e83ca259ba5f98",
+   "date": "2026-07-30",
+   "title": "[Gluon][BC-Breaking] Fully deprecate bc aliases for async_load/store (#11112)",
+   "pr": 11112,
+   "votes": "3/3"
   },
   {
-   "sha": "8eaca83b5a185f1e265341f900912befbc5e025f",
-   "date": "2026-09-12",
-   "title": "[AMD] Fix XF32 MFMA lowering for small K (#11727)",
-   "pr": 11727,
-   "role": "related",
-   "area": "AMD"
+   "sha": "18e7b43799a848c2bc12496e3f022e6d01978194",
+   "date": "2026-07-31",
+   "title": "[BC Breaking] [Gluon] Rename descriptor reinterpret API (#11131)",
+   "pr": 11131,
+   "votes": "3/3"
   },
   {
-   "sha": "e9e7b2ba5622e34e86b4f02c2a4d26bcf9e954b3",
-   "date": "2026-09-18",
-   "title": "[AMD] Preserve NaNs in AMD TF32 matmuls (#11783)",
-   "pr": 11783,
-   "role": "related",
-   "area": "AMD"
+   "sha": "a41a23d70db92ddea5e34b8de50fb8ce20d85ac2",
+   "date": "2026-08-07",
+   "title": "[gluon] Allow offline FP4 descriptor construction (#11198)",
+   "pr": 11198,
+   "votes": "2/3"
+  },
+  {
+   "sha": "af5988717c8e185dae5e11c6e36794064ad2d3db",
+   "date": "2026-09-08",
+   "title": "[Frontend] Enable triton.compile for gluon IR (#11628)",
+   "pr": 11628,
+   "votes": "3/3"
+  },
+  {
+   "sha": "4e33d6ddd0d5b497f630fce0335613a630735575",
+   "date": "2026-09-10",
+   "title": "[Gluon] Add per-thread inline assembly with descriptor operands (#11623)",
+   "pr": 11623,
+   "votes": "3/3"
+  },
+  {
+   "sha": "5cb4ad8e55d522fd3339a10df1cb28bab176fb15",
+   "date": "2026-09-10",
+   "title": "[Gluon] Improve auto layout propagation (#11685)",
+   "pr": 11685,
+   "votes": "3/3"
+  },
+  {
+   "sha": "84f99580abd493fe2907cb0e8182ab86fcc18493",
+   "date": "2026-09-16",
+   "title": "[Gluon] Expose GluonASTSource for offline compilation (#11806)",
+   "pr": 11806,
+   "votes": "3/3"
+  },
+  {
+   "sha": "90d1c9c419854d1e428cc57de0a72fe24bef589c",
+   "date": "2026-09-29",
+   "title": "[Gluon] Expose cumprod/cumsum (#12007)",
+   "pr": 12007,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "Gluon",
+  "NVIDIA 后端",
+  "前端语言",
+  "IR 定义"
+ ],
  "areas": [
-  "AMD"
+  "GLUON",
+  "BC-BREAKING",
+  "BC BREAKING",
+  "FRONTEND"
  ],
  "paths": [
-  "python/test",
-  "python/triton",
-  "test/TritonGPU",
-  "third_party/amd",
+  "python/triton/experimental/gluon",
+  "python/test/gluon",
+  "python/tutorials/gluon",
+  "python/examples/gluon",
+  "include/triton/Dialect/Triton",
+  "docs/gluon/api",
   "python/src",
-  "unittest/Dialect"
+  "python/triton/compiler"
  ],
- "confidence": 0.75,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 0.97,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c124"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8428ee839631",
+  "analyzed_at": "2026-12-08T03:22:16Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

@@ -1,243 +1,127 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0012",
  "project": "triton",
- "name": "Frontend semantic fixes",
- "kind": "breaking_change",
- "summary": "tl 算子语义与类型提升修复：softmax/topk/flip、bf16 提升路径、cat/histogram 校验",
+ "name": "近似除法 tt.approx_divf",
+ "definition": "新增 tt.approx_divf IR op 并通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic；NVIDIA 另把常量分母 FP32 divf 规范化为该形式。不含其他前端语义改动。",
+ "what": "新增 tt.approx_divf IR op 并通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic，NVIDIA 另把常量分母 FP32 divf 规范化到该形式。",
+ "steps": [
+  "#11900 定义 TT_ApproxDivFOp，在 TritonOps.td / TritonToTritonGPU 加 pattern，FpSanitizer 泛化 divf pattern；前端 fdiv 增加 approx 参数（math.py、semantic.py），ir.cc 加 create_approx_divf 绑定，interpreter.py 加解释实现；AMD/NVIDIA 各自 lowering 并补测试（#11900）",
+  "#11901 在 NVIDIA 目标上把常量分母 FP32 arith.divf 规范化为乘 tt.approx_divf 倒数，注册 canonicalizer 并补 lit 与前端回归测试（#11901）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "新增了 Triton dialect op（TritonOps.td 的 TT_ApproxDivFOp）并改了 ir.cc 绑定、math.py、semantic.py、interpreter.py——这四个上游文件都被 triton-ascend-3.6.0.patch 直接修改；昇腾 C++ 大量依赖 Triton IR 头文件，若不实现该 op 的前端语义校验与 ttir 层处理（昇腾用自己的 TritonToStructured/TritonToLLVM），tl.fdiv(approx=True) 在昇腾上要么前端报错要么 lowering 失败。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游新增 tt.approx_divf op 并暴露 tl.fdiv(..., approx=True)，昇腾合入后 patch 需 rebase，且昇腾自己的 ttir 层 passes 没有 ApproxDivFOp 的处理路径，需要补实现或显式拒绝该模式。",
+  "kind": "code",
+  "affected_components": [
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/lib/Utils",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "TT_ApproxDivFOp (TritonOps.td)",
+   "tl.fdiv(approx=...) (math.py/semantic.py)",
+   "create_approx_divf (ir.cc)",
+   "interpreter.py 的 approx divf 解释"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 当前对应上游 3.6.0，math.py/semantic.py/interpreter.py/ir.cc 均被 triton-ascend-3.6.0.patch 直接修改，升级到含该特性的版本时这些 patch 需 rebase。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase 涉及的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "math.py、semantic.py、interpreter.py、ir.cc 上有昇腾 patch，fdiv 签名与 ir.cc 绑定变化后需重新应用并解决冲突。"
+   },
+   {
+    "title": "决定并实现 tt.approx_divf 的昇腾语义",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/Utils",
+     "third_party/ascend/backend/op_dtype_config.py"
+    ],
+    "detail": "昇腾不走 TritonGPU lowering，需要在 ttir 层 passes 中为 ApproxDivFOp 补处理：映射到昇腾 vdiv/fast 指令，或在 semantic 层对 NPU 目标拒绝 approx=True，避免未处理 op 导致编译崩溃。"
+   },
+   {
+    "title": "补充昇腾前端与解释器行为",
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "确认 tl.fdiv(approx=True) 的类型校验和 ieee_rounding 互斥逻辑在昇腾 language 扩展与解释器路径下行为一致。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中 fdiv approx 相关用例在昇腾上跑通或按预期拒绝",
+   "third_party/ascend/unittest 下新增 tt.approx_divf 的 lit / pytest 用例",
+   "解释器模式（TRITON_INTERPRET=1）下 fdiv approx 的一致性测试"
+  ],
+  "risks": [
+   "昇腾硬件无对应近似除法指令时需明确降级策略，行为可能与 NVIDIA/AMD 不一致",
+   "op_dtype_config.py 与新 op 的 dtype 支持矩阵未同步可能导致运行期错误"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-06-26",
- "last_seen": "2026-09-29",
+ "first_seen": "2026-09-22",
+ "last_seen": "2026-09-22",
  "commits": [
   {
-   "sha": "8007685889ad2c5bf8bafa5e0a34ea259d4915f5",
-   "date": "2026-06-26",
-   "title": "[DOCS] Document additional user-facing triton.language builtins (#10716)",
-   "pr": 10716,
-   "role": "related",
-   "area": "DOCS"
+   "sha": "a9eedb6c30ff9a00cf224eb6ad3ba6f0288a0185",
+   "date": "2026-09-22",
+   "title": "[IR] Add ApproxDivFOp and an explicit approximate fdiv mode (#11900)",
+   "pr": 11900,
+   "votes": "3/3"
   },
   {
-   "sha": "b92dc4329c5b5790eab4061b6ee3f41f9a0cd106",
-   "date": "2026-07-09",
-   "title": "[FRONTEND] Fix tl.flip crash on documented default dim=None (#10819)",
-   "pr": 10819,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "6fe1e1b6dec48295797809599bcf27482267eb1a",
-   "date": "2026-07-17",
-   "title": "[FRONTEND] Fix tl.sum dtype docstring to match the implementation (#10893)",
-   "pr": 10893,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "567d94cd434f60d097182a023bf5ef0ef95fcc8c",
-   "date": "2026-07-17",
-   "title": "[FRONTEND] Normalize negative dim in squeeze / unsqueeze (#10892)",
-   "pr": 10892,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "a3ee42d1c1a88230d75ccb5e01b1d6f8f8817033",
-   "date": "2026-07-20",
-   "title": "[FRONTEND] Correct unsigned tl.sum dtype promotion docs (#10968)",
-   "pr": 10968,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "215af05e20986052ef9afd2313a42b9dc41c00ed",
-   "date": "2026-07-20",
-   "title": "[FRONTEND] Fix tl.topk(x, k=1) crashing at compile time (#10952)",
-   "pr": 10952,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "dad62558ebca939dac67d9f2251066b11f1e2cb4",
-   "date": "2026-07-23",
-   "title": "[BC Breaking] fix(language): promote fp8 division and modulo to float32 (#10883)",
-   "pr": 10883,
-   "role": "core",
-   "area": "BC Breaking"
-  },
-  {
-   "sha": "498ecbbcbae5b5b5f52880006fcf3b0d49269898",
-   "date": "2026-07-31",
-   "title": "[Frontend] Have consistent upcasting semantics for scalar - tensor binops (#11121)",
-   "pr": 11121,
-   "role": "related",
-   "area": "Frontend"
-  },
-  {
-   "sha": "0ec30b25eeec3f954e9efea2b1647fc07463c33c",
-   "date": "2026-08-04",
-   "title": "[FRONTEND] Reject invalid k values in tl.topk (#11074)",
-   "pr": 11074,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "d59ee53cf4728d8f7fe9629af4baaff41f0b7ae7",
-   "date": "2026-08-10",
-   "title": "[FRONTEND] Enforce the 32-bit integer input contract for tl.histogram (#10891)",
-   "pr": 10891,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "affaecb9195220595afdee80a60346ef17169b4c",
-   "date": "2026-08-14",
-   "title": "[LANG] Keep bitonic compare-and-swap conditions in predicate form (#11300)",
-   "pr": 11300,
-   "role": "related",
-   "area": "LANG"
-  },
-  {
-   "sha": "c2698d07543514cf4f6837199cde5c37a40fec81",
-   "date": "2026-08-21",
-   "title": "[FRONTEND] Require identical operand shapes in `tl.cat` (#11353)",
-   "pr": 11353,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "31b1bf9aed2714af9a816d023b405499e8b27883",
-   "date": "2026-08-23",
-   "title": "[FRONTEND] Fix tl.softmax normalizing along the wrong axis (#11406) (#11409)",
-   "pr": 11409,
-   "role": "core",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "9151221f5265433a1f5467a59fbed4d4eaf6063f",
-   "date": "2026-08-24",
-   "title": "[Frontend] Fix negative zero constants (#11426)",
-   "pr": 11426,
-   "role": "related",
-   "area": "Frontend"
-  },
-  {
-   "sha": "78e68216cb64fbb2d683b5ff6905cf81ef7eb3ac",
-   "date": "2026-08-24",
-   "title": "[FRONTEND] Restore tl.softmax keep_dims argument for BC (#11430)",
-   "pr": 11430,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "b7f349dc657cb58419a740fd960afb45776d38c4",
-   "date": "2026-08-25",
-   "title": "[Frontend] Restore arith.truncf for most fp8 constants (#11441)",
-   "pr": 11441,
-   "role": "related",
-   "area": "Frontend"
-  },
-  {
-   "sha": "2a179bcd004031d1f29146af460289ca09a3b152",
-   "date": "2026-09-10",
-   "title": "[BC-Breaking][Frontend] Fix min/max type promotion (#11472)",
-   "pr": 11472,
-   "role": "core",
-   "area": "BC-Breaking"
-  },
-  {
-   "sha": "b8ccfc1d7d564950807e78a0617f433d14f2172e",
-   "date": "2026-09-12",
-   "title": "[BC-breaking][Frontend] Remove outdated bfloat16 promotion rules (#11473)",
-   "pr": 11473,
-   "role": "core",
-   "area": "BC-breaking"
-  },
-  {
-   "sha": "972d18aa0905dfb403091bd4c5746318d097df4d",
-   "date": "2026-09-12",
-   "title": "[BAKCEND] Use native FP16/BF16 conversions on SM90+ (#11699)",
-   "pr": 11699,
-   "role": "core",
-   "area": "BAKCEND"
-  },
-  {
-   "sha": "0903d22f89ec85589153116f5daf733d0547814f",
-   "date": "2026-09-16",
-   "title": "[frontend] Normalize nested constexpr tuple containers (#11803)",
-   "pr": 11803,
-   "role": "related",
-   "area": "frontend"
-  },
-  {
-   "sha": "2b28d42519f3f378bc2c2d448639ca80f5705865",
-   "date": "2026-09-18",
-   "title": "[Frontend] Fix integer-to-bool stores (#11853)",
-   "pr": 11853,
-   "role": "related",
-   "area": "Frontend"
-  },
-  {
-   "sha": "f394c9bb86b2eaca08b0e11c4cd397d19a56c693",
-   "date": "2026-09-24",
-   "title": "[BC-Breaking] Reject too many tensor slice indices (#10429)",
-   "pr": 10429,
-   "role": "related",
-   "area": "BC-Breaking"
-  },
-  {
-   "sha": "0d697815f7f8ff215ccd03e86c5c3febdd9c85f7",
-   "date": "2026-09-25",
-   "title": "[FRONTEND][NFC] Add TritonSemantic.make_tensor helper function (#11941)",
-   "pr": 11941,
-   "role": "related",
-   "area": "FRONTEND"
-  },
-  {
-   "sha": "27c767ca43a5bd685cfb0e51d2678544d5178276",
-   "date": "2026-09-29",
-   "title": "[Frontend] Support integers in tl.clamp (#12005)",
-   "pr": 12005,
-   "role": "core",
-   "area": "Frontend"
+   "sha": "cf542796f329f9c315039562ce7c7abac78c6a5d",
+   "date": "2026-09-22",
+   "title": "[NVIDIA] Canonicalize constant fdiv through an approximate reciprocal (#11901)",
+   "pr": 11901,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "IR 定义",
+  "前端语言",
+  "AMD 后端",
+  "NVIDIA 后端"
+ ],
  "areas": [
-  "BAKCEND",
-  "BC Breaking",
-  "BC-Breaking",
-  "BC-breaking",
-  "DOCS",
-  "FRONTEND",
-  "Frontend",
-  "LANG",
-  "frontend"
+  "IR",
+  "NVIDIA"
  ],
  "paths": [
-  "python/triton",
-  "python/test",
-  "test/Conversion",
-  "docs/python-api",
-  "third_party/nvidia",
-  "python/triton_kernels",
-  "third_party/amd"
+  "python/test/unit/language",
+  "python/triton/language",
+  "include/triton/Dialect/Triton",
+  "lib/Conversion/TritonToTritonGPU",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "python/src",
+  "python/test/gluon",
+  "python/triton/runtime"
  ],
- "confidence": 0.7,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c019",
-   "c073",
-   "c130",
-   "c139"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "c39f17a28037",
+  "analyzed_at": "2026-12-08T03:19:32Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

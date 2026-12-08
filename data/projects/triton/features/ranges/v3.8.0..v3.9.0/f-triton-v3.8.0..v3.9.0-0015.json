@@ -1,203 +1,160 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0015",
  "project": "triton",
- "name": "Proton RocprofSDK profiling",
- "kind": "hardware_specific",
- "summary": "Proton 在 AMD 上的 RocprofSDK 分析、时间戳对齐与生命周期修复",
+ "name": "L2 cache policy 支持",
+ "definition": "把 cache_modifier/eviction_policy 重构为 TT_CachePolicyAttr 与 NVIDIA 专用 TTNG_CachePolicyAttr，在 Gluon load/store 与 TMA 操作中暴露 cache_policy，并修复 NVIDIA cp.async 的 fractional policy/ptxas bug 与代码生成。只含 cache policy 相关改动。",
+ "what": "把 tt.load/store 的 cache_modifier/eviction_policy 重构为 TT_CachePolicyAttr / TTNG_CachePolicyAttr 属性，在 Gluon 与 NVIDIA 后端中暴露并修复 cp.async 和 TMA 的 L2 cache policy 代码生成。",
+ "steps": [
+  "先在 NVIDIA lowering 中把 L2 cache policy 寄存器提升到向量化循环外（#11033）",
+  "IR 层破坏性重构：新增 TT_CachePolicyAttr / TTNG_CachePolicyAttr 替换 tt.load/store 与 TritonGPU 的 cache/evict 字段，并在 Gluon 各后端暴露 cache_policy（#11482）",
+  "NVIDIA cp.async 先禁用 fractional policy 并尊重 cache modifier（#11660），再在 PTX>=9.4 上恢复（#11848）",
+  "修复 fraction 的 PTX 浮点语法问题（#11948）",
+  "为 Gluon TMA 操作支持 cachePolicy 属性并贯通 lowering（#12000）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "#11482 删除了 tt.load/store 的 cache/eviction 字段并新增 TT_CachePolicyAttr，而昇腾 104 个 C++ 文件包含 Triton Dialect.h，TritonAttrDefs.td 又被 triton-ascend-3.6.0.patch 直接修改；ir.cc、core.py、semantic.py、interpreter.py 同样被 patch 修改，合入后昇腾必须 rebase patch 并在自己的 passes 中补对 cachePolicy 属性的读写处理。",
+ "impact": {
+  "level": "medium",
+  "rationale": "tt.load/store 接口从 cache/eviction 字段变为 cachePolicy 属性，昇腾 C++ passes 和被 patch 的上游文件都需要跟进；但 Gluon/NVIDIA lowering 部分昇腾用不到。",
+  "kind": "interface",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/include/Dialect",
+   "third_party/ascend/lib/Dialect",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "tt.load / tt.store 的 cache/eviction 字段（被 TT_CachePolicyAttr 替换）",
+   "TritonAttrDefs.td 新增 TT_CachePolicyAttr 与 DialectCachePolicyInterface",
+   "python/src/ir.cc 属性绑定"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线对应上游 3.6.0，本次是破坏性 IR 变更，rebase 时 TritonAttrDefs.td、ir.cc、core.py、semantic.py、interpreter.py 五个被 patch 文件都会冲突。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase 受影响的 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "TritonAttrDefs.td、python/src/ir.cc、core.py、semantic.py、interpreter.py 上昇腾的改动要移到新接口（cachePolicy 属性）之上。"
+   },
+   {
+    "title": "更新昇腾 C++ passes 对 load/store 的属性访问",
+    "files": [
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/include/Dialect",
+     "third_party/ascend/lib/Dialect"
+    ],
+    "detail": "凡是读写 getCache()/getEvict() 的地方改为解析 cachePolicy 属性，并确认 ttgir-free 流程下 ttir 层 passes（rewrite_tensor_descriptor_to_pointer、combine 等）上游改动与昇腾 passes 兼容。"
+   },
+   {
+    "title": "核对 Python 侧 cache_modifier/eviction_policy 语义",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/language"
+    ],
+    "detail": "确认 semantic.py 新的 cache_policy 参数在昇腾前端被接受并正确透传到 IR，必要时在 op_dtype_config/校验中补处理。"
+   }
+  ],
+  "tests": [
+   "unittest/Conversion、lit 用例中涉及 load/store 属性的用例",
+   "python 端带 cache_modifier/eviction_policy 参数的单元测试（pytest_ut）",
+   "core.py / semantic.py 相关 patch 的回归测试"
+  ],
+  "risks": [
+   "patch 冲突集中在 5 个文件，rebase 时容易漏掉昇腾自定义属性的合并",
+   "上游 Combine/RewriteTensorDescriptorToPointer 改用 cachePolicy 后，昇腾 ttir 阶段若仍生成旧字段会在 combine 阶段崩溃"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-03",
- "last_seen": "2026-09-19",
+ "first_seen": "2026-07-24",
+ "last_seen": "2026-09-30",
  "commits": [
   {
-   "sha": "8929ee538d7c8737ae6d6aaba6183eefd7d4def3",
-   "date": "2026-07-03",
-   "title": "[PROTON] Skip AMD tests in periodic flushing due to current issues (#10793)",
-   "pr": 10793,
-   "role": "related",
-   "area": "PROTON"
+   "sha": "216ecd5e510ef9b4cdb7b2f7d5a4b93e075efa83",
+   "date": "2026-07-24",
+   "title": "[NVIDIA] move L2 cache policy register out of the load/store vectorization loop (#11033)",
+   "pr": 11033,
+   "votes": "3/3"
   },
   {
-   "sha": "cf8bb656248bedd3e4d4771b864918cbb70af954",
-   "date": "2026-07-09",
-   "title": "[PROTON] Fix parallel-build race on MLIR TableGen headers in ProtonIR (#10832)",
-   "pr": 10832,
-   "role": "related",
-   "area": "PROTON"
+   "sha": "f9f66876174b589677497cf3123f953ca0b45e7e",
+   "date": "2026-09-07",
+   "title": "[Gluon] Expose rich cache policies (#11482)",
+   "pr": 11482,
+   "votes": "3/3"
   },
   {
-   "sha": "8405b810b08a074a49066e4b70f13176fc129ed9",
-   "date": "2026-07-10",
-   "title": "[AMD][PROTON] Add dependency on `external_correlation.h` and an API from it (#10845)",
-   "pr": 10845,
-   "role": "related",
-   "area": "AMD"
+   "sha": "9c17b7a4e7b75a07e8906d2ddbb0758119fee3aa",
+   "date": "2026-09-09",
+   "title": "[Backend] Ignore fractional cache policy for cp.async + respect cache modifier (#11660)",
+   "pr": 11660,
+   "votes": "3/3"
   },
   {
-   "sha": "87a4ab9259e1fa05b99ccf81025c82bca4bed432",
-   "date": "2026-07-17",
-   "title": "[PROTON][AMD] Add ROCProfiler-SDK graph replay attribution (#10506)",
-   "pr": 10506,
-   "role": "core",
-   "area": "PROTON"
+   "sha": "18f4ddc0c8f006a9563a530eddf270ae02c5f6ee",
+   "date": "2026-09-18",
+   "title": "[NVIDIA] Restore fractional cache policies for cp.async (#11848)",
+   "pr": 11848,
+   "votes": "3/3"
   },
   {
-   "sha": "0f0408f078e709338ec9549b52eb0589f4a95052",
-   "date": "2026-07-19",
-   "title": "[PROTON] Align CPU & GPU timestamps (#10954)",
-   "pr": 10954,
-   "role": "core",
-   "area": "PROTON"
+   "sha": "69f74bf35ce97a30bc54d6b0bcf19cc0a5b651d9",
+   "date": "2026-09-25",
+   "title": "[BAKCEND] Preserve floating-point syntax for cache-policy fractions (#11948)",
+   "pr": 11948,
+   "votes": "3/3"
   },
   {
-   "sha": "0c5a5b83e8ba866ad710cb5897e2bac5c7a58b67",
-   "date": "2026-07-19",
-   "title": "[proton] Emit baseTimeNanoseconds chrome traces (#10949)",
-   "pr": 10949,
-   "role": "related",
-   "area": "proton"
-  },
-  {
-   "sha": "a338595738a925b59ebfaf5555a00c0ae3e90236",
-   "date": "2026-07-20",
-   "title": "[proton] Export Python scope IDs in Chrome traces (#10969)",
-   "pr": 10969,
-   "role": "related",
-   "area": "proton"
-  },
-  {
-   "sha": "5fcebcbdad39765329143f9188036f1102ea5306",
-   "date": "2026-07-22",
-   "title": "[PROTON] Fix a critical problem in runtime exit callbacks and clean up code (#11008)",
-   "pr": 11008,
-   "role": "related",
-   "area": "PROTON"
-  },
-  {
-   "sha": "8be19258b4921c9b63a24f90bd9998860845df0b",
-   "date": "2026-07-27",
-   "title": "[PROTON] Guard against zero profile_scratch_size in instrumentation hook (#10899)",
-   "pr": 10899,
-   "role": "related",
-   "area": "PROTON"
-  },
-  {
-   "sha": "d6805c799a3608a00876fac91a5b2a2eee733db6",
-   "date": "2026-07-28",
-   "title": "[AMD] rocprofsdk finalization fix for proton (#11009)",
-   "pr": 11009,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "6e51a9bf1b494f2ff528f7dee69f6f6c00331c2f",
-   "date": "2026-07-28",
-   "title": "[PROTON] Enable cudagraph metadata profiling (#10989)",
-   "pr": 10989,
-   "role": "core",
-   "area": "PROTON"
-  },
-  {
-   "sha": "f9fd4f7689464c2c9ffd463c2c5cb169e9c4b8b4",
-   "date": "2026-08-04",
-   "title": "[PROTON] Enable rocprof sdk periodic profiling with cudagraph (#10999)",
-   "pr": 10999,
-   "role": "core",
-   "area": "PROTON"
-  },
-  {
-   "sha": "c3b5ee68f7e17aca541b02a63404762142c70281",
-   "date": "2026-08-09",
-   "title": "[PROTON] Enable all cudagraph tests (#11042)",
-   "pr": 11042,
-   "role": "core",
-   "area": "PROTON"
-  },
-  {
-   "sha": "c57bf6d2cee549ae584afb2cead6636c3fee586b",
-   "date": "2026-08-11",
-   "title": "[TEST] Enable AMD multi-stream cuda graph test (#11247)",
-   "pr": 11247,
-   "role": "related",
-   "area": "TEST"
-  },
-  {
-   "sha": "d3554fba526442d878c2eae2bb57cfc3c59eacf6",
-   "date": "2026-08-21",
-   "title": "[PROTON] Remove duplicate code in Rocprofsdkprofiler and Cuptiprofiler and some code cleanups (#11388)",
-   "pr": 11388,
-   "role": "core",
-   "area": "PROTON"
-  },
-  {
-   "sha": "e37a48dc4028302f21bd941c1e99e80b71ec4462",
-   "date": "2026-08-26",
-   "title": "[Proton][AMD] Add ROCProfiler PC sampling with source attribution (#11040)",
-   "pr": 11040,
-   "role": "related",
-   "area": "Proton"
-  },
-  {
-   "sha": "5f2ca3a88c52b80b601e3e243fb3d6079de0f61f",
-   "date": "2026-08-28",
-   "title": "[Proton][AMD] Increase ROCProfiler dispatch flush retries (#11510)",
-   "pr": 11510,
-   "role": "related",
-   "area": "Proton"
-  },
-  {
-   "sha": "e1fd22a017e2f50b988c452dfa19bdee724fe103",
-   "date": "2026-09-14",
-   "title": "[Proton][AMD] Finalize the ROCprofiler client before process teardown (#11559)",
-   "pr": 11559,
-   "role": "related",
-   "area": "Proton"
-  },
-  {
-   "sha": "cad9a88370b60e08bb85591d8b308527bc803623",
-   "date": "2026-09-19",
-   "title": "[PROTON] Release HIP metric buffers before runtime teardown (#11824)",
-   "pr": 11824,
-   "role": "related",
-   "area": "PROTON"
+   "sha": "6c14a3d5e824fcab6e8c4f7ea137ccd839c87140",
+   "date": "2026-09-30",
+   "title": "[Gluon][NVIDIA] Support L2 cache policies on TMA transfers (#12000)",
+   "pr": 12000,
+   "votes": "3/3"
   }
  ],
+ "layers": [
+  "NVIDIA 后端",
+  "IR 定义",
+  "Gluon"
+ ],
  "areas": [
-  "AMD",
-  "PROTON",
-  "Proton",
-  "TEST",
-  "proton"
+  "NVIDIA",
+  "GLUON",
+  "BACKEND",
+  "BAKCEND"
  ],
  "paths": [
-  "third_party/proton",
-  ".github/workflows",
-  "third_party/amd"
+  "python/triton/experimental/gluon",
+  "test/Conversion",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "include/triton/Dialect/Triton",
+  "python/test/gluon",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "python/src",
+  "test/Conversion/amd"
  ],
- "confidence": 0.9,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c032",
-   "c033",
-   "c034",
-   "c039",
-   "c040",
-   "c041",
-   "c068",
-   "c107",
-   "c146",
-   "c170",
-   "c038",
-   "c038"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "edaeef1e9f29",
+  "analyzed_at": "2026-12-08T03:19:53Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

@@ -1,317 +1,98 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0018",
  "project": "triton",
- "name": "Membar analysis & BufferRegion",
- "kind": "perf",
- "summary": "基于 buffer 区域分析的 membar/屏障插入重构与冗余屏障消除",
+ "name": "默认关闭隐式浮点融合",
+ "definition": "把隐式 FP 融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 强制禁用。这是一个默认行为变更，不含其他前端语义改动。",
+ "what": "把隐式浮点融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 强制禁用。",
+ "steps": [
+  "单步完成：knobs.py 把 default_fp_fusion 默认值改为 False 并新增 fp_fusion_enabled 方法和 TRITON_FORCE_DISABLE_FP_FUSION 环境变量（GetEnv.h 同步登记），NVIDIA/AMD 后端的 compiler.py 把 enable_fp_fusion 默认改为 False 并经 knobs.language.fp_fusion_enabled 解析，triton_kernels 显式设置 enable_fp_fusion=True 保持数值行为，合入 #11270。"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "这是默认行为变更：昇腾有自己的一份 knobs.py（18 处 import triton.knobs），需同步新增 default_fp_fusion=False 和 fp_fusion_enabled；且 third_party/ascend/backend/compiler.py 的编译选项中 enable_fp_fusion 的默认值要改为 False，否则昇腾上不写该参数的 kernel 的融合行为与上游不一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游改了 knobs.py 的默认值并新增 fp_fusion_enabled 方法，昇腾 knobs.py 和 compiler.py 需同步，否则行为与上游分叉。",
+  "kind": "code",
+  "affected_components": [
+   "third_party/ascend/backend/knobs.py",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.knobs.language.default_fp_fusion / fp_fusion_enabled",
+   "compile() 的 enable_fp_fusion 默认值"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应上游 3.6.0，此变更在 3.8/3.9 区间，rebase patch 时该文件无直接冲突。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "同步 knobs 开关",
+    "files": [
+     "third_party/ascend/backend/knobs.py"
+    ],
+    "detail": "把 default_fp_fusion 默认值改为 False，新增 fp_fusion_enabled 方法（含 TRITON_FORCE_DISABLE_FP_FUSION 处理），并同步 knobs_type / 环境变量文档。"
+   },
+   {
+    "title": "修改编译选项默认值",
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "enable_fp_fusion 默认改为 False，并经 knobs.language.fp_fusion_enabled 解析；确认下游 pass（如 hfusion/annotation）对该选项的处理与新默认一致。"
+   }
+  ],
+  "tests": [
+   "昇腾后端单测中验证默认不融合、enable_fp_fusion=True 恢复融合",
+   "unittest/pytest_ut 下涉及数值精度的用例回归"
+  ],
+  "risks": [
+   "昇腾依赖 FMA 融合的算子/测试可能因默认关闭出现精度或性能回退，需评估是否对部分算子显式开启"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-07",
- "last_seen": "2026-09-10",
+ "first_seen": "2026-09-23",
+ "last_seen": "2026-09-23",
  "commits": [
   {
-   "sha": "85bd771052bf2036ad09698ce53fcfee5d6b2f72",
-   "date": "2026-07-07",
-   "title": "[Allocator] Partition-aware allocation in calculateStarts (#10794)",
-   "pr": 10794,
-   "role": "core",
-   "area": "Allocator"
-  },
-  {
-   "sha": "3da800c2e9023fae21cfaef56a8e4b004c8121d4",
-   "date": "2026-07-13",
-   "title": "[AMD] Warp-pipeline: keep each stage's memory ops in program order (#10840)",
-   "pr": 10840,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "fbb15d2d5efb21c6c7890b7e1d3057a3083264e7",
-   "date": "2026-07-13",
-   "title": "[NVIDIA] Use cluster proxy fence for multi-CTA CLC (#10843)",
-   "pr": 10843,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "9d93126793d51824dc3ced6218e07e882049cb9f",
-   "date": "2026-07-23",
-   "title": "[MemBar] Fix atomic handling (#11022)",
-   "pr": 11022,
-   "role": "related",
-   "area": "MemBar"
-  },
-  {
-   "sha": "c3351aa4abfe4075875bf47da35e53971db11821",
-   "date": "2026-07-27",
-   "title": "[analysis] Generalize and refactor buffer region analysis (#11045)",
-   "pr": 11045,
-   "role": "core",
-   "area": "analysis"
-  },
-  {
-   "sha": "05bf2b3ff265c18ed8b2fe618af7d5c71af9018f",
-   "date": "2026-07-28",
-   "title": "[Reapply][Backend] Fix WarpGroupDotWaitOp semantics when num_warps > 4 (#11056)",
-   "pr": 11056,
-   "role": "related",
-   "area": "Reapply"
-  },
-  {
-   "sha": "4a490f184900c7a281c91daf795969e7e5f8e63f",
-   "date": "2026-07-30",
-   "title": "[AMD] Optimize warp-pipeline backedge barrier placement (#10725)",
-   "pr": 10725,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "bfb6c28b51102e69fa0023cb931d8fbefa764a7f",
-   "date": "2026-07-31",
-   "title": "[analysis] Refactor synchronization and buffer-region analyses (NFC) (#11129)",
-   "pr": 11129,
-   "role": "related",
-   "area": "analysis"
-  },
-  {
-   "sha": "efbff9a315acca5a89a1571273284732418e5f04",
-   "date": "2026-08-05",
-   "title": "[analysis] Classify shared-memory proxy and barrier effects (#11126)",
-   "pr": 11126,
-   "role": "related",
-   "area": "analysis"
-  },
-  {
-   "sha": "97012402b9c671c40b8c81da25014aa7dfebeb75",
-   "date": "2026-08-05",
-   "title": "[analysis] Derive synchronization from shared-memory effects (#11132)",
-   "pr": 11132,
-   "role": "related",
-   "area": "analysis"
-  },
-  {
-   "sha": "b580312a0f9b8a1b972f7dca69634e4b8b372583",
-   "date": "2026-08-08",
-   "title": "[Membar] Enhance multi-buffered buffer-index disjointness analysis  (#10087)",
-   "pr": 10087,
-   "role": "core",
-   "area": "Membar"
-  },
-  {
-   "sha": "52317baba7586b2143c0b274dd211b70e48f8e5f",
-   "date": "2026-08-11",
-   "title": "[GPU] Fix shared-memory offsets for non-inlined calls (#11267)",
-   "pr": 11267,
-   "role": "related",
-   "area": "GPU"
-  },
-  {
-   "sha": "2062702ea69d77cf3b39c32a2eb87cb6b889d0d9",
-   "date": "2026-08-12",
-   "title": "[NVIDIA] Make ProxyFenceInsertion better (#11128)",
-   "pr": 11128,
-   "role": "core",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "9f81dba970af15ce61f8a91a8b44d52bec231584",
-   "date": "2026-08-13",
-   "title": "[DIALECT][NVIDIA] Remove ClusterArrive and ClusterWait operations from the Triton NVIDIA GPU dialect (#11051)",
-   "pr": 11051,
-   "role": "related",
-   "area": "DIALECT"
-  },
-  {
-   "sha": "310241f824a4d8c80305f1b60d773c5e2f098003",
-   "date": "2026-08-13",
-   "title": "[TRITONGPU][NVIDIA] Hoist cross cta mbarrier invalidation/initialization out of loops (#10727)",
-   "pr": 10727,
-   "role": "core",
-   "area": "TRITONGPU"
-  },
-  {
-   "sha": "840081d48713054ab1aad900fc50093580434b38",
-   "date": "2026-08-16",
-   "title": "[NVIDIA] Simplify tensor map descriptor field initialization (#11331)",
-   "pr": 11331,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "37a4b78fc965fb9647aa7114a5324ce6badbe0c3",
-   "date": "2026-08-20",
-   "title": "[Membar] Treat the warp_specialize terminators as CTA sync points (#11324)",
-   "pr": 11324,
-   "role": "related",
-   "area": "Membar"
-  },
-  {
-   "sha": "f4fca2c0bc0e19930d2be76bb06ee7b232b60e86",
-   "date": "2026-08-22",
-   "title": "[MEMBAR] Handle cross call pending memory reads/writes (#11389)",
-   "pr": 11389,
-   "role": "core",
-   "area": "MEMBAR"
-  },
-  {
-   "sha": "dff2f7d03532e9ca0598c728c60c204ae7555fc9",
-   "date": "2026-08-22",
-   "title": "[MEMBAR] process share mem dependency for op with scratch buffer (#11396)",
-   "pr": 11396,
-   "role": "related",
-   "area": "MEMBAR"
-  },
-  {
-   "sha": "c55f21c069e662133a20252af52fbd45e73528bc",
-   "date": "2026-08-23",
-   "title": "[MEMBAR] Track aliased shared memory effects (#11411)",
-   "pr": 11411,
-   "role": "related",
-   "area": "MEMBAR"
-  },
-  {
-   "sha": "97de36a8bba487812661e55ea4c7d0239c8a0dbc",
-   "date": "2026-08-23",
-   "title": "[MEMBAR] Handle cross-call TMem and cluster barriers (#11391)",
-   "pr": 11391,
-   "role": "related",
-   "area": "MEMBAR"
-  },
-  {
-   "sha": "5c955485e4b8f9f44d0a9d2f17c8ca37f35d2196",
-   "date": "2026-08-24",
-   "title": "[MEMBAR] Improve cross CTA membar handling missing ops (#11401)",
-   "pr": 11401,
-   "role": "related",
-   "area": "MEMBAR"
-  },
-  {
-   "sha": "7f95d0c30d090e6a2b41d485d4e76a64aac144fa",
-   "date": "2026-08-24",
-   "title": "[BufferRegion] Add pipeline-prefix displacements to storage bases (#11414)",
-   "pr": 11414,
-   "role": "related",
-   "area": "BufferRegion"
-  },
-  {
-   "sha": "eaa06d8bfc4ebe887791648bbe3fa3543289678f",
-   "date": "2026-08-25",
-   "title": "[Membar] Fix shared alias reasoning and recover physical footprints (#11431)",
-   "pr": 11431,
-   "role": "core",
-   "area": "Membar"
-  },
-  {
-   "sha": "f4c8fdb39c05f44c229e3b16d621483edb186dd9",
-   "date": "2026-08-26",
-   "title": "[Analysis] Consolidate local barrier classification (#11453)",
-   "pr": 11453,
-   "role": "related",
-   "area": "Analysis"
-  },
-  {
-   "sha": "c0901bf1cc481116a54df08bad5721ec60393965",
-   "date": "2026-08-26",
-   "title": "[Membar] Preserve memory state across relaxed cluster barriers (#11462)",
-   "pr": 11462,
-   "role": "related",
-   "area": "Membar"
-  },
-  {
-   "sha": "e411a7fddbb7ccb2c082d44d7ec48dcd687c0645",
-   "date": "2026-08-27",
-   "title": "[NVIDIA] Synchronize tensor-map updates before the collective copy (#11480)",
-   "pr": 11480,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "a47a848f18b1bd3449d5de30801aba0964d18577",
-   "date": "2026-08-27",
-   "title": "[MEMBAR] Schedule`tcgen05_wait::{ld,st}` (#11464)",
-   "pr": 11464,
-   "role": "related",
-   "area": "MEMBAR"
-  },
-  {
-   "sha": "b1233aa326fa485b08de8593da2d08cb853c346b",
-   "date": "2026-08-27",
-   "title": "[Analysis] Reuse BufferRegion analysis in Membar (#11468)",
-   "pr": 11468,
-   "role": "core",
-   "area": "Analysis"
-  },
-  {
-   "sha": "8957b9aac23e526fb1252c7c3b592e6f43c175c8",
-   "date": "2026-08-27",
-   "title": "[Analysis] Fix membar Python binding in debug builds (#11488)",
-   "pr": 11488,
-   "role": "related",
-   "area": "Analysis"
-  },
-  {
-   "sha": "2db093e69e8c94d718969d4c1693802b6aad974d",
-   "date": "2026-08-28",
-   "title": "[MEMBAR] Add cross-CTA load/store and gather/scatter utilities for improved memory access handling (#11479)",
-   "pr": 11479,
-   "role": "related",
-   "area": "MEMBAR"
-  },
-  {
-   "sha": "18d56608884789b9ba83e63600ee0ecac92b65c6",
-   "date": "2026-09-10",
-   "title": "[NFC] Remove dead synchronization-analysis paths (#11672)",
-   "pr": 11672,
-   "role": "related",
-   "area": "NFC"
+   "sha": "140c33fc3cc15593a408b740cc3ce042cc1544d8",
+   "date": "2026-09-23",
+   "title": "Disable floating-point fusion by default (#11270)",
+   "pr": 11270,
+   "votes": "3/3"
   }
  ],
- "areas": [
-  "AMD",
-  "Allocator",
-  "Analysis",
-  "BufferRegion",
-  "DIALECT",
-  "GPU",
-  "MEMBAR",
-  "MemBar",
-  "Membar",
-  "NFC",
-  "NVIDIA",
-  "Reapply",
-  "TRITONGPU",
-  "analysis"
+ "layers": [
+  "前端语言",
+  "NVIDIA 后端",
+  "AMD 后端"
  ],
+ "areas": [],
  "paths": [
-  "include/triton",
-  "lib/Dialect",
-  "lib/Analysis",
-  "test/Analysis",
-  "test/TritonNvidiaGPU",
-  "test/TritonGPU",
-  "third_party/nvidia",
-  "test/Conversion"
+  "python/triton_kernels/triton_kernels",
+  "",
+  "include/triton/Tools/Sys",
+  "python/test/unit/language",
+  "python/test/unit",
+  "python/triton",
+  "python/triton_kernels/tests",
+  "third_party/amd/backend"
  ],
- "confidence": 0.85,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c044",
-   "c045",
-   "c104",
-   "c140",
-   "c169",
-   "c181",
-   "c050",
-   "c147"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "a32270d06b50",
+  "analyzed_at": "2026-12-08T03:20:01Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

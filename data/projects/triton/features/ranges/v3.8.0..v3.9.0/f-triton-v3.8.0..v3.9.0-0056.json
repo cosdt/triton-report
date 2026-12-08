@@ -1,0 +1,101 @@
+{
+ "id": "f-triton-v3.8.0..v3.9.0-0056",
+ "project": "triton",
+ "name": "统一 pass 插桩接口",
+ "definition": "新增 python/triton/_instrumentation.py 提供 is_enabled、register_instrumentation、instrument 等函数，替代各处对 instrumentation_mode 字符串的直接解析与 Proton 自有 monkey-patch。单个新接口。",
+ "what": "新增 python/triton/_instrumentation.py 统一的 pass 插桩注册接口，替代 NVIDIA/AMD 后端和 Proton 中对 instrumentation_mode 的直接解析与 monkey-patch。",
+ "steps": [
+  "新增 _instrumentation.py（is_enabled/register_instrumentation/instrument），并在 NVIDIA/AMD compiler.py、nvidia driver.py、language/core.py 和 proton/hooks/instrumentation.py 中改用该接口（#11522）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "该 PR 修改了 proton/hooks/instrumentation.py 和 language/core.py，两者均被昇腾 patch（proton_patch.patch 修改 37 个 Proton 文件、triton-ascend-3.6.0.patch 修改 core.py）直接改动；Instrumentation 类被替换为基于 register_instrumentation 的 InstrumentationHook，昇腾 Proton 接入（MSPTI/CANN 驱动/插桩 hook）依赖的接口会失效，需 rebase 并调整。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Proton 的 Instrumentation monkey-patch 类被移除、core.py 被改动，两者都在昇腾 patch 直接修改的文件里；proton_patch.patch 需 rebase，且 ProtonToHIVM 的 hook 接入逻辑要适配新的 register_instrumentation 回调机制。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/proton_patch.patch",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/ProtonToHIVM"
+  ],
+  "upstream_interfaces": [
+   "python/triton/_instrumentation.py（register_instrumentation / instrument / is_enabled）",
+   "third_party/proton/proton/hooks/instrumentation.py（Instrumentation → InstrumentationHook）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线为 3.6.0，此 PR 在 3.9.0 区间；升级时需同时 rebase proton_patch 与主 patch 中 core.py 的改动。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase proton_patch.patch 到新的 InstrumentationHook 结构",
+    "files": [
+     "third_party/ascend/patch/proton_patch.patch"
+    ],
+    "detail": "proton_patch 修改了 37 个 Proton 文件，instrumentation.py 的 Instrumentation 类已被替换，需要将昇腾的 MSPTI/CANN 驱动 hook 改为通过 register_instrumentation 注册回调。"
+   },
+   {
+    "title": "rebase core.py 的 patch 并确认插桩判断逻辑",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "core.py 改为使用 is_enabled/instrument 判断插桩模式，昇腾 patch 需 rebase；若昇腾后端需要 hook load-dialects / ttgpuir-to-llvmir 等插桩点，可改用新接口注册。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/proton_ut/",
+   "重新构建 dev patch 并跑 pytest_ut 确认 Proton 插桩测试通过"
+  ],
+  "risks": [
+   "proton_patch 改动面大，rebase 时 hook 注册时序（编译阶段前注册）可能与旧行为不一致",
+   "core.py patch 冲突可能影响昇腾 language 扩展的 import 行为"
+  ]
+ },
+ "range": {
+  "from": "v3.8.0",
+  "to": "v3.9.0",
+  "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-09-03",
+ "last_seen": "2026-09-03",
+ "commits": [
+  {
+   "sha": "39d2e100fdd8019c849183930fc36fa6477d4678",
+   "date": "2026-09-03",
+   "title": "[INSTRUMENT] Unify pass instrumentation interface (#11522)",
+   "pr": 11522,
+   "votes": "3/3"
+  }
+ ],
+ "layers": [
+  "插桩与 sanitizer",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [
+  "INSTRUMENT"
+ ],
+ "paths": [
+  "third_party/nvidia/backend",
+  "python/test/unit",
+  "python/triton",
+  "python/triton/language",
+  "third_party/amd/backend",
+  "third_party/proton/proton/hooks"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T03:50:18Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "217abcf2c54b",
+  "analyzed_at": "2026-12-08T03:22:53Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
+ }
+}

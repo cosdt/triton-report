@@ -1,205 +1,147 @@
 {
  "id": "f-triton-v3.8.0..v3.9.0-0025",
  "project": "triton",
- "name": "triton_kernels matmul opt-flags",
- "kind": "improvement",
- "summary": "matmul 启发式、显式调优约束与持久化调度优化",
+ "name": "前端类型提升语义统一",
+ "definition": "统一标量/张量二元运算、除法取模对低比特浮点、tl.minimum/maximum constexpr 参数与 bf16 提升的类型提升规则（含 BC-breaking 调整），为 cumsum/cumprod 增加 dtype 参数。不含 softmax keep_dims 改动。",
+ "what": "统一前端 semantic/core 的类型提升规则：低比特浮点除法取模提升 fp32、scalar-tensor binop 直接采用张量类型、min/max 与 constexpr 不再过早 to_tensor、删除过时的 bf16 提升，并给 cumsum/cumprod 加 dtype 参数。",
+ "steps": [
+  "先修复 fp8 等低比特浮点在除法/取模下不提升 float32 的问题（#10883）",
+  "统一 scalar 与张量二元运算的提升语义，删除 div/mod 的特殊分支（#11121）",
+  "修复 tl.minimum/tl.maximum 对 constexpr 参数的类型提升（#11472）",
+  "删除过时的 bfloat16→float32 提升规则，给 cumsum/cumprod 增加 dtype 参数，NVIDIA 后端补 bf16 元素操作（#11473）",
+  "修复 constexpr 在进入 semantic 前被过早 to_tensor 的问题，semantic 新增 _cast_to_computation_type 与 ternary_op_type_checking_impl（#11913）"
+ ],
+ "one_thing": "是",
+ "verdict": "需要适配",
+ "verdict_reason": "改动全部落在昇腾直接依赖且被 triton-ascend-3.6.0.patch 直接修改的 core.py/math.py/semantic.py/standard.py；其中删除 bf16 提升、div/mod 不再特殊提升 fp32、constexpr 语义传参是 BC-breaking 的默认行为变化，昇腾 patch 与 language 扩展（import core/semantic）需要 rebase 并验证行为。",
+ "impact": {
+  "level": "medium",
+  "rationale": "四个被改的上游文件都带昇腾 patch，且语义变化（bf16 提升删除、constexpr 传原始值进 semantic、cumsum/cumprod 新增 dtype 参数）会改变昇腾 kernel 的类型推断结果，昇腾自己的 op_dtype_config 和 language 扩展需要对照验证。",
+  "kind": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/op_dtype_config.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.core（minimum/maximum、cumsum/cumprod dtype 参数、_unwrap_if_constexpr）",
+   "triton.language.semantic（binary_op_type_checking_impl、_cast_to_computation_type、ternary_op_type_checking_impl）",
+   "triton.language.standard（_pick_sum_dtype）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线是上游 3.6.0，本特性跨 3.8→3.9，rebase patch 时需连带 3.6→3.8 之间这些文件的其他变化。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 到 core/math/semantic/standard",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "解决昇腾对这四个文件的修改与新提升逻辑的冲突，保持昇腾自有 op 的 dtype 处理与新规则一致。"
+   },
+   {
+    "title": "核对昇腾 language 扩展与 op_dtype_config 的类型提升行为",
+    "files": [
+     "third_party/ascend/language/cann",
+     "third_party/ascend/backend/op_dtype_config.py"
+    ],
+    "detail": "删除 bf16 自动提升、div/mod fp32 规则变化后，检查昇腾扩展 op 和 dtype 配置是否依赖旧行为，必要时显式 cast。"
+   },
+   {
+    "title": "验证 NPU 上 bf16/fp8 kernel 的数值与 dtype",
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "跑相关 pytest/lit，确认 bf16 cumsum/cumprod、fp8 除法、min/max constexpr 在昇腾后端产出正确 dtype 与结果。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_frontend.py（上游对应测试移植或复跑）",
+   "third_party/ascend/unittest 下 bf16/fp8 相关 pytest_ut 与 device_ut",
+   "昇腾 e2e kernel 回归（含 cumsum/cumprod、min/max）"
+  ],
+  "risks": [
+   "默认行为 BC-breaking：现有昇腾 kernel 可能因 bf16 不再提升 fp32 而精度下降或编译报错",
+   "constexpr 以原始 Python 值进入 semantic，昇腾扩展 op 若假设已是 tensor 会出错",
+   "cumsum/cumprod 签名变化影响调用方与昇腾 tla/kernels 封装"
+  ]
+ },
  "range": {
-  "label": "v3.8.0..v3.9.0",
+  "from": "v3.8.0",
+  "to": "v3.9.0",
   "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
   "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
  },
- "first_seen": "2026-07-11",
- "last_seen": "2026-09-30",
+ "first_seen": "2026-07-23",
+ "last_seen": "2026-09-23",
  "commits": [
   {
-   "sha": "365dd5a16a5d9cf17dd0d11b92c83acc6c3eb14b",
-   "date": "2026-07-11",
-   "title": "[AMD][kernels] Improve MXFP4 matmul_ogs config on RDNA (#10810)",
-   "pr": 10810,
-   "role": "related",
-   "area": "AMD"
+   "sha": "dad62558ebca939dac67d9f2251066b11f1e2cb4",
+   "date": "2026-07-23",
+   "title": "[BC Breaking] fix(language): promote fp8 division and modulo to float32 (#10883)",
+   "pr": 10883,
+   "votes": "3/3"
   },
   {
-   "sha": "e7eab7dd36b76e085d1ec858c6cee3aa88208400",
-   "date": "2026-07-14",
-   "title": "Avoid output TMA for Blackwell matmul accumulation (#10873)",
-   "pr": 10873,
-   "role": "related",
-   "area": "python/triton_kernels"
+   "sha": "498ecbbcbae5b5b5f52880006fcf3b0d49269898",
+   "date": "2026-07-31",
+   "title": "[Frontend] Have consistent upcasting semantics for scalar - tensor binops (#11121)",
+   "pr": 11121,
+   "votes": "3/3"
   },
   {
-   "sha": "dedd4e64873d529a313aca788eb47b0a466fee4a",
-   "date": "2026-07-24",
-   "title": "[triton-kernels] Zero padded Blackwell activation scales (#11030)",
-   "pr": 11030,
-   "role": "related",
-   "area": "triton-kernels"
-  },
-  {
-   "sha": "978e9382940c23419e8fe2d45558984ed8d33754",
-   "date": "2026-07-28",
-   "title": "Fix large ragged NVFP4 tile selection on GB300 (#11080)",
-   "pr": 11080,
-   "role": "related",
-   "area": "python/triton_kernels"
-  },
-  {
-   "sha": "b0a08963c76edfe690b45fdb689febf4f7556e12",
-   "date": "2026-08-05",
-   "title": "Add CLC mode to triton_kernels matmul (#11176)",
-   "pr": 11176,
-   "role": "core",
-   "area": "python/triton_kernels"
-  },
-  {
-   "sha": "5df3c0406af851b23e203bb7bed6efa09b43da54",
-   "date": "2026-08-10",
-   "title": "[triton_kernels] Raise matmul warp floor (#11253)",
-   "pr": 11253,
-   "role": "related",
-   "area": "triton_kernels"
-  },
-  {
-   "sha": "087e97245b3d4e3349487ad71ff6cce7396efc9f",
-   "date": "2026-08-14",
-   "title": "[triton_kernels] add FP4 matmul metadata (#11286)",
-   "pr": 11286,
-   "role": "related",
-   "area": "triton_kernels"
-  },
-  {
-   "sha": "0ce14a0450bc34dab94845ba628f391ce10d3eea",
-   "date": "2026-08-18",
-   "title": "Add matmul tuning constraints for swap_xw, group_m and use_output_tma (#11347)",
-   "pr": 11347,
-   "role": "core",
-   "area": "python/triton_kernels"
-  },
-  {
-   "sha": "4d641eca2baec96f338e894aa4c40fe740192a29",
-   "date": "2026-08-18",
-   "title": "[KERNELS] Fix Blackwell NVFP4 x dense matmul tile selection (#11171)",
-   "pr": 11171,
-   "role": "related",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "1e0dfff2bd9f79b418fbcac53dd7142e096da0e9",
-   "date": "2026-08-19",
-   "title": "[KERNELS] Fix Blackwell MXFP fused-output tile selection (#11358)",
-   "pr": 11358,
-   "role": "related",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "ac02ae104a2331b570faa223a82df1d2272b0441",
-   "date": "2026-08-19",
-   "title": "Fix NVFP4 matmul profiler names (#11371)",
-   "pr": 11371,
-   "role": "related",
-   "area": "python/triton_kernels"
-  },
-  {
-   "sha": "d5349472b7d68a245e9077433b30c8437da3e1ad",
-   "date": "2026-08-28",
-   "title": "[triton_kernels] Enable CLC inner-loop warp specialization (#11493)",
-   "pr": 11493,
-   "role": "related",
-   "area": "triton_kernels"
-  },
-  {
-   "sha": "2e42978004ccbd70d4cdf57699ed9ec813c65e69",
-   "date": "2026-09-08",
-   "title": "[KERNELS] Correct shared-memory budgeting for FP4 reduction epilogues (#11648)",
-   "pr": 11648,
-   "role": "core",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "2d4fce94e3c98690bcc3f5c7df73a94d4e423654",
+   "sha": "2a179bcd004031d1f29146af460289ca09a3b152",
    "date": "2026-09-10",
-   "title": "[KERNELS] Support unscaled FP8 E4M3 matmul with FP16/BF16 (#11652)",
-   "pr": 11652,
-   "role": "core",
-   "area": "KERNELS"
+   "title": "[BC-Breaking][Frontend] Fix min/max type promotion (#11472)",
+   "pr": 11472,
+   "votes": "3/3"
   },
   {
-   "sha": "42c5e89c3871e1472968c92dd8e5c02d0b3dd40c",
-   "date": "2026-09-11",
-   "title": "[KERNELS] Avoid local output allocation for fused communication (#11724)",
-   "pr": 11724,
-   "role": "related",
-   "area": "KERNELS"
+   "sha": "b8ccfc1d7d564950807e78a0617f433d14f2172e",
+   "date": "2026-09-12",
+   "title": "[BC-breaking][Frontend] Remove outdated bfloat16 promotion rules (#11473)",
+   "pr": 11473,
+   "votes": "3/3"
   },
   {
-   "sha": "3fb26ceeed7846b05fbbe7357023812ea77af188",
-   "date": "2026-09-21",
-   "title": "[KERNELS] Don't take the TMA scatter path on sm_12x (#11862)",
-   "pr": 11862,
-   "role": "related",
-   "area": "KERNELS"
-  },
-  {
-   "sha": "7a047455997a5b8b6baba93c1418211c43e953c5",
-   "date": "2026-09-22",
-   "title": "Fix FP4 TMA Alignment (#11914)",
-   "pr": 11914,
-   "role": "related",
-   "area": "python/triton_kernels"
-  },
-  {
-   "sha": "bcc4d534df85cb78dec44b27189b8b5564ba69e2",
+   "sha": "2a4c9f1cd3302c5c15590ea305d5ad44a03b2746",
    "date": "2026-09-23",
-   "title": "[triton_kernels] Fix gathered activation scale indexing (#11928)",
-   "pr": 11928,
-   "role": "related",
-   "area": "triton_kernels"
-  },
-  {
-   "sha": "0d45e109ad9e7d3dd5bf11b961fd590a2368a160",
-   "date": "2026-09-29",
-   "title": "[triton_kernels] Use explicit FMA for matmul bias epilogues (#12032)",
-   "pr": 12032,
-   "role": "related",
-   "area": "triton_kernels"
-  },
-  {
-   "sha": "83a381bb1103862c395f2143b26838e2b08b63db",
-   "date": "2026-09-30",
-   "title": "[AMD][KERNELS] Disable XCD swizzle on RDNA (#11992)",
-   "pr": 11992,
-   "role": "related",
-   "area": "AMD"
+   "title": "[Frontend] Fix constexprs being prematurely to_tensor'd (#11913)",
+   "pr": 11913,
+   "votes": "2/3"
   }
  ],
+ "layers": [
+  "前端语言",
+  "NVIDIA 后端",
+  "Gluon"
+ ],
  "areas": [
-  "AMD",
-  "KERNELS",
-  "python/triton_kernels",
-  "triton-kernels",
-  "triton_kernels"
+  "FRONTEND",
+  "BC-BREAKING",
+  "BC BREAKING"
  ],
  "paths": [
-  "python/triton_kernels"
+  "python/triton/language",
+  "python/test/unit/language",
+  "docs/python-api",
+  "test/Conversion",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "python/test/gluon",
+  "python/triton/experimental/gluon"
  ],
- "confidence": 0.8,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 0.93,
  "provenance": {
-  "clustered_at": "2026-12-04T15:15:08Z",
+  "built_at": "2026-12-08T03:50:18Z",
   "model": "glm-5.4",
-  "clusters": [
-   "c109",
-   "c110",
-   "c111",
-   "c113",
-   "c114",
-   "c115",
-   "c112",
-   "c112"
-  ]
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "7fa76e509d20",
+  "analyzed_at": "2026-12-08T03:20:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
  }
 }

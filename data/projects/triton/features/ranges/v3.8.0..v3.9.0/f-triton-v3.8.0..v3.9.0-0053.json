@@ -1,0 +1,105 @@
+{
+ "id": "f-triton-v3.8.0..v3.9.0-0053",
+ "project": "triton",
+ "name": "ExpandDims 向 Reshape 迁移",
+ "definition": "引入 expand-dims reshape（仅插入 size-1 维度的 ReshapeOp）概念，把编译器内部创建 ExpandDimsOp 的地方改写为 ReshapeOp，含 slice encoding 推断的回退与受限重落地。不含通用 layout conversion 重物化。",
+ "what": "引入“仅插入 size-1 维度的 ReshapeOp”作为 expand-dims 的表示，并把编译器内部创建 ExpandDimsOp 的地方改为 ReshapeOp（含 slice encoding 推断的落地、回退与受限重落地）。",
+ "steps": [
+  "#10516 引入 expand-dims reshape 概念：为 ReshapeOp 新增 getExpandDimsAxis，在 Gluon 的 Canonicalize/ReorderBroadcast 等 pass 中支持 ReshapeOp canonicalization，RemoveLayoutConversions、PlanCTA、AMD CanonicalizePointers 做相应处理。",
+  "#10555 把编译器内部创建 ExpandDimsOp 的地方改为 ReshapeOp：RewriteTensorDescriptorToPointer 用单个 ReshapeOp 扩展 offsets，DecomposeScaledBlocked、FpSanitizer、AMD AccelerateAMDMatmul 改用 ReshapeOp/broadcastScale。",
+  "#10796 让 reshape 在增删 size-1 维度时保留 slice encoding（新增 inferReshapeOpEncodingImpl）。",
+  "#11658 回退 #10796，因为它对 Gluon 的 LinearEncoding 不向后兼容。",
+  "#11799 以受限方式重新落地 #10796：仅在 legacy 编码路径下推断 SliceEncoding，LinearEncoding 直接失败返回。"
+ ],
+ "one_thing": "是",
+ "verdict": "不需要",
+ "verdict_reason": "成员改动几乎全部落在 lib/Dialect/TritonGPU、Gluon、AMD 后端、sanitizer 等昇腾不运行/不接入的路径；唯一触及昇腾编译流程的是 #10555 把 RewriteTensorDescriptorToPointer（昇腾 make_ttir 运行的上游 ttir pass）里的 ExpandDimsOp 循环改为单个 ReshapeOp，但 ReshapeOp 是 Triton dialect 既有 op，没有新增 op、属性或接口，昇腾合入后 IR 形态略变但不需要改自己的代码，只需验证 ttir 下游 passes 对 ReshapeOp 的处理。",
+ "impact": {
+  "level": "low",
+  "rationale": "",
+  "kind": null,
+  "affected_components": [],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": ""
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [],
+  "tests": [],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.8.0",
+  "to": "v3.9.0",
+  "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-07-01",
+ "last_seen": "2026-09-16",
+ "commits": [
+  {
+   "sha": "b75cf6c899908c8ca2e546a7dea921969fe69af3",
+   "date": "2026-07-01",
+   "title": "Support expand-dims reshapes (#10516)",
+   "pr": 10516,
+   "votes": "3/3"
+  },
+  {
+   "sha": "dc267ee15e7188f1077f5507841f0aa765d19971",
+   "date": "2026-07-01",
+   "title": "Replace compiler internal expand dims with reshape (#10555)",
+   "pr": 10555,
+   "votes": "3/3"
+  },
+  {
+   "sha": "cf1cb9448b101337abdac0084ba2fa440d3d3385",
+   "date": "2026-09-08",
+   "title": "Infer slice encodings for reshapes (#10796)",
+   "pr": 10796,
+   "votes": "3/3"
+  },
+  {
+   "sha": "661a3467163312f7f52d295b53caa9458b657e0d",
+   "date": "2026-09-09",
+   "title": "Revert \"Infer slice encodings for reshapes\" (#11658)",
+   "pr": 11658,
+   "votes": "3/3"
+  },
+  {
+   "sha": "16a0089b128e85dbe3f5098847a0091c0a238ce6",
+   "date": "2026-09-16",
+   "title": "Infer slice encodings for legacy reshapes (#11799)",
+   "pr": 11799,
+   "votes": "3/3"
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "NVIDIA 后端",
+  "插桩与 sanitizer"
+ ],
+ "areas": [],
+ "paths": [
+  "test/TritonGPU/amd",
+  "test/TritonGPU",
+  "lib/Dialect/TritonGPU/IR",
+  "python/test/gluon",
+  "unittest/Dialect/TritonGPU",
+  "lib/Dialect/Triton/Transforms",
+  "lib/Dialect/TritonGPU/Transforms",
+  "third_party/amd/lib/TritonAMDGPUTransforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T03:50:18Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "c3cbfdac784e",
+  "analyzed_at": "2026-12-08T03:22:38Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08 / baseline 3.6.0 / patches d7c1ac96",
+  "analysis_version": 1
+ }
+}
