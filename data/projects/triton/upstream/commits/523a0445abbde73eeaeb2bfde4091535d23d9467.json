@@ -1,0 +1,79 @@
+{
+ "sha": "523a0445abbde73eeaeb2bfde4091535d23d9467",
+ "title": "[Nvidia][Gluon] Refactor convolution fprop kernel, add wgrad and dgrad kernels  (#10030)",
+ "desc": "Refactor convolution fprop kernel, add wgrad and dgrad kernels",
+ "area": "Nvidia",
+ "areas": [
+  "Nvidia",
+  "Gluon"
+ ],
+ "type": null,
+ "pr": 10030,
+ "backport_pr": null,
+ "author": {
+  "name": "bingyizh233",
+  "email": "72293886+bingyizh233@users.noreply.github.com"
+ },
+ "committed_at": "2026-04-20T19:26:46-07:00",
+ "date": "2026-04-20",
+ "files": [
+  {
+   "path": "python/examples/gluon/02-conv-common.py",
+   "status": "A",
+   "additions": 145,
+   "deletions": 0
+  },
+  {
+   "path": "python/examples/gluon/02-conv-dgrad.py",
+   "status": "A",
+   "additions": 1335,
+   "deletions": 0
+  },
+  {
+   "path": "python/examples/gluon/02-conv-fprop.py",
+   "status": "A",
+   "additions": 827,
+   "deletions": 0
+  },
+  {
+   "path": "python/examples/gluon/02-conv-wgrad.py",
+   "status": "A",
+   "additions": 1150,
+   "deletions": 0
+  },
+  {
+   "path": "python/examples/gluon/02-convolution.py",
+   "status": "D",
+   "additions": 0,
+   "deletions": 610
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 3457,
+  "deletions": 610
+ },
+ "body_excerpt": "## Summary\n\nThis PR cleans up the Gluon convolution examples and makes the three\nkernels easier to understand as a family:\n\n- `02-conv-fprop.py` implements forward convolution (`fprop`)\n- `02-conv-wgrad.py` implements weight-gradient computation (`wgrad`)\n- `02-conv-dgrad.py` implements input-gradient computation (`dgrad`)\n- `02-conv-common.py` holds the shared runtime utilities used by all\nthree kernels\n\nAll three kernels use the same high-level execution pattern:\n\n- NHWC / OHWI tensor layouts on the host side\n- TMA-based tiled loads, including im2col descriptors where needed\n- warp-specialized `load`, `mma`, and `epilogue` partitions\n- persistent tile scheduling\n- TMEM-backed fp32 accumulation\n- optional padding / stride fixes to satisfy TMA alignment requirements\n\n## Kernel Inputs And Outputs\n\n### Forward (`conv2d_fprop` / `conv2dfprop_fixed`)\n\n- `conv_fprop` is the kernel with the config autotune\n- `conv_fprop_fixed` is for CI with fixed config\n\n**Inputs**\n- `input_tensor`: NHWC activation tensor with shape `[N, H, W, Ci]`\n- `weight_tensor`: OHWI filter tensor with shape `[Co, R, S, Ci]`\n- `stride`: int or `(stride_h, stride_w)`\n- `padding`: int or `(pad_h, pad_w)`\n\n**Output**\n",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Nvidia][Gluon] Refactor convolution fprop kernel, add wgrad and dgrad kernels ",
+  "base": "main",
+  "merge_commit_sha": "523a0445abbde73eeaeb2bfde4091535d23d9467",
+  "labels": [],
+  "body": "\r\n## Summary\r\n\r\nThis PR cleans up the Gluon convolution examples and makes the three kernels easier to understand as a family:\r\n\r\n- `02-conv-fprop.py` implements forward convolution (`fprop`)\r\n- `02-conv-wgrad.py` implements weight-gradient computation (`wgrad`)\r\n- `02-conv-dgrad.py` implements input-gradient computation (`dgrad`)\r\n- `02-conv-common.py` holds the shared runtime utilities used by all three kernels\r\n\r\nAll three kernels use the same high-level execution pattern:\r\n\r\n- NHWC / OHWI tensor layouts on the host side\r\n- TMA-based tiled loads, including im2col descriptors where needed\r\n- warp-specialized `load`, `mma`, and `epilogue` partitions\r\n- persistent tile scheduling\r\n- TMEM-backed fp32 accumulation\r\n- optional padding / stride fixes to satisfy TMA alignment requirements\r\n\r\n## Kernel Inputs And Outputs\r\n\r\n### Forward (`conv2d_fprop` / `conv2dfprop_fixed`)\r\n\r\n- `conv_fprop` is the kernel with the config autotune\r\n- `conv_fprop_fixed` is for CI with fixed config\r\n\r\n**Inputs**\r\n- `input_tensor`: NHWC activation tensor with shape `[N, H, W, Ci]`\r\n- `weight_tensor`: OHWI filter tensor with shape `[Co, R, S, Ci]`\r\n- `stride`: int or `(stride_h, stride_w)`\r\n- `padding`: int or `(pad_h, pad_w)`\r\n\r\n**Output**\r\n- output activation tensor with shape `[N, out_h, out_w, Co]`\r\n\r\n**Logical GEMM**\r\n- `M = N * out_h * out_w`\r\n- `N = Co`\r\n- `K = R * S * Ci`\r\n\r\n### Weight Gradient (`conv2d_wgrad` / `conv2d_wgrad_fixed`)\r\n\r\n- `conv2d_wgrad` is the kernel with the config autotune\r\n- `conv2d_wgrad_fixed` is for CI with fixed config\r\n\r\n**Inputs**\r\n- `input_nhwc`: forward input activation tensor with shape `[N, H, W, Ci]`\r\n- `grad_output_nhwc`: output gradient tensor with shape `[N, out_h, out_w, Co]`\r\n- `R`, `S`: filter height / width\r\n- `stride`: int or `(stride_h, stride_w)`\r\n- `padding`: int or `(pad_h, pad_w)`\r\n\r\n**Output**\r\n- weight gradient tensor with shape `[Co, R, S, Ci]`\r\n\r\n**Logical GEMM**\r\n- `grad_W[Co, R*S*Ci] = grad_out[M, Co]^T @ im2col(input)[M, R*S*Ci]`\r\n- `M = N * out_h * out_w`\r\n\r\n### Input Gradient (`conv2d_dgrad` / `conv2d_dgrad_fixed`)\r\n\r\n- `conv2d_dgrad` is the kernel with the config autotune\r\n- `conv2d_dgrad_fixed` is for CI with fixed config\r\n\r\n**Inputs**\r\n- `grad_output_nhwc`: output gradient tensor with shape `[N, out_h, out_w, Co]`\r\n- `weight_nhwc`: forward weight tensor with shape `[Co, R, S, Ci]`\r\n- `H_in`, `W_in`: spatial shape of the original input tensor\r\n- `stride`: int or `(stride_h, stride_w)`\r\n- `padding`: int or `(pad_h, pad_w)`\r\n\r\n**Output**\r\n- input gradient tensor with shape `[N, H_in, W_in, Ci]`\r\n\r\n**Logical GEMM**\r\n- dgrad is expressed as a convolution / GEMM over `grad_output` using rotated weights\r\n- for stride > 1, the host decomposes the problem into stride-specific subproblems\r\n\r\n\r\n## Block Diagrams\r\n\r\n### End-to-End Forward / Backward View\r\n<img width=\"1572\" height=\"905\" alt=\"image\" src=\"https://github.com/user-attachments/assets/5968f69e-4b20-47e8-b6a6-5d2b31a86411\" />\r\n\r\n\r\n\r\n## Performance\r\n\r\nconv2d_fprop\r\n```\r\nConv2d N=128 Ci=384 Co=384 H=64 W=64 R=3 S=3 stride=1 pad=1:\r\n      kernel  Gluon (autotuned) (TFLOPS)  PyTorch (TFLOPS)\r\n0  autotuned                 1062.950991        991.128692\r\n```\r\n\r\nconv2d_wgrad\r\n```\r\nWgrad N=128 Ci=384 Co=384 H=64 W=64 R=3 S=3 stride=1 pad=1:\r\n      kernel  Gluon (autotuned) (TFLOPS)  PyTorch (TFLOPS)\r\n0  autotuned                  1016.68141        806.371836\r\n```\r\n\r\nconv2d_dgrad\r\n```\r\nDgrad N=128 Ci=384 Co=384 H=64 W=64 R=3 S=3 stride=1 pad=1:\r\n      kernel  Gluon (autotuned) (TFLOPS)  PyTorch (TFLOPS)\r\n0  autotuned                 1015.414674        867.544942\r\n```\r\n\r\n\r\n## Acknowledgement\r\n\r\nThis PR is collaboration with @shangz-ai  and gpt-5.4-high.\r\n@shangz-ai helps a lot for forming the ideas and provide constructive feedback on the functionality and performance\r\ngpt-5.4-high helps a lot of the engineering work",
+  "body_excerpt": "\r\n## Summary\r\n\r\nThis PR cleans up the Gluon convolution examples and makes the three kernels easier to understand as a family:\r\n\r\n- `02-conv-fprop.py` implements forward convolution (`fprop`)\r\n- `02-conv-wgrad.py` implements weight-gradient computation (`wgrad`)\r\n- `02-conv-dgrad.py` implements input-gradient computation (`dgrad`)\r\n- `02-conv-common.py` holds the shared runtime utilities used by all three kernels\r\n\r\nAll three kernels use the same high-level execution pattern:\r\n\r\n- NHWC / OHWI tensor layouts on the host side\r\n- TMA-based tiled loads, including im2col descriptors where needed\r\n- warp-specialized `load`, `mma`, and `epilogue` partitions\r\n- persistent tile scheduling\r\n- TMEM-backed fp32 accumulation\r\n- optional padding / stride fixes to satisfy TMA alignment requirements\r\n\r\n## Kernel Inputs And Outputs\r\n\r\n### Forward (`conv2d_fprop` / `conv2dfprop_fixed`)\r\n\r\n- `conv_fprop` is the kernel with the config autotune\r\n- `conv_fprop_fixed` is for CI with fixed config\r\n\r\n**Inputs**\r\n- `input_tensor`: NHWC activation tensor with shape `[N, H, W, Ci]`\r\n- `weight_tensor`: OHWI filter tensor with shape `[Co, R, S, Ci]`\r\n- `stride`: int or `(stride_h, stride_w)`\r\n- `padding`: int or `(pad_h, pad_w)`\r\n\r\n**Output**\r\n- output activation tensor with shape `[N, out_h, out_w, Co]`\r\n\r\n**Logical GEMM**\r\n- `M = N * out_h * out_w`\r\n- `N = Co`\r\n- `K = R * S * Ci`\r\n\r\n### Weight Gradient (`conv2d_wgrad` / `conv2d_wgrad_fixed`)\r\n\r\n- `conv2d_wgrad` is the kernel with the config autotune\r\n- ",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": false,
+  "breaking": false,
+  "skip_reason": "non_code_paths",
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0"
+}

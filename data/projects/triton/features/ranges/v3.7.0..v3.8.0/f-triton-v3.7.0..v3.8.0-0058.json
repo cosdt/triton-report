@@ -1,0 +1,145 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0058",
+ "project": "triton",
+ "name": "ReduceOp lowering 重写与树状归约",
+ "definition": "把 ReduceOp lowering 重写为基于 LinearLayout 的实现（免费获得 shmem swizzling），实现跨 CTA tt.reduce 基础并修正 PlanCTA 使 cross-CTA reduction 可用，同时把线程内 tree reduction 泛化为按 arity 分组（AMD max/min 生成三元指令）。包含该重写及跟进；不包含 AMD shuffle 指令选择。",
+ "what": "把 tt.reduce 的 lowering 重写为基于 LinearLayout 的实现，支持跨 CTA 归约并优化线程内树状归约（NVIDIA/AMD 后端）。",
+ "steps": [
+  "重写 ReduceOpToLLVM.cpp，用 LinearLayout 驱动归约流程并简化代码（#9219）",
+  "在线程内值上实现树状归约并生成向量化 combine 指令（#9220）",
+  "实现跨 CTA tt.reduce 的 lowering 基础，重构归约流程并重算 scratch 大小（#9221）",
+  "将 swizzling 与内存 lowering 泛化以支持 multi-CTA convert_layout（#9317）",
+  "修正 PlanCTA 中 cross-CTA reduction 的启发式与结果布局（#9663）",
+  "将线程内树状归约泛化为按 arity 分组，AMD max/min 生成三元指令（#9897）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "impact": {
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ],
+  "level": "medium",
+  "reason": "patch",
+  "rationale": "改动全部落在 lib/Conversion/TritonGPUToLLVM、TritonNvidiaGPU/TritonAMDGPU 的 lowering 与 PlanCTA pass，昇腾没有 ttgir 阶段、不运行这些 pass，也不接入 NVIDIA/AMD 后端；TargetInfoBase、ReduceOpHelper、Allocation 等接口昇腾无调用点，也不涉及 AxisInfo，且未触及被 Ascend patch 修改的文件。 改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "python/triton/language/core.py"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch"
+    ],
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+   }
+  ],
+  "tests": [],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-05",
+ "last_seen": "2026-04-03",
+ "commits": [
+  {
+   "sha": "483327f0336aac7feb02a0eed45c2a6e2207ca00",
+   "date": "2026-02-05",
+   "title": "[BACKEND] Improve and simplify ReduceOp's lowering (#9219)",
+   "pr": 9219,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b5e3800aec693eed012da1574c0e95edb20655eb",
+   "date": "2026-02-06",
+   "title": "[BACKEND] Perform tree reductions on in-thread values (#9220)",
+   "pr": 9220,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bb75a870803727d80bb1900a59b26500f18fec16",
+   "date": "2026-02-06",
+   "title": "[BACKEND] Implement support for cross-CTA tt.reduce (#9221)",
+   "pr": 9221,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c155e4a5084cca4e95332a573e1af3284667fd17",
+   "date": "2026-02-09",
+   "title": "[BACKEND] Support generic multi-cta convert_layouts (#9317)",
+   "pr": 9317,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3d93cf429598311abe07eabb0cc7a8b1821f7fa2",
+   "date": "2026-03-06",
+   "title": "[BACKEND] Fix cross-CTA reductions heuristics in Triton (#9663)",
+   "pr": 9663,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bc791297ebb5d56f71fd84e09cc7bc81bc592f85",
+   "date": "2026-04-03",
+   "title": "[AMD] Generalize in-thread tree reduction to support ternary grouping for max/min (#9897)",
+   "pr": 9897,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "AMD 后端",
+  "前端语言"
+ ],
+ "areas": [
+  "BACKEND",
+  "AMD"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Analysis",
+  "lib/Conversion/TritonGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "include/triton/Analysis",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "test/Conversion",
+  "lib/Tools"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "e907b7eee625",
+  "analyzed_at": "2026-12-08T13:17:51Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

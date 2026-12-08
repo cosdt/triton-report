@@ -1,0 +1,80 @@
+{
+ "sha": "6fb03a74a836e7c88487961a01d2c47c17e6ff27",
+ "title": "[PROTON] Keep CUDA graph metric replay state aligned (#10326)",
+ "desc": "Keep CUDA graph metric replay state aligned",
+ "area": "PROTON",
+ "areas": [
+  "PROTON"
+ ],
+ "type": null,
+ "pr": 10326,
+ "backport_pr": null,
+ "author": {
+  "name": "Jade Nie",
+  "email": "qnie@openai.com"
+ },
+ "committed_at": "2026-05-16T08:45:04-04:00",
+ "date": "2026-05-16",
+ "files": [
+  {
+   "path": "third_party/proton/csrc/lib/Profiler/Cupti/CuptiProfiler.cpp",
+   "status": "M",
+   "additions": 37,
+   "deletions": 26
+  },
+  {
+   "path": "third_party/proton/csrc/lib/Profiler/Graph.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/proton/test/test_profile.py",
+   "status": "M",
+   "additions": 69,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 110,
+  "deletions": 26
+ },
+ "body_excerpt": "## Summary\n- Keep Proton CUDA graph metric replay bookkeeping aligned when captured\nmetric kernels replay while Proton has no active host attribution state.\n- Queue graph metric-word consumption even when there is no active\n`ExternIdState`, and skip metric emission for replay segments that have\nno attribution payload.\n- Keep the fix host-side only: this version does **not** read a\nGPU-updated metric-buffer offset back on the CPU.\n- Add the regression to `third_party/proton/test/test_profile.py`.\n\n## Problem\nCUDA graph metric-copy kernels can still execute on replay even when\nProton is inactive. In that case the device-side metric stream advances,\nbut the old host path returned early before recording the corresponding\npending graph replay bookkeeping.\n\nThat leaves replay accounting inconsistent: a later profiled replay may\ndrain queued metric state whose host attribution does not match the\ngraph segment that actually executed.\n\n## Fix\n1. Let graph-launch handling perform the graph metric bookkeeping path\neven when the profiler is inactive.\n2. Build no `ExternIdState` in that case, but still enqueue the graph's\nmetric-word consumption so replay accounting stays aligned.\n3. When a pen",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[PROTON] Keep CUDA graph metric replay state aligned",
+  "base": "main",
+  "merge_commit_sha": "6fb03a74a836e7c88487961a01d2c47c17e6ff27",
+  "labels": [],
+  "body": "## Summary\n- Keep Proton CUDA graph metric replay bookkeeping aligned when captured metric kernels replay while Proton has no active host attribution state.\n- Queue graph metric-word consumption even when there is no active `ExternIdState`, and skip metric emission for replay segments that have no attribution payload.\n- Keep the fix host-side only: this version does **not** read a GPU-updated metric-buffer offset back on the CPU.\n- Add the regression to `third_party/proton/test/test_profile.py`.\n\n## Problem\nCUDA graph metric-copy kernels can still execute on replay even when Proton is inactive. In that case the device-side metric stream advances, but the old host path returned early before recording the corresponding pending graph replay bookkeeping.\n\nThat leaves replay accounting inconsistent: a later profiled replay may drain queued metric state whose host attribution does not match the graph segment that actually executed.\n\n## Fix\n1. Let graph-launch handling perform the graph metric bookkeeping path even when the profiler is inactive.\n2. Build no `ExternIdState` in that case, but still enqueue the graph's metric-word consumption so replay accounting stays aligned.\n3. When a pending replay segment has no sequence-id attribution state, return before emitting metric records.\n\nThis preserves the needed replay accounting without introducing CPU reads of a GPU-updated write offset or extra synchronization on graph launch.\n\n## Repro\nThe regression test covers the inactive-replay sequence directly:\n1. Capture graph A with metadata-backed metrics.\n2. Capture graph B with different metadata-backed metrics.\n3. Replay graph A while Proton is inactive.\n4. Replay graph B while Proton is active.\n5. Assert that graph B gets the expected metric payload and the inactive replay payload is not attributed to it.\n\n## Validation\n- `python -m pytest third_party/proton/test/test_profile.py -k inactive_replay -q`\n- A downstream CUDA-graph + Triton-hook benchmark that previously failed now completes with the no-sync metadata path enabled.\n- Rank-0 hatchet `bytes` / `flops*` payloads matched the no-CUDA-graph control exactly across five repeated captures.",
+  "body_excerpt": "## Summary\n- Keep Proton CUDA graph metric replay bookkeeping aligned when captured metric kernels replay while Proton has no active host attribution state.\n- Queue graph metric-word consumption even when there is no active `ExternIdState`, and skip metric emission for replay segments that have no attribution payload.\n- Keep the fix host-side only: this version does **not** read a GPU-updated metric-buffer offset back on the CPU.\n- Add the regression to `third_party/proton/test/test_profile.py`.\n\n## Problem\nCUDA graph metric-copy kernels can still execute on replay even when Proton is inactive. In that case the device-side metric stream advances, but the old host path returned early before recording the corresponding pending graph replay bookkeeping.\n\nThat leaves replay accounting inconsistent: a later profiled replay may drain queued metric state whose host attribution does not match the graph segment that actually executed.\n\n## Fix\n1. Let graph-launch handling perform the graph metric bookkeeping path even when the profiler is inactive.\n2. Build no `ExternIdState` in that case, but still enqueue the graph's metric-word consumption so replay accounting stays aligned.\n3. When a pending replay segment has no sequence-id attribution state, return before emitting metric records.\n\nThis preserves the needed replay accounting without introducing CPU reads of a GPU-updated write offset or extra synchronization on graph launch.\n\n## Repro\nThe regression test covers the inactive-replay",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0077",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:44Z",
+ "card": {
+  "summary": "修复 Proton 在 CUDA graph 回放时即使 profiler 未激活也需保持 metric 记账对齐的问题，仅改 host 侧逻辑。",
+  "changes": [
+   "修改 CuptiProfiler.cpp，抽出 buildGraphNodeEntries，在 dataToEntry 为空时不构建 ExternIdState，且无 attribution state 时不发出 metric 记录。",
+   "修改 Graph.cpp，即使 profiler 已停用（seqIdToState 为空）仍将 graph metric-word 消费入队以保持回放记账一致。",
+   "在 test_profile.py 中新增 inactive replay 回归测试。"
+  ],
+  "layers": [
+   "proton"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

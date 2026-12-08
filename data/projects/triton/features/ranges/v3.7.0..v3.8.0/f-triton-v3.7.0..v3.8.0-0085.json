@@ -1,0 +1,120 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0085",
+ "project": "triton",
+ "name": "CompiledKernel 显式卸载模块",
+ "definition": "允许显式卸载已编译的 kernel module：CompiledKernel 被 GC 回收时调用 cuModuleUnload/hipModuleUnload，修复 HIP module 耗尽错误。这是独立的运行时行为变更；不包含其他运行时修复。",
+ "what": "让 CompiledKernel 在 GC 回收时通过 driver 的 unload_module（cuModuleUnload/hipModuleUnload）显式卸载 kernel module，修复 HIP module 耗尽错误。",
+ "steps": [
+  "#9444：compiler.py 为 CompiledKernel 新增 __del__，经 knobs.runtime.module_unload_hook 调用 driver.active.utils.unload_module；knobs.py 新增该 hook；NVIDIA/AMD 驱动分别实现 unload_module。"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "compiler.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；且 CompiledKernel.__del__ 会在 GC 时调用 driver.active.utils.unload_module，昇腾 driver 的 utils 若没有该接口，kernel 对象回收时会抛 AttributeError（或在 C++ launcher 路径上行为与上游不一致）。",
+ "impact": {
+  "level": "medium",
+  "rationale": "patch 直接修改的 compiler.py 变了要 rebase；同时昇腾 driver.utils 缺少 unload_module，GC 路径会报错或需要实现等价的模块卸载。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/driver.py",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "CompiledKernel.__del__",
+   "driver.active.utils.unload_module",
+   "knobs.runtime.module_unload_hook"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.8.0 时需随 patch 一起 rebase。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase compiler.py 上的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/compiler/compiler.py"
+    ],
+    "detail": "把对 compiler.py 的 Ascend 修改重新应用到含 __del__ 和 module_unload_hook 调用的新版本上。"
+   },
+   {
+    "title": "为昇腾 driver 实现 unload_module 或让 __del__ 安全跳过",
+    "files": [
+     "third_party/ascend/backend/driver.py"
+    ],
+    "detail": "在 driver.active.utils 提供 unload_module（可调用 aclrt 卸载 module 或空实现），保证 CompiledKernel GC 时不会 AttributeError；确认 Ascend launcher/module 生命周期允许提前卸载。"
+   },
+   {
+    "title": "验证 knobs.runtime.module_unload_hook 机制",
+    "files": [
+     "third_party/ascend/backend/knobs.py"
+    ],
+    "detail": "确认继承 base_knobs 后 module_unload_hook 正常注册，无需额外改动。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 与 tutorials 跑一遍，重点观察 kernel 对象被 GC 后再次调用/重复编译不报错",
+   "长跑循环编译场景确认无 module 资源泄漏与卸载时序问题"
+  ],
+  "risks": [
+   "昇腾侧若提前卸载 module 而 launcher 仍持有函数句柄，可能导致后续 launch 失败",
+   "__del__ 中访问已析构的解释器对象时的 Python 终止化时序问题"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-17",
+ "last_seen": "2026-02-17",
+ "commits": [
+  {
+   "sha": "946e151bf0b76c204664f1382752bcfc95fb6519",
+   "date": "2026-02-17",
+   "title": "[runtime] Allow explicit unload compiled kernel module (#9444)",
+   "pr": 9444,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [
+  "RUNTIME"
+ ],
+ "paths": [
+  "third_party/amd/backend",
+  "third_party/nvidia/backend",
+  "python/test/unit/runtime",
+  "python/triton/compiler",
+  "python/triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "13ab9c97d3b8",
+  "analyzed_at": "2026-12-08T13:19:31Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

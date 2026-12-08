@@ -1,0 +1,80 @@
+{
+ "sha": "3b5446d4a84e3ca8d9548093f005dae9190a9875",
+ "title": "[AMD] Fix incorrect kWidth selection for MFMA with kPack > 1 (#10290)",
+ "desc": "Fix incorrect kWidth selection for MFMA with kPack > 1",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10290,
+ "backport_pr": null,
+ "author": {
+  "name": "Justin Rosner",
+  "email": "justin.rosner@amd.com"
+ },
+ "committed_at": "2026-06-02T23:26:00-07:00",
+ "date": "2026-06-02",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 16,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/accelerate-amd-matmul-mfma-kpack.mlir",
+   "status": "A",
+   "additions": 79,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/AccelerateAMDMatmul.cpp",
+   "status": "M",
+   "additions": 28,
+   "deletions": 5
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 123,
+  "deletions": 5
+ },
+ "body_excerpt": "This PR fixes incorrect codegen when `kPack > 1` is applied in cases\nwhere the packed dot operand layout does not match how the MFMA lowering\nconsumes K. Note, both of the issues mentioned below were reproduced on\ngfx942 (where kPack is not restricted to always being 1).",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Fix incorrect kWidth selection for MFMA with kPack > 1",
+  "base": "main",
+  "merge_commit_sha": "3b5446d4a84e3ca8d9548093f005dae9190a9875",
+  "labels": [],
+  "body": "This PR fixes incorrect codegen when `kPack > 1` is applied in cases where the packed dot operand layout does not match how the MFMA lowering consumes K. Note, both of the issues mentioned below were reproduced on gfx942 (where kPack is not restricted to always being 1).\r\n\r\nThe first issue is with asymmetric 64x4 and 4x64 AMD MFMA shapes. Those shapes consume one operand through hardware broadcast, so one operand advances through K differently from the other.\r\n\r\nThe broadcast behavior is in MFMA.cpp. For 64x4, lowering broadcasts B; for 4x64, lowering broadcasts A:\r\n```c++\r\nint numBroadcastA = 1;\r\nint numBroadcastB = 1;\r\nint numRepKA = numRepK;\r\nint numRepKB = numRepK;\r\nif ((mDim == 64 && nDim == 4)) {\r\n  numBroadcastB = 16;\r\n  numRepKA *= 16;\r\n}\r\nif ((mDim == 4 && nDim == 64)) {\r\n  numBroadcastA = 16;\r\n  numRepKB *= 16;\r\n}\r\n```\r\nLater in MFMA.cpp, the broadcast-side operand index advances only after dividing by the broadcast factor, while cbsz/abid select the broadcast lane for each MFMA step:\r\n```c++\r\nif (numBroadcastA > 1) {\r\n  assert(!mfmaLayout.getIsTransposed());\r\n  cbsz = llvm::Log2_32(numBroadcastA);\r\n  abid = k % numBroadcastA;\r\n  op1 = operandA[{b, m, k / numBroadcastA}];\r\n}\r\nif (numBroadcastB > 1) {\r\n  assert(numBroadcastA == 1);\r\n  assert(mfmaLayout.getIsTransposed());\r\n  cbsz = llvm::Log2_32(numBroadcastB);\r\n  abid = k % numBroadcastB;\r\n  op2 = operandB[{b, n, k / numBroadcastB}];\r\n}\r\n```\r\nThe current IR cannot express “A is packed but B is not” or the reverse. DotOperandEncodingAttr has one kWidth field:\r\n```c++\r\nlet parameters = (\r\n  ins\r\n  \"unsigned\":$opIdx,\r\n  \"Attribute\":$parent,\r\n  DefaultValuedParameter<\"unsigned\", \"0\">:$kWidth\r\n);\r\n```\r\nAnd DotOp verification in Dialect.cpp requires the A and B encodings to agree on kWidth:\r\n```c++\r\nif (aEncoding.getKWidth() != bEncoding.getKWidth())\r\n  return op->emitError(\"mismatching kWidth between A and B operands\");\r\n```\r\nSo when selection chooses packed kWidth for 64x4/4x64, the broadcast-side operand is also described as packed along K even though lowering consumes it as a reused value. This can produce incorrect results while still passing verification, because both operands have the same encoded kWidth.\r\n\r\nThis change keeps asymmetric MFMA broadcast shapes at kWidth = kBase. That avoids selecting a packed dot operand encoding that the current IR/layout contract cannot represent correctly. Supporting larger kWidth for these shapes should be treated as a separate design change that allows per-operand effective K widths.\r\n\r\nThe second issue is with symmetric MFMA shapes whose packed layout would cover more K elements than the input dot actually has. `kWidth * kPack` is not the full K coverage of a dot operand layout; MFMA layouts can cover multiple K groups per warp. For example, the failing attention config selects MFMA16 with input dot K = 16. Applying `kPack = 2` changes `kWidth` from 4 to 8, but the resulting MFMA16 operand layout covers K = 32. That describes a 32-wide K tile for a 16-wide dot and can produce incorrect results even though the IR still verifies.\r\n\r\nThis change now asks `AMDMfmaEncodingAttr::getInstrShapeForOperand(packedKWidth, 0)` for the effective packed operand shape and only applies `kPack` when that shape fits within the input dot's K dimension. This keeps the layout legality check tied to Triton's MFMA encoding logic instead of hardcoding warp-shape assumptions.\r\n\r\nTogether, these guards keep `kPack` enabled for cases where the packed dot operand encoding is representable and legal, while falling back to `kWidth = kBase` for cases that would otherwise generate incorrect code.\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [X] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [X] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [X] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [X] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/python/test` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [X] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "This PR fixes incorrect codegen when `kPack > 1` is applied in cases where the packed dot operand layout does not match how the MFMA lowering consumes K. Note, both of the issues mentioned below were reproduced on gfx942 (where kPack is not restricted to always being 1).\r\n\r\nThe first issue is with asymmetric 64x4 and 4x64 AMD MFMA shapes. Those shapes consume one operand through hardware broadcast, so one operand advances through K differently from the other.\r\n\r\nThe broadcast behavior is in MFMA.cpp. For 64x4, lowering broadcasts B; for 4x64, lowering broadcasts A:\r\n```c++\r\nint numBroadcastA = 1;\r\nint numBroadcastB = 1;\r\nint numRepKA = numRepK;\r\nint numRepKB = numRepK;\r\nif ((mDim == 64 && nDim == 4)) {\r\n  numBroadcastB = 16;\r\n  numRepKA *= 16;\r\n}\r\nif ((mDim == 4 && nDim == 64)) {\r\n  numBroadcastA = 16;\r\n  numRepKB *= 16;\r\n}\r\n```\r\nLater in MFMA.cpp, the broadcast-side operand index advances only after dividing by the broadcast factor, while cbsz/abid select the broadcast lane for each MFMA step:\r\n```c++\r\nif (numBroadcastA > 1) {\r\n  assert(!mfmaLayout.getIsTransposed());\r\n  cbsz = llvm::Log2_32(numBroadcastA);\r\n  abid = k % numBroadcastA;\r\n  op1 = operandA[{b, m, k / numBroadcastA}];\r\n}\r\nif (numBroadcastB > 1) {\r\n  assert(numBroadcastA == 1);\r\n  assert(mfmaLayout.getIsTransposed());\r\n  cbsz = llvm::Log2_32(numBroadcastB);\r\n  abid = k % numBroadcastB;\r\n  op2 = operandB[{b, n, k / numBroadcastB}];\r\n}\r\n```\r\nThe current IR cannot express “A is packed but B is not” or the reverse. D",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:28Z",
+ "card": {
+  "summary": "修复 AMD MFMA 在 kPack > 1 时 kWidth 选择错误导致的错误代码生成：对非对称广播形状（64x4/4x64）保持 kWidth = kBase，并仅当打包后的操作数形状不超过输入 dot 的 K 维度时才应用 kPack。",
+  "changes": [
+   "新增 hasAsymmetricMfmaBroadcastOperand，避免为 64x4/4x64 形状选择打包的 dot operand encoding。",
+   "使用 AMDMfmaEncodingAttr::getInstrShapeForOperand 检查打包后操作数形状是否适合输入 dot 的 K 维度，替代原来简单的 kWidth *= kPack。",
+   "新增 accelerate-amd-matmul-mfma-kpack 测试并更新 test_core.py 用例。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

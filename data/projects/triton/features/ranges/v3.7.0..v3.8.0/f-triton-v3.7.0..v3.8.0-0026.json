@@ -1,0 +1,204 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0026",
+ "project": "triton",
+ "name": "block pointer 移除 IR 支持、改为纯前端实现",
+ "definition": "把 block pointer 完全重写为纯前端实现，删除 IR、编译 pass 及 NVIDIA/AMD 后端中所有 tt.ptr<tensor<>> 相关 op、类型和 lowering，并为 tl.make_block_ptr 添加弃用警告。包含前端重写、后端清理与配套修复；不包含 AxisInfo 的 ReshapeOp 支持。",
+ "what": "把 block pointer 从 IR 支持改为纯前端（tensor of pointers）实现，并删除 tt.ptr<tensor<>> 相关 op/类型/低通与 pass，同时给 tl.make_block_ptr 加弃用警告。",
+ "steps": [
+  "先为 tl.make_block_ptr 加弃用警告，引导迁移到 TensorDescriptor（#9667）",
+  "删除 TT_MakeTensorPtrOp/AdvanceOp、tt.ptr<tensor<>> 类型、rewrite-tensor-pointer pass 与 NVIDIA/AMD lowering，并在 core.py/semantic.py 用纯 Python 重实现 block ptr（#9668）",
+  "在前端实现中用 expand_dims 替代 reshape 构造坐标张量（#9677）"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9668 删除了 tt.ptr<tensor<>>、TT_MakeTensorPtrOp/AdvanceOp 和 triton-rewrite-tensor-pointer pass，并改了 TritonTypes.td、Ops.cpp、Traits.cpp、Combine.cpp、ir.cc、core.py、semantic.py、interpreter.py——这些全是昇腾 patch 直接修改的文件；且昇腾 make_ttir 在 compiler.py 里注册运行 rewrite_tensor_descriptor_to_pointer（即该 pass），lib/TritonToLinalg 里还有处理 cache_modifier/padding_option/DescriptorConverter 的 block ptr 相关逻辑。",
+ "impact": {
+  "level": "high",
+  "rationale": "昇腾后端显式运行被删除的 rewrite-tensor-pointer pass，且 C++ 侧可能引用被删的 tt.ptr<tensor<>>/make_tensor_ptr/advance op；加上 8 个被 patch 修改的上游文件同时变动，必须同步适配。",
+  "reason": "op",
+  "affected_components": [
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/backend/reuse/operations.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/op_dtype_config.py"
+  ],
+  "upstream_interfaces": [
+   "triton-rewrite-tensor-pointer pass（rewrite_tensor_descriptor_to_pointer）",
+   "tt.ptr<tensor<>> 类型",
+   "TT_MakeTensorPtrOp / TT_AdvanceOp",
+   "tl.make_block_ptr / tl.advance / block_ptr load/store 语义",
+   "PointerType 不再允许指向 ranked tensor"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾当前基线为上游 3.6.0，本特性来自 3.7..3.8，升级基线时 patch 必须整体 rebase。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Traits.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase 昇腾 patch 到新上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "TritonTypes.td、Ops.cpp、Traits.cpp、Combine.cpp、ir.cc、core.py、semantic.py、interpreter.py 的昇腾 patch 都被本特性改动，需逐个重做并确认补丁不再引用 tt.ptr<tensor<>> 相关定义。"
+   },
+   {
+    "title": "调整 make_ttir 编排",
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "移除已删除的 rewrite_tensor_descriptor_to_pointer pass 注册（及 add_rewrite_tensor_pointer 绑定），确认昇腾自身 ttir pass 不再假定存在 make_tensor_ptr/advance op。"
+   },
+   {
+    "title": "清理 C++ 侧 block ptr 依赖",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/ascend_ir.cc",
+     "third_party/ascend/include/Dialect"
+    ],
+    "detail": "核对 getPaddingAttr、cacheModifier、evictionPolicy 等处理路径是否依赖 tensor-pointer 类型或旧 op，改为处理前端生成的 tensor-of-pointers 形式。"
+   },
+   {
+    "title": "同步 Python 侧行为",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/backend/reuse/operations.py",
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/language"
+    ],
+    "detail": "解释器与复用逻辑中 block ptr 相关的 tile_shape/dtype 处理改为与新前端实现一致，并验证 tl.make_block_ptr 弃用警告不影响昇腾教程/用例。"
+   }
+  ],
+  "tests": [
+   "python/test/language/test_block_pointer.py（或对应昇腾适配版）",
+   "third_party/ascend/unittest 的 Conversion/ 与 pytest_ut/ 中 block ptr、TritonToLinalg 相关用例",
+   "tutorials 02-fused-softmax / 05-layer-norm 等使用 block ptr 的教程端到端跑通",
+   "编译器 pass 编排单测确认 rewrite-tensor-pointer 已移除后无断链"
+  ],
+  "risks": [
+   "昇腾 patch 与 #9668 的大面积删除冲突，rebase 工作量和出错面较大",
+   "前端重写后的 block ptr 生成 tensor-of-pointers IR，昇腾 TritonToLinalg/HFusion 路径对其优化（如 padding、cache modifier）效果可能退化",
+   "解释器/复用逻辑若未同步，昇腾上 block ptr 程序结果可能与上游不一致"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-06",
+ "last_seen": "2026-03-09",
+ "commits": [
+  {
+   "sha": "2c62f85b43484ea329d69148503a89cf05f29edc",
+   "date": "2026-03-06",
+   "title": "Fix: emit a deprecation warning for make_block_ptr (#9667)",
+   "pr": 9667,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b939621a0256eae414ee0ec27d92512574c3d21f",
+   "date": "2026-03-07",
+   "title": "Rewrite block pointer to be python-only (#9668)",
+   "pr": 9668,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "439901df3fff5eff899ec65c1fe5252760eee927",
+   "date": "2026-03-09",
+   "title": "[block_ptr] Use expand_dims instead of reshape (#9677)",
+   "pr": 9677,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [
+  "BLOCK_PTR"
+ ],
+ "paths": [
+  "include/triton/Dialect/Triton",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "python/triton/language",
+  "lib/Dialect/Triton/IR",
+  "lib/Dialect/Triton/Transforms",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Conversion/TritonToTritonGPU",
+  "lib/Dialect/TritonGPU/Transforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "29e4116e072f",
+  "analyzed_at": "2026-12-08T13:16:11Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

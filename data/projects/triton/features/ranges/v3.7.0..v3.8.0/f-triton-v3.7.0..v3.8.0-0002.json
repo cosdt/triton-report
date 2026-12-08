@@ -1,0 +1,402 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0002",
+ "project": "triton",
+ "name": "FpSan 浮点 sanitizer 落地",
+ "definition": "引入 FpSan：把浮点 op 替换为整数语义等价实现，覆盖 MMA（dot/wgmma/tcgen05/two-CTA/scaled）、libdevice 与 batched dot 等插桩，并在 AMD 上启用。包含 FpSanitizer pass、IR op 与各后端支持；不包含 ConSan 与 GSan。",
+ "what": "落地 FpSan 浮点 sanitizer：通过 TritonInstrument 的 FpSanitizer pass 把浮点 op（含 dot/wgmma/tcgen05/scaled/batched MMA、libdevice、exp/sin/cos 等）替换为整数语义等价实现，并在 AMD/NVIDIA 后端启用。",
+ "steps": [
+  "引入基础 FpSanitizer pass、后端接入与测试，修复 warp specialization 崩溃，在 AMD 启用（#9337、#9415、#9455）",
+  "扩展覆盖范围：MFMA/WMMA dot 修复、extern_elementwise、DotScaled/FpToFp/Fp4ToFp、tcgen05_mma_scaled、exp/exp2、cos/sin、fmin/fmax、wgmma、batched matmul、negf、two-CTA MMAv5（#9655、#9645、#9714、#9743、#9858、#10005、#10039、#10112、#10118、#10306、#10461；#10455 误合并后被 #10460 回退，#10461 重新落地）",
+  "修复正确性与稳定性问题：tmem 写丢失、tmem copy 布局崩溃、scratch 同步 barrier、pattern 失败显式报错、TMEM 仿真正确性、sliced scratch layout、NaN payload 位（#9869、#10000、#10046、#10055、#10090、#10542、#10572、#10548）",
+  "改进代数性质与插桩实现：可逆位混合、libdevice 别名识别、exp 闭式优化（#9943、#10570、#10561）",
+  "把 embed/unembed 做成独立 IR op 并在 LLVM lowering 展开，新增 tti.dot_i8 加速 MMA 仿真、experimental_local_gather 直接加载 shared 操作数、codegen 前 canonicalize GEP（#10232、#10233、#10466、#10533、#10473、#10527、#10493）",
+  "测试向量化加速（#10016）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "FpSan 本身昇腾不接入（不接入上游 sanitizer），但 #9714 在 bin/RegisterTritonDialects.h、#10232/#10466 在 lib/Dialect/Triton/IR/Ops.cpp 有改动，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，合入时要 rebase patch；#10466 把 dot 的 verifyDims 上移到 DotOpInterface 并新增 tti.dot_i8 op，需确认昇腾 TritonToLinalg 等使用 dot op 的代码在接口变化后仍能编译。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游 sanitizer 本体与昇腾无关，但 RegisterTritonDialects.h 与 Ops.cpp 是昇腾 patch 直接修改的文件，本次有改动需 rebase；DotOpInterface 的接口调整需要验证昇腾 dot op 处理代码。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/triton_ascend.cc"
+  ],
+  "upstream_interfaces": [
+   "DotOpInterface（verifyDims 上移，#10466）",
+   "RegisterTritonDialects.h（新增 registerTritonAMDGPUFpSanitizer 等）",
+   "lib/Dialect/Triton/IR/Ops.cpp（FPSan canonicalize pattern，#10232）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应 3.6.0，FpSan 大部分新增代码在 TritonInstrument dialect 与 NVIDIA/AMD lowering，昇腾不编译不运行，不需要实现。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend-3.6.0.patch 到含 FpSan 的上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "解决 RegisterTritonDialects.h（新注册 TritonInstrument/AMD FpSanitizer）和 Ops.cpp（新增 PushFPSanThroughViewPattern 等 pattern）上的冲突，保留昇腾注册 Ascend dialect 与自身 Ops.cpp 改动。"
+   },
+   {
+    "title": "验证 dot op 接口变化",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/lib/Dialect"
+    ],
+    "detail": "#10466 把 DotOp/WarpGroupDotOp/TCGen5MMAOp 的 verifyDims 上移到 DotOpInterface 并新增 tti.dot_i8 op；确认昇腾各 TritonTo* pass 对 tt.dot 的处理在新接口下编译通过，无需实现 tti.dot_i8。"
+   }
+  ],
+  "tests": [
+   "lit：third_party/ascend/unittest 下 Conversion、tla_ut 全量编译通过",
+   "tutorials/01~10 端到端跑通，确认 --enable-sanitizer 等昇腾自有选项行为不变"
+  ],
+  "risks": [
+   "patch 冲突集中在 Ops.cpp 的 combine/canonicalize 区域，解决时可能误丢昇腾 pattern",
+   "tti.dot_i8 / TritonInstrument op 不会被昇腾 pipeline 生成，但若上游 combine 引入对其的引用需确认不进入昇腾路径"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-06",
+ "last_seen": "2026-06-17",
+ "commits": [
+  {
+   "sha": "880b4e4d9ad59b3c807d37651188c70cda1379a5",
+   "date": "2026-02-06",
+   "title": "[FPSAN] Introducing FpSan - floating point sanitizer (#9337)",
+   "pr": 9337,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "54bed51cf7094bf32e561d08387410a5a053df36",
+   "date": "2026-02-09",
+   "title": "[FPSAN] Fix fpsan crash with warp specialization + tmem (#9415)",
+   "pr": 9415,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ff407627005dcf85de8d076a9facdea9e2f95603",
+   "date": "2026-02-17",
+   "title": "[AMD] Enable floating-point sanitizer (FpSan) support (#9455)",
+   "pr": 9455,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "52e69ac27e6af896f8cda17825ed8f92d5ad458e",
+   "date": "2026-03-06",
+   "title": "[AMD][FpSan] Fix dot emulation for MFMA/WMMA encodings (#9655)",
+   "pr": 9655,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1a5c6e8206174a31b45142a877668714cb3fa125",
+   "date": "2026-03-10",
+   "title": "[FPSAN] Support for extern_elementwise in fpsan (#9645)",
+   "pr": 9645,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "09e0d19833048e8e064ddb26cd406cc4dc231cdb",
+   "date": "2026-03-16",
+   "title": "[FpSan][AMD] Add DotScaled and FpToFp support to FpSan and and add an AMD FpSan extension pass (#9714)",
+   "pr": 9714,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0d0cf002dd0f4c79d9c9138dd24cbbd6134da2af",
+   "date": "2026-03-23",
+   "title": "[FPSAN] Adding support for tcgen05_mma_scaled (#9743)",
+   "pr": 9743,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d8cb93d979065c242472c8637827a20e72438409",
+   "date": "2026-03-26",
+   "title": "[FPSan] implement exp and exp2 with desired algebraic properties (#9858)",
+   "pr": 9858,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1d3edd3e6ddb4c4f7e03e349a54d05a63509884a",
+   "date": "2026-03-27",
+   "title": "Fix fpsan flakyness (#9869)",
+   "pr": 9869,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "22573d88adfee7e117273ca592c84df9b6a0509c",
+   "date": "2026-04-08",
+   "title": "[FPSan] better algebraic properties (#9943)",
+   "pr": 9943,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f7c1d69401e9f09050451f30776562954b05e850",
+   "date": "2026-04-11",
+   "title": "[FPSan] implement cosine and sine (#10005)",
+   "pr": 10005,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "249e0acd5495c858640e3736186f0cbfb088abca",
+   "date": "2026-04-13",
+   "title": "[FPSAN] Fix an issue where tmem writes in WS may get dropped (#10000)",
+   "pr": 10000,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "eb263b5ae8a1374caac1cd0647a8c4e56ffc3491",
+   "date": "2026-04-14",
+   "title": "[FPSan] make tests much faster (#10016)",
+   "pr": 10016,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "746064c8a5cf6fdf2fb686051af663d37361dddc",
+   "date": "2026-04-16",
+   "title": "[FPSAN] Fix crash on incorrect layout for tmem copy (#10046)",
+   "pr": 10046,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "97b099b7122a59c8ad34aaa4513820b9f7713372",
+   "date": "2026-04-16",
+   "title": "[FPSan] explicit lowerings for fmin/fmax (#10039)",
+   "pr": 10039,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "147a60d63ec13ecec17644b854bd0f76a4ffe06e",
+   "date": "2026-04-20",
+   "title": "[FPSAN] Insert barriers in between scratch loads and stores (#10055)",
+   "pr": 10055,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "75e9d8bab41b2f125f1d15573fe5e8929f716e76",
+   "date": "2026-04-21",
+   "title": "[FPSAN] Clean up fpsan pattern failures (#10090)",
+   "pr": 10090,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b56f3b4e75b9e63c39a73a95c27d7ed8ab720944",
+   "date": "2026-04-23",
+   "title": "[FPSAN] Add support for wgmma in fpsan (#10112)",
+   "pr": 10112,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4da2e268dcccf090370e7bb7b59940e7567bf0ce",
+   "date": "2026-04-25",
+   "title": "[FPSAN] Add support for batched matmul, make fpsan errors fatal (#10118)",
+   "pr": 10118,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e9ac8e40a9703a21f82faf2a04f5944ae2d0874b",
+   "date": "2026-05-06",
+   "title": "[fpsan] Make embed/unembed IR nodes to enable canonicalization (#10232)",
+   "pr": 10232,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "db1d2982b8c6d2e94944932035006833c74c01c9",
+   "date": "2026-05-07",
+   "title": "[fpsan] Store to scratch buffers in embedded form (#10233)",
+   "pr": 10233,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "eae900dafdd1e708aae4bc4c19ab0f680068512c",
+   "date": "2026-05-13",
+   "title": "[fpsan] Support arith.negf (#10306)",
+   "pr": 10306,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "20efbd5af9cd9921200a5146bfad59c2d304f351",
+   "date": "2026-06-03",
+   "title": "[FPSAN] Revert accidental two-CTA MMAv5 merge (#10460)",
+   "pr": 10460,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "613de5637d828b782d6cfd4b74308dfccf22fe85",
+   "date": "2026-06-03",
+   "title": "[FPSAN] Support two-CTA MMAv5 lowering (#10455)",
+   "pr": 10455,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c849d97684805e9bc4b5eb82f56e902d55c74ffb",
+   "date": "2026-06-05",
+   "title": "[FPSAN] Support two-CTA MMAv5 lowering (#10461)",
+   "pr": 10461,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c9642e7608bb1e42a83c8f4020bce8f64e755607",
+   "date": "2026-06-05",
+   "title": "[FPSAN] Accelerate MMA emulation with mixed-signed i8 decomposition (#10466)",
+   "pr": 10466,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f9e974aafd6e2ef91c22f16d6576d6a2319c9832",
+   "date": "2026-06-05",
+   "title": "[FPSan] Canonicalize GEPs before NVPTX codegen (#10493)",
+   "pr": 10493,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "05f538edfe0030d4c2808acae18116e1e92a2694",
+   "date": "2026-06-11",
+   "title": "[FPSAN] Fix TMEM emulation correctness (#10542)",
+   "pr": 10542,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4b9ac2310658f9a52ea4d1667acf5a7ef651a996",
+   "date": "2026-06-11",
+   "title": "[FPSAN] Fix FPSan sliced scratch layout expansion (#10572)",
+   "pr": 10572,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "961f6ab0773a26dc7fbb480edfbc23240a924946",
+   "date": "2026-06-11",
+   "title": "[FPSAN] Optimize i8 decomposition (#10533)",
+   "pr": 10533,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ca6c8cadd65bbc5902c8051ce830d65a606f89d0",
+   "date": "2026-06-11",
+   "title": "[FPSAN] Load TCGen shared operands directly (#10473)",
+   "pr": 10473,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e4ee981a7d2eab8e2a2aebed8792f877fbe1396a",
+   "date": "2026-06-11",
+   "title": "[FPSAN] Optimize shared MMA operand loads (#10527)",
+   "pr": 10527,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "284f84f64d13409484a5673766343d51e4effaa4",
+   "date": "2026-06-12",
+   "title": "[FPSAN] Recognize equivalent CUDA libdevice operations (#10570)",
+   "pr": 10570,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c706410bb5e37af5c45930f9b4b128085390fda9",
+   "date": "2026-06-12",
+   "title": "[FPSAN] Preserve NaN payload bits in encoding (#10548)",
+   "pr": 10548,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "90a1b647d07d9fc172d02917a65a68cb23ff4c36",
+   "date": "2026-06-17",
+   "title": "[FPSAN] Optimize exp instrumentation (#10561)",
+   "pr": 10561,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "插桩与 sanitizer",
+  "NVIDIA 后端",
+  "编译 pass",
+  "IR 定义"
+ ],
+ "areas": [
+  "FPSAN",
+  "AMD"
+ ],
+ "paths": [
+  "lib/Dialect/TritonInstrument/Transforms",
+  "test/TritonGPU",
+  "python/test/gluon",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "test/Conversion",
+  "include/triton/Dialect/TritonInstrument",
+  "third_party/amd/backend",
+  "third_party/nvidia/backend"
+ ],
+ "confidence": 0.99,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "7cfec157e299",
+  "analyzed_at": "2026-12-08T13:15:06Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

@@ -1,0 +1,74 @@
+{
+ "sha": "28dcae8c85acbe6db15e760eb173a7c96e1f105b",
+ "title": "[AMD] Pack fp32->bf16 RTZ with v_perm_b32 to relieve VGPR pressure (#10592)",
+ "desc": "Pack fp32->bf16 RTZ with v_perm_b32 to relieve VGPR pressure",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10592,
+ "backport_pr": null,
+ "author": {
+  "name": "Nithin Meganathan",
+  "email": "18070964+nithinsubbiah@users.noreply.github.com"
+ },
+ "committed_at": "2026-06-15T22:45:50+00:00",
+ "date": "2026-06-15",
+ "files": [
+  {
+   "path": "test/Conversion/amd/fp_to_fp.mlir",
+   "status": "M",
+   "additions": 28,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertFpCastOpToLLVM.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 46,
+  "deletions": 0
+ },
+ "body_excerpt": "## Summary\n- The `fp32 -> bf16` RTZ path in `FpToFpOpConversion::createDestOps`\nlowered each element individually as `lshr 16 -> trunc`, leaving the\nbf16 repack to the LLVM AMDGPU instruction selector. On newer LLVM, ISel\npicks a cluster of per-halfword `v_mov_b16` (plus extra\n`s_set_vgpr_msb`) instead of the packed `v_perm_b32`. This inflates VALU\nand VGPR pressure and triggers register spilling in the BF16\nFlash-Attention kernel on gfx1250.\n- This change consumes two source elements at a time and emits the pack\nexplicitly via `llvm.amdgcn.perm` with selector `0x07060302` (keeps the\nhigh 16 bits of each fp32, which is exactly RTZ), so the codegen no\nlonger depends on ISel. Odd-length tails fall back to the existing\nscalar path.\n\n## Results (gfx1250 BF16 FA golden kernel, 1024x1024, d128, m128n128)\n| Metric | Before | After |\n|---|---|---|\n| bf16 repack | 256 `v_mov_b16` | 256 `v_perm_b32` |\n| ScratchSize (spill) | 1316 bytes | 0 bytes |\n| NumVgprs | 1024 | 982 |\n| Whole-kernel WMMA efficiency | 39% | 73% |\n\nNumerics are bit-identical to the previous lowering (both keep the high\n16 bits of the fp32).",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Pack fp32->bf16 RTZ with v_perm_b32 to relieve VGPR pressure",
+  "base": "main",
+  "merge_commit_sha": "28dcae8c85acbe6db15e760eb173a7c96e1f105b",
+  "labels": [],
+  "body": "## Summary\n- The `fp32 -> bf16` RTZ path in `FpToFpOpConversion::createDestOps` lowered each element individually as `lshr 16 -> trunc`, leaving the bf16 repack to the LLVM AMDGPU instruction selector. On newer LLVM, ISel picks a cluster of per-halfword `v_mov_b16` (plus extra `s_set_vgpr_msb`) instead of the packed `v_perm_b32`. This inflates VALU and VGPR pressure and triggers register spilling in the BF16 Flash-Attention kernel on gfx1250.\n- This change consumes two source elements at a time and emits the pack explicitly via `llvm.amdgcn.perm` with selector `0x07060302` (keeps the high 16 bits of each fp32, which is exactly RTZ), so the codegen no longer depends on ISel. Odd-length tails fall back to the existing scalar path.\n\n## Results (gfx1250 BF16 FA golden kernel, 1024x1024, d128, m128n128)\n| Metric | Before | After |\n|---|---|---|\n| bf16 repack | 256 `v_mov_b16` | 256 `v_perm_b32` |\n| ScratchSize (spill) | 1316 bytes | 0 bytes |\n| NumVgprs | 1024 | 982 |\n| Whole-kernel WMMA efficiency | 39% | 73% |\n\nNumerics are bit-identical to the previous lowering (both keep the high 16 bits of the fp32).\n",
+  "body_excerpt": "## Summary\n- The `fp32 -> bf16` RTZ path in `FpToFpOpConversion::createDestOps` lowered each element individually as `lshr 16 -> trunc`, leaving the bf16 repack to the LLVM AMDGPU instruction selector. On newer LLVM, ISel picks a cluster of per-halfword `v_mov_b16` (plus extra `s_set_vgpr_msb`) instead of the packed `v_perm_b32`. This inflates VALU and VGPR pressure and triggers register spilling in the BF16 Flash-Attention kernel on gfx1250.\n- This change consumes two source elements at a time and emits the pack explicitly via `llvm.amdgcn.perm` with selector `0x07060302` (keeps the high 16 bits of each fp32, which is exactly RTZ), so the codegen no longer depends on ISel. Odd-length tails fall back to the existing scalar path.\n\n## Results (gfx1250 BF16 FA golden kernel, 1024x1024, d128, m128n128)\n| Metric | Before | After |\n|---|---|---|\n| bf16 repack | 256 `v_mov_b16` | 256 `v_perm_b32` |\n| ScratchSize (spill) | 1316 bytes | 0 bytes |\n| NumVgprs | 1024 | 982 |\n| Whole-kernel WMMA efficiency | 39% | 73% |\n\nNumerics are bit-identical to the previous lowering (both keep the high 16 bits of the fp32).\n",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0014",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:47:01Z",
+ "card": {
+  "summary": "在 AMD 后端为 fp32->bf16 RTZ 转换显式生成 v_perm_b32 打包，替代逐元素 lshr/trunc，降低 VGPR 压力和 spill。",
+  "changes": [
+   "在 ConvertFpCastOpToLLVM.cpp 的 FpToFpOpConversion::createDestOps 中每次消费两个源元素，通过 llvm.amdgcn.perm（selector 0x07060302）显式打包 bf16。",
+   "奇数长度的尾部仍回退到原有标量路径。",
+   "在 fp_to_fp.mlir 中添加相应测试。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

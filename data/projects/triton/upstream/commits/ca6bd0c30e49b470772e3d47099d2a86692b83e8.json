@@ -1,0 +1,73 @@
+{
+ "sha": "ca6bd0c30e49b470772e3d47099d2a86692b83e8",
+ "title": "[TritonGPU] Coalesce integer atomics (#10059)",
+ "desc": "Coalesce integer atomics",
+ "area": "TritonGPU",
+ "areas": [
+  "TritonGPU"
+ ],
+ "type": null,
+ "pr": 10059,
+ "backport_pr": null,
+ "author": {
+  "name": "Jack White",
+  "email": "49734750+jack-white1@users.noreply.github.com"
+ },
+ "committed_at": "2026-04-19T10:14:38-07:00",
+ "date": "2026-04-19",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Utility.cpp",
+   "status": "M",
+   "additions": 53,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonGPU/coalesce.mlir",
+   "status": "M",
+   "additions": 71,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 124,
+  "deletions": 1
+ },
+ "body_excerpt": "Hello! The coalescing pass currently chooses `sizePerThread` for atomics\nusing the same pointer alignment / contiguity heuristic as regular\nstores.\n\nFor some atomic lowerings this is too optimistic: the pass will select a\n128-bit per-thread layout even when the backend lowers the atomic as a\nnarrower operation. That creates gaps in the warp-level write pattern\nand can hurt throughput significantly.\n\nOn the attached gh200 atomic-add microbenchmark, this PR improves Triton\nfrom:\n\n- `int32`: 17.98 -> 72.86 Gupdates/s (~4.1x)\n- `int64`: 19.29 -> 39.21 Gupdates/s (~2.0x)\n- `fp64`: 13.42 -> 26.79 Gupdates/s (~2.0x)\n\nThese numbers match the best Gluon blocked layouts, which use\n`size_per_thread = 1` for `int32` / `int64` / `fp64`.\n\nThe attached microbenchmark focuses on atomic add, and we have only\ntested on Hopper, but we think it could be worth building a richer\nlowering path for different compute capabilities and dtypes, as more\npeople realise the performance benefits of associative int32 atomics.\n\nThanks @leijurv for input on these commits.\n\n<details>\n<summary><b>Raw results</b> (click to expand)</summary>\n\n```\nint32 results:\n    baseline triton atomic took     382.13 ms @ 17.98 Gupda",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[TritonGPU] Coalesce integer atomics",
+  "base": "main",
+  "merge_commit_sha": "ca6bd0c30e49b470772e3d47099d2a86692b83e8",
+  "labels": [],
+  "body": "Hello! The coalescing pass currently chooses `sizePerThread` for atomics using the same pointer alignment / contiguity heuristic as regular stores.\r\n\r\nFor some atomic lowerings this is too optimistic: the pass will select a 128-bit per-thread layout even when the backend lowers the atomic as a narrower operation. That creates gaps in the warp-level write pattern and can hurt throughput significantly.\r\n\r\nOn the attached gh200 atomic-add microbenchmark, this PR improves Triton from:\r\n\r\n- `int32`: 17.98 -> 72.86 Gupdates/s (~4.1x)\r\n- `int64`: 19.29 -> 39.21 Gupdates/s (~2.0x)\r\n- `fp64`: 13.42 -> 26.79 Gupdates/s (~2.0x)\r\n\r\nThese numbers match the best Gluon blocked layouts, which use `size_per_thread = 1` for `int32` / `int64` / `fp64`.\r\n\r\nThe attached microbenchmark focuses on atomic add, and we have only tested on Hopper, but we think it could be worth building a richer lowering path for different compute capabilities and dtypes, as more people realise the performance benefits of associative int32 atomics.\r\n\r\nThanks @leijurv for input on these commits.\r\n\r\n<details>\r\n<summary><b>Raw results</b> (click to expand)</summary>\r\n\r\n```\r\nint32 results:\r\n    baseline triton atomic took     382.13 ms @ 17.98 Gupdates/s\r\n    patched triton atomic took      94.32 ms  @ 72.86 Gupdates/s\r\n    Gluon [8] atomic took           706.87 ms @  9.72 Gupdates/s\r\n    Gluon [4] atomic took           381.84 ms @ 18.00 Gupdates/s\r\n    Gluon [2] atomic took           197.41 ms @ 34.81 Gupdates/s\r\n    Gluon [1] atomic took           94.88 ms  @ 72.43 Gupdates/s\r\n\r\nint64 results:\r\n    baseline triton atomic took     356.30 ms @ 19.29 Gupdates/s\r\n    patched triton atomic took      175.25 ms @ 39.21 Gupdates/s\r\n    Gluon [8] atomic took           773.59 ms @  8.88 Gupdates/s\r\n    Gluon [4] atomic took           684.48 ms @ 10.04 Gupdates/s\r\n    Gluon [2] atomic took           356.34 ms @ 19.28 Gupdates/s\r\n    Gluon [1] atomic took           174.56 ms @ 39.37 Gupdates/s\r\n\r\nfp64 results:\r\n    baseline triton atomic took     512.20 ms @ 13.42 Gupdates/s\r\n    patched triton atomic took      256.55 ms @ 26.79 Gupdates/s\r\n    Gluon [8] atomic took           773.32 ms @  8.89 Gupdates/s\r\n    Gluon [4] atomic took           683.84 ms @ 10.05 Gupdates/s\r\n    Gluon [2] atomic took           512.01 ms @ 13.42 Gupdates/s\r\n    Gluon [1] atomic took           253.05 ms @ 27.16 Gupdates/s\r\n```\r\n\r\n</details>\r\n\r\n<details>\r\n<summary><b>Microbenchmark code</b> (click to expand)</summary>\r\n\r\n```py\r\nimport torch\r\nimport triton\r\nimport triton.language as tl\r\nimport triton.experimental.gluon as gluon\r\nimport triton.experimental.gluon.language as gl\r\n\r\n@triton.jit\r\ndef triton_atomic_add_kernel(input, output, ELEMENTS_PER_PID: tl.constexpr, INNER_REPEATS: tl.constexpr, SEM: tl.constexpr = \"relaxed\"):\r\n    program_offset = tl.program_id(axis=0) * ELEMENTS_PER_PID\r\n    load_store_indices = program_offset + tl.arange(0, ELEMENTS_PER_PID)\r\n    \r\n    load_indices = input + load_store_indices\r\n    input = tl.load(load_indices)\r\n    \r\n    store_indices = output + load_store_indices\r\n    for _ in tl.static_range(INNER_REPEATS):\r\n        tl.atomic_add(store_indices, input, sem=SEM)\r\n        \r\n@gluon.jit\r\ndef gluon_atomic_add_kernel(input, output, ELEMENTS_PER_PID: gl.constexpr, INNER_REPEATS: gl.constexpr, SIZE_PER_THREAD: gl.constexpr, SEM: gl.constexpr = \"relaxed\"):\r\n    LAYOUT: gl.constexpr = gl.BlockedLayout(size_per_thread=[SIZE_PER_THREAD], threads_per_warp=[32], warps_per_cta=[4], order=[0])\r\n    program_offset = gl.program_id(axis=0) * ELEMENTS_PER_PID\r\n    load_store_indices = program_offset + gl.arange(0, ELEMENTS_PER_PID, layout=LAYOUT)\r\n    \r\n    load_indices = input + load_store_indices\r\n    input = gl.load(load_indices)\r\n    \r\n    store_indices = output + load_store_indices\r\n    for _ in gl.static_range(INNER_REPEATS):\r\n        gl.atomic_add(store_indices, input, sem=SEM)\r\n        \r\ndef make_input(total_elements, dtype):\r\n    if dtype.is_floating_point:\r\n        return torch.rand((total_elements,), dtype=dtype)\r\n    else:\r\n        return torch.randint(-1000, 1000, (total_elements,), dtype=dtype)\r\n    \r\nif __name__ == \"__main__\":\r\n    torch.set_default_device('cuda')\r\n    total_elements = 2**30\r\n    ELEMENTS_PER_PID = 2**9\r\n    grid = total_elements // ELEMENTS_PER_PID\r\n    INNER_REPEATS = 2**6\r\n\r\n    for dtype in [torch.int32, torch.int64, torch.float32, torch.float64,]:\r\n        print(f'\\tDTYPE: {dtype}')\r\n        input = make_input(total_elements, dtype)\r\n        output_triton = torch.zeros_like(input)\r\n        \r\n        def triton_kernel_launcher():\r\n            triton_atomic_add_kernel[(grid,)](input, output_triton, ELEMENTS_PER_PID, INNER_REPEATS, num_warps=4)\r\n            \r\n        ms_triton = triton.testing.do_bench(triton_kernel_launcher)\r\n        triton_gupdates_per_sec = float(total_elements * INNER_REPEATS) / ms_triton / 10e6\r\n        print(f'Triton atomic took \\t{ms_triton:.2f} ms @ {triton_gupdates_per_sec:.2f} Gupdates/s')\r\n            \r\n        for SIZE_PER_THREAD in [8, 4, 2, 1]:\r\n            def gluon_kernel_launcher():\r\n                gluon_atomic_add_kernel[(grid,)](input, output_triton, ELEMENTS_PER_PID, INNER_REPEATS, SIZE_PER_THREAD, num_warps=4)\r\n            ms_gluon = triton.testing.do_bench(gluon_kernel_launcher)\r\n            gluon_gupdates_per_sec = float(total_elements * INNER_REPEATS) / ms_gluon / 10e6\r\n            print(f'Gluon [{SIZE_PER_THREAD}] atomic took \\t{ms_gluon:.2f} ms @ {gluon_gupdates_per_sec:.2f} Gupdates/s')\r\n```\r\n\r\n</details>\r\n\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n    \r\n    \r\n",
+  "body_excerpt": "Hello! The coalescing pass currently chooses `sizePerThread` for atomics using the same pointer alignment / contiguity heuristic as regular stores.\r\n\r\nFor some atomic lowerings this is too optimistic: the pass will select a 128-bit per-thread layout even when the backend lowers the atomic as a narrower operation. That creates gaps in the warp-level write pattern and can hurt throughput significantly.\r\n\r\nOn the attached gh200 atomic-add microbenchmark, this PR improves Triton from:\r\n\r\n- `int32`: 17.98 -> 72.86 Gupdates/s (~4.1x)\r\n- `int64`: 19.29 -> 39.21 Gupdates/s (~2.0x)\r\n- `fp64`: 13.42 -> 26.79 Gupdates/s (~2.0x)\r\n\r\nThese numbers match the best Gluon blocked layouts, which use `size_per_thread = 1` for `int32` / `int64` / `fp64`.\r\n\r\nThe attached microbenchmark focuses on atomic add, and we have only tested on Hopper, but we think it could be worth building a richer lowering path for different compute capabilities and dtypes, as more people realise the performance benefits of associative int32 atomics.\r\n\r\nThanks @leijurv for input on these commits.\r\n\r\n<details>\r\n<summary><b>Raw results</b> (click to expand)</summary>\r\n\r\n```\r\nint32 results:\r\n    baseline triton atomic took     382.13 ms @ 17.98 Gupdates/s\r\n    patched triton atomic took      94.32 ms  @ 72.86 Gupdates/s\r\n    Gluon [8] atomic took           706.87 ms @  9.72 Gupdates/s\r\n    Gluon [4] atomic took           381.84 ms @ 18.00 Gupdates/s\r\n    Gluon [2] atomic took           197.41 ms @ 34.81 Gupdates/s\r\n    Gluo",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:44:49Z",
+ "card": {
+  "summary": "让 coalescing pass 对整数和 fp64 原子操作限制每线程元素数，避免过宽布局造成 warp 写模式空洞，显著提升原子吞吐。",
+  "changes": [
+   "lib/Dialect/TritonGPU/Transforms/Utility.cpp 新增 getAtomicWriteElementsPerThreadCap，对 AtomicRMWOp 的整数/fp64 元素类型限制为 1，对 AtomicCASOp 限制为 1。",
+   "getMaxElementsPerThread 在计算原子操作的每线程元素数时应用该上限。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

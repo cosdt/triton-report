@@ -1,0 +1,54 @@
+{
+ "sha": "cd8e4acc26516dcf9521a8d8b5ec1797f74098e7",
+ "title": "[EXAMPLES] Implement multicta attention (#10211)",
+ "desc": "Implement multicta attention",
+ "area": "EXAMPLES",
+ "areas": [
+  "EXAMPLES"
+ ],
+ "type": null,
+ "pr": 10211,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-05-05T22:35:58+00:00",
+ "date": "2026-05-05",
+ "files": [
+  {
+   "path": "python/examples/gluon/01-attention-forward.py",
+   "status": "M",
+   "additions": 195,
+   "deletions": 94
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 195,
+  "deletions": 94
+ },
+ "body_excerpt": "Now the attention example supports arbitrary num_ctas by sharding\nalong M (didn't try to shard along N, but we probably need general LLs\nin TMEM for that).\n\nWe implement a reinterpret trick to be able to share the channel between\nK and V as the cga_layout now is transposed.\n\nThe only real change in the 1CTA case is that we now do the inits and\narrives separated rather than interleaved, as this is a requirement in\nthe 2CTA case.\nWe also drop the release part as they were not necessary in the 1CTA\ncase\nand in the 2CTA case they were incorrect (luckily caught by consan) as\nyou\ncould have CTA0 run ahead and invalidate the barrier before CTA1 had\nfinished\ncommitting to it.\n\nThe pattern is:\n- CTA0 correction does its own final arrive(o_bar)\n- CTA0 has no further producer acquire that would wait for CTA1’s\nmatching arrive\n- CTA0 can leave the WS region while CTA1 still has not performed its\nfinal consumer arrive\n\nWith these two changes, the generated SASS is about 30 lines shorter and\nthe perf before/after is within noise (perhaps minimally faster)\n\nI mostly did this to test the new consan implementation, but\na nice corollary of this multicta implementation is that we got some\nreal wins w",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[EXAMPLES] Implement multicta attention",
+  "base": "main",
+  "merge_commit_sha": "cd8e4acc26516dcf9521a8d8b5ec1797f74098e7",
+  "labels": [],
+  "body": "Now the attention example supports arbitrary num_ctas by sharding\r\nalong M (didn't try to shard along N, but we probably need general LLs\r\nin TMEM for that).\r\n\r\nWe implement a reinterpret trick to be able to share the channel between\r\nK and V as the cga_layout now is transposed.\r\n\r\nThe only real change in the 1CTA case is that we now do the inits and\r\narrives separated rather than interleaved, as this is a requirement in\r\nthe 2CTA case.\r\nWe also drop the release part as they were not necessary in the 1CTA case\r\nand in the 2CTA case they were incorrect (luckily caught by consan) as you\r\ncould have CTA0 run ahead and invalidate the barrier before CTA1 had finished\r\ncommitting to it.\r\n\r\nThe pattern is:\r\n- CTA0 correction does its own final arrive(o_bar)\r\n- CTA0 has no further producer acquire that would wait for CTA1’s matching arrive\r\n- CTA0 can leave the WS region while CTA1 still has not performed its final consumer arrive\r\n\r\nWith these two changes, the generated SASS is about 30 lines shorter and\r\nthe perf before/after is within noise (perhaps minimally faster)\r\n\r\nI mostly did this to test the new consan implementation, but\r\na nice corollary of this multicta implementation is that we got some\r\nreal wins without any tuning for the `not causal and D == 128 and bitwidth == 16`.\r\n\r\nI just was able to bench this in a GB300 tho. If this heuristic change is\r\ncontroversial I'm happy to drop it and hand off to the kernel experts.\r\n\r\nThere are some chances we can exploit a bit more perf changing the\r\nheuristics, but I didn't do that\r\n\r\nThe benchmarks\r\n\r\n  | Case | Previous 1CTA | Current 1CTA | Current 2CTA | 2CTA vs Previous |\r\n  |:--|--:|--:|--:|--:|\r\n  | FP16, 1024 | 1038.35 | 1058.31 | 1067.81 | +2.84% |\r\n  | FP16, 2048 | 1457.05 | 1462.41 | 1514.95 | +3.97% |\r\n  | FP16, 4096 | 1604.76 | 1608.22 | 1673.11 | +4.26% |\r\n  | FP16, 8192 | 1668.91 | 1676.79 | 1728.97 | +3.60% |\r\n  | BF16, 1024 | 1077.77 | 1090.04 | 1094.33 | +1.54% |\r\n  | BF16, 2048 | 1509.09 | 1514.40 | 1561.27 | +3.46% |\r\n  | BF16, 4096 | 1643.15 | 1642.42 | 1704.08 | +3.71% |\r\n  | BF16, 8192 | 1722.90 | 1722.20 | 1786.45 | +3.69% |\r\n",
+  "body_excerpt": "Now the attention example supports arbitrary num_ctas by sharding\r\nalong M (didn't try to shard along N, but we probably need general LLs\r\nin TMEM for that).\r\n\r\nWe implement a reinterpret trick to be able to share the channel between\r\nK and V as the cga_layout now is transposed.\r\n\r\nThe only real change in the 1CTA case is that we now do the inits and\r\narrives separated rather than interleaved, as this is a requirement in\r\nthe 2CTA case.\r\nWe also drop the release part as they were not necessary in the 1CTA case\r\nand in the 2CTA case they were incorrect (luckily caught by consan) as you\r\ncould have CTA0 run ahead and invalidate the barrier before CTA1 had finished\r\ncommitting to it.\r\n\r\nThe pattern is:\r\n- CTA0 correction does its own final arrive(o_bar)\r\n- CTA0 has no further producer acquire that would wait for CTA1’s matching arrive\r\n- CTA0 can leave the WS region while CTA1 still has not performed its final consumer arrive\r\n\r\nWith these two changes, the generated SASS is about 30 lines shorter and\r\nthe perf before/after is within noise (perhaps minimally faster)\r\n\r\nI mostly did this to test the new consan implementation, but\r\na nice corollary of this multicta implementation is that we got some\r\nreal wins without any tuning for the `not causal and D == 128 and bitwidth == 16`.\r\n\r\nI just was able to bench this in a GB300 tho. If this heuristic change is\r\ncontroversial I'm happy to drop it and hand off to the kernel experts.\r\n\r\nThere are some chances we can exploit a bit more pe",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": false,
+  "breaking": false,
+  "skip_reason": "non_code_paths",
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0"
+}

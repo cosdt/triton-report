@@ -1,0 +1,105 @@
+{
+ "sha": "ad911ca1d20922a29d05627ab65c0d8b8d3cb7be",
+ "title": "[AMD] Warp-pipeline: back-to-back loop optimization & flat (unrolled) pipeline support (#9929)",
+ "desc": "Warp-pipeline: back-to-back loop optimization & flat (unrolled) pipeline support",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 9929,
+ "backport_pr": null,
+ "author": {
+  "name": "Jungwook Park",
+  "email": "jungwook.park@amd.com"
+ },
+ "committed_at": "2026-05-12T16:33:10-07:00",
+ "date": "2026-05-12",
+ "files": [
+  {
+   "path": "test/TritonGPU/amd/amd-convert-warp-pipeline-invalid.mlir",
+   "status": "A",
+   "additions": 134,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-convert-warp-pipeline.mlir",
+   "status": "M",
+   "additions": 933,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-warp-pipeline-invalid.mlir",
+   "status": "A",
+   "additions": 117,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-warp-pipeline.mlir",
+   "status": "M",
+   "additions": 60,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpPipeline.cpp",
+   "status": "M",
+   "additions": 748,
+   "deletions": 141
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/WarpPipeliner.cpp",
+   "status": "M",
+   "additions": 237,
+   "deletions": 66
+  },
+  {
+   "path": "third_party/amd/python/examples/gluon/f16_gemm_warp_pipeline_gfx1250.py",
+   "status": "M",
+   "additions": 9,
+   "deletions": 9
+  }
+ ],
+ "diff_stat": {
+  "files": 7,
+  "additions": 2238,
+  "deletions": 216
+ },
+ "body_excerpt": "### Summary\n\n- **Flat (unrolled) pipeline support**: Extend `ConvertWarpPipeline` to\nhandle sequences of `scf.execute_region` ops outside `scf.for` (produced\nby `WarpPipeliner::createFlatPipeline`). Emit pre-barrier, phase shift,\ncluster barriers, and reconverge around them.\n- **Eliminate redundant barriers between back-to-back pipelines**: When\ntwo warp-pipelined regions are adjacent with no intervening operations,\nthe post-loop reconverge + prelude barrier + phase shift cancel out. The\nphase from the first pipeline carries over naturally.\n- **Cross-pipeline LDS dependency analysis**: Before eliminating\nboundary barriers, verify that no uncovered LDS hazard exists at the\nmerge point. Concatenates cluster infos from both pipelines and runs\n`analyzePipelineDependencies` on the merged sequence. Skips the\noptimization when a dependency is found.\n- **Adjacent-stage dependency check**: Add a distance-1 check to\n`analyzePipelineDependencies`. The existing loop only checked pairs at\ndistance 2+, so consecutive clusters sharing an LDS allocation never got\na LOCAL barrier — causing `ModuleMembarAnalysis` to insert a redundant\n`ttg.barrier local` inside the pipeline.\n- **Refactors**: Extract",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Warp-pipeline: back-to-back loop optimization & flat (unrolled) pipeline support",
+  "base": "main",
+  "merge_commit_sha": "ad911ca1d20922a29d05627ab65c0d8b8d3cb7be",
+  "labels": [],
+  "body": "### Summary\r\n\r\n- **Flat (unrolled) pipeline support**: Extend `ConvertWarpPipeline` to handle sequences of `scf.execute_region` ops outside `scf.for` (produced by `WarpPipeliner::createFlatPipeline`). Emit pre-barrier, phase shift, cluster barriers, and reconverge around them.\r\n- **Eliminate redundant barriers between back-to-back pipelines**: When two warp-pipelined regions are adjacent with no intervening operations, the post-loop reconverge + prelude barrier + phase shift cancel out. The phase from the first pipeline carries over naturally.\r\n- **Cross-pipeline LDS dependency analysis**: Before eliminating boundary barriers, verify that no uncovered LDS hazard exists at the merge point. Concatenates cluster infos from both pipelines and runs `analyzePipelineDependencies` on the merged sequence. Skips the optimization when a dependency is found.\r\n- **Adjacent-stage dependency check**: Add a distance-1 check to `analyzePipelineDependencies`. The existing loop only checked pairs at distance 2+, so consecutive clusters sharing an LDS allocation never got a LOCAL barrier — causing `ModuleMembarAnalysis` to insert a redundant `ttg.barrier local` inside the pipeline.\r\n- **Refactors**: Extract `analyzePipelineDependencies`, `emitPipelinePrelude`/`Postlude`, and `emitClusterBarrier` helpers.\r\n\r\n### Test plan\r\n\r\n- `back_to_back_cross_dep_kept`: shared-buffer RAW at boundary → barriers kept\r\n- `back_to_back_no_dep_elimination`: loop B has no LDS → barriers eliminated\r\n- `back_to_back_dep_covered_elimination`: 3-stage loop A with internal barrier covering the cross-pipeline dep → barriers eliminated\r\n- `back_to_back_for_then_flat`: pipelined loop + flat pipeline → barriers eliminated\r\n- `adjacent_stage_lds_dep`: 3-stage pipeline verifying LOCAL barrier between adjacent stages with RAW dependency\r\n- `flat_pipeline_existing_barrier`: pre-existing `async_wait` wrapped with `sched_barrier`\r\n- Existing 2-stage and 3-stage pipeline tests updated",
+  "body_excerpt": "### Summary\r\n\r\n- **Flat (unrolled) pipeline support**: Extend `ConvertWarpPipeline` to handle sequences of `scf.execute_region` ops outside `scf.for` (produced by `WarpPipeliner::createFlatPipeline`). Emit pre-barrier, phase shift, cluster barriers, and reconverge around them.\r\n- **Eliminate redundant barriers between back-to-back pipelines**: When two warp-pipelined regions are adjacent with no intervening operations, the post-loop reconverge + prelude barrier + phase shift cancel out. The phase from the first pipeline carries over naturally.\r\n- **Cross-pipeline LDS dependency analysis**: Before eliminating boundary barriers, verify that no uncovered LDS hazard exists at the merge point. Concatenates cluster infos from both pipelines and runs `analyzePipelineDependencies` on the merged sequence. Skips the optimization when a dependency is found.\r\n- **Adjacent-stage dependency check**: Add a distance-1 check to `analyzePipelineDependencies`. The existing loop only checked pairs at distance 2+, so consecutive clusters sharing an LDS allocation never got a LOCAL barrier — causing `ModuleMembarAnalysis` to insert a redundant `ttg.barrier local` inside the pipeline.\r\n- **Refactors**: Extract `analyzePipelineDependencies`, `emitPipelinePrelude`/`Postlude`, and `emitClusterBarrier` helpers.\r\n\r\n### Test plan\r\n\r\n- `back_to_back_cross_dep_kept`: shared-buffer RAW at boundary → barriers kept\r\n- `back_to_back_no_dep_elimination`: loop B has no LDS → barriers eliminated\r\n- `back_to_back_",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0007",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:44Z",
+ "card": {
+  "summary": "扩展 AMD WarpPipeliner 支持 flat（展开式、非 scf.for 的 scf.execute_region 序列）pipeline，并消除相邻 pipeline 之间冗余的 barrier，新增跨 pipeline 的 LDS 依赖分析。",
+  "changes": [
+   "ConvertWarpPipeline.cpp 中提取 analyzePipelineDependencies、emitPipelinePrelude/Postlude、emitClusterBarrier 等 helper，并支持 flat pipeline 的 pre-barrier、phase shift 与 reconverge 生成",
+   "WarpPipeliner.cpp 新增 createFlatPipeline、createPipeline、PipelineResult 等，处理 scf.for 之外的 execute_region 序列",
+   "analyzePipelineDependencies 增加 distance-1（相邻 stage）依赖检查，避免 ModuleMembarAnalysis 插入冗余 ttg.barrier local；消除 back-to-back pipeline 边界冗余 barrier 前先做跨 pipeline LDS 依赖分析"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

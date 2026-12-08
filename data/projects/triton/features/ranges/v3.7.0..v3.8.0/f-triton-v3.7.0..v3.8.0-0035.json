@@ -1,0 +1,131 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0035",
+ "project": "triton",
+ "name": "CatOp 合法性约束与 verifier",
+ "definition": "按每线程非广播寄存器数量一致的真实要求重写 CatOp 合法性判断，并新增 verifier 检查操作数与结果兼容性。包含合法性重写与 verifier；不包含其他 IR op 校验。",
+ "what": "重写 CatOp 的合法性判断（按每线程非广播寄存器数一致），并为 tt.cat 新增校验操作数与结果元素数/encoding 兼容性的 verifier。",
+ "steps": [
+  "将 isExpensiveCat 重命名为 isLegalCatEncoding 并按每线程非广播寄存器数重写合法性判断，更新 fold 与 remat 调用点（#9995）",
+  "为 CatOp 开启 hasVerifier、实现 CatOp::verify，并在 DialectInferLayoutInterface 新增纯虚函数 verifyCatOpEncodingCompatibility（TritonGPU 实现、Gluon 空实现），简化 tt.cat lowering 的错误检查（#9996）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9996 在 DialectInferLayoutInterface 中新增纯虚函数 verifyCatOpEncodingCompatibility，昇腾 TritonToGraph 的 TransposePointwiseReorderRule.cpp 使用了该接口，且 include/triton/Dialect/Triton/TritonOps.td 与 lib/Dialect/Triton/IR/Ops.cpp 的改动落在被 Ascend patch 修改的 Ops.cpp 上，需要 rebase 并补纯虚函数实现。",
+ "impact": {
+  "level": "medium",
+  "rationale": "DialectInferLayoutInterface 新增纯虚函数 verifyCatOpEncodingCompatibility，昇腾侧使用该接口的 C++ 代码不补实现会编译失败；同时 CatOp::verify 的实现落在被 patch 修改的 Ops.cpp 中，需要 rebase patch。",
+  "reason": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/Dialect"
+  ],
+  "upstream_interfaces": [
+   "DialectInferLayoutInterface::verifyCatOpEncodingCompatibility",
+   "CatOp::verify",
+   "isLegalCatEncoding"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 当前基于上游 3.6.0，合入 3.7/3.8 时 Ops.cpp 上的 patch（triton-ascend-3.6.0.patch）需 rebase 以包含新增的 CatOp::verify。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ops.cpp 相关 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把对 lib/Dialect/Triton/IR/Ops.cpp 的 patch 重新应用到含 CatOp::verify 的新版本上，确认新增 verifier 不与昇腾 patch 的改动冲突。"
+   },
+   {
+    "title": "为昇腾实现 verifyCatOpEncodingCompatibility",
+    "files": [
+     "third_party/ascend/lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp",
+     "third_party/ascend/include/Dialect"
+    ],
+    "detail": "昇腾若继承了 DialectInferLayoutInterface，需要为新纯虚函数提供实现（可先返回 success，再按昇腾 encoding 语义补校验），确保 C++ 编译通过。"
+   },
+   {
+    "title": "验证 tt.cat 在昇腾后端的行为",
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "make_ttir 阶段不跑 ttgir pass，isLegalCatEncoding 的重写不影响昇腾，但新 verifier 在 ttir 层会生效，需跑含 tl.cat 的用例确认 encoding 校验不会误报。"
+   }
+  ],
+  "tests": [
+   "含 tl.cat 的昇腾端到端用例（tutorials / unittest 中补一个 cat 用例）",
+   "third_party/ascend/unittest 的 lit / pytest 回归",
+   "C++ 编译（确认 verifyCatOpEncodingCompatibility 实现链接通过）"
+  ],
+  "risks": [
+   "CatOp::verify 要求操作数与结果 encoding 兼容，若昇腾自定义 encoding 未被校验逻辑识别可能误报",
+   "Ops.cpp 上 patch rebase 冲突"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-04-15",
+ "last_seen": "2026-04-15",
+ "commits": [
+  {
+   "sha": "8324fad495375c41ef8d0efc034a36e3a3492fc8",
+   "date": "2026-04-15",
+   "title": "Fix constraints in isExpensiveCat (#9995)",
+   "pr": 9995,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e700f460bfdeac0b56e11d23a3a16bcdc75ba1b3",
+   "date": "2026-04-15",
+   "title": "Add a verifier for CatOp (#9996)",
+   "pr": 9996,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [],
+ "paths": [
+  "lib/Dialect/TritonGPU/IR",
+  "test/TritonGPU",
+  "include/triton/Dialect/Triton",
+  "test/TritonGPU/amd",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/TritonGPU/Transforms",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Dialect/Gluon/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "85b5494f0e29",
+  "analyzed_at": "2026-12-08T13:16:47Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

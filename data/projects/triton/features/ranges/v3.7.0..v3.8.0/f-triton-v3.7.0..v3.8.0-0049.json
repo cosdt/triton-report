@@ -1,0 +1,115 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0049",
+ "project": "triton",
+ "name": "TMA / descriptor op interface 统一",
+ "definition": "引入 TMA 相关 op interface 让各编译 pass 按接口识别 TMA 变体，替换逐个枚举具体 op 的判断",
+ "what": "引入 TMA 相关 op interface，让各编译 pass 按接口识别 TMA 变体（load/gather/scatter/reduce），替换逐个枚举具体 op 的 isa 判断。",
+ "steps": [
+  "在一个 PR 中新增 TT_DescriptorLoadLikeOpInterface、TMALoadLikeOpInterface、TMAStoreLikeOpInterface 等 op interface 并挂到 DescriptorLoadOp、DescriptorGatherOp、AsyncTMA* 等 op 上，随后在 PipeliningUtility 及 AccelerateMatmul、AssignLatencies、TritonGPUToLLVM、semantic.py 等大量 pass 中改用接口判断（#10014）"
+ ],
+ "one_thing": "是",
+ "category": "refactor",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动给上游 DescriptorLoadOp/DescriptorGatherOp/DescriptorScatterOp/DescriptorStoreOp（TritonOps.td）挂上了新的 op interface，昇腾的 TritonToLinalg/DescriptorConverter 和 TritonToGraph/ResourceCostModel 直接处理这些 op；且 semantic.py 被 triton-ascend-3.6.0.patch 修改，需 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "IR 定义里给昇腾正在处理的 Descriptor* op 加了 interface，语义不变但昇腾 rebase 后应确认编译通过；semantic.py 的判断改动与 patch 冲突。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonToGraph"
+  ],
+  "upstream_interfaces": [
+   "TT_DescriptorLoadLikeOpInterface",
+   "DescriptorLoadOp/DescriptorGatherOp 的 op 定义"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，该 PR 在 3.7~3.8 区间，升级基线时随整体合入",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase semantic.py 相关 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游 semantic.py 改了 TMA/descriptor 判断，昇腾 patch 需在新基线上重新应用并解决冲突"
+   },
+   {
+    "title": "验证 Descriptor* op 处理不受影响",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/lib/TritonToGraph/ResourceCostModel.cpp"
+    ],
+    "detail": "interface 是新增能力声明，不改变 op 名字和参数；重新编译确认昇腾后端对 descriptor_load/gather/scatter/store 的处理仍正常"
+   }
+  ],
+  "tests": [
+   "重新构建 triton-ascend 确认 C++ 编译通过",
+   "python/triton/language/semantic.py 相关的 descriptor / TMA 单测",
+   "third_party/ascend/unittest 中 Conversion 相关 lit 测试"
+  ],
+  "risks": [
+   "后续上游 pass 可能依赖新 interface 做识别，昇腾自定义 op 若需被同样识别需自行挂接口"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-04-15",
+ "last_seen": "2026-04-15",
+ "commits": [
+  {
+   "sha": "f0b7641491e218d1bc777b62c6de54eea9b7fb29",
+   "date": "2026-04-15",
+   "title": "[BACKEND] Consider TMA variants in Triton passes (#10014)",
+   "pr": 10014,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "lib/Dialect/TritonGPU/Transforms",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "include/triton/Dialect/Triton",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Analysis",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "python/triton/language"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "31226aad895c",
+  "analyzed_at": "2026-12-08T13:17:23Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

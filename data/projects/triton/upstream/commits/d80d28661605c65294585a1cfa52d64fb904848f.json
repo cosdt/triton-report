@@ -1,0 +1,153 @@
+{
+ "sha": "d80d28661605c65294585a1cfa52d64fb904848f",
+ "title": "[CONSAN] Multi CTA model v2 (#10212)",
+ "desc": "Multi CTA model v2",
+ "area": "CONSAN",
+ "areas": [
+  "CONSAN"
+ ],
+ "type": null,
+ "pr": 10212,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-05-08T22:55:15+00:00",
+ "date": "2026-05-08",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/FunctionBuilder.h",
+   "status": "M",
+   "additions": 18,
+   "deletions": 18
+  },
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/TritonInstrument.md",
+   "status": "M",
+   "additions": 42,
+   "deletions": 19
+  },
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/Utility.h",
+   "status": "M",
+   "additions": 37,
+   "deletions": 28
+  },
+  {
+   "path": "include/triton/Dialect/TritonInstrument/Transforms/ConSanTargetHooks.h",
+   "status": "M",
+   "additions": 0,
+   "deletions": 12
+  },
+  {
+   "path": "lib/Conversion/TritonInstrumentToLLVM/InstrumentationToLLVM.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 15
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/FunctionBuilder.cpp",
+   "status": "M",
+   "additions": 532,
+   "deletions": 405
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/Utility.cpp",
+   "status": "M",
+   "additions": 105,
+   "deletions": 102
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp",
+   "status": "M",
+   "additions": 82,
+   "deletions": 53
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 0,
+   "deletions": 6
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ConSanNVIDIA.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 2
+  },
+  {
+   "path": "python/test/gluon/test_consan.py",
+   "status": "M",
+   "additions": 358,
+   "deletions": 3
+  },
+  {
+   "path": "test/Conversion/tritoninstrument_to_llvm.mlir",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-consan.mlir",
+   "status": "M",
+   "additions": 82,
+   "deletions": 84
+  },
+  {
+   "path": "test/TritonGPU/consan.mlir",
+   "status": "M",
+   "additions": 159,
+   "deletions": 155
+  },
+  {
+   "path": "third_party/nvidia/backend/compiler.py",
+   "status": "M",
+   "additions": 5,
+   "deletions": 3
+  }
+ ],
+ "diff_stat": {
+  "files": 15,
+  "additions": 1431,
+  "deletions": 909
+ },
+ "body_excerpt": "### Reviewers\nThis PR includes https://github.com/triton-lang/triton/pull/10167 and\nhttps://github.com/triton-lang/triton/pull/10196 which I'll kill after\nthey are merged.\n\nIt is also separated in logical commits so that reviewing is simpler, as\nI had to add a few optimisations to generate less code as it was taking\ntoo long.\n\nWe left out an optimisation where we sliced the indices to avoid loading\nthe whole tensor from HBM when we know statically which rows we need to\nload (e.g. if we just slice current_cta along a dimension). This should\nhelp with compilation of num_ctas > 2 kernels as those take quite a bit\nof time with the new model. This is not pressing as those programs are\nnot very performant without\nhttps://github.com/triton-lang/triton/pull/9957\n\n### Idea\nA CTA is modelled as a set of independent logical threads, as if we had\nmultiple\nwarp-specialised threads running in parallel.\n\nEverything pretty much follows from that rule.\n\nA multicast-layout barrier has one live barrier row, owned by the lead\nCTA.\nEvery CTA in the barrier group may arrive / expect on that row, but only\nthe\nlead CTA initializes, waits, and invalidates it.\n\nThis is the same model as several independent ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[CONSAN] Multi CTA model v2",
+  "base": "main",
+  "merge_commit_sha": "d80d28661605c65294585a1cfa52d64fb904848f",
+  "labels": [],
+  "body": "### Reviewers\r\nThis PR includes https://github.com/triton-lang/triton/pull/10167 and https://github.com/triton-lang/triton/pull/10196 which I'll kill after they are merged.\r\n\r\nIt is also separated in logical commits so that reviewing is simpler, as I had to add a few optimisations to generate less code as it was taking too long.\r\n\r\nWe left out an optimisation where we sliced the indices to avoid loading the whole tensor from HBM when we know statically which rows we need to load (e.g. if we just slice current_cta along a dimension). This should help with compilation of num_ctas > 2 kernels as those take quite a bit of time with the new model. This is not pressing as those programs are not very performant without https://github.com/triton-lang/triton/pull/9957\r\n\r\n### Idea\r\nA CTA is modelled as a set of independent logical threads, as if we had multiple\r\nwarp-specialised threads running in parallel.\r\n\r\nEverything pretty much follows from that rule.\r\n\r\nA multicast-layout barrier has one live barrier row, owned by the lead CTA.\r\nEvery CTA in the barrier group may arrive / expect on that row, but only the\r\nlead CTA initializes, waits, and invalidates it.\r\n\r\nThis is the same model as several independent logical threads arriving on one\r\nbarrier while only one logical thread waits on it.\r\n\r\n### Shadow tables\r\nThe buffer and barrier tables are CTA-agnostic\r\nWe add a CTA dimension to go with every buffer/barrier/thread/mask dimension:\r\n```text\r\nbuffers                 | tensor  | <B x i64>\r\nbarriers                | tensor  | <K x i64>\r\nbarrierStates           | scratch | <Cbar x K x i64>\r\nwaiting                 | scratch | <Cbar x K x Cthr x i32>\r\nwriteVisibility         | scratch | <Cbuf x B x Cmask x i64>\r\nreadVisibility          | scratch | <Cbuf x B x Cthr x T x Cmask x i64>\r\nwriteTracking           | scratch | <Cbuf x B x Cbar x K x i8>\r\nreadTracking            | scratch | <Cbuf x B x Cbar x K x Cmask x i64>\r\noutstandingCommits      | scratch | <C x B  x P x i8>\r\n```\r\n\r\n`Cbar`, `Cbuf`, `Cthr`, and `Cmask` are CTA dimensions qualifying barriers,\r\nbuffers, threads, and thread masks respectively. C in outsatndingCommits folds\r\nthe CTA dim for B and P, as there is no cross-CTA work in wgmma.\r\nEach CTA dimension is placed\r\nimmediately before the dimension it qualifies. This keeps the multiCTA lift\r\nregular: a pre-existing dimension at position `pos` moves to `2 * pos`.\r\n\r\nAliasing happens per-CTA\r\n\r\n### CTA Issuers and Receivers and their Representation\r\n\r\nWe need two pieces of CTA information:\r\n\r\n1. Issuer predication: a 4-bit mask `m` such that the canonical issuer of a\r\n   group satisfies `(cta_id & m) == 0`.\r\n2. Receiver sets: a runtime `cta_id`-dependent  `uint16_t` CTA bitmask \r\n    (i.e., a `Value`) computed with the same lowering helpers used by the \r\n    real implementation.\r\n\r\nExample:\r\n`mask == 0x1` in a 4-CTA kernel it means that:\r\nCTA0 accessed CTA0 and CTA1\r\nCTA2 accessed CTA2 and CTA3\r\n\r\n### Cross-CTA memory effects\r\n\r\nTMA and CLC multicast\r\n  Their mask is the multicas group (all the CTAs in the case of CLC)\r\n\r\nMMA / TMEMCopy, 2CTA\r\n  The lead CTA must observe all the inputs and write to all outputs of both CTAs in the pair.\r\n  In other words, the mask == 0x1\r\n  The idea here is that even though CTA0 and CTA1 collaborate, since it is launched from CTA0\r\n  and its synchronisation is emitted from CTA0, we can model it as if CTA0 did all the work.\r\n\r\n### Barrier semantics\r\n\r\nTMA barriers and MMA completion barriers are dual.\r\n\r\n```text\r\nOperation                         Issuer                         Receiver\r\nTMA, 1CTA, no multicast           cta_id                         cta_id\r\nTMA, 2CTA, no multicast           cta_id                         cta_id & ~1\r\nTMA, 1CTA, multicast              multicast-group leader         multicast-group\r\nTMA, 2CTA, multicast              multicast-group leader         even cta_ids in the multicast-group\r\n\r\nMMA, 1CTA, no multicast           cta_id                         0x0\r\nMMA, 2CTA, no multicast           even CTA                       0x1\r\nMMA, multicast                    see lowering                   broadcastBits_d\r\n```\r\n\r\nFor TMA, barrier receivers are obtained by applying the barrier-leader map to\r\nthe TMA data-receiver rows. The relevant lowering is\r\n`third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/LoadStoreOpToLLVM.cpp`.\r\n\r\nFor MMA completion, the multicast receiver mask is\r\n\r\n```text\r\nbroadcastBits_d = getBlockBroadcastMask(d) | (twoCTAs ? 0x1 : 0x0)\r\n```\r\n\r\nusing the same logic as\r\n`third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv5.cpp`.\r\nIntuitively, an MMA completion waits for all CTAs that may write data consumed\r\nby the CTA performing the commit.\r\n\r\nCLC is the 1-CTA TMA multicast special case whose multicast group contains all\r\nCTAs. The CLC layout makes this explicit through an all-zero `cga_layout`.\r\n\r\nFor ordinary mbarrier ops, use the semantics in\r\n`third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/BarrierOpToLLVM.cpp`:\r\n\r\n- `init`, `wait`, and `invalidate` are predicated on the barrier leader CTA.\r\n- `expect`, `arrive` are executed by each CTA.\r\n- All operations target the leader barrier address.\r\n- Therefore only leader barriers are live; non-leader barriers is as if they didn't\r\n  exist and should never be accessed. In particular, non leader CTAs do not block on\r\n  waits.\r\n\r\nA non-relaxed cluster barrier publishes all generic-proxy inflight events to all\r\nCTAs.\r\n\r\n### Testing\r\nI run this on `test_consan.py` and all the multicta tests / kernels that we have, to make sure they all pass.",
+  "body_excerpt": "### Reviewers\r\nThis PR includes https://github.com/triton-lang/triton/pull/10167 and https://github.com/triton-lang/triton/pull/10196 which I'll kill after they are merged.\r\n\r\nIt is also separated in logical commits so that reviewing is simpler, as I had to add a few optimisations to generate less code as it was taking too long.\r\n\r\nWe left out an optimisation where we sliced the indices to avoid loading the whole tensor from HBM when we know statically which rows we need to load (e.g. if we just slice current_cta along a dimension). This should help with compilation of num_ctas > 2 kernels as those take quite a bit of time with the new model. This is not pressing as those programs are not very performant without https://github.com/triton-lang/triton/pull/9957\r\n\r\n### Idea\r\nA CTA is modelled as a set of independent logical threads, as if we had multiple\r\nwarp-specialised threads running in parallel.\r\n\r\nEverything pretty much follows from that rule.\r\n\r\nA multicast-layout barrier has one live barrier row, owned by the lead CTA.\r\nEvery CTA in the barrier group may arrive / expect on that row, but only the\r\nlead CTA initializes, waits, and invalidates it.\r\n\r\nThis is the same model as several independent logical threads arriving on one\r\nbarrier while only one logical thread waits on it.\r\n\r\n### Shadow tables\r\nThe buffer and barrier tables are CTA-agnostic\r\nWe add a CTA dimension to go with every buffer/barrier/thread/mask dimension:\r\n```text\r\nbuffers                 | tensor  | <B x ",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0001",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:32Z",
+ "card": {
+  "summary": "ConSan 多 CTA 模型 v2：把 CTA 建模为一组独立逻辑线程，为 buffer/barrier 影子表增加 CTA 维度，实现跨 CTA 内存效果（TMA/CLC multicast、2CTA MMA）与 barrier 语义，并做多项编译优化。",
+  "changes": [
+   "重构 FunctionBuilder/Utility：新增 `createCTASetMask`、`createLeadCTAEffectMask`、`createCTAScopedStoreScratchMemory`、`createPublishClusterVisibilityCall` 等，`ThreadLayout` 改为动态的 CTA 相关布局",
+   "ConcurrencySanitizer.cpp 按 TMA/MMA/CLC 的 issuer/receiver CTA 掩码规则建模跨 CTA 内存效果和 barrier 语义（lead CTA 初始化/等待/失效，各 CTA arrive/expect）",
+   "ConSanNVIDIA.cpp 与 nvidia compiler.py 调整（如插桩模式下改用 `--opt-level 1`），并更新 consan 相关 mlir 与 Python 测试"
+  ],
+  "layers": [
+   "instrument",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

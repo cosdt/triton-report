@@ -1,0 +1,107 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0053",
+ "project": "triton",
+ "name": "tensor descriptor gather/scatter 支持 i16 索引",
+ "definition": "允许 NVIDIA 上 tensor descriptor gather/scatter 使用 i16 索引：各 lowering 路径把 i16 符号扩展为 i32 并放开前端检查。这是独立的能力扩展；不包含 descriptor 其他改动。",
+ "what": "允许 NVIDIA 上 tensor descriptor gather/scatter 使用 i16 索引：各 TMA lowering 路径把 i16 索引 sext 为 i32，并放宽前端检查。",
+ "steps": [
+  "新增 TMAUtilities 中的 sextI16ToI32Indices，在 TMALowering/LowerLoops/TMAStoresPipeline 中对 gather/scatter 的 xOffsets 做 i16→i32 扩展，移除 TMA gather 的 i32 限制，并把 python/triton/language/semantic.py 中 gather/scatter 的 x_offsets 断言放宽为 int16 或 int32（#10163）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "该 PR 修改了 python/triton/language/semantic.py，放宽了 gather/scatter 对 x_offsets 的 dtype 断言，而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；NVIDIA TMA lowering 侧的改动昇腾用不到。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游在 semantic.py 放宽 gather/scatter 的 x_offsets 断言，而 semantic.py 被 Ascend patch 直接修改；合入后需要 rebase 该 patch。放宽前端检查后用户可能在昇腾上传 i16 索引，需确认昇腾自己的 descriptor gather/scatter lowering（TritonToLinalg/DescriptorConverter.cpp 等）对 i16 索引是否有处理，否则可能出现行为不一致或编译报错。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线为 3.6.0，本改动在 3.7→3.8 区间；升级时同步合入即可。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 中的 semantic.py 改动",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把 patch 应用到包含 #10163 的上游源码，解决 gather/scatter 断言改动与昇腾 patch 的冲突（若有）。"
+   },
+   {
+    "title": "验证昇腾对 i16 gather/scatter 索引的处理",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp"
+    ],
+    "detail": "确认昇腾 descriptor gather/scatter 路径对 int16 x_offsets 是否会正确 sext 为 i32；如不支持，在昇腾前端/lowering 中补 sext 或补回限制。"
+   }
+  ],
+  "tests": [
+   "在昇腾上运行带 i16 索引的 descriptor gather/scatter 单测",
+   "运行 third_party/ascend/unittest 中与 descriptor 相关的用例"
+  ],
+  "risks": [
+   "前端检查放宽后，昇腾 lowering 若不处理 i16 索引，可能出现运行结果错误或崩溃"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-05-04",
+ "last_seen": "2026-05-04",
+ "commits": [
+  {
+   "sha": "dfd7c5246ad2c1f2e775b1c9983b8ce49c073b05",
+   "date": "2026-05-04",
+   "title": "[BACKEND] Enable i16 descriptor gather/scatter indices on NVIDIA (#10163)",
+   "pr": 10163,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "前端语言",
+  "编译 pass"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "lib/Dialect/TritonGPU/Transforms",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "python/test/unit/language",
+  "python/triton/language",
+  "test/TritonGPU/amd"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "ee882ad638e1",
+  "analyzed_at": "2026-12-08T13:17:35Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

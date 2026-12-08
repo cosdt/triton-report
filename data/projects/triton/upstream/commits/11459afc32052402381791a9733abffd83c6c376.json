@@ -1,0 +1,149 @@
+{
+ "sha": "11459afc32052402381791a9733abffd83c6c376",
+ "title": "[AMD][gfx1250] Support warp usage hints in TDM copy (#10056)",
+ "desc": "Support warp usage hints in TDM copy",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "gfx1250"
+ ],
+ "type": null,
+ "pr": 10056,
+ "backport_pr": null,
+ "author": {
+  "name": "Jungwook Park",
+  "email": "jungwook.park@amd.com"
+ },
+ "committed_at": "2026-05-13T09:42:56-07:00",
+ "date": "2026-05-13",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h",
+   "status": "M",
+   "additions": 14,
+   "deletions": 7
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp",
+   "status": "M",
+   "additions": 50,
+   "deletions": 4
+  },
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 8,
+   "deletions": 2
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/amd/gfx1250/tdm.py",
+   "status": "M",
+   "additions": 18,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_tdm_to_llvm.mlir",
+   "status": "M",
+   "additions": 61,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/invalid.mlir",
+   "status": "M",
+   "additions": 93,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td",
+   "status": "M",
+   "additions": 43,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/lib/Dialect/TritonAMDGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 82,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp",
+   "status": "M",
+   "additions": 177,
+   "deletions": 209
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.h",
+   "status": "M",
+   "additions": 40,
+   "deletions": 66
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TensorPtrOpsToLLVM.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 11
+  },
+  {
+   "path": "third_party/amd/python/examples/gluon/f16_gemm_warp_pipeline_gfx1250.py",
+   "status": "M",
+   "additions": 161,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/amd/python/test/test_tdm_copy.py",
+   "status": "A",
+   "additions": 273,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 14,
+  "additions": 1034,
+  "deletions": 307
+ },
+ "body_excerpt": "This PR adds an optional `warp_used_hint` attribute to\n`AsyncTDMCopyGlobalToLocalOp` that enables partial TDM copy : only the\nselected subset of warps perform useful TDM loads while the rest get\n`pred=0` in their descriptor (hardware virtually no-op, instruction\nstill issued but no data moved).\n\nThe attribute is an `i32` bitmask: bit `n` selects warp `n`. The hint is\na performance hint only; it does not change the logical copy or the data\nwritten to shared memory. For example, with `num_warps=8`,\n`warp_used_hint = 0b00001111` means warps 0-3 perform the copy and warps\n4-7 are predicated off. The verifier requires the active warps to follow\na regular axis-aligned bit pattern so lowering can derive a power-of-two\nactive warp count and reuse the existing LinearLayout/free-variable\nmachinery for offset and predicate generation.\n\nDuring lowering, the tensor descriptor is first represented as a base\nTDM descriptor containing tensor metadata (base pointer, shape, strides,\npadding). The final per-instruction hardware descriptor is completed\nlater when lowering each `async_tdm_copy`, where op-local fields such as\n`pred`, LDS address, barrier, destination layout/partitioning, and\n`tile_dim*`",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][gfx1250] Support warp usage hints in TDM copy",
+  "base": "main",
+  "merge_commit_sha": "11459afc32052402381791a9733abffd83c6c376",
+  "labels": [],
+  "body": "This PR adds an optional `warp_used_hint` attribute to `AsyncTDMCopyGlobalToLocalOp` that enables partial TDM copy : only the selected subset of warps perform useful TDM loads while the rest get `pred=0` in their descriptor (hardware virtually no-op, instruction still issued but no data moved).\r\n\r\nThe attribute is an `i32` bitmask: bit `n` selects warp `n`. The hint is a performance hint only; it does not change the logical copy or the data written to shared memory. For example, with `num_warps=8`, `warp_used_hint = 0b00001111` means warps 0-3 perform the copy and warps 4-7 are predicated off. The verifier requires the active warps to follow a regular axis-aligned bit pattern so lowering can derive a power-of-two active warp count and reuse the existing LinearLayout/free-variable machinery for offset and predicate generation.\r\n\r\nDuring lowering, the tensor descriptor is first represented as a base TDM descriptor containing tensor metadata (base pointer, shape, strides, padding). The final per-instruction hardware descriptor is completed later when lowering each `async_tdm_copy`, where op-local fields such as `pred`, LDS address, barrier, destination layout/partitioning, and `tile_dim*` are known. `warp_used_hint` is ignored earlier by the base descriptor and used only when completing those per-instruction hardware descriptor fields, especially `tile_dim*` and `pred`.\r\n\r\nFor a hint with `K = popcount(warp_used_hint)` active warps, `fillTDMDescriptor` re-encodes per-warp tile dimensions as `block / K` so the selected warps still cover the same user-visible block in one TDM instruction. This is useful when `num_warps` exceeds what is needed for the copy.\r\nThe PR includes an example, verifier tests, lowering lit tests, and Python coverage.",
+  "body_excerpt": "This PR adds an optional `warp_used_hint` attribute to `AsyncTDMCopyGlobalToLocalOp` that enables partial TDM copy : only the selected subset of warps perform useful TDM loads while the rest get `pred=0` in their descriptor (hardware virtually no-op, instruction still issued but no data moved).\r\n\r\nThe attribute is an `i32` bitmask: bit `n` selects warp `n`. The hint is a performance hint only; it does not change the logical copy or the data written to shared memory. For example, with `num_warps=8`, `warp_used_hint = 0b00001111` means warps 0-3 perform the copy and warps 4-7 are predicated off. The verifier requires the active warps to follow a regular axis-aligned bit pattern so lowering can derive a power-of-two active warp count and reuse the existing LinearLayout/free-variable machinery for offset and predicate generation.\r\n\r\nDuring lowering, the tensor descriptor is first represented as a base TDM descriptor containing tensor metadata (base pointer, shape, strides, padding). The final per-instruction hardware descriptor is completed later when lowering each `async_tdm_copy`, where op-local fields such as `pred`, LDS address, barrier, destination layout/partitioning, and `tile_dim*` are known. `warp_used_hint` is ignored earlier by the base descriptor and used only when completing those per-instruction hardware descriptor fields, especially `tile_dim*` and `pred`.\r\n\r\nFor a hint with `K = popcount(warp_used_hint)` active warps, `fillTDMDescriptor` re-encodes per-warp tile d",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0004",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:44Z",
+ "card": {
+  "summary": "为 gfx1250 的 AsyncTDMCopyGlobalToLocalOp 新增可选 warp_used_hint 属性（i32 位掩码），实现部分 warp 参与 TDM copy 的性能提示，并打通 Gluon API、verifier 与 AMD 后端 lowering。",
+  "changes": [
+   "在 TritonAMDGPUOps.td 中为 AsyncTDMCopyGlobalToLocalOp 添加 warp_used_hint 属性，并在 Dialect.cpp 新增 validateWarpUsedHint 校验（axis-aligned、popcount 为 2 的幂等）",
+   "在 Gluon 的 tdm.py 与 gluon_ir.cc 中为 async_tdm_copy 增加 warp_used_hint 参数",
+   "重构 TDMUtility 的 createTDMDescriptor/decodeTDMDescriptorFull 接口，改为先建 base 描述符、再在 fillTDMDescriptor 中按 hint 重编码 tile_dim 与 pred；LinearLayoutConversions 相关函数增加 totalWarps/warpUsedHint 参数"
+  ],
+  "layers": [
+   "amd",
+   "gluon",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

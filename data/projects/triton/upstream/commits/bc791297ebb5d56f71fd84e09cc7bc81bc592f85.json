@@ -1,0 +1,92 @@
+{
+ "sha": "bc791297ebb5d56f71fd84e09cc7bc81bc592f85",
+ "title": "[AMD] Generalize in-thread tree reduction to support ternary grouping for max/min (#9897)",
+ "desc": "Generalize in-thread tree reduction to support ternary grouping for max/min",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 9897,
+ "backport_pr": null,
+ "author": {
+  "name": "Lixun Zhang",
+  "email": "Lixun.Zhang@amd.com"
+ },
+ "committed_at": "2026-04-03T07:18:18+00:00",
+ "date": "2026-04-03",
+ "files": [
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp",
+   "status": "M",
+   "additions": 24,
+   "deletions": 11
+  },
+  {
+   "path": "test/Conversion/amd/reduce_tree_vectorize.mlir",
+   "status": "M",
+   "additions": 55,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 10,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 99,
+  "deletions": 11
+ },
+ "body_excerpt": "Summary\n\n- Generalize treeReduceBinary into treeReduce parameterized by arity,\nenabling ternary (or higher) tree reductions when the target benefits\nfrom it\n- Add getReductionTreeArity(Operation*) to TargetInfoBase (default: 2)\nso targets can request wider grouping per combiner op\n- AMD override returns 3 for MaximumFOp/MinimumFOp/MaxNumFOp/MinNumFOp,\ngenerating max(max(a,b), c) groups that LLVM folds into\nv_maximum3_f32/v_minimum3_f32\n\n  Motivation\n\nThe binary tree reduction creates an alternating pattern where every\nother level produces results that LLVM's DAG combiner cannot fold into\nternary instructions. LLVM only matches max(max(a,b), c) → v_maximum3\nwhen the inner max has a single use, but the balanced binary tree\ncreates intermediate results consumed by the next level that alternate\nbetween foldable and unfoldable.\n\nWith arity=3, every group maps directly to a ternary instruction,\nreducing max/min instruction count by ~23% (344 → 264 for a 256×256 f32\nreduction). NVIDIA has no max3 equivalent, so the default arity=2\npreserves existing behavior.\n\nCo-authored-by: Claude Opus 4.6 (1M context) <noreply@anthropic.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Generalize in-thread tree reduction to support ternary grouping for max/min",
+  "base": "main",
+  "merge_commit_sha": "bc791297ebb5d56f71fd84e09cc7bc81bc592f85",
+  "labels": [],
+  "body": "  Summary\r\n\r\n  - Generalize treeReduceBinary into treeReduce parameterized by arity, enabling ternary (or higher) tree reductions when the target benefits from it\r\n  - Add getReductionTreeArity(Operation*) to TargetInfoBase (default: 2) so targets can request wider grouping per combiner op\r\n  - AMD override returns 3 for MaximumFOp/MinimumFOp/MaxNumFOp/MinNumFOp, generating max(max(a,b), c) groups that LLVM folds into v_maximum3_f32/v_minimum3_f32\r\n\r\n  Motivation\r\n\r\n  The binary tree reduction creates an alternating pattern where every other level produces results that LLVM's DAG combiner cannot fold into ternary instructions. LLVM only matches max(max(a,b), c) → v_maximum3 when the inner max has a single use, but the balanced binary tree creates intermediate results consumed by the next level that alternate between foldable and unfoldable.\r\n\r\n  With arity=3, every group maps directly to a ternary instruction, reducing max/min instruction count by ~23% (344 → 264 for a 256×256 f32 reduction). NVIDIA has no max3 equivalent, so the default arity=2 preserves existing behavior.\r\n",
+  "body_excerpt": "  Summary\r\n\r\n  - Generalize treeReduceBinary into treeReduce parameterized by arity, enabling ternary (or higher) tree reductions when the target benefits from it\r\n  - Add getReductionTreeArity(Operation*) to TargetInfoBase (default: 2) so targets can request wider grouping per combiner op\r\n  - AMD override returns 3 for MaximumFOp/MinimumFOp/MaxNumFOp/MinNumFOp, generating max(max(a,b), c) groups that LLVM folds into v_maximum3_f32/v_minimum3_f32\r\n\r\n  Motivation\r\n\r\n  The binary tree reduction creates an alternating pattern where every other level produces results that LLVM's DAG combiner cannot fold into ternary instructions. LLVM only matches max(max(a,b), c) → v_maximum3 when the inner max has a single use, but the balanced binary tree creates intermediate results consumed by the next level that alternate between foldable and unfoldable.\r\n\r\n  With arity=3, every group maps directly to a ternary instruction, reducing max/min instruction count by ~23% (344 → 264 for a 256×256 f32 reduction). NVIDIA has no max3 equivalent, so the default arity=2 preserves existing behavior.\r\n",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0058",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:44:02Z",
+ "card": {
+  "summary": "将线程内 tree reduction 从固定二叉泛化为可按 arity 分组，使 AMD 上 max/min 归约可生成三元指令（v_maximum3/v_minimum3），指令数减少约 23%。",
+  "changes": [
+   "ReduceOpToLLVM.cpp 中将 treeReduceBinary 泛化为带 arity 参数的 treeReduce，按组归约。",
+   "TargetInfoBase 新增虚函数 getReductionTreeArity（默认返回 2），AMD TargetInfo 对 MaximumFOp/MinimumFOp/MaxNumFOp/MinNumFOp 覆写返回 3。"
+  ],
+  "layers": [
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

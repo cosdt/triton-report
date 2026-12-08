@@ -1,0 +1,516 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0077",
+ "project": "triton",
+ "name": "Proton profiler 持续演进",
+ "definition": "Proton 在这个版本的持续工作：ROCm 后端迁移到 rocprofiler-sdk、CUDA graph capture 支持与图启动开销优化、通用 out-of-tree 后端注册、trace 分类与元数据 kernel 归组、msgpack/树遍历性能优化、cupti 升级与 do_bench_proton。包含 Proton 子系统全部改动；不包含 sanitizer 的 scratch 分配机制。",
+ "what": "Proton profiler 在 v3.7.0 到 v3.8.0 间的整体演进：CUDA graph capture 支持与开销优化、ROCm 迁移到 rocprofiler-sdk、out-of-tree 后端注册、trace 分类与 metadata kernel 归组、msgpack/树遍历性能优化、异常处理集中化、文档重组等。",
+ "steps": [
+  "先重构 metric/数据条目存储以降低 graph 启动开销，并开启 CUDA graph capture 支持（#9405, #9480, #9481, #9495）",
+  "升级 CUPTI 到 13.1 并修复/改进 CuptiProfiler 的多 stream、回调与 graph 资源跟踪（#9451, #9648, #9702, #9796, #9768, #10326）",
+  "调整运行时接口与 instrumentation：kernel_unload_hook 重命名、metric kernel 元数据传递、clc kernel 分析、暴露 metric buffer 大小、简化 profiler 接口（#9542, #9551, #9575, #9775, #9981）",
+  "完善 trace 输出：区分 CPU/graph/GPU lane、展示 metadata kernel，用 seqId 定位数据条目，并把 metadata kernel 归组到 Triton 算子（#9930, #10220, #10271）",
+  "新增 do_bench_proton 基准函数、统一 roofline metric dtype、集中化异常处理（#10149, #10199, #10173）",
+  "把 ROCm 后端迁移到 rocprofiler-sdk 并支持自定义 sdk 路径（#9704, #10502）",
+  "引入通用 out-of-tree Proton 后端注册机制（#10246）",
+  "优化 msgpack 序列化与树遍历性能并拆分 dump 代码、重组文档与 gitignore（#10393, #10394, #10395, #10396, #10397, #10406, #10499, #10339）"
+ ],
+ "one_thing": "不是严格一件事：它混了 Proton 的新能力（cudagraph、out-of-tree 注册、do_bench_proton）、性能优化（msgpack、树遍历）、缺陷修复与重构/文档，共同点只是都在 Proton 子系统内。",
+ "category": "tooling",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "昇腾的 proton_patch.patch 直接修改了 37 个 Proton 文件，本特性大量改写其中被 patch 的核心文件（Device.h、Context.h、Metric.h、InstrumentationProfiler、Session、TraceData、CircularLayoutParser/Parser、hook.py/instrumentation.py/profile.py/proton.py），rebase 时必然冲突；此外 #10246 引入的 Backend 注册机制与 #9542 的 kernel_unload_hook 重命名（compiler.py 也被 patch 修改）涉及昇腾 Proton 接入需要跟进的接口。",
+ "impact": {
+  "level": "high",
+  "rationale": "本特性对 Proton 的 csrc/lib、csrc/include 与 Python hooks 做了大规模重构（DataEntry/MetricSet、dump 拆分、Backend 注册、异常构造函数），其中至少 22 个文件被昇腾 proton_patch.patch 直接修改，rebase 冲突范围大；同时 #10246 的 BackendRegistration 是昇腾接入 Proton 的新的上游正规入口，#9542 重命名了 knobs.runtime.kernel_unload_hook 且 compiler.py 被 patch 修改。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/ProtonToHIVM",
+   "third_party/ascend/build/setup_patch.py"
+  ],
+  "upstream_interfaces": [
+   "proton_patch.patch 中的 37 个 Proton 文件（Device.h、Context.h、Metric.h、InstrumentationProfiler、Session、TraceData、CircularLayoutParser.cpp、Parser.cpp、hook.py、instrumentation.py、profile.py、proton.py 等）",
+   "knobs.runtime.kernel_unload_hook（原 module_unload_hook，compiler.py 调用点）",
+   "libproton BackendRegistration / ProfilerRegistration（#10246）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线对应上游 3.6.0，这批 Proton 重构集中在 3.7→3.8 区间，一次升级会同时叠加全部冲突，建议单独安排 Proton patch 的重写而不是逐 PR rebase。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/CMakeLists.txt",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/common/include/Device.h",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/common/lib/TraceDataIO/CircularLayoutParser.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/common/lib/TraceDataIO/Parser.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/Proton.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/include/Context/Context.h",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/include/Data/Metric.h",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/include/Profiler/Instrumentation/InstrumentationProfiler.h",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/include/Session/Session.h",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/lib/Data/TraceData.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/lib/Driver/CMakeLists.txt",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/lib/Driver/Device.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/lib/Profiler/CMakeLists.txt",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/lib/Profiler/Instrumentation/InstrumentationProfiler.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/lib/Profiler/Instrumentation/Metadata.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/csrc/lib/Session/Session.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/hooks/hook.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/hooks/instrumentation.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/profile.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/proton.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "L",
+  "steps": [
+   {
+    "title": "rebase/重写 proton_patch.patch",
+    "files": [
+     "third_party/ascend/patch/proton_patch.patch"
+    ],
+    "detail": "按新结构重放 MSPTI、CANN 驱动、插桩 hook 等改动：MetricSet/DataEntry 新接口（#9405）、dump 逻辑迁到 TraceDataDump/TreeDataDump（#10406）、异常统一用 Errors.h 构造函数（#10173）、Graph/Context 状态重构（#9768、#10271），昇腾侧改动要跟着迁移到新的文件和类上。"
+   },
+   {
+    "title": "评估迁移到 BackendRegistration 接入方式",
+    "files": [
+     "third_party/ascend/patch/proton_patch.patch",
+     "third_party/ascend/lib/ProtonToHIVM"
+    ],
+    "detail": "#10246 提供 ProfilerRegistration/DeviceRegistration/RuntimeRegistration，可把昇腾 Proton 接入从打 patch 改为 out-of-tree 注册，减少未来 rebase 成本；需核对 libproton.get_available_profilers 与 select_profiler_from_triton_backend 对昇腾后端的行为。"
+   },
+   {
+    "title": "跟进 kernel_unload_hook 重命名与 knob 变更",
+    "files": [
+     "third_party/ascend/backend/knobs.py",
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/backend_register.py"
+    ],
+    "detail": "#9542 把 module_unload_hook 改名 kernel_unload_hook 并在 compiler.py 调用，昇腾 patch 修改过 compiler.py，需 rebase 并确认昇腾侧是否需要实现 destroy_handle；同时核对新 knob（profile_metric_buffer_size 等）在 knobs.ascend 下无冲突。"
+   },
+   {
+    "title": "验证 ProtonToHIVM 与新 trace/metric 格式兼容",
+    "files": [
+     "third_party/ascend/lib/ProtonToHIVM/ProtonToHIVM.cpp"
+    ],
+    "detail": "ProtonToHIVM 读取的 CircularLayoutParser/Parser 与 metric buffer 布局发生变化（seqId 记录头 #10220、preamble==0 跳过 #9551、isMetricKernel 标记 #9930），需对照昇腾侧的 wordOffset/scope_id 解析逻辑确认或同步。"
+   }
+  ],
+  "tests": [
+   "third_party/proton/test 全量（test_profile.py、test_api.py 等）在昇腾环境跑通",
+   "昇腾 Proton 端到端：对 tutorials 中示例用 proton profile 采集并校验 trace/metadata kernel 归组输出",
+   "unittest 中 ProtonToHIVM 相关用例",
+   "CI 中 patch 应用（setup_patch.py）无冲突验证"
+  ],
+  "risks": [
+   "proton_patch.patch 覆盖 37 个文件且本区间重构幅度大，rebase 可能需要人工重写而非机械合并",
+   "CircularLayoutParser/metric buffer 格式变化若漏同步，ProtonToHIVM 产出的 trace 可能静默错位",
+   "#10246 引入的动态 profiler 选择可能改变昇腾后端下 proton 的默认行为，需验证回退路径"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-13",
+ "last_seen": "2026-06-08",
+ "commits": [
+  {
+   "sha": "5eef84552fe110bc897340fb49d3a963507e6ac1",
+   "date": "2026-02-13",
+   "title": "[PROTON] Significantly reduce graph launching overhead with static context (#9405)",
+   "pr": 9405,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "af1cd8699137e09e20d1220afd98e06eb52b9ae6",
+   "date": "2026-02-13",
+   "title": "[NVIDIA] Update cupti to 13.1 (#9451)",
+   "pr": 9451,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3610d0c0bd7a0389f809953e9906df0a35dcb388",
+   "date": "2026-02-17",
+   "title": "[PROTON] Cudagraph-2: graph node state + metric queue fixes and tests (#9481)",
+   "pr": 9481,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e03f49c4ced2d1524c22dab99a5e3f217764bdb9",
+   "date": "2026-02-17",
+   "title": "[PROTON] Cudagraph-1: graph capture baseline refactors (#9480)",
+   "pr": 9480,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f000045eaf7929cff9b2c2d8638a70473b55fd24",
+   "date": "2026-02-18",
+   "title": "[PROTON][MEMLEAK] Initialize numNodes to 0 and remove unused graphId in GraphState (#9495)",
+   "pr": 9495,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0d07fc3619e4b85043f1de5689e0763b920a7fd0",
+   "date": "2026-02-23",
+   "title": "[PROTON] Rename `module_unload` to `kernel_unload` and implement the callback in Proton (#9542)",
+   "pr": 9542,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "5f41424a49a43e5a8c5c3ca7a8844a6e8a40586f",
+   "date": "2026-02-23",
+   "title": "[PROTON] Profile clc kernels by skipping blocks with `preamble=0` (#9551)",
+   "pr": 9551,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2adfa7a3d3b2b65851688ecb49ccab5d8f93f30a",
+   "date": "2026-02-26",
+   "title": "[PROTON] Pass more kernel metadata to the proton kernel launcher (#9575)",
+   "pr": 9575,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d28db13de0cf7079c5db00e37986916f96f273f2",
+   "date": "2026-03-05",
+   "title": "[PROTON]: Fix segfault in setPeriodicFlushingMode when mode has no format suffix (#9648)",
+   "pr": 9648,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ff464f3e4e19ee7393cd5ad7d9c26386489f00ad",
+   "date": "2026-03-13",
+   "title": "[PROTON] Various bug fixes and improvements to CuptiProfiler (#9702)",
+   "pr": 9702,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cda7ea6f6a82ed563a5e270c78da370fa173d2b2",
+   "date": "2026-03-24",
+   "title": "[PROTON] Fix multi-stream tracing (#9796)",
+   "pr": 9796,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e268c22c867ed846ae5d736d76864c55cdd1fcf4",
+   "date": "2026-03-27",
+   "title": "[PROTON] Simplify profiler interface (#9775)",
+   "pr": 9775,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "956264ddecd6e0c9a3e8aa522b378fb304447756",
+   "date": "2026-04-07",
+   "title": "[PROTON] Persistent graph exec instances in memory (#9768)",
+   "pr": 9768,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9c446b403ba671f2510f4c53c8ebe557424ccfb2",
+   "date": "2026-04-07",
+   "title": "[PROTON] Show metadata and graph scopes in the trace (#9930)",
+   "pr": 9930,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "486d9724bebd4ddc04ac9ee415983b8fd594ce87",
+   "date": "2026-04-09",
+   "title": "[PROTON] Expose metric buffer size setting (#9981)",
+   "pr": 9981,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "39fe2e81d990a71977f68acb6d51cf03d9cc6f1c",
+   "date": "2026-04-28",
+   "title": "[BENCH][PROTON] Implement `do_bench_proton` and `do_bench_cudagraph_proton` as alternatives for benchmarking (#10149)",
+   "pr": 10149,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b738eb63c280551e1cecee9faf0374c14f79c763",
+   "date": "2026-05-02",
+   "title": "[Proton] Normalize roofline metric dtypes (#10199)",
+   "pr": 10199,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "028278eb7fce1b5d9412151e168103b91dc4db9c",
+   "date": "2026-05-05",
+   "title": "[PROTON] Using sequence id to find data entry instead of relying on the capturing order (#10220)",
+   "pr": 10220,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "feb6c04abe15e74faa23f0935ae74c0a38c5e37f",
+   "date": "2026-05-10",
+   "title": "[PROTON] Group metadata kernels under the corresponding triton operator if available (#10271)",
+   "pr": 10271,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4ee0dde89368d4a941c97f65b62f4fa9fe54b5dc",
+   "date": "2026-05-13",
+   "title": "[PROTON] Centralize and categorize exception handling (#10173)",
+   "pr": 10173,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5073b1f3b654d50b8574c1b69a23a379dd700f3b",
+   "date": "2026-05-14",
+   "title": "[PROTON] Migrate Proton ROCm backend from roctracer to rocprofiler-sdk (#9704)",
+   "pr": 9704,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6fb03a74a836e7c88487961a01d2c47c17e6ff27",
+   "date": "2026-05-16",
+   "title": "[PROTON] Keep CUDA graph metric replay state aligned (#10326)",
+   "pr": 10326,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7ee763fc7e53ce4a85f8afa5e98440724e4469ff",
+   "date": "2026-05-19",
+   "title": "[PROTON] Update .gitignore to include additional stub files (#10339)",
+   "pr": 10339,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fdfc3f92f533901adb32ad4fb6b9271d9353fb4e",
+   "date": "2026-05-19",
+   "title": "[PROTON] Allow out-of-tree backends to register Proton profilers, devices and runtimes. (#10246)",
+   "pr": 10246,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c2451b6936099b6b3f3dc81e3ab172808b760878",
+   "date": "2026-05-28",
+   "title": "[PROTON] Reduce msgpack serialization overhead-1 (#10393)",
+   "pr": 10393,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0515fa80cde6b8a821587845c0be3f6a66d0cdc7",
+   "date": "2026-05-29",
+   "title": "[PROTON][NFC] Profile dumping code cleanup (#10406)",
+   "pr": 10406,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0b21f97d4a0f6a179222237b47027c11ba61d108",
+   "date": "2026-05-29",
+   "title": "[PROTON] Reduce msgpack serialization overhead-3 (#10395)",
+   "pr": 10395,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9e0f8bf7664d9ff9a80aa36371f486ce4c899c95",
+   "date": "2026-05-29",
+   "title": "[PROTON] Reduce msgpack serialization overhead-5 (#10397)",
+   "pr": 10397,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a69e649cd94d0b849060c3fa61e6e87e1e896f68",
+   "date": "2026-05-29",
+   "title": "[PROTON] Reduce msgpack serialization overhead-2 (#10394)",
+   "pr": 10394,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c5b3f3a08875f460293cdaeeddd7a3ca645f9b4b",
+   "date": "2026-05-29",
+   "title": "[PROTON] Reduce msgpack serialization overhead-4 (#10396)",
+   "pr": 10396,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9c8dc8bef719cd35f4563484eae63b2e93bf6b35",
+   "date": "2026-06-05",
+   "title": "[PROTON][DOCS] Reorganize Proton docs (#10499)",
+   "pr": 10499,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ce479393c41c14842081b2cb42aec3eadb6ff6db",
+   "date": "2026-06-08",
+   "title": "[PROTON] Wire Proton to custom rocprofiler-sdk (#10502)",
+   "pr": 10502,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "Proton",
+  "运行时与驱动",
+  "构建与 CI",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "PROTON",
+  "NVIDIA",
+  "MEMLEAK",
+  "BENCH",
+  "NFC",
+  "DOCS"
+ ],
+ "paths": [
+  "third_party/proton/csrc/lib",
+  "third_party/proton/csrc/include",
+  "third_party/proton/proton",
+  "third_party/proton/test",
+  "third_party/proton",
+  "third_party/proton/docs",
+  "third_party/proton/proton/hooks",
+  "python/triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "807078d395d3",
+  "analyzed_at": "2026-12-08T13:19:05Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

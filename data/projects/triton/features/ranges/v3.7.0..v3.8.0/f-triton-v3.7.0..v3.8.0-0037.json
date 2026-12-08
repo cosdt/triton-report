@@ -1,0 +1,102 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0037",
+ "project": "triton",
+ "name": "fp64 MMA 支持（MMAv2 原生 fp64 dot）",
+ "definition": "扩展 MMAv2 使 fp64 dot 以原生 m8n8k4 粒度运行并支持任意 8x8x4 倍数形状，Blackwell 的 AccelerateMatmul 允许 fp64 走 MMA 核心但阻止进入 tcgen05，Hopper 复用 Ampere 路径简化实现。包含 fp64 MMA 能力与路径选择；不包含 triton_kernels 的 fp64 matmul。",
+ "what": "让 fp64 dot 在 NVIDIA 上以原生 m8n8k4 MMAv2 指令运行（含 Hopper 复用 Ampere 路径、Blackwell 走 MMA 核心但不进 tcgen05），并修复 bitwidth=64 的 bank conflict。",
+ "steps": [
+  "在 Hopper 上启用 fp64 prefetch，并删除 DotOpToLLVM 的专用 Hopper fp64 路径、复用 Ampere 指令生成（#9867）",
+  "扩展 MMAv2 的 fp64 支持，把 fp64 的 tileBitWidthK/instrShape 改成 8x8x4 粒度，支持任意 8x8x4 倍数形状，后端 min_dot_size 允许 K=4（#10060）",
+  "在 AccelerateMatmul 的加速判定中阻止 f64 dot 进入 tcgen05（#10126）",
+  "把 mmaStride 在 bitwidth=64 时改为 4，修复 fp64 MMA 的共享内存 bank conflict（#10519）",
+  "放宽 AccelerateMatmul 的 computeCapability 条件，允许 Blackwell 使用 fp64 MMA 核心（#10520）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动全部落在 NVIDIA 专属的 MMAv2 lowering（third_party/nvidia）、TritonGPU IR 的 MMA 布局属性和 AccelerateMatmul/Utility 的矩阵乘加速判定里；昇腾没有 ttgir 阶段、不跑这些 pass，diff 里的符号（numMmaRets、tileBitWidthK、mmaStride 等）在昇腾代码中均无调用点，改动文件也没有被 Ascend patch 修改。Utility.cpp 的 isF64 相关改动只影响 tcgen05 加速判定，昇腾不运行该 pass。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-30",
+ "last_seen": "2026-06-09",
+ "commits": [
+  {
+   "sha": "3e15c1a3e3a931578d2bfc9cb06ad12628adae2c",
+   "date": "2026-03-30",
+   "title": "[TRITONGPU] Enable fp64 prefetch (#9867)",
+   "pr": 9867,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9e59ac0f047837157f5525c0e44859e73e14edb6",
+   "date": "2026-04-20",
+   "title": "[BACKEND] Extend support for small MMAv2 FP64: single 8x8x4 instructions. (#10060)",
+   "pr": 10060,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "82ff564c609c60c9a196c180572ee48f67771166",
+   "date": "2026-04-29",
+   "title": "Do not send f64 dots through tcgen05 (#10126)",
+   "pr": 10126,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dffe1b79503e15e825b8431ba2d34a434444e61a",
+   "date": "2026-06-06",
+   "title": "[BACKEND] Fix bankconflicts for MMAv2 with bitwidth=64 (#10519)",
+   "pr": 10519,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "43183dca527a6d9bb81eb684b2e8d548ccbab4f4",
+   "date": "2026-06-09",
+   "title": "[BACKEND] Allow using fp64 mma cores in Blackwell (#10520)",
+   "pr": 10520,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义"
+ ],
+ "areas": [
+  "BACKEND",
+  "TRITONGPU"
+ ],
+ "paths": [
+  "test/TritonGPU",
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Dialect/TritonGPU/Transforms",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "test/Conversion",
+  "python/test/unit/language",
+  "third_party/nvidia/backend",
+  "lib/Analysis"
+ ],
+ "confidence": 0.96,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "04a93e98dc1e",
+  "analyzed_at": "2026-12-08T13:16:47Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

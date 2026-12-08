@@ -1,0 +1,166 @@
+{
+ "sha": "f842bb6f85a5088a022ad35ecc696c86002661c0",
+ "title": "[BACKEND] Avoid crossing CTAs in local_{load,store,gather,scatter}s and convert_layouts in the presence of broadcasting (#10647)",
+ "desc": "Avoid crossing CTAs in local_{load,store,gather,scatter}s and convert_layouts in the presence of broadcasting",
+ "area": "BACKEND",
+ "areas": [
+  "BACKEND"
+ ],
+ "type": null,
+ "pr": 10647,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-06-18T12:31:30-07:00",
+ "date": "2026-06-18",
+ "files": [
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/Utility.h",
+   "status": "M",
+   "additions": 13,
+   "deletions": 8
+  },
+  {
+   "path": "include/triton/Tools/LayoutUtils.h",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Tools/LinearLayout.h",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Analysis/Utility.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ConvertLayoutOpToLLVM.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/MemoryOpToLLVM.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 23
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/Utility.cpp",
+   "status": "M",
+   "additions": 82,
+   "deletions": 56
+  },
+  {
+   "path": "lib/Conversion/TritonInstrumentToLLVM/InstrumentationToLLVM.cpp",
+   "status": "M",
+   "additions": 55,
+   "deletions": 6
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ClusterBarrierInsertion.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "lib/Tools/LayoutUtils.cpp",
+   "status": "M",
+   "additions": 27,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Tools/LinearLayout.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 0
+  },
+  {
+   "path": "python/test/gluon/test_core.py",
+   "status": "M",
+   "additions": 95,
+   "deletions": 0
+  },
+  {
+   "path": "python/test/gluon/test_lowerings.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 50,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/tritonnvidiagpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 102,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/ConvertLayoutOpToLLVM.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "unittest/Tools/LinearLayoutTest.cpp",
+   "status": "M",
+   "additions": 59,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 17,
+  "additions": 540,
+  "deletions": 108
+ },
+ "body_excerpt": "The problem. Consider a load (or a store) with layouts\n```\nA = {offset = [[1]], block = [[0]]}\nB = {reg=[], lane = [[0], [0], [0], [0], [0]], warp = [], block = [[1]]}\n```\nthe composition we previously chose was\n```\nA^{-1}B = {reg=[], lane = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]], warp = [], block = [[1, 0]]\n```\nwhere `A^{-1}B` maps into `(offset, block)`\nthis meant that both CTA0 and CTA1 were reading from CTA0's offsets and\ncrossing CTAs. We now choose\n```\nA^{-1}B = {reg=[], lane = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]], warp = [], block = [[1, 1]]\n```\nwhich means that CTA0 reads its offset0 and CTA1 reads its offset1,\nmaking the load (or store) CTA-local.\n\nThe mathematical idea here is that we are solving `AX = B`. If a column\nof `A` is\nzero, then we can set the associated row of `X` to whatever we want. We\nmay use this to avoid crossing CTAs whenever possible.\n\nWe don't do this for all `invertAndCompose`s as it would create LLs in\nthat are mappings from `(reg, lane, warp, block)` into itself that are\nnot permutations and that would break a few invariants of our lowering,\nbut we do use this in the `local_load`-like part of `convert_layout`s to\navoid crossing CTAs there as ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[BACKEND] Avoid crossing CTAs in local_{load,store,gather,scatter}s and convert_layouts in the presence of broadcasting",
+  "base": "main",
+  "merge_commit_sha": "f842bb6f85a5088a022ad35ecc696c86002661c0",
+  "labels": [],
+  "body": "The problem. Consider a load (or a store) with layouts\n```\nA = {offset = [[1]], block = [[0]]}\nB = {reg=[], lane = [[0], [0], [0], [0], [0]], warp = [], block = [[1]]}\n```\nthe composition we previously chose was\n```\nA^{-1}B = {reg=[], lane = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]], warp = [], block = [[1, 0]]\n```\nwhere `A^{-1}B` maps into `(offset, block)`\nthis meant that both CTA0 and CTA1 were reading from CTA0's offsets and\ncrossing CTAs. We now choose\n```\nA^{-1}B = {reg=[], lane = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]], warp = [], block = [[1, 1]]\n```\nwhich means that CTA0 reads its offset0 and CTA1 reads its offset1,\nmaking the load (or store) CTA-local.\n\nThe mathematical idea here is that we are solving `AX = B`. If a column of `A` is\nzero, then we can set the associated row of `X` to whatever we want. We\nmay use this to avoid crossing CTAs whenever possible.\n\nWe don't do this for all `invertAndCompose`s as it would create LLs in\nthat are mappings from `(reg, lane, warp, block)` into itself that are\nnot permutations and that would break a few invariants of our lowering,\nbut we do use this in the `local_load`-like part of `convert_layout`s to\navoid crossing CTAs there as well.\n",
+  "body_excerpt": "The problem. Consider a load (or a store) with layouts\n```\nA = {offset = [[1]], block = [[0]]}\nB = {reg=[], lane = [[0], [0], [0], [0], [0]], warp = [], block = [[1]]}\n```\nthe composition we previously chose was\n```\nA^{-1}B = {reg=[], lane = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]], warp = [], block = [[1, 0]]\n```\nwhere `A^{-1}B` maps into `(offset, block)`\nthis meant that both CTA0 and CTA1 were reading from CTA0's offsets and\ncrossing CTAs. We now choose\n```\nA^{-1}B = {reg=[], lane = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]], warp = [], block = [[1, 1]]\n```\nwhich means that CTA0 reads its offset0 and CTA1 reads its offset1,\nmaking the load (or store) CTA-local.\n\nThe mathematical idea here is that we are solving `AX = B`. If a column of `A` is\nzero, then we can set the associated row of `X` to whatever we want. We\nmay use this to avoid crossing CTAs whenever possible.\n\nWe don't do this for all `invertAndCompose`s as it would create LLs in\nthat are mappings from `(reg, lane, warp, block)` into itself that are\nnot permutations and that would break a few invariants of our lowering,\nbut we do use this in the `local_load`-like part of `convert_layout`s to\navoid crossing CTAs there as well.\n",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0039",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:47:01Z",
+ "card": {
+  "summary": "在 local_load/store/gather/scatter 和 convert_layout 中避免跨越 CTA 访问：当广播导致布局列为零时，选择使访问保持 CTA-local 的组合布局。",
+  "changes": [
+   "新增 invertAndComposeBlockLocal（LayoutUtils）与 isIdentityOnOutDim（LinearLayout），用于生成 block-local 的布局组合。",
+   "重构 TritonGPUToLLVM 中 local 访问的 lowering：新增 computeBlockLocalOffsets 和 materializeLocalAddrs 替代 computeLocalAddrs，并新增 lowerLocalScGt。",
+   "更新 ConvertLayoutOpToLLVM（含 third_party/nvidia）、InstrumentationToLLVM 和 ClusterBarrierInsertion 以使用新的 block-local 组合逻辑。"
+  ],
+  "layers": [
+   "nvidia",
+   "passes",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

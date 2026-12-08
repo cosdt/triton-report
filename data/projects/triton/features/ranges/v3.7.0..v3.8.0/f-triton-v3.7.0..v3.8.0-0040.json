@@ -1,0 +1,141 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0040",
+ "project": "triton",
+ "name": "Gluon Cluster Launch Control（CLC）支持",
+ "definition": "为 Gluon 添加 Blackwell 的 Cluster Launch Control：新增 API 与 ttng op 实现 persistent kernel 动态工作窃取，自动推断 multicast 标志、使用 async proxy，并提供 2-CTA matmul 与 multicta 示例。包含 CLC 的 op、API、示例与 layout 修正（含回滚）；不包含 ConSan 对 CLC 的建模。",
+ "what": "为 Gluon 在 Blackwell 上新增 Cluster Launch Control（CLC）支持：ttng op、Gluon API、PTX lowering、multicast 推断与示例。",
+ "steps": [
+  "新增 CLC 的 ttng op（CLCTryCancelOp/CLCLoadResultOp 等）、Gluon blackwell clc API 与 ir.cc/gluon_ir.cc 绑定，并在 NVIDIA 后端 lowering 到 PTX clusterlaunchcontrol 指令（#9361）",
+  "让 CLCTryCancel 使用 async proxy，ProxyFenceInsertion 加入相应处理（#9464）",
+  "新增 2-CTA matmul 示例，加强 CLC result buffer 校验、改用 ClusterArriveRelaxedOp（#9546）",
+  "回退 #9546 的 layout 相关改动，校验简化为 int64、rank 1、维度 2，ClusterArriveRelaxedOp 改回 ClusterArriveOp（#9569）",
+  "从 CLCTryCancelOp 删除 multicast 属性，改为按 numCTAs>1 自动推断（破坏性 API 变更）（#10051）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动集中在 Gluon 和 TritonNvidiaGPU dialect / NVIDIA lowering，昇腾不接入；但 #9361 修改了 python/src/ir.cc（新增 builder 绑定），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "功能本身与昇腾无关，唯一适配工作是 ir.cc 被 patch 修改而本次 diff 也改了它。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "ir.cc 仅新增 get_int128_ty 与 CLC builder 绑定，与昇腾 patch 大概率不重叠。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 到含 CLC 绑定的 ir.cc",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/src/ir.cc"
+    ],
+    "detail": "应用上游 v3.8.0 后重新生成/调整 patch，确认昇腾对 ir.cc 的修改与新增的 CLC builder 绑定不冲突，编译 triton._C.libtriton 通过。"
+   }
+  ],
+  "tests": [
+   "构建 triton-ascend 后运行 tutorials 基础用例（01-vector-add、02-fused-softmax）确认编译与执行正常",
+   "确认 ascend_ir.cc / triton_ascend.cc 的绑定仍能编译链接"
+  ],
+  "risks": [
+   "若昇腾 patch 与 CLC 绑定在同一区域，rebase 可能产生文本冲突，需手工合并"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-06",
+ "last_seen": "2026-04-16",
+ "commits": [
+  {
+   "sha": "97c02ff4e5025689c596cc668c7c27316bbf64d2",
+   "date": "2026-02-06",
+   "title": "[Gluon] Add Cluster Launch Control (CLC) support for Blackwell GPUs (#9361)",
+   "pr": 9361,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ed6f1b7b152a26edb4cae226b110b640fc5eafcb",
+   "date": "2026-02-16",
+   "title": "[BACKEND] CLCTryCancel uses the async proxy (#9464)",
+   "pr": 9464,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6b9eab7b1399bd01f4e97fb89253052234aa8433",
+   "date": "2026-02-24",
+   "title": "[GLUON][EXAMPLE] Two CTA matmul on blackwell (#9546)",
+   "pr": 9546,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3d0ededc163cd903759d4637180e82eb4c3d6ada",
+   "date": "2026-02-25",
+   "title": "[BACKEND] Revert CLC result's layout (#9569)",
+   "pr": 9569,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6ee5472e7defefefb15248e321f35abb5c243b38",
+   "date": "2026-04-16",
+   "title": "[GLUON] Infer CLC multicast from multicta (#10051)",
+   "pr": 10051,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "Gluon",
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [
+  "GLUON",
+  "BACKEND",
+  "EXAMPLE"
+ ],
+ "paths": [
+  "python/tutorials/gluon",
+  "python/triton/experimental/gluon",
+  "python/test/gluon",
+  "python/examples/gluon",
+  "lib/Dialect/TritonNvidiaGPU/IR",
+  "python/src",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "test/Conversion"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "89e9fc3fa169",
+  "analyzed_at": "2026-12-08T13:16:59Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

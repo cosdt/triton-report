@@ -1,0 +1,78 @@
+{
+ "sha": "66f648efcb7f4cab11366e1e9c94e27b23b4f11a",
+ "title": "[AMD] Fix conversion crash for scalar fp_to_fp (#10703)",
+ "desc": "Fix conversion crash for scalar fp_to_fp",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10703,
+ "backport_pr": null,
+ "author": {
+  "name": "warrendeng",
+  "email": "35615489+warrendeng@users.noreply.github.com"
+ },
+ "committed_at": "2026-06-23T14:53:51-07:00",
+ "date": "2026-06-23",
+ "files": [
+  {
+   "path": "test/Conversion/amd/fp_to_fp.mlir",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertFpCastOpToLLVM.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 13,
+  "deletions": 2
+ },
+ "body_excerpt": "## Summary\nLowering a **scalar** `tt.fp_to_fp` (e.g. `f32 -> f8E4M3FN`) on the AMD\nbackend crashes in `ConvertFpCastOpToLLVM`.\n`getNumContiguousElementsPerThread` unconditionally does\n`cast<RankedTensorType>(op->getOperand(0).getType())`, which\nasserts/aborts when the operand is a scalar (no ranked-tensor type, no\nlayout).\n\nThis was introduced by the refactor in #10534 as verified through\nbisect.\n\n## Fix\n- Use `dyn_cast` and return one element per thread when the operand is\nnot a tensor (a scalar carries a single element), so it lowers through\nthe normal scalar path instead of crashing.\n- Remove a now-dead `cast<RankedTensorType>` in `createDestOps`.\n\n## Test\nAdds a scalar `f32 -> f8E4M3FN` case to\n`test/Conversion/amd/fp_to_fp.mlir`; it crashes the pass before the fix\nand lowers cleanly after.\n\n## Where this surfaced\nCaught by the PyTorch Triton 3.8.0 pin bump:\n- Pin PR: pytorch/pytorch#185453 (pins Triton `17736268609b`)\n- CI failure tracker: pytorch/pytorch#187401\n- Failing test:\n`test/inductor/test_fp8.py::TestFP8TypesCUDA::test_xblock_for_small_numel_float8_e4m3fn_cuda`\n(ROCm MI300/MI350). The `small_numel` case reduces to a single element,\nso Inductor emits a scalar `tt.fp_to",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Fix conversion crash for scalar fp_to_fp",
+  "base": "main",
+  "merge_commit_sha": "66f648efcb7f4cab11366e1e9c94e27b23b4f11a",
+  "labels": [],
+  "body": "## Summary\r\nLowering a **scalar** `tt.fp_to_fp` (e.g. `f32 -> f8E4M3FN`) on the AMD backend crashes in `ConvertFpCastOpToLLVM`. `getNumContiguousElementsPerThread` unconditionally does `cast<RankedTensorType>(op->getOperand(0).getType())`, which asserts/aborts when the operand is a scalar (no ranked-tensor type, no layout).\r\n\r\nThis was introduced by the refactor in #10534 as verified through bisect.\r\n\r\n## Fix\r\n- Use `dyn_cast` and return one element per thread when the operand is not a tensor (a scalar carries a single element), so it lowers through the normal scalar path instead of crashing.\r\n- Remove a now-dead `cast<RankedTensorType>` in `createDestOps`.\r\n\r\n## Test\r\nAdds a scalar `f32 -> f8E4M3FN` case to `test/Conversion/amd/fp_to_fp.mlir`; it crashes the pass before the fix and lowers cleanly after.\r\n\r\n## Where this surfaced\r\nCaught by the PyTorch Triton 3.8.0 pin bump:\r\n- Pin PR: pytorch/pytorch#185453 (pins Triton `17736268609b`)\r\n- CI failure tracker: pytorch/pytorch#187401\r\n- Failing test: `test/inductor/test_fp8.py::TestFP8TypesCUDA::test_xblock_for_small_numel_float8_e4m3fn_cuda` (ROCm MI300/MI350). The `small_numel` case reduces to a single element, so Inductor emits a scalar `tt.fp_to_fp`.\r\n\r\n## Verification (MI300X / gfx942)\r\n- Failing PyTorch fp8 repro (small-numel `float8_e4m3fn`): crashes before, passes with correct output after.\r\n- `small_numel`/`e4m3` regression sweep: 16 passed / 0 failed.\r\n- Existing AMD `fp_to_fp` lit cases unaffected; new lit case passes for gfx942 and gfx950.",
+  "body_excerpt": "## Summary\r\nLowering a **scalar** `tt.fp_to_fp` (e.g. `f32 -> f8E4M3FN`) on the AMD backend crashes in `ConvertFpCastOpToLLVM`. `getNumContiguousElementsPerThread` unconditionally does `cast<RankedTensorType>(op->getOperand(0).getType())`, which asserts/aborts when the operand is a scalar (no ranked-tensor type, no layout).\r\n\r\nThis was introduced by the refactor in #10534 as verified through bisect.\r\n\r\n## Fix\r\n- Use `dyn_cast` and return one element per thread when the operand is not a tensor (a scalar carries a single element), so it lowers through the normal scalar path instead of crashing.\r\n- Remove a now-dead `cast<RankedTensorType>` in `createDestOps`.\r\n\r\n## Test\r\nAdds a scalar `f32 -> f8E4M3FN` case to `test/Conversion/amd/fp_to_fp.mlir`; it crashes the pass before the fix and lowers cleanly after.\r\n\r\n## Where this surfaced\r\nCaught by the PyTorch Triton 3.8.0 pin bump:\r\n- Pin PR: pytorch/pytorch#185453 (pins Triton `17736268609b`)\r\n- CI failure tracker: pytorch/pytorch#187401\r\n- Failing test: `test/inductor/test_fp8.py::TestFP8TypesCUDA::test_xblock_for_small_numel_float8_e4m3fn_cuda` (ROCm MI300/MI350). The `small_numel` case reduces to a single element, so Inductor emits a scalar `tt.fp_to_fp`.\r\n\r\n## Verification (MI300X / gfx942)\r\n- Failing PyTorch fp8 repro (small-numel `float8_e4m3fn`): crashes before, passes with correct output after.\r\n- `small_numel`/`e4m3` regression sweep: 16 passed / 0 failed.\r\n- Existing AMD `fp_to_fp` lit cases unaffected; new lit case passe",
+  "linked_issues": [
+   10534,
+   185453,
+   187401
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0014",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:47:02Z",
+ "card": {
+  "summary": "修复 #10534 引入的回归：AMD 后端 ConvertFpCastOpToLLVM 在 lower 标量 tt.fp_to_fp 时因无条件 cast<RankedTensorType> 而崩溃。",
+  "changes": [
+   "将 getNumContiguousElementsPerThread 中的 cast<RankedTensorType> 改为 dyn_cast，非张量（标量）时返回 1，走标量路径。",
+   "移除 createDestOps 中已无用的 cast<RankedTensorType>。",
+   "在 fp_to_fp.mlir 中新增标量 f32 → f8E4M3FN 测试用例。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

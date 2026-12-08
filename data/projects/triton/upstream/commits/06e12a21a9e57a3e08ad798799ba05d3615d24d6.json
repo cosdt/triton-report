@@ -1,0 +1,102 @@
+{
+ "sha": "06e12a21a9e57a3e08ad798799ba05d3615d24d6",
+ "title": "Make `triton_kernels.tensor.convert_layout` idempotent (#10401)",
+ "desc": "Make `triton_kernels.tensor.convert_layout` idempotent",
+ "area": "python/triton_kernels",
+ "areas": [],
+ "type": null,
+ "pr": 10401,
+ "backport_pr": null,
+ "author": {
+  "name": "Roman Novak",
+  "email": "170452805+roman-openai@users.noreply.github.com"
+ },
+ "committed_at": "2026-05-28T22:24:06-07:00",
+ "date": "2026-05-28",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_mxfp.py",
+   "status": "M",
+   "additions": 17,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor.py",
+   "status": "M",
+   "additions": 91,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/tests/test_tensor_details/test_layout_blackwell.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor.py",
+   "status": "M",
+   "additions": 9,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/base.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_scale.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/layout_details/strided.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 7,
+  "additions": 138,
+  "deletions": 3
+ },
+ "body_excerpt": "Make `triton_kernels.tensor.convert_layout` return its input when its\nstorage already represents the requested layout.\n\n## Motivation\n\nCallers should not need to guard an idempotent layout conversion. This\navoids redundant unswizzle/swizzle copies for already-correct MXFP\nintermediates.\n\n### Strided layouts\n\n`StridedLayout` identifies the packed dimension, not compact physical\nstrides. For example:\n\n```python\npitched = torch.empty_strided((64, 128), (256, 1))\ntensor = wrap_torch_tensor(pitched)\nassert tensor.storage.layout == StridedLayout(-1)\n\nconverted = convert_layout(tensor, StridedLayout(-1))\n```\n\nBefore this PR, the matching-layout conversion still copied through\ncanonical storage and incidentally densified the tensor:\n\n```python\nassert converted is not tensor\nassert converted.storage.data.stride() == (128, 1)\n```\n\nAfter this PR, the existing valid storage is preserved:\n\n```python\nassert converted is tensor\nassert converted.storage.data.stride() == (256, 1)\n```\n\nBoth strides are valid `StridedLayout(-1)` storage. Kernels and TMA\nchecks consume physical strides separately. Invalid strided storage with\nno contiguous dimension is still rejected.\n\n### Swizzled layouts\n\nMatching s",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "Make `triton_kernels.tensor.convert_layout` idempotent",
+  "base": "main",
+  "merge_commit_sha": "06e12a21a9e57a3e08ad798799ba05d3615d24d6",
+  "labels": [],
+  "body": "Make `triton_kernels.tensor.convert_layout` return its input when its storage already represents the requested layout.\n\n## Motivation\n\nCallers should not need to guard an idempotent layout conversion. This avoids redundant unswizzle/swizzle copies for already-correct MXFP intermediates.\n\n### Strided layouts\n\n`StridedLayout` identifies the packed dimension, not compact physical strides. For example:\n\n```python\npitched = torch.empty_strided((64, 128), (256, 1))\ntensor = wrap_torch_tensor(pitched)\nassert tensor.storage.layout == StridedLayout(-1)\n\nconverted = convert_layout(tensor, StridedLayout(-1))\n```\n\nBefore this PR, the matching-layout conversion still copied through canonical storage and incidentally densified the tensor:\n\n```python\nassert converted is not tensor\nassert converted.storage.data.stride() == (128, 1)\n```\n\nAfter this PR, the existing valid storage is preserved:\n\n```python\nassert converted is tensor\nassert converted.storage.data.stride() == (256, 1)\n```\n\nBoth strides are valid `StridedLayout(-1)` storage. Kernels and TMA checks consume physical strides separately. Invalid strided storage with no contiguous dimension is still rejected.\n\n### Swizzled layouts\n\nMatching swizzled layouts are also already in the requested storage encoding. For example:\n\n```python\nswizzled = convert_layout(tensor, HopperMXScaleLayout(-2, 8))\nassert convert_layout(swizzled, HopperMXScaleLayout(-2, 8)) is swizzled\n```\n\nThis avoids an unnecessary unswizzle/swizzle round trip and preserves any layout-specific padded storage. A different parameterized layout still converts normally:\n\n```python\nassert convert_layout(swizzled, HopperMXScaleLayout(-2, 4)) is not swizzled\n```\n\n`convert_layout` changes storage encoding. It does not clone, densify, or scrub padding when the existing storage is already valid for the requested layout.",
+  "body_excerpt": "Make `triton_kernels.tensor.convert_layout` return its input when its storage already represents the requested layout.\n\n## Motivation\n\nCallers should not need to guard an idempotent layout conversion. This avoids redundant unswizzle/swizzle copies for already-correct MXFP intermediates.\n\n### Strided layouts\n\n`StridedLayout` identifies the packed dimension, not compact physical strides. For example:\n\n```python\npitched = torch.empty_strided((64, 128), (256, 1))\ntensor = wrap_torch_tensor(pitched)\nassert tensor.storage.layout == StridedLayout(-1)\n\nconverted = convert_layout(tensor, StridedLayout(-1))\n```\n\nBefore this PR, the matching-layout conversion still copied through canonical storage and incidentally densified the tensor:\n\n```python\nassert converted is not tensor\nassert converted.storage.data.stride() == (128, 1)\n```\n\nAfter this PR, the existing valid storage is preserved:\n\n```python\nassert converted is tensor\nassert converted.storage.data.stride() == (256, 1)\n```\n\nBoth strides are valid `StridedLayout(-1)` storage. Kernels and TMA checks consume physical strides separately. Invalid strided storage with no contiguous dimension is still rejected.\n\n### Swizzled layouts\n\nMatching swizzled layouts are also already in the requested storage encoding. For example:\n\n```python\nswizzled = convert_layout(tensor, HopperMXScaleLayout(-2, 8))\nassert convert_layout(swizzled, HopperMXScaleLayout(-2, 8)) is swizzled\n```\n\nThis avoids an unnecessary unswizzle/swizzle round trip and preserves",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0078",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:10Z",
+ "card": {
+  "summary": "使 triton_kernels.tensor.convert_layout 幂等：当张量存储已满足目标布局时直接返回输入，避免多余的 swizzle/unswizzle 拷贝。",
+  "changes": [
+   "在 tensor.py 的 convert_layout 中新增快速路径：若 layout.can_preserve_storage_as(layout, rank) 为真则原样返回 tensor",
+   "在 layout_details 中新增 can_preserve_storage_as 方法，基类按布局相等判断，StridedLayout 按 order 匹配，BlackwellActMXScaleLayout 按 ragged_metadata 判断",
+   "补充 test_mxfp.py、test_tensor.py 等测试覆盖幂等行为"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

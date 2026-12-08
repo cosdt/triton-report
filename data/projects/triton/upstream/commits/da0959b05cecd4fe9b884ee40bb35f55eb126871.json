@@ -1,0 +1,66 @@
+{
+ "sha": "da0959b05cecd4fe9b884ee40bb35f55eb126871",
+ "title": "[FRONTEND] Fix atomic_min float result type (pointer -> value), matching atomic_max (#10485)",
+ "desc": "Fix atomic_min float result type (pointer -> value), matching atomic_max",
+ "area": "FRONTEND",
+ "areas": [
+  "FRONTEND"
+ ],
+ "type": null,
+ "pr": 10485,
+ "backport_pr": null,
+ "author": {
+  "name": "Prathamesh Jadhav",
+  "email": "55660103+lollinng@users.noreply.github.com"
+ },
+ "committed_at": "2026-06-04T17:46:05-07:00",
+ "date": "2026-06-04",
+ "files": [
+  {
+   "path": "python/triton/language/semantic.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 1,
+  "deletions": 1
+ },
+ "body_excerpt": "### Problem\n\nIn `Semantic.atomic_min`, the float path splits into a signed-`MIN`\nbranch for non-negative values and an unsigned-`UMAX` branch for\nnegative values (the standard bit-trick for float atomics). The negative\nbranch annotates the atomic-RMW result with **`ui_ptr.type`** — a\n*pointer* type:\n\n```python\nneg_ret = self.tensor(\n    self.builder.create_atomic_rmw(ir.ATOMIC_OP.UMAX, ui_ptr.handle, ui_val.handle,\n                                   self.and_(mask, neg).handle, sem, scope), ui_ptr.type)  # <- pointer type\n```\n\nBut `create_atomic_rmw` returns the old **value**, not a pointer. The\nparallel code in `atomic_max` correctly uses the value type\n(`ui_val.type`):\n\n```python\nneg_ret = self.tensor(\n    self.builder.create_atomic_rmw(ir.ATOMIC_OP.UMIN, ui_ptr.handle, ui_val.handle,\n                                   self.and_(mask, neg).handle, sem, scope), ui_val.type)  # <- value type\n```\n\nSo `atomic_min`'s `neg_ret` carries an inconsistent (pointer) type into\nthe following `self.where(pos, pos_ret, neg_ret)` / `self.bitcast(ret,\nsca_ty)`, where `pos_ret` is value-typed.\n\n### Fix\n\nUse `ui_val.type` in `atomic_min`, matching `atomic_max`. One-line\nchange; makes the two reduct",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[FRONTEND] Fix atomic_min float result type (pointer -> value), matching atomic_max",
+  "base": "main",
+  "merge_commit_sha": "da0959b05cecd4fe9b884ee40bb35f55eb126871",
+  "labels": [],
+  "body": "### Problem\n\nIn `Semantic.atomic_min`, the float path splits into a signed-`MIN` branch for non-negative values and an unsigned-`UMAX` branch for negative values (the standard bit-trick for float atomics). The negative branch annotates the atomic-RMW result with **`ui_ptr.type`** — a *pointer* type:\n\n```python\nneg_ret = self.tensor(\n    self.builder.create_atomic_rmw(ir.ATOMIC_OP.UMAX, ui_ptr.handle, ui_val.handle,\n                                   self.and_(mask, neg).handle, sem, scope), ui_ptr.type)  # <- pointer type\n```\n\nBut `create_atomic_rmw` returns the old **value**, not a pointer. The parallel code in `atomic_max` correctly uses the value type (`ui_val.type`):\n\n```python\nneg_ret = self.tensor(\n    self.builder.create_atomic_rmw(ir.ATOMIC_OP.UMIN, ui_ptr.handle, ui_val.handle,\n                                   self.and_(mask, neg).handle, sem, scope), ui_val.type)  # <- value type\n```\n\nSo `atomic_min`'s `neg_ret` carries an inconsistent (pointer) type into the following `self.where(pos, pos_ret, neg_ret)` / `self.bitcast(ret, sca_ty)`, where `pos_ret` is value-typed.\n\n### Fix\n\nUse `ui_val.type` in `atomic_min`, matching `atomic_max`. One-line change; makes the two reductions consistent and gives `where()`/`bitcast` a correct value type.\n",
+  "body_excerpt": "### Problem\n\nIn `Semantic.atomic_min`, the float path splits into a signed-`MIN` branch for non-negative values and an unsigned-`UMAX` branch for negative values (the standard bit-trick for float atomics). The negative branch annotates the atomic-RMW result with **`ui_ptr.type`** — a *pointer* type:\n\n```python\nneg_ret = self.tensor(\n    self.builder.create_atomic_rmw(ir.ATOMIC_OP.UMAX, ui_ptr.handle, ui_val.handle,\n                                   self.and_(mask, neg).handle, sem, scope), ui_ptr.type)  # <- pointer type\n```\n\nBut `create_atomic_rmw` returns the old **value**, not a pointer. The parallel code in `atomic_max` correctly uses the value type (`ui_val.type`):\n\n```python\nneg_ret = self.tensor(\n    self.builder.create_atomic_rmw(ir.ATOMIC_OP.UMIN, ui_ptr.handle, ui_val.handle,\n                                   self.and_(mask, neg).handle, sem, scope), ui_val.type)  # <- value type\n```\n\nSo `atomic_min`'s `neg_ret` carries an inconsistent (pointer) type into the following `self.where(pos, pos_ret, neg_ret)` / `self.bitcast(ret, sca_ty)`, where `pos_ret` is value-typed.\n\n### Fix\n\nUse `ui_val.type` in `atomic_min`, matching `atomic_max`. One-line change; makes the two reductions consistent and gives `where()`/`bitcast` a correct value type.\n",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:28Z",
+ "card": {
+  "summary": "修复前端 Semantic.atomic_min 中 float 路径的结果类型错误：负值分支的 atomic RMW 结果被标注为指针类型而非值类型。",
+  "changes": [
+   "将 Semantic.atomic_min 中 create_atomic_rmw 返回值的类型由 ui_ptr.type 改为 ui_val.type，与 atomic_max 保持一致。"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

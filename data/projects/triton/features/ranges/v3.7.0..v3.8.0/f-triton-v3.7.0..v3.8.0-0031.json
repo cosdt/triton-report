@@ -1,0 +1,112 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0031",
+ "project": "triton",
+ "name": "GenericLinearEncodingAttr 引入",
+ "definition": "引入 GenericLinearEncodingAttr：放宽的 LinearEncodingAttr，支持 swizzled warp base 与非单射但满射的 layout，并让 local load/store lowering 在该 encoding 与 CGA 维下可用。包含属性定义与布局推断放宽；不包含 LinearLayout 基础设施的一般修复。",
+ "what": "引入放宽的 GenericLinearEncodingAttr（支持 swizzled warp base 和非单射满射布局），分三步落地：定义属性并收紧校验、放开 local load/store lowering、允许置换矩阵布局的推断结果。",
+ "steps": [
+  "引入 GenericLinearEncodingAttr 与 LinearEncodingTrait，抽出 LinearDistributedEncoding 基类，并在 verifyTensorLayout 加 default-deny 校验（#9765）",
+  "让 local load/store 在 generic linear encoding 下可 lowering：actionAdditiveStrides 加 regsPerInst 参数并更新 AMD/NVIDIA 三个调用点，放开 LocalLoadOp/LocalStoreOp 校验（#10122）",
+  "放宽布局推断，允许 GenericLinearEncodingAttr 为置换矩阵布局（#10515）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "这是 TritonGPU dialect（include/triton/Dialect/TritonGPU）里的 IR 定义变化；diff 中的符号（LinearLayout、GenericLinearEncodingAttr、toLinearEncoding 等）昇腾均无调用点，且昇腾不走 ttgir，但 TritonToGraph 的 TransposePointwiseReorderRule.cpp 包含 TritonGPU dialect 头文件，若该头文件/属性定义变化导致编译失败，需 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "TritonGPU dialect 新增 GenericLinearEncodingAttr 与 LinearEncodingTrait，改动了 TritonGPU dialect 头文件；昇腾 third_party/ascend/lib/TritonToGraph/TransposePointwiseReorderRule.cpp 直接包含 TritonGPU dialect 头，合入后需确认编译并按需 rebase；昇腾不走 ttgir lowering，无运行时语义影响。",
+  "reason": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToGraph"
+  ],
+  "upstream_interfaces": [
+   "triton/Dialect/TritonGPU/IR/Dialect.h（TritonGPU dialect 头文件，TritonToGraph 包含）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应上游 3.6.0，此特性在 v3.7..v3.8，合入时随整体升级同步 rebase patch。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "确认 TritonToGraph 在新 TritonGPU dialect 头文件下编译通过",
+    "files": [
+     "third_party/ascend/lib/TritonToGraph/TransposePointwiseReorderRule.cpp"
+    ],
+    "detail": "合入上游后重新编译 third_party/ascend，检查包含 TritonGPU dialect 头的文件是否因新增属性/trait 而需要适配；GenericLinearEncodingAttr 是纯新增，通常无需改代码，只需验证编译与现有 pass 行为不变。"
+   }
+  ],
+  "tests": [
+   "unittest 下 TritonToGraph / affine_map 相关 lit 测试",
+   "tutorials 端到端 smoke 测试"
+  ],
+  "risks": [
+   "若上游 LinearDistributedEncoding 基类抽取改了 TritonToGraph 用到的接口名，需同步小改；风险低。"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-04-23",
+ "last_seen": "2026-06-12",
+ "commits": [
+  {
+   "sha": "5ab55e0650882a448307abd8ef2730c0710f71eb",
+   "date": "2026-04-23",
+   "title": "Introduce GenericLinearEncodingAttr (#9765)",
+   "pr": 9765,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "75c8951809a90116b0f1c986a661bcb4a978cb08",
+   "date": "2026-04-24",
+   "title": "Enable local load/store lowering with generic linear encoding (#10122)",
+   "pr": 10122,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "73525167bc0db6741b8af5e699e31656eea2f35d",
+   "date": "2026-06-12",
+   "title": "Allow permutation matrix GenericLinearEncodingAttr in infer (#10515)",
+   "pr": 10515,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "Gluon",
+  "NVIDIA 后端"
+ ],
+ "areas": [],
+ "paths": [
+  "include/triton/Dialect/TritonGPU",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Dialect/TritonGPU/IR",
+  "python/test/gluon",
+  "test/TritonGPU",
+  "lib/Analysis",
+  "lib/Dialect/TritonGPU/Transforms",
+  "lib/Dialect/TritonNvidiaGPU/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8d4383347959",
+  "analyzed_at": "2026-12-08T13:16:32Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

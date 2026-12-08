@@ -1,0 +1,74 @@
+{
+ "sha": "a357e1a77bbeb16b5b179942b7d8707e4d2ff985",
+ "title": "[AMD] Propagate buffer cache modifiers to LLVM IR for RDNA3 (#9777)",
+ "desc": "Propagate buffer cache modifiers to LLVM IR for RDNA3",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 9777,
+ "backport_pr": null,
+ "author": {
+  "name": "Robert Esclapez",
+  "email": "Robert.Garcia@amd.com"
+ },
+ "committed_at": "2026-03-21T00:48:55+00:00",
+ "date": "2026-03-21",
+ "files": [
+  {
+   "path": "test/TritonGPU/amd/amd-buffer-cache-modifiers-rdna3.mlir",
+   "status": "A",
+   "additions": 87,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/Utility.cpp",
+   "status": "M",
+   "additions": 84,
+   "deletions": 7
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 171,
+  "deletions": 7
+ },
+ "body_excerpt": "## Summary\n\n- Add `getCtrlBitsForCacheModifierOnRDNA3()` which maps Triton cache\nmodifiers to the RDNA3 CPol bit layout (GLC/SLC/DLC), fixing silent\nno-ops for `.cg`, `.cs`, `.cv`, and `.wt` on gfx1150–gfx1153 targets.\n- Switch `getCtrlBitsForCacheModifierOnTarget()` dispatch from\nindividual `GK_GFX*` GPU kinds to `ISAFamily`, so new chips in a family\n(e.g. CDNA3, CDNA4, RDNA3) are covered automatically without enumerating\nevery GPU kind.\n- Add MLIR FileCheck tests at both the LLVM-IR level\n(`amd-buffer-cache-modifiers-rdna3.mlir`) covering gfx1150 as RDNA3\nexample.\n\n## Motivation\n\nBuffer cache modifiers (`.cg`, `.cs`, `.cv`, `.wt`) let kernel authors\ncontrol caching behavior — for example, marking streaming data as\nnon-temporal to avoid polluting caches. On CDNA3/CDNA4 these modifiers\nwere already translated to the correct `cachepolicy` bits, but on RDNA3\nthe modifier was silently dropped (always `aux=0`). This meant Triton\nkernels running on RDNA3 hardware could not express non-temporal or\nwrite-through semantics, leaving performance on the table for\nbandwidth-bound workloads.\n\n## RDNA3 Cache Modifier Mapping\n\n| Op | Modifier | DLC | SLC | GLC | aux | Behavior |\n\n|-------|-------",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Propagate buffer cache modifiers to LLVM IR for RDNA3 targets",
+  "base": "main",
+  "merge_commit_sha": "a357e1a77bbeb16b5b179942b7d8707e4d2ff985",
+  "labels": [],
+  "body": "## Summary\r\n\r\n- Add `getCtrlBitsForCacheModifierOnRDNA3()` which maps Triton cache modifiers to the RDNA3 CPol bit layout (GLC/SLC/DLC), fixing silent no-ops for `.cg`, `.cs`, `.cv`, and `.wt` on gfx1150–gfx1153 targets.\r\n- Switch `getCtrlBitsForCacheModifierOnTarget()` dispatch from individual `GK_GFX*` GPU kinds to `ISAFamily`, so new chips in a family (e.g. CDNA3, CDNA4, RDNA3) are covered automatically without enumerating every GPU kind.\r\n- Add MLIR FileCheck tests at both the LLVM-IR level (`amd-buffer-cache-modifiers-rdna3.mlir`) covering gfx1150 as RDNA3 example.\r\n\r\n## Motivation\r\n\r\nBuffer cache modifiers (`.cg`, `.cs`, `.cv`, `.wt`) let kernel authors control caching behavior — for example, marking streaming data as non-temporal to avoid polluting caches. On CDNA3/CDNA4 these modifiers were already translated to the correct `cachepolicy` bits, but on RDNA3 the modifier was silently dropped (always `aux=0`). This meant Triton kernels running on RDNA3 hardware could not express non-temporal or write-through semantics, leaving performance on the table for bandwidth-bound workloads.\r\n\r\n## RDNA3 Cache Modifier Mapping\r\n\r\n| Op    | Modifier | DLC | SLC | GLC | aux | Behavior                                    |\r\n|-------|----------|-----|-----|-----|-----|---------------------------------------------|\r\n| Load  | `.ca`    |  0  |  0  |  0  |  0  | Temporal at all levels (default)            |\r\n| Load  | `.cg`    |  0  |  0  |  1  |  1  | Bypass GL1, cache in GL2                    |\r\n| Load  | `.cs`    |  1  |  1  |  1  |  7  | Non-temporal everywhere, skip MALL          |\r\n| Load  | `.cv`    |  1  |  1  |  1  |  7  | Non-temporal everywhere, skip MALL          |\r\n| Store | `.wb`    |  0  |  0  |  0  |  0  | Write-back at all levels (default)          |\r\n| Store | `.cg`    |  0  |  0  |  0  |  0  | Default (no special flags)                  |\r\n| Store | `.cs`    |  1  |  1  |  1  |  7  | Non-temporal everywhere, skip MALL          |\r\n| Store | `.wt`    |  1  |  1  |  1  |  7  | Write-through, non-temporal, skip MALL      |\r\n\r\n## Test Plan\r\n\r\n- [x] `amd-buffer-cache-modifiers-rdna3.mlir` — verifies `rocdl.raw.ptr.buffer.load/store` ops get the correct `aux` constant in LLVM dialect for gfx1150–gfx1153.\r\n\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n\r\n- Select one of the following.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "## Summary\r\n\r\n- Add `getCtrlBitsForCacheModifierOnRDNA3()` which maps Triton cache modifiers to the RDNA3 CPol bit layout (GLC/SLC/DLC), fixing silent no-ops for `.cg`, `.cs`, `.cv`, and `.wt` on gfx1150–gfx1153 targets.\r\n- Switch `getCtrlBitsForCacheModifierOnTarget()` dispatch from individual `GK_GFX*` GPU kinds to `ISAFamily`, so new chips in a family (e.g. CDNA3, CDNA4, RDNA3) are covered automatically without enumerating every GPU kind.\r\n- Add MLIR FileCheck tests at both the LLVM-IR level (`amd-buffer-cache-modifiers-rdna3.mlir`) covering gfx1150 as RDNA3 example.\r\n\r\n## Motivation\r\n\r\nBuffer cache modifiers (`.cg`, `.cs`, `.cv`, `.wt`) let kernel authors control caching behavior — for example, marking streaming data as non-temporal to avoid polluting caches. On CDNA3/CDNA4 these modifiers were already translated to the correct `cachepolicy` bits, but on RDNA3 the modifier was silently dropped (always `aux=0`). This meant Triton kernels running on RDNA3 hardware could not express non-temporal or write-through semantics, leaving performance on the table for bandwidth-bound workloads.\r\n\r\n## RDNA3 Cache Modifier Mapping\r\n\r\n| Op    | Modifier | DLC | SLC | GLC | aux | Behavior                                    |\r\n|-------|----------|-----|-----|-----|-----|---------------------------------------------|\r\n| Load  | `.ca`    |  0  |  0  |  0  |  0  | Temporal at all levels (default)            |\r\n| Load  | `.cg`    |  0  |  0  |  1  |  1  | Bypass GL1, cache in GL2             ",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0075",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:43:49Z",
+ "card": {
+  "summary": "在 AMD 后端将 buffer cache modifiers 正确传播到 RDNA3 的 LLVM IR，修复 gfx1150–gfx1153 上 .cg/.cs/.cv/.wt 被静默忽略的问题。",
+  "changes": [
+   "新增 getCtrlBitsForCacheModifierOnRDNA3()，将 Triton cache modifier 映射为 RDNA3 的 GLC/SLC/DLC 控制位。",
+   "将 getCtrlBitsForCacheModifierOnTarget() 的分派从逐个 GK_GFX* 改为按 ISAFamily 判断。",
+   "新增 FileCheck 测试 amd-buffer-cache-modifiers-rdna3.mlir。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

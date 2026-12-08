@@ -1,0 +1,80 @@
+{
+ "sha": "885569ff9e4d0ee5fe41be6ceda6ae99b998ce06",
+ "title": "[mxfp4] Fix Hopper scale padding mask (#10190)",
+ "desc": "Fix Hopper scale padding mask",
+ "area": "mxfp4",
+ "areas": [
+  "mxfp4"
+ ],
+ "type": null,
+ "pr": 10190,
+ "backport_pr": null,
+ "author": {
+  "name": "Haitang Hu",
+  "email": "hthu@users.noreply.github.com"
+ },
+ "committed_at": "2026-05-03T17:04:40-07:00",
+ "date": "2026-05-03",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_matmul_details/test_opt_flags_nvidia.py",
+   "status": "M",
+   "additions": 63,
+   "deletions": 1
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/_matmul.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/_p_matmul.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 69,
+  "deletions": 1
+ },
+ "body_excerpt": "## Why\n\nHopper MXFP4 weight-scale swizzling can introduce padded scale bytes\nwhen the RHS K dimension does not fill the final scale tile.\n\nThe regular RHS value load already masks invalid K-tail values, but the\nHopper scale path was loading and unswizzling the full scale tile\nwithout clearing invalid K-scale columns. If those padded scale bytes\ncontain non-zero data, the matmul result can become sensitive to padding\ncontents.\n\n## What is included\n\n* Masks invalid K-scale columns after `unswizzle_mxfp4_scale_hopper` in\nthe regular matmul kernel.\n* Applies the same padding handling in the persistent/TMA matmul kernel.\n* Adds Hopper-only regression coverage for RHS MXFP4 scale padding:\n* uses `k=1504`, which gives 47 MXFP scale columns and forces Hopper\nscale-layout K padding;\n* uses `n=256`, one full Hopper N tile, to avoid testing unrelated N\npadding;\n  * dirties swizzled scale padding bytes with `0xFF`;\n  * verifies clean vs dirty scale-padding outputs are bit-exact;\n* covers both regular and persistent/TMA opt-flag paths when applicable.\n\n## Test plan\n- Tested on my gpu setup with unit tests and real models on hopper\ndevices",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[mxfp4] Fix Hopper scale padding mask",
+  "base": "main",
+  "merge_commit_sha": "885569ff9e4d0ee5fe41be6ceda6ae99b998ce06",
+  "labels": [],
+  "body": "## Why\r\n\r\nHopper MXFP4 weight-scale swizzling can introduce padded scale bytes when the RHS K dimension does not fill the final scale tile.\r\n\r\nThe regular RHS value load already masks invalid K-tail values, but the Hopper scale path was loading and unswizzling the full scale tile without clearing invalid K-scale columns. If those padded scale bytes contain non-zero data, the matmul result can become sensitive to padding contents.\r\n\r\n## What is included\r\n\r\n* Masks invalid K-scale columns after `unswizzle_mxfp4_scale_hopper` in the regular matmul kernel.\r\n* Applies the same padding handling in the persistent/TMA matmul kernel.\r\n* Adds Hopper-only regression coverage for RHS MXFP4 scale padding:\r\n  * uses `k=1504`, which gives 47 MXFP scale columns and forces Hopper scale-layout K padding;\r\n  * uses `n=256`, one full Hopper N tile, to avoid testing unrelated N padding;\r\n  * dirties swizzled scale padding bytes with `0xFF`;\r\n  * verifies clean vs dirty scale-padding outputs are bit-exact;\r\n  * covers both regular and persistent/TMA opt-flag paths when applicable.\r\n\r\n## Test plan\r\n- Tested on my gpu setup with unit tests and real models on hopper devices\r\n",
+  "body_excerpt": "## Why\r\n\r\nHopper MXFP4 weight-scale swizzling can introduce padded scale bytes when the RHS K dimension does not fill the final scale tile.\r\n\r\nThe regular RHS value load already masks invalid K-tail values, but the Hopper scale path was loading and unswizzling the full scale tile without clearing invalid K-scale columns. If those padded scale bytes contain non-zero data, the matmul result can become sensitive to padding contents.\r\n\r\n## What is included\r\n\r\n* Masks invalid K-scale columns after `unswizzle_mxfp4_scale_hopper` in the regular matmul kernel.\r\n* Applies the same padding handling in the persistent/TMA matmul kernel.\r\n* Adds Hopper-only regression coverage for RHS MXFP4 scale padding:\r\n  * uses `k=1504`, which gives 47 MXFP scale columns and forces Hopper scale-layout K padding;\r\n  * uses `n=256`, one full Hopper N tile, to avoid testing unrelated N padding;\r\n  * dirties swizzled scale padding bytes with `0xFF`;\r\n  * verifies clean vs dirty scale-padding outputs are bit-exact;\r\n  * covers both regular and persistent/TMA opt-flag paths when applicable.\r\n\r\n## Test plan\r\n- Tested on my gpu setup with unit tests and real models on hopper devices\r\n",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0078",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:32Z",
+ "card": {
+  "summary": "修复 Hopper 上 MXFP4 weight-scale swizzle 引入的填充字节问题：K 维尾部未填满 scale tile 时，对无效 K-scale 列做掩码清零。",
+  "changes": [
+   "在 _matmul.py 中于 unswizzle_mxfp4_scale_hopper 之后用 mask_k_scale 对 w_scales 做 tl.where 清零。",
+   "在 persistent/TMA 路径 _p_matmul.py 中加入相同的 scale padding 掩码处理。",
+   "新增 Hopper 回归测试（k=1504、n=256、以 0xFF 污染填充字节，比较输出 bit-exact）。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

@@ -1,0 +1,72 @@
+{
+ "sha": "e6ecb6dce2a4a88756615648d185fd2aac21ce29",
+ "title": "Fix nested `def` in `@triton.jit` to raise intended `UnsupportedLanguageConstruct` (#10004)",
+ "desc": "Fix nested `def` in `@triton.jit` to raise intended `UnsupportedLanguageConstruct`",
+ "area": "python/test",
+ "areas": [],
+ "type": null,
+ "pr": 10004,
+ "backport_pr": null,
+ "author": {
+  "name": "Soowon Jeong",
+  "email": "soowon1106@gmail.com"
+ },
+ "committed_at": "2026-04-22T11:23:48+01:00",
+ "date": "2026-04-22",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_compile_errors.py",
+   "status": "M",
+   "additions": 20,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/compiler/code_generator.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 24,
+  "deletions": 2
+ },
+ "body_excerpt": "## Problem\n\nDefining a nested function inside a `@triton.jit` kernel surfaces an\nopaque error:\n\n```python\n@triton.jit\ndef kernel(ptr, n, BLOCK: tl.constexpr):\n    def combine(a, b):   # <-- nested def\n        return a + b\n    ...\n```\n\nBefore this change:\n\n```\ntriton.compiler.errors.CompilationError: at 2:16:\ndef kernel(ptr, n, BLOCK: tl.constexpr):\n    def combine(a, b):\n                ^\nStopIteration()\n```\n\nThe message `StopIteration()` gives the user no indication of what went\nwrong.\n\n## Root cause\n\n`visit_FunctionDef` in `code_generator.py` called\n`self.visit(node.args)` before checking `if self.fn:`. For a nested def,\n`visit_arg` calls\n\n```python\nnext(p for p in self.jit_fn.params if p.name == node.arg)\n```\n\nwhich raises `StopIteration` because the nested function's parameters\nare not in the outer JIT function's param list. The visitor's generic\nexception handler then wraps `StopIteration` as a `CompilationError`\nwith the bare `repr` as its message.\n\n## Fix\n\nMove the `if self.fn:` guard before `self.visit(node.args)` so that\n`UnsupportedLanguageConstruct` is raised immediately with a message\ndirecting the user to move helper functions to module level.\n\nNested `def` was already",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "Fix nested `def` in `@triton.jit` to raise intended `UnsupportedLanguageConstruct`",
+  "base": "main",
+  "merge_commit_sha": "e6ecb6dce2a4a88756615648d185fd2aac21ce29",
+  "labels": [],
+  "body": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/python/test` for end-to-end tests\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n\n---\n\n## Problem\n\nDefining a nested function inside a `@triton.jit` kernel surfaces an opaque error:\n\n```python\n@triton.jit\ndef kernel(ptr, n, BLOCK: tl.constexpr):\n    def combine(a, b):   # <-- nested def\n        return a + b\n    ...\n```\n\nBefore this change:\n\n```\ntriton.compiler.errors.CompilationError: at 2:16:\ndef kernel(ptr, n, BLOCK: tl.constexpr):\n    def combine(a, b):\n                ^\nStopIteration()\n```\n\nThe message `StopIteration()` gives the user no indication of what went wrong.\n\n## Root cause\n\n`visit_FunctionDef` in `code_generator.py` called `self.visit(node.args)` before checking `if self.fn:`. For a nested def, `visit_arg` calls\n\n```python\nnext(p for p in self.jit_fn.params if p.name == node.arg)\n```\n\nwhich raises `StopIteration` because the nested function's parameters are not in the outer JIT function's param list. The visitor's generic exception handler then wraps `StopIteration` as a `CompilationError` with the bare `repr` as its message.\n\n## Fix\n\nMove the `if self.fn:` guard before `self.visit(node.args)` so that `UnsupportedLanguageConstruct` is raised immediately with a message directing the user to move helper functions to module level.\n\nNested `def` was already an unsupported construct (the guard existed, just in the wrong order). This change only improves the error message.\n\n## Test\n\n`test_err_nested_function_def` in `python/test/unit/language/test_compile_errors.py`:\n- asserts `StopIteration` does not appear in the error message\n- asserts the error message mentions `nested function`",
+  "body_excerpt": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/python/test` for end-to-end tests\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n\n---\n\n## Problem\n\nDefining a nested function inside a `@triton.jit` kernel surfaces an opaque error:\n\n```python\n@triton.jit\ndef kernel(ptr, n, BLOCK: tl.constexpr):\n    def combine(a, b):   # <-- nested def\n        return a + b\n    ...\n```\n\nBefore this change:\n\n```\ntriton.compiler.errors.CompilationError: at 2:16:\ndef kernel(ptr, n, BLOCK: tl.constexpr):\n    def combine(a, b):\n                ^\nStopIteration()\n```\n\nThe message `StopIteration()` gives the user no indication of what went wrong.\n\n## Root cause\n\n`visit_FunctionDef` in `code_generator.py` called `self.visit(node.args)` before checking `if self.fn:`. For a nested def, `visit_arg` calls\n\n```python\nnext(p for p in self.jit_fn.params if p.name == node.arg)\n```\n\nwhich raises `StopIteration` because the nested function's parameters are not in the outer JIT function's param list. The visitor's generic exception handler then wraps `StopIteration` as a `CompilationError` with the bare `repr` as its message.\n\n## Fix\n\nMove the `if self.fn:` guard before `self.visit(node.arg",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:44:49Z",
+ "card": {
+  "summary": "修复在 @triton.jit kernel 内定义嵌套函数时报出晦涩的 StopIteration 错误的问题，改为抛出预期的 UnsupportedLanguageConstruct 并给出清晰提示。",
+  "changes": [
+   "调整 code_generator.py 中 visit_FunctionDef 的逻辑，把 if self.fn: 检查移到 self.visit(node.args) 之前，避免 visit_arg 因找不到参数而抛出 StopIteration",
+   "更新错误信息，提示嵌套函数定义不被允许并建议将辅助函数移到模块级",
+   "新增测试 test_err_nested_function_def 验证错误信息包含 nested function 且不含 StopIteration"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

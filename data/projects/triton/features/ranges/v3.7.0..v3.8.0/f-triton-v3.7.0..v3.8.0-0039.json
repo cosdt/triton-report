@@ -1,0 +1,224 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0039",
+ "project": "triton",
+ "name": "multi-CTA / cluster 支持扩展",
+ "definition": "扩展多 CTA 能力：cluster 感知的 Membar 分析、mbarrier arrive 的 cluster 广播语义、multiCTA/multicast 自动 fence pass、multi-CTA convert_layout、TMA 与 local gather/scatter 的 multi-CTA 支持、cross-CTA reduction 等。包含上述 multi-CTA 相关 pass、IR 与 lowering；不包含 CLC 和 2-CTA block scale MMA。",
+ "what": "为 NVIDIA/AMD 后端扩展 multi-CTA（cluster）能力：cluster 感知的 Membar 与自动 cluster barrier、mbarrier arrive 广播语义、TMA/local gather/scatter 的 multi-CTA 支持及跨 CTA 访问优化。",
+ "steps": [
+  "修复 Membar 分析对函数调用 shared memory offset 的处理，并扩展为 cluster 感知的 Membar/ClusterBarrierInsertion pass（#9327、#9318），随后补充 kernel 结尾的 cross-CTA barrier（#9413）",
+  "实现 mbarrier.arrive 的 cluster 广播语义并修正 init/expect 的多 CTA 行为（#9475），修复 Async TMA 的 cluster barrier 判定（#9510），让 inval_barrier 经 leader CTA lowering（#9582）",
+  "在 Gluon 示例中支持 M=64 与 multicta（#9584），并新增 multiCTA/multicast 的自动 fence + cluster relaxed barrier 插入 pass，删除 gluon 的 sync_cluster_init（#9615）",
+  "优化 cluster barrier 的发出判定，避免 block 维度广播时不必要的 barrier（#9778）",
+  "为 TMA gather/scatter 增加 multicast 属性与 multiCTA 支持（#9977），允许 2CTA kernel 中 TMA 使用单 CTA barrier（#10324），放宽 local_store 的 CGA layout 限制（#10296），修复 multicta atomicCAS（#10477）",
+  "为 local_gather/local_scatter 增加 multi-CTA 支持并重构 shared memory 地址计算接口（#10472），进一步在广播场景下让 local 访问与 convert_layout 保持 CTA-local（#10647）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动几乎全部落在昇腾不走的 TritonGPUToLLVM lowering、Membar/Allocation 分析、TritonNvidiaGPU dialect 和 Gluon，昇腾无调用点；但 #9615 为 TritonNvidiaGPU/TritonAMDGPU 的 barrier 参数补 MemWrite 副作用标注时触及 lib/Dialect/Triton/IR/Ops.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时可能冲突。",
+ "impact": {
+  "level": "medium",
+  "rationale": "唯一与昇腾相关的适配点是 patch 冲突风险：#9615 在被 Ascend patch 修改的 Ops.cpp 上补充 op 的 mbarrier 写副作用标注，其余 Membar 接口（AllocationSlice、filterFn 签名）和 TargetInfo/LocalSharedMemoryAddress 等符号在昇腾代码里均无调用点。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend main 基线为 3.6.0，合入 3.8.0 时 Ops.cpp 的 patch hunk 需按新的副作用标注核对。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 中 Ops.cpp 的 hunk",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "对照 #9615 在 Ops.cpp 中新增的 MemWrite<SharedMemory> 副作用标注，确认昇腾 patch 的修改块不与之重叠或语义冲突，冲突则手工合并并重新生成 dev patch。"
+   }
+  ],
+  "tests": [
+   "运行 setup_patch.py 应用全部 patch 并完成一次完整构建",
+   "昇腾单元测试冒烟（unittest/pytest_ut）确认编译行为不变"
+  ],
+  "risks": [
+   "Ops.cpp patch hunk 位置漂移导致应用失败，需人工合并"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-09",
+ "last_seen": "2026-06-18",
+ "commits": [
+  {
+   "sha": "03d956b49fc7df83254aebd9848bd1697d6351ec",
+   "date": "2026-02-09",
+   "title": "[Membar] Fix non-trivial function smem offsets (#9327)",
+   "pr": 9327,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "05fc47ffacf0523ad043e81d77198ab21fd23f23",
+   "date": "2026-02-09",
+   "title": "[Membar] Membar pass for clusters (#9318)",
+   "pr": 9318,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "3324fe69db08931745bb438493cba8530cfd50b7",
+   "date": "2026-02-10",
+   "title": "[Cluster Membar] Add a cross-cta barrier at the end of the kernel (#9413)",
+   "pr": 9413,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b814e57be9fd2b3b8282f9ab4705f50346c1abab",
+   "date": "2026-02-16",
+   "title": "[MultiCTA] Implement broadcast semantics in mbarrier.arrive (#9475)",
+   "pr": 9475,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4b680e0cd8d378b4cf244a823094b7996d57485a",
+   "date": "2026-02-19",
+   "title": "Fix cluster barrier logic in Async TMA lowering (#9510)",
+   "pr": 9510,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9b61f2a5bb943fa497c9226f82eec7e750ea4d99",
+   "date": "2026-02-27",
+   "title": "[NVIDIA] Lower inval_barrier through leader CTA for broadcasted barriers (#9582)",
+   "pr": 9582,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "756afc06923f4f66bfbabf7dc52407e5794aebe5",
+   "date": "2026-03-03",
+   "title": "[Examples] Add M=64 and multicta support in the test (#9584)",
+   "pr": 9584,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "c8b7c194c640fc33b559d0b0061abf1971d88492",
+   "date": "2026-03-03",
+   "title": "[MultiCTA][Membar] Add fence + cluster relaxed automatically (#9615)",
+   "pr": 9615,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "c1733daf6917e799fb72d34160b6a449a7e37c68",
+   "date": "2026-03-20",
+   "title": "[BACKEND] Don't emit cluster barriers unnecessarily (#9778)",
+   "pr": 9778,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "eb5efe2bc243d395287ab8c3765ba48fa9ee1acc",
+   "date": "2026-04-16",
+   "title": "[BACKEND] Implement multiCTA support for TMA gather/scatter (#9977)",
+   "pr": 9977,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "7c29da18fb07869cce1f6464fa9769caeb279580",
+   "date": "2026-05-15",
+   "title": "[BACKEND] Allow two_ctas=False barriers in TMA ops in a 2CTA kernel (#10324)",
+   "pr": 10324,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0bdab22f0ff751016fb5c3ff92a9867d1fb69483",
+   "date": "2026-05-19",
+   "title": "Allow Gluon local_store with mismatched CGA layout (#10296)",
+   "pr": 10296,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "6693e7c65a090b983d2ba88cdef60351c364c2a9",
+   "date": "2026-06-06",
+   "title": "[BACKEND] Fix multicta atomicCAS (#10477)",
+   "pr": 10477,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bb67bbd54ab9a011e10bfd66ad67dd74900153d6",
+   "date": "2026-06-08",
+   "title": "[NVIDIA] Support multi-CTA local gather and scatter (#10472)",
+   "pr": 10472,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f842bb6f85a5088a022ad35ecc696c86002661c0",
+   "date": "2026-06-18",
+   "title": "[BACKEND] Avoid crossing CTAs in local_{load,store,gather,scatter}s and convert_layouts in the presence of broadcasting (#10647)",
+   "pr": 10647,
+   "votes": "2/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "编译 pass",
+  "Gluon",
+  "IR 定义"
+ ],
+ "areas": [
+  "BACKEND",
+  "MEMBAR",
+  "MULTICTA",
+  "NVIDIA",
+  "CLUSTER MEMBAR",
+  "EXAMPLES"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "test/Conversion",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "test/TritonNvidiaGPU",
+  "python/test/gluon",
+  "lib/Conversion/TritonGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "include/triton/Dialect/TritonNvidiaGPU"
+ ],
+ "confidence": 0.87,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "2fd12b31a050",
+  "analyzed_at": "2026-12-08T13:16:58Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

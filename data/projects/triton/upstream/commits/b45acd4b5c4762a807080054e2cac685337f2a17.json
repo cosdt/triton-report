@@ -1,0 +1,83 @@
+{
+ "sha": "b45acd4b5c4762a807080054e2cac685337f2a17",
+ "title": "[AMD] Fixing mi350 BlockPingpong update waits (#10194)",
+ "desc": "Fixing mi350 BlockPingpong update waits",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10194,
+ "backport_pr": null,
+ "author": {
+  "name": "Zhuoran Yin",
+  "email": "zhuoryin@amd.com"
+ },
+ "committed_at": "2026-05-05T14:02:15-07:00",
+ "date": "2026-05-05",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/WGMMAPipeline.cpp",
+   "status": "M",
+   "additions": 15,
+   "deletions": 10
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-block-pingpong-asyncmark-multi-token.mlir",
+   "status": "M",
+   "additions": 11,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/BlockPingpong.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 3
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 38,
+  "deletions": 19
+ },
+ "body_excerpt": "The PR fixed the new flakiness that appear in CI recently, examples like\nbelow:\n\nhttps://github.com/triton-lang/triton/actions/runs/25174291873/job/73802168761?pr=10183\nhttps://github.com/triton-lang/triton/actions/runs/25142654367/job/73695694895?pr=10100\n\nThe previous PR https://github.com/triton-lang/triton/pull/10081\ncorrectly identified the degenerative case with vmcnt(0) inserted.\nHowever, the problem is that #10081 added updateWaits() to compute a\ntighter num value based on the pre-reorder IR, but then BlockPingpong\nreorders the code and changes the def-use distances, making that\npre-computed num value unsafe.\n\nIR Sample before:\n\n```mlir\nscf.for %iv = 0 to N step 1\n    iter_args(..., %a_123 = %a_101,\n                   %a_127 = %a_92, %b_128 = %b_100, ...) -> (...)\n{\n    %a_159 = ttg.async_copy_global_to_local ...   // this iter's a-copy\n    %a_160 = ttg.async_commit_group %a_159\n    %a_161 = ttg.local_load %a_121 token %a_123   // feeds the dot\n    %b_166 = ttg.async_copy_global_to_local ...   // this iter's b-copy\n    %b_167 = ttg.async_commit_group %b_166\n    %b_168 = ttg.local_load %b_124 token %a_123\n    %dot   = tt.dot %a_161, %b_168, %arg13\n    %a_170 = ttg.async_wait",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Fixing mi350 BlockPingpong update waits",
+  "base": "main",
+  "merge_commit_sha": "b45acd4b5c4762a807080054e2cac685337f2a17",
+  "labels": [],
+  "body": "The PR fixed the new flakiness that appear in CI recently, examples like below:\r\n\r\nhttps://github.com/triton-lang/triton/actions/runs/25174291873/job/73802168761?pr=10183\r\nhttps://github.com/triton-lang/triton/actions/runs/25142654367/job/73695694895?pr=10100\r\n\r\nThe previous PR https://github.com/triton-lang/triton/pull/10081 correctly identified the degenerative case with vmcnt(0) inserted.  However, the problem is that #10081 added updateWaits() to compute a tighter num value based on the pre-reorder IR, but then BlockPingpong reorders the code and changes the def-use distances, making that pre-computed num value unsafe.\r\n\r\nIR Sample before:\r\n\r\n```mlir\r\nscf.for %iv = 0 to N step 1\r\n    iter_args(..., %a_123 = %a_101,\r\n                   %a_127 = %a_92, %b_128 = %b_100, ...) -> (...)\r\n{\r\n    %a_159 = ttg.async_copy_global_to_local ...   // this iter's a-copy\r\n    %a_160 = ttg.async_commit_group %a_159\r\n    %a_161 = ttg.local_load %a_121 token %a_123   // feeds the dot\r\n    %b_166 = ttg.async_copy_global_to_local ...   // this iter's b-copy\r\n    %b_167 = ttg.async_commit_group %b_166\r\n    %b_168 = ttg.local_load %b_124 token %a_123\r\n    %dot   = tt.dot %a_161, %b_168, %arg13\r\n    %a_170 = ttg.async_wait %a_127, %b_128 {num = 2}   // <-- IN-LOOP WAIT, num=2\r\n    scf.yield ..., %a_160, %b_167, ...\r\n}\r\n```\r\n\r\nIR Sample aftger BlockPingpong (no updateWaits() fix)\r\n```mlir\r\nscf.for %iv = 0 to N step 1\r\n    iter_args(..., %a_129 = %a_101,\r\n                   %a_133 = %a_92, %b_134 = %b_100, ...) -> (...)\r\n{\r\n    %a_169 = ttg.local_load %a_127 token %a_129      // moved up: dot operand A\r\n    %b_170 = ttg.local_load %b_130 token %a_129      // moved up: dot operand B\r\n    %a_171 = ttg.async_copy_global_to_local ...      // a-copy moved BEFORE wait\r\n    %a_172 = ttg.async_commit_group %a_171           // a-commit moved BEFORE wait\r\n    %a_173 = ttg.async_wait %a_133, %b_134 {num = 2} // <-- SAME wait, SAME num=2 (STALE)\r\n    %b_174 = ttg.async_copy_global_to_local ...      // b-copy moved AFTER wait\r\n    %b_175 = ttg.async_commit_group %b_174           // b-commit moved AFTER wait\r\n    %dot   = tt.dot %a_169, %b_170, %arg13\r\n    scf.yield ..., %a_172, %b_175, ...\r\n}\r\n```\r\n\r\nSince the %a_172 is now before the `async_wait`, it should drain every load before this iteration so the `tt.dot` can load and compute the right value. Keeping the `num = 2` will leave `%b_175` on flight from previous iteration and create a race condition. \r\n\r\n### Verification:\r\n\r\n>   python -m pytest test/unit/language/test_matmul.py::test_simple_persistent_matmul --count=1000 -p no:cacheprovider --tb=line --no-header -q\r\n\r\nThis is guaranteed to run into failure at roughly 0.5% rate, now after this PR the flakiness is gone.\r\n\r\n### Code change\r\n\r\n- Reverted `transformTwoClusterWithLocalLoadAndAll` change from #10081 since the wait it computes is incorrect if (asyncWaitOps.size() > 1). Though realistically the combine always happen and this shouldn't hit.\r\n- Added `updateWaits` if BlockPingPong pass transform the IR\r\n- Fix `updateWaits` so it can correctly derive the num for multi-token wait",
+  "body_excerpt": "The PR fixed the new flakiness that appear in CI recently, examples like below:\r\n\r\nhttps://github.com/triton-lang/triton/actions/runs/25174291873/job/73802168761?pr=10183\r\nhttps://github.com/triton-lang/triton/actions/runs/25142654367/job/73695694895?pr=10100\r\n\r\nThe previous PR https://github.com/triton-lang/triton/pull/10081 correctly identified the degenerative case with vmcnt(0) inserted.  However, the problem is that #10081 added updateWaits() to compute a tighter num value based on the pre-reorder IR, but then BlockPingpong reorders the code and changes the def-use distances, making that pre-computed num value unsafe.\r\n\r\nIR Sample before:\r\n\r\n```mlir\r\nscf.for %iv = 0 to N step 1\r\n    iter_args(..., %a_123 = %a_101,\r\n                   %a_127 = %a_92, %b_128 = %b_100, ...) -> (...)\r\n{\r\n    %a_159 = ttg.async_copy_global_to_local ...   // this iter's a-copy\r\n    %a_160 = ttg.async_commit_group %a_159\r\n    %a_161 = ttg.local_load %a_121 token %a_123   // feeds the dot\r\n    %b_166 = ttg.async_copy_global_to_local ...   // this iter's b-copy\r\n    %b_167 = ttg.async_commit_group %b_166\r\n    %b_168 = ttg.local_load %b_124 token %a_123\r\n    %dot   = tt.dot %a_161, %b_168, %arg13\r\n    %a_170 = ttg.async_wait %a_127, %b_128 {num = 2}   // <-- IN-LOOP WAIT, num=2\r\n    scf.yield ..., %a_160, %b_167, ...\r\n}\r\n```\r\n\r\nIR Sample aftger BlockPingpong (no updateWaits() fix)\r\n```mlir\r\nscf.for %iv = 0 to N step 1\r\n    iter_args(..., %a_129 = %a_101,\r\n                   %a_133 = %a_92, %b_134 ",
+  "linked_issues": [
+   10081
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0020",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:32Z",
+ "card": {
+  "summary": "修复 AMD mi350 上 BlockPingpong 变换后 async_wait 的 num 值过期导致的竞争和 CI 偶发失败。",
+  "changes": [
+   "在 BlockPingpong.cpp 中，当 IR 被 pass 实际变换后调用 updateWaits 重新计算 wait num，并去掉原来取最小 num 的合并逻辑。",
+   "修正 WGMMAPipeline.cpp 中 updateWaits 对多 token wait 的处理，改为对每个操作数基于 minOverHistories 计算 minCommits。",
+   "回退了 #10081 中 transformTwoClusterWithLocalLoadAndAll 的相关修改。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

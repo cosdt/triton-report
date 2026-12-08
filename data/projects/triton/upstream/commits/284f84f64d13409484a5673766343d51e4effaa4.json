@@ -1,0 +1,87 @@
+{
+ "sha": "284f84f64d13409484a5673766343d51e4effaa4",
+ "title": "[FPSAN] Recognize equivalent CUDA libdevice operations (#10570)",
+ "desc": "Recognize equivalent CUDA libdevice operations",
+ "area": "FPSAN",
+ "areas": [
+  "FPSAN"
+ ],
+ "type": null,
+ "pr": 10570,
+ "backport_pr": null,
+ "author": {
+  "name": "Chenkai Mao",
+  "email": "chenkaim@openai.com"
+ },
+ "committed_at": "2026-06-12T07:40:24-07:00",
+ "date": "2026-06-12",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 95,
+   "deletions": 10
+  },
+  {
+   "path": "python/test/gluon/test_fpsan.py",
+   "status": "M",
+   "additions": 9,
+   "deletions": 8
+  },
+  {
+   "path": "python/test/unit/cuda/test_libdevice_cuda.py",
+   "status": "M",
+   "additions": 208,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/fpsan.mlir",
+   "status": "M",
+   "additions": 48,
+   "deletions": 7
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 360,
+  "deletions": 25
+ },
+ "body_excerpt": "## Summary\n\nThis PR recognizes selected FP32 CUDA libdevice calls as semantic\naliases of their Triton language operations under FPSan. Calls in each\nrow below now produce the same FPSan payload:\n\n| Triton operation | CUDA libdevice call | CUDA symbol |\n| --- | --- | --- |\n| `tl.exp` | `libdevice.fast_expf` | `__nv_fast_expf` |\n| `tl.exp2` | `libdevice.exp2` | `__nv_exp2f` |\n| `tl.log` | `libdevice.log` | `__nv_logf` |\n| `tl.log2` | `libdevice.log2` | `__nv_log2f` |\n| `tl.sin` | `libdevice.sin` | `__nv_sinf` |\n| `tl.cos` | `libdevice.cos` | `__nv_cosf` |\n| `tl.rsqrt` | `libdevice.rsqrt` | `__nv_rsqrtf` |\n| `tl.erf` | `libdevice.erf` | `__nv_erff` |\n| `tl.floor` | `libdevice.floor` | `__nv_floorf` |\n| `tl.ceil` | `libdevice.ceil` | `__nv_ceilf` |\n| `tl.sqrt_rn` | `libdevice.sqrt_rn` | `__nv_fsqrt_rn` |\n| `tl.div_rn` | `libdevice.div_rn` | `__nv_fdiv_rn` |\n| `tl.fma` | `libdevice.fma` | `__nv_fmaf` |\n\nFPSan models the intended floating-point computation rather than backend\ndetails such as flush-to-zero behavior. These aliases may therefore\nshare an FPSan payload even when their native results differ for\nsubnormal inputs or outputs.\n\nKnown symbols map directly to their FPSan transforms",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[FPSAN] Recognize equivalent CUDA libdevice operations",
+  "base": "main",
+  "merge_commit_sha": "284f84f64d13409484a5673766343d51e4effaa4",
+  "labels": [],
+  "body": "## Summary\n\nThis PR recognizes selected FP32 CUDA libdevice calls as semantic aliases of their Triton language operations under FPSan. Calls in each row below now produce the same FPSan payload:\n\n| Triton operation | CUDA libdevice call | CUDA symbol |\n| --- | --- | --- |\n| `tl.exp` | `libdevice.fast_expf` | `__nv_fast_expf` |\n| `tl.exp2` | `libdevice.exp2` | `__nv_exp2f` |\n| `tl.log` | `libdevice.log` | `__nv_logf` |\n| `tl.log2` | `libdevice.log2` | `__nv_log2f` |\n| `tl.sin` | `libdevice.sin` | `__nv_sinf` |\n| `tl.cos` | `libdevice.cos` | `__nv_cosf` |\n| `tl.rsqrt` | `libdevice.rsqrt` | `__nv_rsqrtf` |\n| `tl.erf` | `libdevice.erf` | `__nv_erff` |\n| `tl.floor` | `libdevice.floor` | `__nv_floorf` |\n| `tl.ceil` | `libdevice.ceil` | `__nv_ceilf` |\n| `tl.sqrt_rn` | `libdevice.sqrt_rn` | `__nv_fsqrt_rn` |\n| `tl.div_rn` | `libdevice.div_rn` | `__nv_fdiv_rn` |\n| `tl.fma` | `libdevice.fma` | `__nv_fmaf` |\n\nFPSan models the intended floating-point computation rather than backend details such as flush-to-zero behavior. These aliases may therefore share an FPSan payload even when their native results differ for subnormal inputs or outputs.\n\nKnown symbols map directly to their FPSan transforms through shared unary, binary, and ternary adapters. Unrecognized externs continue to use the existing variadic fallback, which combines all operand payloads with a stable hash of the external symbol.\n\n## Deliberately distinct operations\n\nThe following approximate CUDA functions are **not** considered equivalent to their corresponding `tl.*` operations and continue to use symbol-derived fallback tagging:\n\n- `libdevice.fast_sinf` versus `tl.sin`\n- `libdevice.fast_cosf` versus `tl.cos`\n- `libdevice.fast_logf` versus `tl.log`\n- `libdevice.fast_log2f` versus `tl.log2`\n\n`libdevice.fast_expf` is the exception: this PR intentionally treats it as the FPSan semantic equivalent of `tl.exp`.\n\n## Scope\n\nThis PR is limited to the FP32 CUDA symbols listed above. CUDA libdevice exposes many additional operations that are not classified here; they retain the default external-symbol payload. FP64 symbols, alternative rounding-mode variants, and non-CUDA libraries such as AMD OCML are also out of scope.\n\n## Testing\n\n- `python/test/unit/cuda/test_libdevice_cuda.py` checks FPSan payload equality for every recognized `tl.*`/libdevice pair above and checks that the four approximate fast operations remain distinct.\n- `test/TritonGPU/fpsan.mlir` checks both recognized dispatch and the default unknown-symbol fallback for unary, binary, and ternary externs, plus the mixed-type fallback.\n- `python/test/gluon/test_fpsan.py` checks the semantic FMA payload for `__nv_fmaf` while retaining generic variadic-tag expectations for unrecognized externs.\n\n# New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n- [x] I have written a PR description following these rules.\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n- [x] I have added tests under `/python/test` and updated `/test/TritonGPU/fpsan.mlir`.\n- [x] The `lit` test update follows the FileCheck best practices, including keeping the check minimal.\n",
+  "body_excerpt": "## Summary\n\nThis PR recognizes selected FP32 CUDA libdevice calls as semantic aliases of their Triton language operations under FPSan. Calls in each row below now produce the same FPSan payload:\n\n| Triton operation | CUDA libdevice call | CUDA symbol |\n| --- | --- | --- |\n| `tl.exp` | `libdevice.fast_expf` | `__nv_fast_expf` |\n| `tl.exp2` | `libdevice.exp2` | `__nv_exp2f` |\n| `tl.log` | `libdevice.log` | `__nv_logf` |\n| `tl.log2` | `libdevice.log2` | `__nv_log2f` |\n| `tl.sin` | `libdevice.sin` | `__nv_sinf` |\n| `tl.cos` | `libdevice.cos` | `__nv_cosf` |\n| `tl.rsqrt` | `libdevice.rsqrt` | `__nv_rsqrtf` |\n| `tl.erf` | `libdevice.erf` | `__nv_erff` |\n| `tl.floor` | `libdevice.floor` | `__nv_floorf` |\n| `tl.ceil` | `libdevice.ceil` | `__nv_ceilf` |\n| `tl.sqrt_rn` | `libdevice.sqrt_rn` | `__nv_fsqrt_rn` |\n| `tl.div_rn` | `libdevice.div_rn` | `__nv_fdiv_rn` |\n| `tl.fma` | `libdevice.fma` | `__nv_fmaf` |\n\nFPSan models the intended floating-point computation rather than backend details such as flush-to-zero behavior. These aliases may therefore share an FPSan payload even when their native results differ for subnormal inputs or outputs.\n\nKnown symbols map directly to their FPSan transforms through shared unary, binary, and ternary adapters. Unrecognized externs continue to use the existing variadic fallback, which combines all operand payloads with a stable hash of the external symbol.\n\n## Deliberately distinct operations\n\nThe following approximate CUDA functions are **not** consider",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0002",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:39Z",
+ "card": {
+  "summary": "在 FpSanitizer 中把选定的 FP32 CUDA libdevice 调用识别为对应 Triton 语言操作的语义等价别名，使其产生相同的 FPSan payload。",
+  "changes": [
+   "在 FpSanitizer.cpp 中新增 fpsanFma 函数及一元、二元、三元共享适配器，将 libdevice.fast_expf、__nv_logf、__nv_fmaf 等已知符号映射到对应 tl.* 操作的 FPSan 变换。",
+   "新增 hasFp32Signature 检查，仅对 FP32 签名的外部调用做别名匹配，未识别的 extern 仍走基于符号哈希的 variadic fallback。",
+   "新增 test_libdevice_cuda.py 及更新 test/TritonGPU/fpsan.mlir、test_fpsan.py，覆盖识别的分派、默认 fallback 及 fast_sinf 等近似函数保持区分的行为。"
+  ],
+  "layers": [
+   "instrument",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

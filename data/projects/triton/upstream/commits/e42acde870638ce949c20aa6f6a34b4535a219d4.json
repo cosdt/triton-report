@@ -1,0 +1,80 @@
+{
+ "sha": "e42acde870638ce949c20aa6f6a34b4535a219d4",
+ "title": "[triton_kernels] Optimize matmul metadata metrics (#10150)",
+ "desc": "Optimize matmul metadata metrics",
+ "area": "triton_kernels",
+ "areas": [
+  "triton_kernels"
+ ],
+ "type": null,
+ "pr": 10150,
+ "backport_pr": null,
+ "author": {
+  "name": "Jade Nie",
+  "email": "qnie@openai.com"
+ },
+ "committed_at": "2026-04-29T08:28:05+00:00",
+ "date": "2026-04-29",
+ "files": [
+  {
+   "path": "python/triton_kernels/bench/bench_matmul_metadata.py",
+   "status": "A",
+   "additions": 152,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/tests/test_matmul_metadata.py",
+   "status": "A",
+   "additions": 145,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/_common.py",
+   "status": "M",
+   "additions": 115,
+   "deletions": 6
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 412,
+  "deletions": 6
+ },
+ "body_excerpt": "",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[triton_kernels] Optimize matmul metadata metrics",
+  "base": "main",
+  "merge_commit_sha": "e42acde870638ce949c20aa6f6a34b4535a219d4",
+  "labels": [],
+  "body": "## Why\n\nProton's Triton hook needs matmul launch metadata to report `flops*` and `bytes` without CPU syncs. For ragged matmuls, the existing no-sync metadata path computed those values through several small Torch GPU ops over `slice_sizes`.\n\nThat path is numerically correct, but it adds avoidable metadata overhead. This PR keeps the same reported metadata values while reducing the ragged matmul no-sync path to one small Triton counter kernel per profiled launch.\n\n## What is included\n\n- Adds `_matmul_flops_and_bytes_from_slices_kernel`.\n- Uses it in the no-sync ragged matmul launch metadata path.\n- Loops over `slice_sizes` in capped chunks (`BLOCK_SIZE <= 1024`) so large slice counts are handled correctly.\n- Keeps the synchronous launch metadata path unchanged.\n- Adds correctness coverage for M-ragged, K-ragged, K-ragged-with-`OutAcc`, and a large-slice-count case that exercises the multi-chunk loop.\n- Adds `python/triton_kernels/bench/bench_matmul_metadata.py` for old-vs-new metadata timing.\n\nThis PR is intentionally matmul-only. The Proton graph-safety support is tracked separately in:\n\n- https://github.com/triton-lang/triton/pull/10131\n\n## Metadata microbenchmark\n\nRepresentative output from `python/triton_kernels/bench/bench_matmul_metadata.py --iters 200 --warmup 10` on the current PR SHA `5a3354095a288f206c47c7234689279d3398cbce`:\n\n```csv\nmode,n_slices,max_slice_size,active_fraction,old_gpu_us,new_gpu_us,gpu_speedup,old_wall_us,new_wall_us,wall_speedup\nragged_m,256,256,0.8,136.131,28.020,4.86,136.620,28.262,4.83\nragged_k,256,256,0.8,89.660,29.318,3.06,89.899,29.490,3.05\n```\n\nBefore this PR, the metadata path launched several Torch kernels such as `aten.mul`, `aten.sum`, `aten.add`, `aten._to_copy`, and `aten.gt`. After this PR, the ragged matmul metadata path uses one `_matmul_flops_and_bytes_from_slices_kernel`.\n\n## Test plan\n\nPre-push/static checks:\n\n```bash\npython3 -m pre_commit run --from-ref 31db1189656b944a131bf60206cc2a9046aef072 --to-ref HEAD --hook-stage pre-push\ngit diff --check\npython3 -m py_compile \\\n  python/triton_kernels/triton_kernels/matmul_details/_common.py \\\n  python/triton_kernels/tests/test_matmul_metadata.py \\\n  python/triton_kernels/bench/bench_matmul_metadata.py\n```\n\nCorrectness:\n\n```bash\npython3 -m pytest -q python/triton_kernels/tests/test_matmul_metadata.py\n# 4 passed in 2.61s\n```\n\nBenchmark:\n\n```bash\npython3 python/triton_kernels/bench/bench_matmul_metadata.py --iters 200 --warmup 10\n```\n",
+  "body_excerpt": "## Why\n\nProton's Triton hook needs matmul launch metadata to report `flops*` and `bytes` without CPU syncs. For ragged matmuls, the existing no-sync metadata path computed those values through several small Torch GPU ops over `slice_sizes`.\n\nThat path is numerically correct, but it adds avoidable metadata overhead. This PR keeps the same reported metadata values while reducing the ragged matmul no-sync path to one small Triton counter kernel per profiled launch.\n\n## What is included\n\n- Adds `_matmul_flops_and_bytes_from_slices_kernel`.\n- Uses it in the no-sync ragged matmul launch metadata path.\n- Loops over `slice_sizes` in capped chunks (`BLOCK_SIZE <= 1024`) so large slice counts are handled correctly.\n- Keeps the synchronous launch metadata path unchanged.\n- Adds correctness coverage for M-ragged, K-ragged, K-ragged-with-`OutAcc`, and a large-slice-count case that exercises the multi-chunk loop.\n- Adds `python/triton_kernels/bench/bench_matmul_metadata.py` for old-vs-new metadata timing.\n\nThis PR is intentionally matmul-only. The Proton graph-safety support is tracked separately in:\n\n- https://github.com/triton-lang/triton/pull/10131\n\n## Metadata microbenchmark\n\nRepresentative output from `python/triton_kernels/bench/bench_matmul_metadata.py --iters 200 --warmup 10` on the current PR SHA `5a3354095a288f206c47c7234689279d3398cbce`:\n\n```csv\nmode,n_slices,max_slice_size,active_fraction,old_gpu_us,new_gpu_us,gpu_speedup,old_wall_us,new_wall_us,wall_speedup\nragged_m,256,256,0.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0078",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:12Z",
+ "card": {
+  "summary": "优化 triton_kernels 中 ragged matmul 无 CPU 同步的元数据路径，用一个小的 Triton kernel 替代多个 Torch 小算子计算 flops 和 bytes。",
+  "changes": [
+   "在 matmul_details/_common.py 新增 _matmul_flops_and_bytes_from_slices_kernel，并用于无同步的 ragged matmul launch 元数据路径",
+   "按 BLOCK_SIZE <= 1024 分块循环遍历 slice_sizes 以支持大量 slice 的情形",
+   "新增 bench/bench_matmul_metadata.py 基准和 test_matmul_metadata.py 正确性测试（M-ragged、K-ragged 等场景）"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

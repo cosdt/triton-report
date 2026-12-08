@@ -1,0 +1,5590 @@
+{
+ "range": "v3.7.0..v3.8.0",
+ "project": "triton",
+ "frozen": true,
+ "generated_at": "2026-12-08T13:14:27Z",
+ "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+ "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+ "total_commits": 819,
+ "features": [
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0001",
+   "name": "ConSan 并发 sanitizer 持续演进",
+   "what": "持续演进上游 ConSan 并发 sanitizer：补齐 multi-CTA、TMA 各变体、CLC、mbarrier expect/init 状态建模、NaN 预填充等检测能力，并大幅优化其编译时间、重构出厂商 target hooks、为 AMD gfx1250 提供初始支持。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "插桩与 sanitizer",
+    "NVIDIA 后端",
+    "编译 pass",
+    "IR 定义"
+   ],
+   "areas": [
+    "CONSAN",
+    "NFC",
+    "TRITONGPU",
+    "AMD",
+    "BACKEND",
+    "SANITIZERS"
+   ],
+   "first_seen": "2026-02-04",
+   "last_seen": "2026-06-12",
+   "confidence": 0.97,
+   "one_thing": "是",
+   "commit_count": 26,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0002",
+   "name": "FpSan 浮点 sanitizer 落地",
+   "what": "落地 FpSan 浮点 sanitizer：通过 TritonInstrument 的 FpSanitizer pass 把浮点 op（含 dot/wgmma/tcgen05/scaled/batched MMA、libdevice、exp/sin/cos 等）替换为整数语义等价实现，并在 AMD/NVIDIA 后端启用。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "FpSan 本身昇腾不接入（不接入上游 sanitizer），但 #9714 在 bin/RegisterTritonDialects.h、#10232/#10466 在 lib/Dialect/Triton/IR/Ops.cpp 有改动，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，合入时要 rebase patch；#10466 把 dot 的 verifyDims 上移到 DotOpInterface 并新增 tti.dot_i8 op，需确认昇腾 TritonToLinalg 等使用 dot op 的代码在接口变化后仍能编译。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "插桩与 sanitizer",
+    "NVIDIA 后端",
+    "编译 pass",
+    "IR 定义"
+   ],
+   "areas": [
+    "FPSAN",
+    "AMD"
+   ],
+   "first_seen": "2026-02-06",
+   "last_seen": "2026-06-17",
+   "confidence": 0.99,
+   "one_thing": "是",
+   "commit_count": 35,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0003",
+   "name": "GSan（GlobalSanitizer）能力建设",
+   "what": "为上游 GSan（GlobalSanitizer）从零补齐核心能力：tl.load/store、atomic、TMA/cp.async、AsyncTMAReduce 的插桩 pass 与设备端运行库，hook PyTorch 分配器的 shadow memory 分配器，以及 symmetric memory / fabric handle 导出和多节点支持。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "GSan 本身昇腾不接入（python/triton/experimental/gsan、TritonInstrument pass、TritonInstrumentToLLVM、Allocation 分析昇腾都不用），#9832 只是在 TritonGPUToLLVM 侧新增 AxisInfo 传参、AxisInfo 接口本身没变；但 #9829 改了顶层 CMakeLists.txt，而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "插桩与 sanitizer",
+    "NVIDIA 后端",
+    "编译 pass",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "GSAN",
+    "LLVM"
+   ],
+   "first_seen": "2026-03-04",
+   "last_seen": "2026-06-18",
+   "confidence": 0.98,
+   "one_thing": "是",
+   "commit_count": 17,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0004",
+   "name": "AMD gfx1250 TDM（Tensor Descriptor）异步加载体系",
+   "what": "为 AMD gfx1250 建立完整的 TDM tensor-descriptor 异步读写体系（op 定义、Gluon API、lowering、流水化接入）。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 third_party/amd 的 TritonAMDGPUToLLVM/Transforms/Dialect、Gluon gfx1250 API 和 AMD driver，昇腾不接入 AMD 后端和 Gluon；#10157 对 tt.descriptor_gather/scatter 索引类型放宽到 i16/i32 是向后兼容的 IR 定义变化，昇腾无相关处理，不需要适配。区间内的回退（#10558）只针对 #10372，且校验已在 #10568 重新落地。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "IR 定义",
+    "Gluon",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD",
+    "GFX1250",
+    "GLUON",
+    "NFC",
+    "BACKEND",
+    "TDM"
+   ],
+   "first_seen": "2026-02-04",
+   "last_seen": "2026-06-20",
+   "confidence": 0.97,
+   "one_thing": "是",
+   "commit_count": 40,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0005",
+   "name": "AMD 分区共享内存编码（PartitionedSharedEncodingAttr）",
+   "what": "为 AMD gfx1250 落地 PartitionedSharedEncodingAttr：把张量沿某一维拆成多个独立 shared memory 分配以消解 LDS 分区冲突，并完成 LLVM lowering、GEMM 端到端与 memdesc_subslice 支持。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 TritonGPU 的 IR/lowering（lib/Conversion、lib/Dialect/TritonGPU）、AMD 专属 TritonAMDGPUToLLVM 与 Gluon gfx1250 布局；昇腾没有 ttgir 阶段、不接入 Gluon，Allocation/Membar 分析昇腾也不用。Allocation 的 getBufferIds 拆分和 AxisInfo 无关，昇腾 BlockAuto 只用 AxisInfo；diff 中出现的符号昇腾代码里都没有真实上游调用点（同名多为昇腾自己的字段）。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "IR 定义",
+    "编译 pass",
+    "Gluon"
+   ],
+   "areas": [
+    "AMD",
+    "GFX1250",
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-04",
+   "last_seen": "2026-06-01",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 7,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0006",
+   "name": "AMD scaled WMMA / MFMA 微缩放矩阵乘支持",
+   "what": "为 AMD gfx1250/gfx942 打通微缩缩放矩阵乘（scaled WMMA/MFMA），包括 FP4/FP8、32x16 非对称与转置、scaleFactor=16 与 E4M3 scale、CGA layout 及一批 gfx942 分解路径修复。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "除 AMD 专属后端与 Gluon 外，#9561 改了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc、python/triton/language/semantic.py（新增 DotScaledOp::deduceScaleFactor 与 scale shape 校验），昇腾的 TritonToLinalg 自己转换 DotScaledOp（getAScale/getBScale 等），需要 rebase patch 并确认新的 scaleFactor 推断与校验在昇腾路径下的行为。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "IR 定义",
+    "Gluon",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD",
+    "GFX1250",
+    "BACKEND",
+    "GLUON",
+    "NFC",
+    "WMMA"
+   ],
+   "first_seen": "2026-02-05",
+   "last_seen": "2026-06-16",
+   "confidence": 0.91,
+   "one_thing": "是",
+   "commit_count": 18,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0007",
+   "name": "AMD 软件流水与 Warp Pipeliner / BlockPingPong 改进",
+   "what": "持续改进 AMD 后端的软件流水与 Warp Pipeliner / BlockPingPong：新增 flat pipeline、谓词化 descriptor load 流水化、跨 pipeline 冗余 barrier 消除，并修复 SWP 崩溃、async wait 计数、BlockPingPong 重排等多处正确性问题。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动落在 AMD 专属目录（third_party/amd/...、TritonAMDGPUTransforms、TritonAMDGPUToLLVM、Gluon AMD 流水线）及其测试，昇腾不运行这些 pass；diff 中出现的共享符号（AxisInfo、getBackwardSlice 等）在昇腾代码里只是同名调用，本次并未改动其定义。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass",
+    "Gluon"
+   ],
+   "areas": [
+    "AMD",
+    "GFX1250"
+   ],
+   "first_seen": "2026-03-03",
+   "last_seen": "2026-06-16",
+   "confidence": 0.94,
+   "one_thing": "是",
+   "commit_count": 9,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0008",
+   "name": "AMD buffer 偏移拆分到 SGPR soffset 与 Uniformity 分析",
+   "what": "在 AMD 后端 lowering 阶段引入 Uniformity 分析，把 wave-uniform 的 buffer 偏移拆到 SGPR soffset 以缩小循环，并随后连续收紧 AnnotateBufferOpSplitSafety 的安全性判定，修复误编译。",
+   "category": "perf",
+   "verdict": "需要适配",
+   "verdict_reason": "#10362 新增 pass 并接入 RegisterTritonDialects.h / bin 下的注册文件，该文件被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，rebase 3.8 时 patch 会冲突；功能本身只在 AMD lowering 路径，昇腾不运行。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-05-30",
+   "last_seen": "2026-06-23",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 5,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0009",
+   "name": "AMD CanonicalizePointers pass 改进",
+   "what": "持续修复 AMD 后端 CanonicalizePointers pass：正确处理 scf.if / arith.select 分支 base pointer 不一致、单侧 fat pointer、多前驱块以及张量条件下的指针 select。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "四个 PR 全部只改 third_party/amd/lib/TritonAMDGPUTransforms 下的 CanonicalizePointers.cpp 及 test/TritonGPU/amd 的测试，是 AMD 专属 pass；昇腾不使用 TritonAMDGPUTransforms，diff 中的 fatPtrs/FatPtrAttrs/convertedBlocks 等符号在昇腾代码中也没有出现，昇腾自己的 TritonMemoryAccess 与它无关。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-03-13",
+   "last_seen": "2026-06-10",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0010",
+   "name": "AMD ConvertToBufferOps 改进",
+   "what": "AMD 后端 ConvertToBufferOps pass 支持可证明安全的 64 位偏移（截断为 32 位用 buffer 指令），并修复由此引入的 SSA dominance 违规。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 third_party/amd/lib/TritonAMDGPUTransforms 的 ConvertToBufferOps.cpp 及其 AMD lit 测试，是 AMD 专属后端 pass，昇腾不编译也不运行；diff 中的 canUseBufferOps、truncateOffsetToI32、isByteOffsetSmallerThan2GB 等符号在昇腾代码里均无出现，昇腾 patch 也未修改相关文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-03-06",
+   "last_seen": "2026-04-13",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0011",
+   "name": "AMD OptimizeBufferOpPtr pass",
+   "what": "AMD 后端新增 OptimizeBufferOpPtr pass，把循环中 buffer 操作的地址增量从 offset 计算转移到 base pointer，减少重复计算与寄存器压力。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-02-19",
+   "last_seen": "2026-02-19",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0012",
+   "name": "AMD shuffleXor / convert-layout 代码生成重构",
+   "what": "重构 AMD 后端 shuffleXor 与基于 v_perm 的 convert_layout lowering（支持 broadcast、指针类型、非 2 的幂 mask、与算术融合），并修复/简化 getTranspositionSelectors。",
+   "category": "refactor",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 third_party/amd 的 Utility.cpp/TargetUtils.h 与 lib/Conversion/TritonGPUToLLVM 的 AMD lowering，昇腾都不走；lib/Analysis/Utility.cpp 中 getTranspositionSelectors/nPack 的修改不属于 AxisInfo 接口，昇腾 DynamicCVPipeline 只使用 Analysis/Utility.h 的其他工具，且无 Ascend patch 涉及的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass",
+    "Gluon"
+   ],
+   "areas": [
+    "AMD",
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-09",
+   "last_seen": "2026-05-29",
+   "confidence": 0.94,
+   "one_thing": "是",
+   "commit_count": 6,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0013",
+   "name": "AMD 向量打包（v_pk_*）与归约代码生成优化",
+   "what": "在 AMD 后端利用 v_pk_* 打包指令优化 f32/bf16 元素级算术的代码生成，并把 f32 向量化 reduction 路径扩展到 CDNA2/3/4。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动位于 third_party/amd/lib/TritonAMDGPUToLLVM 的 AMD TargetInfo、ElementwiseOpToLLVM 和 AMD 归约 lowering，属于 AMD 专属后端路径，昇腾不编译也不运行；昇腾代码中没有出现这些改动的符号，也没有被 Ascend patch 修改的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD",
+    "GFX1250"
+   ],
+   "first_seen": "2026-02-19",
+   "last_seen": "2026-05-01",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0014",
+   "name": "AMD 浮点（含 FP8/FP4）转换 lowering 重构与修复",
+   "what": "重构并修复 AMD 后端 tt.fp_to_fp 的 LLVM lowering（抽出 ConvertFpCastOpToLLVM、引入 ConverterInterface 层次、GFX950 向量化 fp32→fp16、bf16 RTZ v_perm 打包，并修复 gfx1250 fp8 fnuz/opsel 与标量崩溃）。",
+   "category": "refactor",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动都在 third_party/amd/lib/TritonAMDGPUToLLVM 及其测试里，昇腾不使用 AMD 后端的 lowering；diff 中的符号（ROCDL、ISAFamily、TritonLLVMOpBuilder 等）昇腾代码里没有调用点，也没有被 Ascend patch 修改的上游文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端"
+   ],
+   "areas": [
+    "AMD",
+    "GFX1250",
+    "NFC",
+    "REFACTOR"
+   ],
+   "first_seen": "2026-02-16",
+   "last_seen": "2026-06-23",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 8,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0015",
+   "name": "AMD InThreadTranspose 启用扩展",
+   "what": "把 AMD 的 InThreadTranspose pass 默认启用范围从 gfx942 扩展到 gfx1201 和 RDNA3/3.5（gfx110x/115x），让 WMMA/MFMA 操作数用宽 ds_load_b128 读 LDS。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动只在 AMD 后端的 compiler.py 启用判断和 test/TritonGPU/amd 的测试里，符号 use_in_thread_transpose 在昇腾代码中没有出现；昇腾不运行 InThreadTranspose pass，也没有 patch 修改这些文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-05-01",
+   "last_seen": "2026-05-27",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0016",
+   "name": "AMD padded/分区 shared layout 启发式统一",
+   "what": "统一并完善 AMD gfx9/gfx1250/CDNA4 的 padded shared layout 启发式（async copy 与 TDM 共用 composePaddedLayout），并把 CDNA4 推导暴露给 Gluon。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 third_party/amd 的 TritonAMDGPUTransforms、Gluon 绑定（gluon_ir.cc、python/triton/experimental/gluon）和 AMD lit 测试里；昇腾不接入 AMD 后端和 Gluon，diff 里的符号（composePaddedLayout、PaddedSharedEncodingAttr、getPaddedEncodingForDotOp 等）在昇腾代码中都没有调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass",
+    "Gluon",
+    "前端语言"
+   ],
+   "areas": [
+    "AMD",
+    "BACKEND",
+    "GFX9",
+    "GLUON"
+   ],
+   "first_seen": "2026-02-05",
+   "last_seen": "2026-05-27",
+   "confidence": 0.93,
+   "one_thing": "是",
+   "commit_count": 9,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0017",
+   "name": "AMD gfx11 True16 支持的启停",
+   "what": "在 AMD 后端反复启停 gfx11 的 True16/real-true16 target 特性开关（先禁用、再启用、再禁用），最终状态为禁用。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "三个 PR 全部只改 third_party/amd/backend/compiler.py 里的 AMD gfx11 target_features 与 assemble_amdgcn 调用，昇腾不使用 AMD 后端，diff 里的 target_features、disable_real_true16_feature、assemble_amdgcn 在昇腾代码中均无调用点，也没有 patch 冲突文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-02-13",
+   "last_seen": "2026-06-07",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0018",
+   "name": "AMD gfx1250 LLVM expert scheduler 与 SGPR preload",
+   "what": "在 AMD gfx1250 上启用 LLVM expert scheduling（coexec scheduler），因回归回退 SGPR preload，并留下可禁用 expert scheduling 的 knob。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 third_party/amd/backend/compiler.py 的 AMD 专属编译选项和 knobs.py 新增的 knobs.amd 专属开关，昇腾不使用 AMD 后端，也不需要同步上游新增的 AMD knob。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "AMD",
+    "GFX1250"
+   ],
+   "first_seen": "2026-06-08",
+   "last_seen": "2026-06-16",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0019",
+   "name": "AMD 后端 VectorCombinePass 开关",
+   "what": "在 AMD 后端禁用 LLVM VectorCombinePass，中途因 LLVM 更新回滚，随后重新落地。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动只影响 third_party/amd/backend/compiler.py 的调用和 llvm.cc 中 optimize_module 的 AMD 专用可选参数（disable_vector_combine），昇腾 backend/compiler.py 调 optimize_module 时不涉及该参数，符号对照也显示昇腾没有这些符号的调用点；llvm.cc 不在 Ascend patch 修改范围内。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "构建与 CI",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-05-11",
+   "last_seen": "2026-06-08",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0020",
+   "name": "AMD gfx9 异步同步迁移到 asyncmark",
+   "what": "在 AMD CDNA3/CDNA4 上把 buffer_load_to_lds 的同步从 no-alias workaround 迁移为 asyncmark/wait_asyncmark，并恢复基于 token 的异步等待计数推导以修复性能回退。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 AMD 专属后端（third_party/amd、ROCDL intrinsic、TargetInfo::useAsyncMarks）和 TritonGPU 的 Pipeline/BlockPingpong/WGMMAPipeline pass；昇腾没有 ttgir 阶段也不运行这些 pass，虽触及 ModuleAxisInfoAnalysis 但只是改为 optional 惰性构造，昇腾 BlockAuto/Analysis.cpp 直接构造该分析的用法不受影响。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD",
+    "GFX9"
+   ],
+   "first_seen": "2026-02-27",
+   "last_seen": "2026-05-05",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0021",
+   "name": "AMD GCN5.1 (gfx906) 目标支持",
+   "what": "为 AMD 后端新增 GCN5.1 / gfx906 目标支持，补齐该架构在 lowering 中的识别。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 third_party/amd（TritonAMDGPUToLLVM 的 TargetUtils.h / TargetInfo.cpp）和 AMD 的 lit 测试里，涉及的 ISAFamily、getIsaVersion 等符号昇腾代码中没有调用点，昇腾也不接入 AMD 后端。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-03-06",
+   "last_seen": "2026-03-06",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0022",
+   "name": "HIP libdevice 与 tl.extra.hip 内建函数补齐",
+   "what": "补齐 AMD HIP 侧内建函数：tl.extra.hip 新增 num_threads/num_warps/smid，HIP libdevice 新增 clz/popc，与 CUDA 侧对齐。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "两个 PR 只改 third_party/amd/language/hip（utils.py、libdevice.py、__init__.py）和 AMD 运行的单元测试；昇腾不接入 AMD 后端，diff 中的符号（s_getreg_b32、__ockl_* 等）在昇腾代码里没有出现。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "前端语言"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-03-06",
+   "last_seen": "2026-06-17",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0023",
+   "name": "AMD llvm_fn_attrs 编译选项",
+   "what": "AMD 后端新增 llvm_fn_attrs 编译选项，允许在 kernel 级别附加 LLVM 函数属性。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动主体是 AMD 专属后端（third_party/amd/backend/compiler.py）的新编译选项；上游 llvm.cc 只是扩展了 add_fn_attr 绑定以支持无值属性，昇腾代码没有 add_fn_attr/llvm_fn_attrs 的调用点，ir.cc 被 patch 修改但 llvm.cc 不在 patch 清单中，昇腾行为不受影响。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "AMD"
+   ],
+   "first_seen": "2026-05-27",
+   "last_seen": "2026-05-27",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0024",
+   "name": "AMD 整数范围分析改进",
+   "what": "改进 AMD 后端 TritonIntegerRangeAnalysis：修复 tripCount 判断错误，并新增 setPidBound 支持自定义 PID 上界以提高范围推断精度。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 third_party/amd 下的 AMD 专属 RangeAnalysis 及其 lit 测试中，昇腾不使用 AMD 后端的整数范围分析，也没有 Ascend patch 涉及这些文件；昇腾唯一依赖的上游分析是 AxisInfo，本特性未触及。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "编译 pass"
+   ],
+   "areas": [
+    "AMD",
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-05",
+   "last_seen": "2026-03-25",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0025",
+   "name": "AxisInfoAnalysis 改进与开放扩展",
+   "what": "改进 AxisInfo 分析（ReshapeOp 支持、有符号常量/移位/SelectOp 正确性修复、全局可除性），并把 AxisInfoAnalysis 类暴露到头文件供第三方后端继承扩展。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "#9736 把 AxisInfoAnalysis 移入 AxisInfo.h 并移除旧的 addVisitors/回调机制，而昇腾 lib/BlockAuto/Analysis.cpp 直接使用 ModuleAxisInfoAnalysis、DataFlowSolver 并重写 visitOperation 等来扩展分析，必须改为继承 triton::AxisInfoAnalysis 的新方式；#9736 标记为破坏性变更。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "AMD 后端",
+    "IR 定义",
+    "Gluon"
+   ],
+   "areas": [
+    "AXISINFO",
+    "AMD",
+    "CANONICALIZE",
+    "ANALYSIS",
+    "AXISANALYSIS"
+   ],
+   "first_seen": "2026-03-09",
+   "last_seen": "2026-06-11",
+   "confidence": 0.88,
+   "one_thing": "是",
+   "commit_count": 7,
+   "adapt_level": "medium",
+   "adapt_reason": "interface",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0026",
+   "name": "block pointer 移除 IR 支持、改为纯前端实现",
+   "what": "把 block pointer 从 IR 支持改为纯前端（tensor of pointers）实现，并删除 tt.ptr<tensor<>> 相关 op/类型/低通与 pass，同时给 tl.make_block_ptr 加弃用警告。",
+   "category": "api",
+   "verdict": "需要适配",
+   "verdict_reason": "#9668 删除了 tt.ptr<tensor<>>、TT_MakeTensorPtrOp/AdvanceOp 和 triton-rewrite-tensor-pointer pass，并改了 TritonTypes.td、Ops.cpp、Traits.cpp、Combine.cpp、ir.cc、core.py、semantic.py、interpreter.py——这些全是昇腾 patch 直接修改的文件；且昇腾 make_ttir 在 compiler.py 里注册运行 rewrite_tensor_descriptor_to_pointer（即该 pass），lib/TritonToLinalg 里还有处理 cache_modifier/padding_option/DescriptorConverter 的 block ptr 相关逻辑。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "前端语言",
+    "IR 定义",
+    "编译 pass"
+   ],
+   "areas": [
+    "BLOCK_PTR"
+   ],
+   "first_seen": "2026-03-06",
+   "last_seen": "2026-03-09",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": "high",
+   "adapt_reason": "op",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0027",
+   "name": "@aggregate 类型系统增强",
+   "what": "为 @aggregate 增加 dataclass 式的 OOP 特性（字段继承、默认值、aggregate_replace、构造后不可变、默认 __init__），公开为 triton.aggregate / gluon.aggregate，并修复 Python 3.14 惰性注解失效问题。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "patch：改动落在被 Ascend patch 直接修改的上游文件 language/core.py、language/__init__.py、runtime/interpreter.py、runtime/jit.py 上，需要 rebase patch；feature 本身（aggregate、aggregate_replace、__annotate_func__ 等符号）在昇腾代码里没有调用点，昇腾不接入 Gluon，无需补实现。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "前端语言",
+    "Gluon",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "FRONTEND",
+    "LANGUAGE"
+   ],
+   "first_seen": "2026-02-11",
+   "last_seen": "2026-06-12",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 5,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0028",
+   "name": "constexpr 注解与解包改进",
+   "what": "改进 constexpr 机制：支持独立裸注解表达式（含 walrus、元组赋值），修复 constexpr 参数传 tuple 的元素级标注，把 constexpr 解包统一移到 core.py 层，并修复 wmma_scaled 标量 scale 解包崩溃。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "改动的 code_generator.py、core.py、semantic.py、jit.py 均被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；同时 #10322/#10451 改变了 code_generator 的注解与参数规范化行为，昇腾自己的 language/cann/extension/code_generator.py、tla/code_generator.py、backend/dtype_guard.py 等对 visit_Assign、_is_triton_value、_unwrap_if_constexpr 的调用需验证兼容。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "前端语言",
+    "Gluon",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "FRONTEND",
+    "GLUON",
+    "AMD"
+   ],
+   "first_seen": "2026-03-20",
+   "last_seen": "2026-06-09",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 5,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0029",
+   "name": "allowReorder reshape 的编码推断与校验",
+   "what": "让 allowReorder 的 reshape 始终推断 src/dst encoding 并在校验阶段禁止隐含跨线程/warp 的元素移动，中途回滚后重新落地。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "#9998 修改的 lib/Dialect/Triton/IR/Ops.cpp 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；且 reshape verifier 行为变化（allowReorder 不再跳过校验）会作用于昇腾侧的 ReshapeOp 验证，需验证昇腾 tla/MemOpConverter 生成的 allowReorder reshape 不被新校验拒绝。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "编译 pass",
+    "Gluon",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "RELAND"
+   ],
+   "first_seen": "2026-04-06",
+   "last_seen": "2026-04-15",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 5,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0030",
+   "name": "RemoveLayoutConversions 持续重构",
+   "what": "持续重构并修复 RemoveLayoutConversions pass：前向 layout 传播改为原地改写 encoding、改进 backward remat 的 slice 判定/代价模型/死 op 清理、修复 remat 状态过期导致的静默误编译，并容忍末尾 scf 清理不收敛。",
+   "category": "refactor",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "所有改动都在 lib/Dialect/TritonGPU/Transforms（RemoveLayoutConversions、Utility.cpp）及 test/TritonGPU，属于 ttgir 阶段的 TritonGPU pass；昇腾后端没有 ttgir 阶段、不运行这些 pass，diff 中的标识符（rewriteOp、existingRemats、getConvertCost 等）在昇腾代码里也没有调用点，涉及的 include/triton/Dialect/TritonGPU 头文件昇腾基本不依赖且未被 patch 修改。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "IR 定义"
+   ],
+   "areas": [
+    "BACKEND",
+    "RELAND",
+    "TRITONGPU"
+   ],
+   "first_seen": "2026-02-16",
+   "last_seen": "2026-06-23",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 10,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0031",
+   "name": "GenericLinearEncodingAttr 引入",
+   "what": "引入放宽的 GenericLinearEncodingAttr（支持 swizzled warp base 和非单射满射布局），分三步落地：定义属性并收紧校验、放开 local load/store lowering、允许置换矩阵布局的推断结果。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "这是 TritonGPU dialect（include/triton/Dialect/TritonGPU）里的 IR 定义变化；diff 中的符号（LinearLayout、GenericLinearEncodingAttr、toLinearEncoding 等）昇腾均无调用点，且昇腾不走 ttgir，但 TritonToGraph 的 TransposePointwiseReorderRule.cpp 包含 TritonGPU dialect 头文件，若该头文件/属性定义变化导致编译失败，需 rebase。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "编译 pass",
+    "Gluon",
+    "NVIDIA 后端"
+   ],
+   "areas": [],
+   "first_seen": "2026-04-23",
+   "last_seen": "2026-06-12",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": "medium",
+   "adapt_reason": "interface",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0032",
+   "name": "ConvertLayout / LinearLayout lowering 改进",
+   "what": "改进 convert_layout 与 LinearLayout 基础设施：swizzle 分析按目标 bank 数计算、lowering 代码质量优化、修复 CGA+slice、invertAndCompose 与转置 swizzle=0 NVMMA 布局的缺陷。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 lib/Tools/GenericSwizzling、lib/Conversion/TritonGPUToLLVM、TritonGPU dialect 的 NVMMA/CGA 布局和 AMD 后端 swizzle，昇腾没有 ttgir 阶段、不走这些 lowering 与 swizzle 分析；LinearLayout 相关符号在昇腾代码中没有调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "IR 定义",
+    "Gluon",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "BACKEND",
+    "LINEARLAYOUT",
+    "AMD",
+    "LAYOUTS",
+    "TRITONGPU"
+   ],
+   "first_seen": "2026-03-04",
+   "last_seen": "2026-06-03",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 6,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0033",
+   "name": "memdesc_reinterpret 语义收紧",
+   "what": "为 TritonGPU 的 memdesc_reinterpret 补 verifier 并收紧语义（大小、memory space、可变性一致，禁止 subview 重解释，允许改 rank，处理 padded 布局），同步调整 Gluon 的 _reinterpret API。",
+   "category": "api",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU、include/triton/Dialect/TritonGPU（MemDescReinterpretOp 的 verifier 与 Ops.cpp）、Gluon python API 和 AMD 测试；昇腾没有 ttgir 阶段、不接入 Gluon，TritonToGraph 仅 1 个文件包含 TritonGPU dialect 头且不受 verifier 逻辑影响，diff 中的符号（MemDescReinterpretOp、toLinearLayout 等）昇腾均无调用点，也没有被 patch 修改的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "Gluon",
+    "AMD 后端"
+   ],
+   "areas": [
+    "BACKEND",
+    "EZ",
+    "AMD"
+   ],
+   "first_seen": "2026-04-27",
+   "last_seen": "2026-05-19",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0034",
+   "name": "memdesc 切片与子视图放宽",
+   "what": "放宽 TritonGPU memdesc 切片（subslice）对 layout 的限制，允许在非 CTA 维切分，并允许跨 CTA 广播的 memdesc 做 subslice。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU/IR/Ops.cpp、lib/Conversion/TritonGPUToLLVM/Utility.cpp 及 TritonGPU/Gluon 测试；昇腾没有 ttgir 阶段，不运行 TritonGPU 的 IR 校验和 TritonGPUToLLVM lowering，也不接入 Gluon。diff 中的符号（getFreeVariableMasks、LinearLayout、sharedLayout 等）昇腾代码均未调用；logicalOffsets 只是昇腾自有模块的同名字段，不是上游接口。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "编译 pass",
+    "Gluon"
+   ],
+   "areas": [
+    "TRITONGPU",
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-19",
+   "last_seen": "2026-05-15",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0035",
+   "name": "CatOp 合法性约束与 verifier",
+   "what": "重写 CatOp 的合法性判断（按每线程非广播寄存器数一致），并为 tt.cat 新增校验操作数与结果元素数/encoding 兼容性的 verifier。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "#9996 在 DialectInferLayoutInterface 中新增纯虚函数 verifyCatOpEncodingCompatibility，昇腾 TritonToGraph 的 TransposePointwiseReorderRule.cpp 使用了该接口，且 include/triton/Dialect/Triton/TritonOps.td 与 lib/Dialect/Triton/IR/Ops.cpp 的改动落在被 Ascend patch 修改的 Ops.cpp 上，需要 rebase 并补纯虚函数实现。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "编译 pass"
+   ],
+   "areas": [],
+   "first_seen": "2026-04-15",
+   "last_seen": "2026-04-15",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": "medium",
+   "adapt_reason": "interface",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0036",
+   "name": "TMEM 布局与操作改进",
+   "what": "完善 NVIDIA Blackwell 的 Tensor Memory：TMEM layout 增加 block（CGA）维度、TMEMSubslice 改用 LinearLayout lowering、新增 TMEM barrier 插入 pass 与 alloc 下沉、MMA LHS 支持 fp4/fp8，并移除实验性 16x256 开关。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 lib/Dialect/TritonNvidiaGPU、include/triton/Dialect/TritonNvidiaGPU、TritonGPUToLLVM 的 TensorMemoryToLLVM lowering、Membar 分析和 Gluon blackwell 前端，昇腾没有 ttgir 阶段、不接入 Gluon 和 NVIDIA dialect；diff 里的符号（TensorMemoryEncodingAttr、CGAEncodingAttr、getLinearLayout 等）在昇腾代码里均无调用点，改动文件也没有被 Ascend patch 修改。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "IR 定义",
+    "编译 pass",
+    "Gluon"
+   ],
+   "areas": [
+    "BACKEND",
+    "NVIDIA",
+    "LAYOUTS",
+    "BLACKWELL",
+    "FOLLOWUP",
+    "GLUON"
+   ],
+   "first_seen": "2026-02-25",
+   "last_seen": "2026-06-18",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 9,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0037",
+   "name": "fp64 MMA 支持（MMAv2 原生 fp64 dot）",
+   "what": "让 fp64 dot 在 NVIDIA 上以原生 m8n8k4 MMAv2 指令运行（含 Hopper 复用 Ampere 路径、Blackwell 走 MMA 核心但不进 tcgen05），并修复 bitwidth=64 的 bank conflict。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 NVIDIA 专属的 MMAv2 lowering（third_party/nvidia）、TritonGPU IR 的 MMA 布局属性和 AccelerateMatmul/Utility 的矩阵乘加速判定里；昇腾没有 ttgir 阶段、不跑这些 pass，diff 里的符号（numMmaRets、tileBitWidthK、mmaStride 等）在昇腾代码中均无调用点，改动文件也没有被 Ascend patch 修改。Utility.cpp 的 isF64 相关改动只影响 tcgen05 加速判定，昇腾不运行该 pass。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "NVIDIA 后端",
+    "IR 定义"
+   ],
+   "areas": [
+    "BACKEND",
+    "TRITONGPU"
+   ],
+   "first_seen": "2026-03-30",
+   "last_seen": "2026-06-09",
+   "confidence": 0.96,
+   "one_thing": "是",
+   "commit_count": 5,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0038",
+   "name": "Prefetch pass 改进",
+   "what": "重构 TritonGPU Prefetch pass 的 Prefetcher 实现，为 mmav2 dot 重新启用预取，并把该 pass 限制在 sm_80 系列以修复其他架构的性能回退。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU/Transforms/Prefetch.cpp 和 third_party/nvidia/backend/compiler.py；昇腾后端没有 ttgir 阶段，不运行 add_prefetch，也不走 NVIDIA 后端，且这些文件没有被 Ascend patch 修改。diff 中的 CarriedArgs、createLoopArgs 等符号在昇腾代码中都没有出现。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "TRITONGPU"
+   ],
+   "first_seen": "2026-03-26",
+   "last_seen": "2026-04-03",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0039",
+   "name": "multi-CTA / cluster 支持扩展",
+   "what": "为 NVIDIA/AMD 后端扩展 multi-CTA（cluster）能力：cluster 感知的 Membar 与自动 cluster barrier、mbarrier arrive 广播语义、TMA/local gather/scatter 的 multi-CTA 支持及跨 CTA 访问优化。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动几乎全部落在昇腾不走的 TritonGPUToLLVM lowering、Membar/Allocation 分析、TritonNvidiaGPU dialect 和 Gluon，昇腾无调用点；但 #9615 为 TritonNvidiaGPU/TritonAMDGPU 的 barrier 参数补 MemWrite 副作用标注时触及 lib/Dialect/Triton/IR/Ops.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时可能冲突。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "编译 pass",
+    "Gluon",
+    "IR 定义"
+   ],
+   "areas": [
+    "BACKEND",
+    "MEMBAR",
+    "MULTICTA",
+    "NVIDIA",
+    "CLUSTER MEMBAR",
+    "EXAMPLES"
+   ],
+   "first_seen": "2026-02-09",
+   "last_seen": "2026-06-18",
+   "confidence": 0.87,
+   "one_thing": "是",
+   "commit_count": 15,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0040",
+   "name": "Gluon Cluster Launch Control（CLC）支持",
+   "what": "为 Gluon 在 Blackwell 上新增 Cluster Launch Control（CLC）支持：ttng op、Gluon API、PTX lowering、multicast 推断与示例。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动集中在 Gluon 和 TritonNvidiaGPU dialect / NVIDIA lowering，昇腾不接入；但 #9361 修改了 python/src/ir.cc（新增 builder 绑定），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "Gluon",
+    "IR 定义",
+    "编译 pass"
+   ],
+   "areas": [
+    "GLUON",
+    "BACKEND",
+    "EXAMPLE"
+   ],
+   "first_seen": "2026-02-06",
+   "last_seen": "2026-04-16",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 5,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0041",
+   "name": "ProxyFenceInsertion 扩展异步读依赖 fence",
+   "what": "扩展 NVIDIA 后端的 ProxyFenceInsertion pass，自动为异步读依赖（如 st.shared 与 copy_local_to_global 之间）插入 fence_async_shared，并在 Gluon 示例/翻译器中移除手动 fence。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 TritonNvidiaGPU 的 ProxyFenceInsertion pass（lib/Dialect/TritonNvidiaGPU/Transforms）和 Gluon 示例/triton_to_gluon 翻译器里，涉及的 AsyncTMACopyLocalToGlobalOp、TCGen5MMAOp、fence_async_shared、isAsyncProxyReadSource 等符号昇腾均无调用点；昇腾没有 ttgir 阶段、不运行该 pass、不接入 Gluon，改动的上游文件也没有被 Ascend patch 修改。虽然 translator_helpers.py 在 python/triton/tools 下，但该文件不在 patch 清单中（patch 只改 compile.py/link.py），昇腾有自己的 tools/npu。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "NVIDIA 后端",
+    "Gluon"
+   ],
+   "areas": [
+    "FENCEASYNC"
+   ],
+   "first_seen": "2026-03-02",
+   "last_seen": "2026-03-02",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0042",
+   "name": "cluster barrier 在 warp-specialized kernel 中的支持",
+   "what": "让 cluster barrier 在 NVIDIA warp-specialized kernel 中能正确 lower 并避免死锁：新增 ClusterBarrierOp 由所有 warp 执行、arrive 前无条件插入 bar sync、支持在 WS 区域内分配并初始化 cluster barrier 的 mbarrier。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "IR 定义",
+    "编译 pass",
+    "Gluon"
+   ],
+   "areas": [
+    "BACKEND",
+    "NVIDIA"
+   ],
+   "first_seen": "2026-02-20",
+   "last_seen": "2026-06-05",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0043",
+   "name": "warp specialization 分区属性与调度改进",
+   "what": "改进 NVIDIA warp specialization：把 WS partition 属性移出通用 Dialect 并新增 pass 间合法性验证，为分区调度加内存操作资格检查与 scaled MMA 依赖修复，修复 if 拆分的分区元数据推断，为 assert/print 保留最少 32 寄存器，并给 WS 生成的 mbarrier 打标。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动落在 lib/Dialect/TritonGPU、third_party/nvidia 和 TritonGPUToLLVM 的 warp specialization / NVWS 路径，昇腾没有 ttgir 阶段、不运行这些 pass；#10058 移出的 kPartitionAttrName 等属性和辅助函数在昇腾代码里没有出现，diff 中出现的 numResults、createSCCPPass 等只是同名的通用 MLIR 接口，未被改变。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "NVIDIA 后端",
+    "IR 定义",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "NVWS",
+    "NVIDIA",
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-13",
+   "last_seen": "2026-06-09",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 7,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0044",
+   "name": "WGMMA WarpGroupDotWait 语义与 canSkipBarSync",
+   "what": "在 NVIDIA 后端修正 num_warps>4 时 WarpGroupDotWaitOp 的等待语义并恢复 canSkipBarSync 优化（含一次回退和一次重落地），并为 Hopper WGMMA 寄存器操作数插入 dummy mov 以修正同步。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 NVIDIA 专属的 TritonNvidiaGPU dialect、WGMMA/TMA lowering 和 Membar 分析里（canSkipBarSync、warpGroupLocal、WGMMA dummy mov），昇腾没有 ttgir 阶段、不用 Membar 分析，也没有这些 op 的调用点；diff 中出现的符号均不在昇腾代码里。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "编译 pass",
+    "IR 定义"
+   ],
+   "areas": [
+    "HOPPER",
+    "NVIDIA",
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-09",
+   "last_seen": "2026-02-23",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 6,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0045",
+   "name": "2-CTA Block Scale MMA with tcgen05.cp",
+   "what": "在 NVIDIA Blackwell 后端实现基于 tcgen05.cp 的 2-CTA Block Scale MMA 完整路径并修复 2CTA 场景挂起问题。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 NVIDIA 专属的 TritonNvidiaGPU dialect、TritonNVIDIAGPUToLLVM lowering、NVIDIA 专属 pass 和 Gluon blackwell API 中，昇腾不接入这些路径；新增的 two_ctas/getTwoCtas 等符号在昇腾代码中没有出现，昇腾没有调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "IR 定义",
+    "编译 pass"
+   ],
+   "areas": [],
+   "first_seen": "2026-02-23",
+   "last_seen": "2026-02-23",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0046",
+   "name": "Block scale TMEMCopy 判定提前到 AccelerateMatmul（落地-回滚-reland）",
+   "what": "Blackwell 上将 block scale 是否可走 TMEMCopy 的判定从 OptimizeDotOperands 提前到 AccelerateMatmul，为 TcGen05MMAScaled 直接分配规范 SMEM 布局，中途因 WS 性能回退回滚后以修复版 reland",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU（AccelerateMatmul、OptimizeDotOperands、LinearLayoutConversions）与 NVIDIA 后端的 Blackwell/WS 专属路径，昇腾没有 ttgir 阶段、不运行这些 pass，也不接入 NVIDIA 专属 dialect；diff 中的核心符号（TCGen5MMAScaledOp、TMEMAllocOp、getScaleSmemLayoutForTMEMCopy 等）昇腾均无调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "IR 定义",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "BLACKWELL",
+    "RELAND"
+   ],
+   "first_seen": "2026-06-10",
+   "last_seen": "2026-06-18",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0047",
+   "name": "swizzle=0 TMA 加载直接喂给 MMA（Hopper/Blackwell）",
+   "what": "在 Hopper/Blackwell 上让 swizzle=0 的 TMA 加载结果以 SharedLinearEncoding 直接喂给 MMA，并用 LinearLayout 推断 NVMMA SMEM 属性，中途回滚后重新落地。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU、TritonNvidiaGPU 的 pass/IR 和 TritonNVIDIAGPUToLLVM lowering；昇腾没有 ttgir 阶段、不运行这些 pass，涉及的符号（NVMMASharedEncodingAttr、SharedLinearEncodingAttr、getNvmmaSmemAttrs 等）在昇腾代码中均无调用点，也没有被 Ascend patch 修改的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "编译 pass",
+    "IR 定义"
+   ],
+   "areas": [
+    "NVIDIA",
+    "RELAND"
+   ],
+   "first_seen": "2026-04-10",
+   "last_seen": "2026-06-09",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0048",
+   "name": "TMA im2col 模式端到端支持",
+   "what": "在 NVIDIA 后端为 TMA 启用 im2col 模式：AsyncTMACopyGlobalToLocalOp 的 LLVM lowering、Gluon 的 TensorDescriptorIm2Col API 与运行时 descriptor 填充，外加教程示例。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动落在 NVIDIA lowering、Gluon 与 TritonGPU pass，昇腾都不接入；但 #9391 把 python/triton/language/__init__.py 里的 tensor_descriptor_type 重构为基类/子类结构并增加 tensordesc_im2col 解析，而该文件被 triton-ascend-3.6.0.patch 直接修改，昇腾 language 扩展也 import 它，需要 rebase patch 并验证类型解析不受影响。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "IR 定义",
+    "Gluon",
+    "编译 pass"
+   ],
+   "areas": [
+    "NVIDIA"
+   ],
+   "first_seen": "2026-02-05",
+   "last_seen": "2026-02-16",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0049",
+   "name": "TMA / descriptor op interface 统一",
+   "what": "引入 TMA 相关 op interface，让各编译 pass 按接口识别 TMA 变体（load/gather/scatter/reduce），替换逐个枚举具体 op 的 isa 判断。",
+   "category": "refactor",
+   "verdict": "需要适配",
+   "verdict_reason": "改动给上游 DescriptorLoadOp/DescriptorGatherOp/DescriptorScatterOp/DescriptorStoreOp（TritonOps.td）挂上了新的 op interface，昇腾的 TritonToLinalg/DescriptorConverter 和 TritonToGraph/ResourceCostModel 直接处理这些 op；且 semantic.py 被 triton-ascend-3.6.0.patch 修改，需 rebase。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "IR 定义",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "BACKEND"
+   ],
+   "first_seen": "2026-04-15",
+   "last_seen": "2026-04-15",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0050",
+   "name": "TMAReduce 健壮性增强",
+   "what": "让 NVIDIA 后端的 AsyncTMAReduceOp 在 dtype/kind 组合不受 PTX 支持时回退处理，并修正其 desc 的内存效果与 buffer region 分析。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 TritonNvidiaGPU dialect（AsyncTMAReduceOp 的 verifier、内存效果、isSupportedReduceKind）和 NVIDIA 后端的 buffer region 分析/Conversion 测试里；昇腾没有 ttgir 阶段、不使用 TritonGPU/NvidiaGPU dialect 和 lib/Conversion，diff 中的符号均未在昇腾代码出现（DescriptorReduceKind 等只是同名/通用字段），改动文件也不在 Ascend patch 内。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "BACKEND"
+   ],
+   "first_seen": "2026-04-15",
+   "last_seen": "2026-04-15",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0051",
+   "name": "mbarrier / tcgen05 op interface 与校验收紧",
+   "what": "围绕 NVIDIA Blackwell 的 mbarrier / tcgen05 op：改用 MBarrierOpInterface、MMAv5OpInterface 识别 barrier 与 MMA 操作，收紧 verifier，给 scaled_mma 加 multicast 标志，移除 TMEMCopy 的 barrier 操作数并简化 expect lowering。",
+   "category": "refactor",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 include/lib 的 TritonNvidiaGPU dialect、TritonGPU 的 Utility.cpp、TritonNvidiaGPUToLLVM lowering、ConSan/FpSan 和 Gluon 黑威尔代码；昇腾没有 ttgir 阶段，不接入 Gluon 与上游 sanitizer，diff 中的符号（MBarrierOpInterface、MMAv5OpInterface、CGAEncodingAttr、TTNG op 等）在昇腾代码中均无调用点，AxisInfo 接口未变。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "IR 定义",
+    "编译 pass",
+    "插桩与 sanitizer"
+   ],
+   "areas": [
+    "BACKEND",
+    "NFC",
+    "BE",
+    "EZ",
+    "MULTICTA"
+   ],
+   "first_seen": "2026-02-16",
+   "last_seen": "2026-05-04",
+   "confidence": 0.88,
+   "one_thing": "是",
+   "commit_count": 8,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0052",
+   "name": "TMA store wait 语义改进",
+   "what": "把 NVIDIA TMAStoreWaitOp 改为默认等待写入完成（新增 read_only 属性保留旧语义），流水化 pass 改用 read-only wait 并在有 acquire/release 原子时跳过流水化，Gluon 的 store_wait 默认 read_only 改回 True。",
+   "category": "api",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 TritonNvidiaGPU 的 TMAStoreWaitOp 定义、NVIDIA 的 TMAStoresPipeline pass 和 Gluon（python/triton/experimental/gluon、triton_to_gluon_translator）里。昇腾没有 ttgir 阶段、不接入 Gluon 和 NVIDIA 后端；diff 里的 read_only、TMAStoreWaitOp、GluonOpBuilder、hasAcquireOrReleaseSemantic 等符号在昇腾代码中均无调用点，也没有被 Ascend patch 修改的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "Gluon",
+    "IR 定义",
+    "编译 pass"
+   ],
+   "areas": [
+    "TMA",
+    "BACKEND",
+    "FRONTEND"
+   ],
+   "first_seen": "2026-05-29",
+   "last_seen": "2026-06-03",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0053",
+   "name": "tensor descriptor gather/scatter 支持 i16 索引",
+   "what": "允许 NVIDIA 上 tensor descriptor gather/scatter 使用 i16 索引：各 TMA lowering 路径把 i16 索引 sext 为 i32，并放宽前端检查。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "该 PR 修改了 python/triton/language/semantic.py，放宽了 gather/scatter 对 x_offsets 的 dtype 断言，而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；NVIDIA TMA lowering 侧的改动昇腾用不到。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "前端语言",
+    "编译 pass"
+   ],
+   "areas": [
+    "BACKEND"
+   ],
+   "first_seen": "2026-05-04",
+   "last_seen": "2026-05-04",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0054",
+   "name": "tt.tensordesc 类型重构与参数支持",
+   "what": "把 tt.tensordesc 类型重构为直接由 shape/elementType/sharedLayout 组成并加 verifier，同时让 kernel 元组参数可包含 TensorDescriptor，并给分解出的参数起有意义的名字。",
+   "category": "api",
+   "verdict": "需要适配",
+   "verdict_reason": "#9851 删除了 TensorDescType::getBlockType()，而昇腾 lib/TritonToLinalg/DescriptorConverter.cpp 直接调用 getBlockType/getSignlessBlockType 并使用 TensorDescType；同时 TritonTypes.td、python/src/ir.cc 被 Ascend patch 直接修改，#9422 把 wrap_handle_tensordesc、make_tensordesc_arg 从各后端 driver.py 移到公共 driver.py，昇腾 backend/driver.py、launcher.py 有自己的同名实现，需要同步。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "NVIDIA 后端",
+    "AMD 后端",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "TENSORDESCRIPTOR",
+    "IR",
+    "BACKEND",
+    "DIALECT"
+   ],
+   "first_seen": "2026-02-24",
+   "last_seen": "2026-04-09",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": "high",
+   "adapt_reason": "op",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0055",
+   "name": "PredicatedOpInterface 与谓词化 descriptor 流水",
+   "what": "新增 PredicatedOpInterface 统一各 op 的谓词（mask）读写，使软件流水的谓词合并逻辑通用化，并在 AMD 侧据此对带谓词的 descriptor load/store 做流水化。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "#9940 改了 include/triton/Dialect/Triton 的 TritonOpInterfaces.td 和 lib/Dialect/Triton/IR/Ops.cpp（为 LoadOp/StoreOp/AtomicRMWOp 加接口实现），这两个文件分别被 136 个昇腾 C++ 文件包含、且 Ops.cpp 被 triton-ascend-3.6.0.patch 修改，升级到含该改动的上游基线时 patch 必然冲突、tablegen 产物变化需重新编译验证；AMD 侧 #9956/#10276 与昇腾无关。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "AMD 后端",
+    "IR 定义",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "AMD",
+    "DIALECT",
+    "GFX1250"
+   ],
+   "first_seen": "2026-04-07",
+   "last_seen": "2026-05-12",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0056",
+   "name": "TargetFeatures 类解耦硬件特性查询",
+   "what": "在 NVIDIA 与 AMD 后端分别新增 TargetFeatures 类，把按 compute capability / gfx 架构的特性查询从 TargetInfo 解耦到 dialect 层供 pass 复用。",
+   "category": "refactor",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 NVIDIA 后端、AMD 后端/dialect 和 lib/Dialect/TritonGPU 的 pass（昇腾无 ttgir 阶段，不运行），涉及符号（TargetFeatures、ISAFamily、getAMDArch 等）在昇腾代码中均无调用点，也没有修改 Ascend patch 涉及的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义",
+    "NVIDIA 后端",
+    "编译 pass",
+    "AMD 后端"
+   ],
+   "areas": [
+    "NVIDIA",
+    "AMD"
+   ],
+   "first_seen": "2026-04-30",
+   "last_seen": "2026-05-08",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0057",
+   "name": "Membar 分析改进",
+   "what": "改进 Membar/别名分析：修复 memdesc SelectOp 的别名合并，并避免连续内存等待之间插入多余的 CTA barrier。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "两个 PR 都只改 lib/Analysis 下的 Alias.cpp 和 Membar.cpp 及对应 test/Analysis；按既定事实，昇腾不运行上游的 Allocation/Membar 分析，AxisInfo 和 Analysis/Utility.h 未被触及，diff 中的 hasSyncPointBeforeMemoryEffect、containsLocalBarrier、MemWaitOpTrait 在昇腾代码里没有出现；昇腾自己的 MemorySSA.h 里的 AliasInfo 是 TritonToGraph 的同名结构，与 lib/Analysis/Alias.cpp 无关。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass"
+   ],
+   "areas": [
+    "BACKEND",
+    "MEMBAR"
+   ],
+   "first_seen": "2026-03-18",
+   "last_seen": "2026-06-19",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0058",
+   "name": "ReduceOp lowering 重写与树状归约",
+   "what": "把 tt.reduce 的 lowering 重写为基于 LinearLayout 的实现，支持跨 CTA 归约并优化线程内树状归约（NVIDIA/AMD 后端）。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "NVIDIA 后端",
+    "AMD 后端",
+    "前端语言"
+   ],
+   "areas": [
+    "BACKEND",
+    "AMD"
+   ],
+   "first_seen": "2026-02-05",
+   "last_seen": "2026-04-03",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 6,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0059",
+   "name": "Combine pass 中 dot 合并模式",
+   "what": "扩展并修复 Combine pass 中与 dot 相关的两个合并模式：让 dot+add 合并覆盖 dot_scaled，并修正 broadcast-mul-reduce 转 dot 的精度与形状错误、补上正确性前置检查。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "三个 PR 全部改 lib/Dialect/Triton/Transforms/Combine.cpp，该文件被 triton-ascend-3.6.0.patch 修改，且昇腾 make_ttir 直接运行这个 Combine pass，必须 rebase patch；行为本身对昇腾是直接生效的。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass"
+   ],
+   "areas": [
+    "BACKEND",
+    "TRITON"
+   ],
+   "first_seen": "2026-03-03",
+   "last_seen": "2026-06-13",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0060",
+   "name": "tl.histogram lowering 重写",
+   "what": "把 tl.histogram 的 lowering 改为逐元素谓词化原子加一（对应 ATOMS.POPC.INC），删除旧 warp 级实现，并在 AMD 上以专属 pattern 保留旧实现。",
+   "category": "perf",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 lib/Conversion/TritonGPUToLLVM（HistogramOpToLLVM.cpp）和 third_party/amd 的 lowering 中，昇腾不走上游 TritonGPUToLLVM，tl.histogram 由昇腾自己的 TritonToLinalg / TritonToHFusion 在 ttir 层处理；HistogramOp 的 op 定义本身未变，也没有 Ascend patch 涉及的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "AMD 后端"
+   ],
+   "areas": [
+    "BACKEND",
+    "AMD"
+   ],
+   "first_seen": "2026-02-19",
+   "last_seen": "2026-02-25",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0061",
+   "name": "FP4（mxfp4/nvfp4）编译器支持",
+   "what": "补齐编译器对 FP4（mxfp4/nvfp4）的 scaled-dot 支持：修复混合精度误 lowering、DecomposeScaledBlocked 支持 nvfp4 和 MN-packed 分解、upcast lowering 抽出 AMD/NVIDIA 共享基类、收紧 Fp4ToFpOp 布局推断、SM121 走原生 block-scaled dot_scaled。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU（布局推断、AccelerateMatmul、DecomposeScaledBlocked）、lib/Conversion/TritonGPUToLLVM 及 AMD/NVIDIA 后端的 Fp4ToFpOp lowering。昇腾没有 ttgir 阶段，不运行这些 pass 和 lowering；Fp4ToFpOp 的 op 定义、属性、trait 没有变化，昇腾 TritonToLinalg 里对 Fp4ToFpOp 的处理不受影响，也没有被 Ascend patch 修改的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "AMD 后端",
+    "NVIDIA 后端",
+    "IR 定义"
+   ],
+   "areas": [
+    "NVIDIA",
+    "TRITONGPU",
+    "SM121"
+   ],
+   "first_seen": "2026-02-25",
+   "last_seen": "2026-06-18",
+   "confidence": 0.94,
+   "one_thing": "是",
+   "commit_count": 6,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0062",
+   "name": "Gluon 共享内存原子 scatter 操作",
+   "what": "为 Gluon 实现 shared 内存原子 scatter：新增 local_atomic_scatter_add 并泛化为任意 RMW 的 local_atomic_scatter_rmw，补齐 verifier、Allocation/Membar 分析与 NVIDIA/AMD lowering，并支持操作数广播。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "新增的 TTG_LocalAtomicScatterRMWOp 定义在 TritonGPU dialect，lowering 在 TritonGPUToLLVM 与 NVIDIA/AMD 后端，Gluon 语义在 triton/experimental/gluon——昇腾没有 ttgir 阶段、不接入 Gluon 也不走这些 lowering；diff 中的符号在昇腾代码里均无真实调用点，也没有被 Ascend patch 修改的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon",
+    "IR 定义",
+    "编译 pass",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "GLUON",
+    "AMD"
+   ],
+   "first_seen": "2026-04-30",
+   "last_seen": "2026-06-02",
+   "confidence": 0.95,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0063",
+   "name": "Gluon local_store_async（NVIDIA 异步共享内存存储）",
+   "what": "为 Gluon 添加 NVIDIA 异步共享内存存储 local_store_async，从 TritonNvidiaGPU 的 op 定义、Python 绑定、Gluon hopper/blackwell 前端 API 到 LLVM/PTX 下译和 ConSan 内存效果分析全链路打通。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 TritonNvidiaGPU dialect、NVIDIA 的 TritonGPUToLLVM lowering（MemoryOpToLLVM.cpp）、Gluon 前端（python/triton/experimental/gluon）和 ConSan（NVIDIA sanitizer），这些昇腾都不接入；新增的 TTNG_AsyncSharedStoreOp 只加在 TritonNvidiaGPU dialect 里，昇腾不依赖该 dialect，也没有改动的文件被 Ascend patch 修改。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "Gluon",
+    "IR 定义"
+   ],
+   "areas": [
+    "GLUON"
+   ],
+   "first_seen": "2026-05-29",
+   "last_seen": "2026-05-29",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0064",
+   "name": "Gluon 暴露 TMA 原子归约",
+   "what": "在 Gluon 的 Hopper/Blackwell TMA 模块中暴露 shared 到 global 的 TMA 原子归约操作（async_atomic_add/min/max/and/or/xor）。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 python/triton/experimental/gluon 的 NVIDIA Hopper/Blackwell TMA 模块及其测试里，昇腾不接入 Gluon，也不运行 NVIDIA 后端；diff 里的符号（tensor_descriptor、async_atomic_* 等）在昇腾代码中均无调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon"
+   ],
+   "areas": [
+    "GLUON"
+   ],
+   "first_seen": "2026-04-15",
+   "last_seen": "2026-04-15",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0065",
+   "name": "Gluon 异步拷贝 API 重命名",
+   "what": "把 Gluon 中 NVIDIA ampere/hopper/blackwell 的异步拷贝 API 重命名为 async_load/async_store 系列并保留旧名别名。",
+   "category": "api",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 python/triton/experimental/gluon、Gluon 示例/tutorials/测试和 triton_to_gluon_translator 中，昇腾不接入 Gluon；diff 中的 async_load/async_store 等新名字在昇腾代码里没有调用点，昇腾 tla 的 dma.py 里是自己的 API。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon"
+   ],
+   "areas": [
+    "GLUON"
+   ],
+   "first_seen": "2026-04-20",
+   "last_seen": "2026-04-20",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0066",
+   "name": "triton_to_gluon_translator 工具建设",
+   "what": "把 Triton 到 Gluon 的自动翻译工具 triton_to_gluon_translator 重建为新包结构并持续补全（kernel 切片、更多 tl API、Hopper/AMD 目标、import 别名处理）。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "主体是昇腾不接入的 Gluon 翻译工具，但 #9751、#10089、#10069 顺带改了 python/triton/language/semantic.py、core.py 和 python/triton/compiler/code_generator.py，这三个文件都被 triton-ascend-3.6.0.patch 直接修改，合入时必须 rebase patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon",
+    "前端语言",
+    "其他"
+   ],
+   "areas": [
+    "TRANSLATOR",
+    "TOOLS",
+    "GLUON",
+    "SLICER"
+   ],
+   "first_seen": "2026-02-25",
+   "last_seen": "2026-06-17",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 8,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0067",
+   "name": "Gluon AMD 方言 API 扩展",
+   "what": "为 Gluon 的 AMD 方言补充 scaled_upcast、extract_slice 的 Python/IR 暴露，并放宽 async_copy 的布局限制。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 Gluon AMD 方言（python/triton/experimental/gluon、third_party/amd）和 TritonGPU IR 中 AMD 专属的 scaled_upcast op；昇腾不接入 Gluon、没有 ttgir 阶段，也不使用 AMD 后端；diff 中的符号（inferFp4ToFpResultType、create_scaled_upcast_fp4、GluonOpBuilder 等）在昇腾代码里均无调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon",
+    "AMD 后端",
+    "IR 定义"
+   ],
+   "areas": [
+    "AMD",
+    "GLUON"
+   ],
+   "first_seen": "2026-02-19",
+   "last_seen": "2026-06-12",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0068",
+   "name": "Gluon tmem_load 寄存器布局自动推断",
+   "what": "为 Gluon 的 tmem_load 自动推断寄存器 layout，把 get_reg_layout 简化为 tmem_buffer.get_reg_layout()（破坏性 API 变更），并修复复杂 layout 下 alloc_shape 未从 Python 正确传递的 bug。",
+   "category": "api",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 Gluon（python/triton/experimental/gluon、gluon_ir.cc）和 NVIDIA Blackwell TMEM 路径上，昇腾不接入 Gluon，改动文件也没有被 Ascend patch 修改；diff 中的符号（get_reg_layout、_compute_tmem_reg_layout 等）在昇腾代码中没有调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon",
+    "IR 定义",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "GLUON",
+    "BC BREAKING"
+   ],
+   "first_seen": "2026-02-28",
+   "last_seen": "2026-02-28",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0069",
+   "name": "Gluon 可变参数（varargs）支持",
+   "what": "为 Gluon 前端与 JIT 添加可变参数（varargs）支持，并导出 GluonJITFunction。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "该 PR 修改了 code_generator.py 和 jit.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，昇腾 rebase patch 时需要跟进；但昇腾不接入 Gluon，运行时行为本身无需逻辑改动。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon",
+    "前端语言",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "GLUON"
+   ],
+   "first_seen": "2026-03-26",
+   "last_seen": "2026-03-26",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0070",
+   "name": "Gluon 3D（batched）FMA dot 支持",
+   "what": "在 Gluon 语言中开放 3D（batched）FMA dot，并让上游 FMA dot 的 lowering 支持 3D 形状。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 Gluon（python/triton/experimental/gluon，昇腾不接入）和 lib/Conversion/TritonGPUToLLVM 的 FMA dot lowering（昇腾用不到上游 lowering）；diff 中的 unified_dot_shape、sizePerThread 等符号在昇腾代码里没有调用点，也没有被 Ascend patch 修改的文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Gluon",
+    "编译 pass"
+   ],
+   "areas": [
+    "GLUON"
+   ],
+   "first_seen": "2026-02-25",
+   "last_seen": "2026-02-25",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0071",
+   "name": "tcgen05 MMAv5 int8 支持",
+   "what": "为 NVIDIA TCGen5MMAOp 增加 int8 MMAv5 支持并打通到 PTX lowering，同时在 sm_103 上禁止 i8 dot 走 MMAv5、回退 MMAv2。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 TritonNvidiaGPU dialect（TCGen5MMAOp 及其 lowering）、AccelerateMatmul pass 和 lib/Analysis/Utility.cpp 中 MMAv5ScaledMMA 的校验逻辑；昇腾没有 ttgir 阶段、不运行 AccelerateMatmul 和 MMAv5 lowering，BlockAuto 只用 AxisInfo，diff 里的符号在昇腾代码中没有调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "IR 定义",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "TRITONNVIDIAGPU",
+    "BACKEND"
+   ],
+   "first_seen": "2026-03-12",
+   "last_seen": "2026-03-18",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0072",
+   "name": "MMAv2 不支持指令的早期检查",
+   "what": "把 NVIDIA MMAv2 lowering 中不支持的 MMA 指令检查提前到早期，给出明确错误信息。",
+   "category": "fix",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM 的 MMAv2.cpp 和 NVIDIA 的 conversion 测试里，昇腾不使用 NVIDIA 的 TritonGPU lowering；涉及的符号（instrMap、mmaInstrPtx* 等）在昇腾代码中无调用点，也没有 patch 冲突。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "BACKEND",
+    "MMAV2"
+   ],
+   "first_seen": "2026-04-28",
+   "last_seen": "2026-04-28",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0073",
+   "name": "Hopper sm90+ TF32 WGMMA N=8/K=8 tile 支持",
+   "what": "允许 tl.dot 在 Hopper sm90+ 上以 TF32 精度使用 N=8、K=8 的 WGMMA tile",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动落在 NVIDIA 后端：lib/Analysis/Utility.cpp 的 supportMMA（ AccelerateMatmul 用，昇腾不跑该 pass，且 DynamicCVPipeline 用的是 Utility.h 里其他函数、不涉及 supportMMA）和 third_party/nvidia/backend/compiler.py 的 min_dot_size，昇腾有自己的 compiler.py；没有 Ascend patch 修改的文件，也没有昇腾调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "BACKEND"
+   ],
+   "first_seen": "2026-05-13",
+   "last_seen": "2026-05-13",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0074",
+   "name": "global scratch 分配统一（third_party_allocation）",
+   "what": "统一 global_scratch_alloc 的分配机制：用 third_party_allocation 属性取代按 backend 区分的分配，删除 Proton 专用分配 pass，引入驱动默认 profile scratch 分配器，并修复零大小偏移计算和默认流初始化竞态。",
+   "category": "refactor",
+   "verdict": "需要适配",
+   "verdict_reason": "#9596 在 driver.py 与 _allocation.py 引入了 allocate_default_profile_scratch / has_profile_allocator，昇腾 backend/driver.py 与 launcher.py 有自己的 _allocation 与 _profile_allocator 实现，并与被 proton_patch.patch 修改的 instrumentation.py 存在交互；昇腾 patch 还直接修改了 RegisterTritonDialects.h。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "运行时与驱动",
+    "AMD 后端",
+    "IR 定义"
+   ],
+   "areas": [
+    "BACKEND",
+    "RUNTIME"
+   ],
+   "first_seen": "2026-02-16",
+   "last_seen": "2026-05-01",
+   "confidence": 0.95,
+   "one_thing": "是",
+   "commit_count": 4,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0075",
+   "name": "cache modifier 支持扩展",
+   "what": "扩展 load/store 的 cache modifier：前端与 NVIDIA 启用 .cs/.cv，AMD 修复 RDNA3 上的传播并在 GFX12 上启用 buffer/async 的 cache modifier 生成。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "#9936 修改了 python/triton/language/semantic.py（允许 .cs 并映射到 ir.CACHE_MODIFIER.CS），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；AMD/NVIDIA 后端与 Gluon 相关改动昇腾用不到。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "AMD 后端",
+    "前端语言",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "AMD",
+    "GFX12"
+   ],
+   "first_seen": "2026-03-21",
+   "last_seen": "2026-04-23",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 3,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0076",
+   "name": "解释器语义与 JIT 对齐",
+   "what": "让解释器在 dot_scaled、fp8 类型、bool 隐式转换、NaN 归约/最大最小、移位 dtype 等场景与 JIT 语义一致。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "#10311 改了被 Ascend patch 直接修改的四个文件：lib/Dialect/Triton/IR/Ops.cpp（新增独立 deduceScaleFactor 声明与实现）、python/src/ir.cc、python/triton/language/semantic.py（dot_scaled 改为传 shape）、python/triton/runtime/interpreter.py；昇腾合入后必须 rebase triton-ascend-3.6.0.patch。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "运行时与驱动",
+    "IR 定义",
+    "前端语言"
+   ],
+   "areas": [
+    "INTERPRETER"
+   ],
+   "first_seen": "2026-02-25",
+   "last_seen": "2026-06-22",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 7,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0077",
+   "name": "Proton profiler 持续演进",
+   "what": "Proton profiler 在 v3.7.0 到 v3.8.0 间的整体演进：CUDA graph capture 支持与开销优化、ROCm 迁移到 rocprofiler-sdk、out-of-tree 后端注册、trace 分类与 metadata kernel 归组、msgpack/树遍历性能优化、异常处理集中化、文档重组等。",
+   "category": "tooling",
+   "verdict": "需要适配",
+   "verdict_reason": "昇腾的 proton_patch.patch 直接修改了 37 个 Proton 文件，本特性大量改写其中被 patch 的核心文件（Device.h、Context.h、Metric.h、InstrumentationProfiler、Session、TraceData、CircularLayoutParser/Parser、hook.py/instrumentation.py/profile.py/proton.py），rebase 时必然冲突；此外 #10246 引入的 Backend 注册机制与 #9542 的 kernel_unload_hook 重命名（compiler.py 也被 patch 修改）涉及昇腾 Proton 接入需要跟进的接口。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "Proton",
+    "运行时与驱动",
+    "构建与 CI",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "PROTON",
+    "NVIDIA",
+    "MEMLEAK",
+    "BENCH",
+    "NFC",
+    "DOCS"
+   ],
+   "first_seen": "2026-02-13",
+   "last_seen": "2026-06-08",
+   "confidence": 1.0,
+   "one_thing": "不是严格一件事：它混了 Proton 的新能力（cudagraph、out-of-tree 注册、do_bench_proton）、性能优化（msgpack、树遍历）、缺陷修复与重构/文档，共同点只是都在 Proton 子系统内。",
+   "commit_count": 32,
+   "adapt_level": "high",
+   "adapt_reason": "patch",
+   "effort": "L"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0078",
+   "name": "triton_kernels matmul 持续演进",
+   "what": "持续演进 triton_kernels 的 matmul：nvfp4/mxfp4 微缩放格式、FP4/FP32/FP64 支持、零尺寸处理、reduce 与 MoE 性能优化和 opt flags 调优。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动都在 python/triton_kernels 算子库及其 NVIDIA/AMD 专属布局与 opt flags（Blackwell/Hopper/GFX1250）里，昇腾不接入 triton_kernels，也没有任何改动文件被 Ascend patch 修改；diff 中的标识符与昇腾代码只是同名巧合，无真实调用点。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "算子库与基准",
+    "NVIDIA 后端",
+    "AMD 后端"
+   ],
+   "areas": [
+    "KERNELS",
+    "TRITON_KERNELS",
+    "MATMUL KERNEL",
+    "BENCH",
+    "AMD",
+    "OPT_FLAGS"
+   ],
+   "first_seen": "2026-02-06",
+   "last_seen": "2026-06-23",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 49,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0079",
+   "name": "内置 LLVM 版本升级",
+   "what": "多次把内置 LLVM 依赖升级到更新的 llvm-project commit，并同步适配上游 MLIR/LLVM API 变化。",
+   "category": "build",
+   "verdict": "需要适配",
+   "verdict_reason": "LLVM/MLIR 升级带来 OpaqueProperties→PropertyRef、内存空间 getName 需 const final、SideEffects 资源需实现 getParent 等 API 变化；昇腾的 TritonAscendOps.cpp 直接使用 OpaqueProperties 和 SideEffectInterfaces，且 #9992 修改的被 patch 的 lib/Dialect/Triton/IR/Ops.cpp 要 rebase triton-ascend-3.6.0.patch，llvm_patch_*.patch 也要基于新 LLVM 重做。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "构建与 CI",
+    "AMD 后端",
+    "IR 定义",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-12",
+   "last_seen": "2026-06-05",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 6,
+   "adapt_level": "high",
+   "adapt_reason": "deps",
+   "effort": "L"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0080",
+   "name": "构建、打包与 CI 改进",
+   "what": "改进上游的构建、打包与 CI：LLVM 构建可复现（build number + sha 校验）、精简产物、修复 dev-install-llvm、sdist/wheel 打包修正、清理多余 MLIR 依赖。",
+   "category": "build",
+   "verdict": "需要适配",
+   "verdict_reason": "#9882 改了被 triton-ascend-3.6.0.patch 直接修改的 CMakeLists.txt 和 python/src/ir.cc，patch 需要 rebase；#10358 把 cmake/llvm-hash.txt 换成 cmake/llvm-info.json 并改了 setup.py/build_helpers.py 的 LLVM 选择逻辑，而昇腾 build/setup_patch.py 自己读 llvm_hash_path、LLVM_INCLUDE_DIRS/LLVM_SYSPATH 等来定位 LLVM，需同步。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "构建与 CI"
+   ],
+   "areas": [
+    "LLVM-BUILD",
+    "BACKEND"
+   ],
+   "first_seen": "2026-02-19",
+   "last_seen": "2026-06-18",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 7,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0082",
+   "name": "Triton 插件机制（triton-ext）",
+   "what": "为 Triton 建设完整的 out-of-tree 插件机制（triton-ext）：通过 C ABI 的 PluginInfo 加载外部 dialect / pass / 自定义 op，支持字符串 pass 参数、多插件、版本校验与构建开关。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "特性直接改动了被 Ascend patch 修改的 CMakeLists.txt、bin/RegisterTritonDialects.h 和 python/src/ir.cc（#9783 的 TRITON_EXT_ENABLED 开关与 CMake 改动、#9748 的 RegisterTritonDialects.h 改为 loadPlugins、#9626/#9864 的 ir.cc 改动），昇腾 patch 必须 rebase；#9847 还把 GetEnv.hpp 等重命名为 .h，而昇腾的 include/Utils/DebugUtils.h、TritonAscendOps.cpp 等多处 include 了 GetEnv.hpp，需要同步修改。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "构建与 CI",
+    "其他",
+    "编译 pass",
+    "运行时与驱动"
+   ],
+   "areas": [
+    "TRITON-EXT",
+    "FRONTEND"
+   ],
+   "first_seen": "2026-03-10",
+   "last_seen": "2026-04-24",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 8,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "M"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0083",
+   "name": "Python MLIR 绑定小扩展",
+   "what": "在 Python 侧 MLIR 绑定中新增 Value.get_shape 与 Operation.get_constant_value，方便 out-of-tree 工具遍历 IR。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动落在 python/src/ir.cc，该文件被 triton-ascend-3.6.0.patch 直接修改，昇腾合入时要 rebase patch；新增的两个绑定本身昇腾没有调用点，不涉及逻辑改动。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "其他"
+   ],
+   "areas": [
+    "FRONTEND"
+   ],
+   "first_seen": "2026-03-26",
+   "last_seen": "2026-03-26",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0084",
+   "name": "CUDA 后端去除对 torch 的硬依赖",
+   "what": "让 CUDA 后端在完全不依赖 torch 的情况下也能使用 Triton，并加入测试。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "specialize.cc 中 torch.Tensor 的查找方式改了，该逻辑昇腾后端同样依赖（autotuner/驱动按 torch.Tensor 判定张量），需要同步验证；且对应区域（python/src）与昇腾 launcher/driver 相关，被 patch 直接修改的文件列表中未列出 specialize.cc 但其行为影响昇腾共用的 specialize 路径。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "NVIDIA 后端",
+    "运行时与驱动"
+   ],
+   "areas": [],
+   "first_seen": "2026-03-06",
+   "last_seen": "2026-03-06",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "behavior",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0085",
+   "name": "CompiledKernel 显式卸载模块",
+   "what": "让 CompiledKernel 在 GC 回收时通过 driver 的 unload_module（cuModuleUnload/hipModuleUnload）显式卸载 kernel module，修复 HIP module 耗尽错误。",
+   "category": "fix",
+   "verdict": "需要适配",
+   "verdict_reason": "compiler.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；且 CompiledKernel.__del__ 会在 GC 时调用 driver.active.utils.unload_module，昇腾 driver 的 utils 若没有该接口，kernel 对象回收时会抛 AttributeError（或在 C++ launcher 路径上行为与上游不一致）。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "运行时与驱动",
+    "NVIDIA 后端",
+    "AMD 后端"
+   ],
+   "areas": [
+    "RUNTIME"
+   ],
+   "first_seen": "2026-02-17",
+   "last_seen": "2026-02-17",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0086",
+   "name": "AutotuneListener 回调钩子",
+   "what": "在 knobs.autotuning 中新增 AutotuneListener 回调钩子，每次 autotune 做出决策后触发，供外部观测调优结果。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "该特性修改了 python/triton/runtime/autotuner.py，而这个文件被 triton-ascend-3.6.0.patch 直接修改，合入上游后必须 rebase patch；另外昇腾自己的 backend/runtime/autotuner.py 是独立实现，若要在昇腾上让新 listener 生效，需在昇腾 autotuner 的决策点补调用。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "运行时与驱动"
+   ],
+   "areas": [],
+   "first_seen": "2026-04-30",
+   "last_seen": "2026-04-30",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0087",
+   "name": "Triton/Gluon Python typing 标注改进",
+   "what": "为 Triton 与 Gluon 的 jit、JITFunction、ConstexprFunction 等 Python 入口补充泛型（TypeVar/ParamSpec）与 @overload 类型标注，不改变运行时行为。",
+   "category": "refactor",
+   "verdict": "需要适配",
+   "verdict_reason": "纯 typing 改动，运行时语义不变；但 #10048 改了 python/triton/language/core.py 和 python/triton/runtime/jit.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。JITFunction、ConstexprFunction 的改动只是加 typing 标注，昇腾的调用点不需要改代码。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "运行时与驱动",
+    "Gluon",
+    "前端语言"
+   ],
+   "areas": [
+    "TRITON"
+   ],
+   "first_seen": "2026-04-16",
+   "last_seen": "2026-04-29",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0088",
+   "name": "TritonToTritonGPU 支持 tt.func 返回 tensor",
+   "what": "让 TritonToTritonGPU 支持 tt.func 返回 tensor：删除自定义 conversion pattern，复用签名转换 pattern，并扩展 FuncOp 合法性检查要求结果 tensor 带 encoding。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Conversion/TritonToTritonGPU 的 conversion pattern 和 TritonGPU 的 FuncOp 合法性检查里；昇腾没有 ttgir 阶段，不走上游 TritonToTritonGPU 转换。diff 里的 GenericOpPattern、populateFunctionTypeConversions、FunctionTypeConversion 等符号在昇腾代码中没有出现，昇腾 TritonToLinalg 里的 TritonCallOpPattern / SignatureConversion / applySignatureConversion 是 MLIR 通用 API，本次改动没有改它们的定义；也不涉及被 patch 的上游文件。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "编译 pass",
+    "IR 定义"
+   ],
+   "areas": [],
+   "first_seen": "2026-05-12",
+   "last_seen": "2026-05-12",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0089",
+   "name": "tl.topk 支持 descending 参数",
+   "what": "为 tl.topk 增加 descending 参数，使其既能返回最大的 k 个元素也能返回最小的 k 个元素。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "python/triton/language/standard.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；并且 topk 现在把 descending 传给 sort_impl，而昇腾在 language/cann/extension/vec_ops.py 里有自己的 sort_impl 实现，签名需要补 descending 参数，否则 topk(descending=False) 在昇腾上会报错或结果不一致。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "前端语言"
+   ],
+   "areas": [],
+   "first_seen": "2026-02-09",
+   "last_seen": "2026-02-09",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0090",
+   "name": "tl.dot out_dtype 默认值改为跟随 acc",
+   "what": "把 tl.dot 的 out_dtype 默认值从 float32 改为 None，未指定时跟随 acc 的 dtype，修复指定 float16 acc 时断言失败的问题。",
+   "category": "api",
+   "verdict": "需要适配",
+   "verdict_reason": "改动的 core.py 和 semantic.py 都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；同时 tl.dot 默认语义变化（默认 out_dtype 从 float32 变为跟随 acc）是昇腾 language 共用的前端行为，需验证 cann/tla 中依赖默认 out_dtype=float32 的 dot 调用。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "前端语言"
+   ],
+   "areas": [],
+   "first_seen": "2026-05-27",
+   "last_seen": "2026-05-27",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0091",
+   "name": "tl.expect_zero 原语",
+   "what": "新增 tl.expect_zero 原语，标注预期下溢为零的值：常规编译为 no-op、debug 构建断言为零、FPSAN 下替换为 where(mask,0,x)，并暴露给 Gluon。",
+   "category": "new",
+   "verdict": "需要适配",
+   "verdict_reason": "改动直接修改了被 Ascend patch（triton-ascend-3.6.0.patch）修改的 python/triton/language/core.py 和 language/__init__.py，需要 rebase patch；新原语本身是纯 Python 侧的 no-op/语义层逻辑，昇腾合入后无需实现新 op。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "前端语言",
+    "插桩与 sanitizer",
+    "Gluon"
+   ],
+   "areas": [
+    "FRONTEND",
+    "FPSAN"
+   ],
+   "first_seen": "2026-05-21",
+   "last_seen": "2026-05-21",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": "medium",
+   "adapt_reason": "patch",
+   "effort": "S"
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0093",
+   "name": "禁止 local_alloc 使用 sub-byte 类型",
+   "what": "在 local_alloc 的 IR 校验中禁止 sub-byte（位宽不是 8 的倍数）的元素类型，并补充非法用例测试。",
+   "category": "api",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动只在 TritonGPU dialect 的 local_alloc verifier（lib/Dialect/TritonGPU/IR/Ops.cpp）里；昇腾没有 ttgir 阶段，不生成也不校验 local_alloc，昇腾代码中也没有对它的调用点（diff 中的 getIntOrFloatOrPtrBitWidth 在昇腾代码里未出现）。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "IR 定义"
+   ],
+   "areas": [],
+   "first_seen": "2026-05-21",
+   "last_seen": "2026-05-21",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 1,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0094",
+   "name": "Gluon 示例扩充（MoE 融合 gather）",
+   "what": "新增 Gluon 实现的 MoE bmm1 融合 gather 示例，并给 Gluon 语言补上 clamp（含 NVIDIA 后端 clamp lower 对 fneg 的识别）。",
+   "category": "new",
+   "verdict": "与昇腾无关",
+   "verdict_reason": "改动落在 python/examples/gluon 示例、gluon.language 的 clamp builtin（python/triton/experimental/gluon，昇腾不接入 Gluon）以及 NVIDIA 专属的 TritonNVIDIAGPUToLLVM clamp lower；diff 中的 negOp/lowerSplat/upperSplat 等符号昇腾均无调用点，昇腾后端没有 ttgir 阶段也不走这些 lowering。",
+   "reverted": false,
+   "revert_note": "",
+   "layers": [
+    "算子库与基准",
+    "Gluon",
+    "NVIDIA 后端"
+   ],
+   "areas": [
+    "GLUON",
+    "EXAMPLES",
+    "BACKEND"
+   ],
+   "first_seen": "2026-04-17",
+   "last_seen": "2026-05-10",
+   "confidence": 0.9,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  }
+ ],
+ "reverted": [
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0081",
+   "name": "ptxas 版本统一尝试（已回滚）",
+   "what": "尝试让所有 NVIDIA target 统一使用 ptxas 13.1.80（移除 Blackwell 专用 ptxas_blackwell），随后整体回滚，最终版本恢复按架构区分 ptxas 版本。",
+   "category": "build",
+   "verdict": null,
+   "verdict_reason": null,
+   "reverted": true,
+   "revert_note": "#10294 引入的统一 ptxas 改动被 #10303 全部回退，区间结束时未重新落地。",
+   "layers": [
+    "NVIDIA 后端",
+    "构建与 CI"
+   ],
+   "areas": [],
+   "first_seen": "2026-05-12",
+   "last_seen": "2026-05-13",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  },
+  {
+   "id": "f-triton-v3.7.0..v3.8.0-0092",
+   "name": "max/min 归约 f16 提升变更（已回退）",
+   "what": "尝试让 tl.max/tl.min 归约不再把 f16 提升到 f32，随后因破坏向后兼容被回退。",
+   "category": "api",
+   "verdict": null,
+   "verdict_reason": null,
+   "reverted": true,
+   "revert_note": "#9903 引入的 f16 不提升改动被 #9921 回退，区间结束时未重新落地。",
+   "layers": [
+    "前端语言"
+   ],
+   "areas": [
+    "STANDARD"
+   ],
+   "first_seen": "2026-04-03",
+   "last_seen": "2026-04-03",
+   "confidence": 1.0,
+   "one_thing": "是",
+   "commit_count": 2,
+   "adapt_level": null,
+   "adapt_reason": null,
+   "effort": null
+  }
+ ],
+ "vocab": {
+  "category": {
+   "new": {
+    "label": "新功能",
+    "definition": "新增的能力：新的算子、API、语言特性、后端能力"
+   },
+   "perf": {
+    "label": "性能优化",
+    "definition": "让编译或运行更快、更省资源，不改变语义"
+   },
+   "fix": {
+    "label": "缺陷修复",
+    "definition": "围绕同一个问题的一批正确性修复：误编译、崩溃、结果错误"
+   },
+   "refactor": {
+    "label": "重构",
+    "definition": "结构调整、重命名、代码整理，行为不变"
+   },
+   "api": {
+    "label": "接口变更",
+    "definition": "用户可见的 API 或语义发生了变化（含破坏性变更），不是新增能力"
+   },
+   "tooling": {
+    "label": "工具与调试",
+    "definition": "Proton、profiler、调试与诊断工具、AOT 工具"
+   },
+   "build": {
+    "label": "构建与依赖",
+    "definition": "工具链升级、构建系统、依赖、CI"
+   }
+  },
+  "reason": {
+   "op": {
+    "label": "op 变更",
+    "definition": "上游新增、修改或删除了 op、类型、属性、trait（IR 定义），昇腾要实现或补处理"
+   },
+   "interface": {
+    "label": "接口变更",
+    "definition": "昇腾代码有真实调用点的上游接口（函数、类、Python 模块）变了"
+   },
+   "behavior": {
+    "label": "行为变化",
+    "definition": "昇腾共用的代码（前端语义、运行时、昇腾运行的公共 pass 和分析）行为变了，需要验证或同步"
+   },
+   "patch": {
+    "label": "patch 冲突",
+    "definition": "只是昇腾 patch 改过的上游文件变了，要 rebase patch，不改逻辑"
+   },
+   "deps": {
+    "label": "依赖升级",
+    "definition": "LLVM / MLIR / 工具链版本变化，昇腾的 C++ 要适配"
+   }
+  },
+  "reason_order": [
+   "op",
+   "interface",
+   "behavior",
+   "patch",
+   "deps"
+  ],
+  "category_order": [
+   "new",
+   "perf",
+   "fix",
+   "refactor",
+   "api",
+   "tooling",
+   "build"
+  ]
+ },
+ "other_bucket": {
+  "count": 291,
+  "by_layer": {
+   "非产品代码": 177,
+   "AMD 后端": 42,
+   "编译 pass": 22,
+   "前端语言": 14,
+   "NVIDIA 后端": 12,
+   "运行时与驱动": 8,
+   "Gluon": 7,
+   "IR 定义": 6,
+   "其他": 2,
+   "构建与 CI": 1
+  },
+  "by_area": {
+   "AMD": 88,
+   "无标签": 72,
+   "GLUON": 15,
+   "BACKEND": 13,
+   "NFC": 11,
+   "CI": 10,
+   "BUILD": 8,
+   "DOCS": 8,
+   "TEST": 7,
+   "FRONTEND": 7,
+   "NVIDIA": 6,
+   "FPSAN": 5,
+   "PROTON": 5,
+   "DOC": 5,
+   "TUTORIALS": 3,
+   "GSAN": 3,
+   "TESTS": 3,
+   "TRITON-EXT": 2,
+   "CD": 2,
+   "TESTING": 2,
+   "UT": 1,
+   "TUTORIAL": 1,
+   "PTX": 1,
+   "DEBUG": 1,
+   "LINUX": 1,
+   "DRAFT": 1,
+   "LLVM": 1,
+   "TEST_DEBUG": 1,
+   "DOCKERFILE": 1,
+   "TOOLS": 1,
+   "LAYOUTS": 1,
+   "TRITONGPU": 1,
+   "TRITON": 1,
+   "GLUON FOR AMD": 1,
+   "EXAMPLES": 1,
+   "RUNTIME": 1
+  },
+  "flagged": 3,
+  "prs": [
+   {
+    "sha": "6077c5b9dd4c9b17e203dd4fa2a69fa86642c736",
+    "pr": 9382,
+    "title": "[AMD][gluon] Add gfx1250 warp‑pipeline f16 GEMM example (#9382)",
+    "date": "2026-02-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "750952252ba7cbbe6cb64af13e00d356f7026a8c",
+    "pr": 9384,
+    "title": "add a second gb200 node to CI (#9384)",
+    "date": "2026-02-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f238064ca190f820ba62b3aa69013d9883cd7c5f",
+    "pr": 9380,
+    "title": "[AMD][GFX1250] Roll up some minor changes (#9380)",
+    "date": "2026-02-05",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ed4ef36eae837803984a2089bb85a2797eef4233",
+    "pr": 9351,
+    "title": "[UT] Generalize Proton tests by providing `device` fixture (#9351)",
+    "date": "2026-02-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "650b9d479ccad25a28d7b4f5b5d99d1562f4ada1",
+    "pr": 9398,
+    "title": "Add missing NVGPUToLLVMPass dependency (#9398)",
+    "date": "2026-02-07",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3e7c88c123b18b1596b6093b96ca781ffd0edab4",
+    "pr": 9414,
+    "title": "[AMD] Update gfx1250 MXFP FA example kernel (#9414)",
+    "date": "2026-02-09",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "af02d055c510b72c6e5e0d23b4e60140adf97b9b",
+    "pr": 9410,
+    "title": "[AMD][NFC][BACKEND] Use ROCDL ops for (cluster) async load (#9410)",
+    "date": "2026-02-09",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e2f9c9b77c854a738acb8e30d2f3b58f59f7349b",
+    "pr": 9416,
+    "title": "[AMD] Fix gpu::BarrierOp lowering for gfx1250 (#9416)",
+    "date": "2026-02-09",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e86144be531df65bd8cd8f12ad328a2c493008d7",
+    "pr": 9392,
+    "title": "Remove TritonIR dependence on TritonGPUIR (#9392)",
+    "date": "2026-02-09",
+    "layer": "IR 定义",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "088fbe15e4868506ac0ad42a3cfbbc923971b8d4",
+    "pr": 9428,
+    "title": "[Gluon][Tutorial] Fix block tiling example (#9428)",
+    "date": "2026-02-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "21a5f44e2d138927195847e994280b3b8dff14ee",
+    "pr": 9427,
+    "title": "[AMD][Gluon] Implement 8 wave F16 FA PingPong kernel. (#9427)",
+    "date": "2026-02-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8d74c960e8d37020386a670acab32f10c444ae4b",
+    "pr": 9423,
+    "title": "[CI] Remove use of `LLVM_ENABLE_TERMINFO` (#9423)",
+    "date": "2026-02-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "af2cb4bdef51ba3056bd164d5171b9fb8b886e04",
+    "pr": 9421,
+    "title": "[AMD][gfx1250] Adjust (BLOCK) M/N in f16 gemm examples (#9421)",
+    "date": "2026-02-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "cfeba5ab6bc9bd335a2e91a647992a25d75652fc",
+    "pr": 9425,
+    "title": "[Tutorial] Fix a typo in 08-grouped-gemm.py (#9425)",
+    "date": "2026-02-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dc1d264ebf2171cee20be06cbdc297a25d2a17d1",
+    "pr": 9419,
+    "title": "[CI] Remove unused commands (#9419)",
+    "date": "2026-02-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "2b1031d66167eb7f0b55d464935b69aa76b3aff4",
+    "pr": 9347,
+    "title": "[NFC] meaningful naming for aggregate types (#9347)",
+    "date": "2026-02-11",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "2d68647b7613a598a106f40b8b04626fc8da68f7",
+    "pr": 9432,
+    "title": "[TUTORIALS] Correct return order of min/max ms in grouped_gemm benchmark (#9432)",
+    "date": "2026-02-11",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "311b3e4b27927a9a55a5c89e04316f28ef9f364c",
+    "pr": 9430,
+    "title": "Fix: Remove tensor pointers from autotune keys in 08-grouped-gemm tutorial (#9430)",
+    "date": "2026-02-11",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "27bd20aa3270164d8f0983df9aa76967a575ec4c",
+    "pr": 9440,
+    "title": "[AMD] Update gfx1250 MXFP FA example kernel (#9440)",
+    "date": "2026-02-12",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "924ab52d925e324214b8e5fd0dbdf240c5be1235",
+    "pr": 9435,
+    "title": "[CI] Fix warning related to `setuptools` test suite (#9435)",
+    "date": "2026-02-12",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "b756e03444bc0e0b2ba1e04f57db49dfe8ec3ae5",
+    "pr": 9434,
+    "title": "[CI] Fix warning related to `setuptools` license (#9434)",
+    "date": "2026-02-12",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "be3ae3cf0104a5d16f30889f912003480b7d36e7",
+    "pr": 9450,
+    "title": "[PTX] bumped minimum supported ptx version in llvm (#9450)",
+    "date": "2026-02-12",
+    "layer": "NVIDIA 后端",
+    "breaking": true,
+    "verdict": "与昇腾无关",
+    "verdict_reason": "只改 third_party/nvidia/backend/compiler.py 中的 llvm_ptx_version 上限（86→90），是 NVIDIA 后端的 PTX 版本设置，昇腾不接入 NVIDIA 后端。",
+    "reason": null,
+    "verdict_version": 3
+   },
+   {
+    "sha": "3358991a6873ae398befe9770aa51a46a74ef7d6",
+    "pr": 9454,
+    "title": "Fix ut test shape info (#9454)",
+    "date": "2026-02-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "9cdd0c375eb109e6cb071c4e7af7b090815e8769",
+    "pr": 9448,
+    "title": "[AMD] Add enableMISched option to MIR swap pipeline (#9448)",
+    "date": "2026-02-13",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dbe4cbe28025fca09d6d92d6785fce53fc0b4e54",
+    "pr": 9461,
+    "title": "[NVIDIA] Add cupti-blackwell to .gitignore for third-party includes (#9461)",
+    "date": "2026-02-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "9a6af86c948375496f2d79d8a58e9f54ab65a955",
+    "pr": 9465,
+    "title": "update cupti version for blackwell (#9465)",
+    "date": "2026-02-15",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "df4d375884c3b075f73db5ad67232e3da7fd1dcc",
+    "pr": 9479,
+    "title": "pin blackwell cupti to 13.0.85 (#9479)",
+    "date": "2026-02-16",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "138e41f975cd5d5be45702c8a6f70fe329ac7533",
+    "pr": 9494,
+    "title": "Revert \"[AMD] Don't use s_waitcnt to lower global barrier for now\" (#9494)",
+    "date": "2026-02-17",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3a4f9d33246bbbc1164e410e64b0ec423c7a46b9",
+    "pr": 9441,
+    "title": "[AMD] Avoid frequent torch probe in HIPBackend  (#9441)",
+    "date": "2026-02-17",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3c856db09275fac6c2f213a91ec1a1c9face8acd",
+    "pr": 9458,
+    "title": "[BUILD] Move third party package downloads from setup.py to CMake (#9458)",
+    "date": "2026-02-17",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7e7a9706d771a563192bb58bc0cb36be3be3dede",
+    "pr": 9486,
+    "title": "[NFC] Kill unused functions (#9486)",
+    "date": "2026-02-17",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5893664b2751f3bd4fd766f96d64838edc4ec26e",
+    "pr": 9499,
+    "title": "Check for correct alignment in CUtensorMap (#9499)",
+    "date": "2026-02-18",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "917dbde5fe524b9e47ad784291091b508bbc2afc",
+    "pr": 9508,
+    "title": "[NFC] Use RewriterBase in createIfBlock API (#9508)",
+    "date": "2026-02-18",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f358d2c24baf07532d08111105513c826f1c4bc1",
+    "pr": 9492,
+    "title": "[TEST] Align gluon conftest with the fixture default behavior (#9492)",
+    "date": "2026-02-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4d09f449b9af94c8f0c48af6f219b35456d2e101",
+    "pr": 9520,
+    "title": "[Test] Refine the module unload test to fix a non-deterinistic failure (#9520)",
+    "date": "2026-02-19",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "813602f47b819ef4741f55a59a3812f1ffe96bc4",
+    "pr": 9522,
+    "title": "[AMD] Update gfx1250 MXFP FA example kernel (#9522)",
+    "date": "2026-02-19",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ed24f4cff6cd4e9207d6d4eae2d09d87ca65a945",
+    "pr": 9518,
+    "title": "[Docs] Update Proton README with video demo link (#9518)",
+    "date": "2026-02-19",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "69d5bc288de6cae5dbec7198ce6c89b28257fb3d",
+    "pr": 9506,
+    "title": "[AMD] Fix TensorDescType shared memory size for WS captures (#9506)",
+    "date": "2026-02-20",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bf6ff76a77ec2764f69ca078019018b4c165e214",
+    "pr": 9512,
+    "title": "[AMD][NFC] Emit error for buffer_load_to_local on gfx1250 (#9512)",
+    "date": "2026-02-20",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "434aecbe933af6a8d49595d4197bfc3df7618748",
+    "pr": 9535,
+    "title": "[BACKEND] Re-order WS lowering and NVGPU lowering (#9535)",
+    "date": "2026-02-21",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "10dc32949e00638697ecc07c5b4fe4ffcd1a3659",
+    "pr": 9528,
+    "title": "Make the remaining cache tests device agnostic (#9528)",
+    "date": "2026-02-23",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "cad72536c3b13a52b34ffee73bbe09ba147e15ed",
+    "pr": 9532,
+    "title": "[DOCS] Add an AGENTS.md (#9532)",
+    "date": "2026-02-23",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3c26f568bc63a659f57f8a7bb80c83014835f4fc",
+    "pr": 9554,
+    "title": "Enable dot_prologue_epilogue test checks (#9554)",
+    "date": "2026-02-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "738a6060e53d574b65fe47f22cc86afadb74f458",
+    "pr": 9491,
+    "title": "AsyncCompileMode: Ensure active_mode is set to None on error (#9491)",
+    "date": "2026-02-24",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "03e3acefb0bd5438ce37d736c34169e9cae329bf",
+    "pr": 9571,
+    "title": "[FRONTEND] Fix mismatch in preload signature when there are tuples constexpr (#9571)",
+    "date": "2026-02-25",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "754049d4bbc7cb18d03af04a3cb9ba71b1cfa065",
+    "pr": 9563,
+    "title": "[DEBUG] Fix `MLIR_DUMP_PATH` redirect for intermediate steps (#9563)",
+    "date": "2026-02-25",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "68d5eccc1623e3dc896bafe0521ea10cc7db0871",
+    "pr": 9436,
+    "title": "Clarify which Python requirements to install (#9436)",
+    "date": "2026-02-26",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "d9aa2e658d2c791d3129aca88f2ce3ac7e57de66",
+    "pr": 9589,
+    "title": "[CI][AMD] Do apt-get update before apt-get install (#9589)",
+    "date": "2026-02-26",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0fcda8aff80c4ee3e48c78c2212cf6fca13b5f39",
+    "pr": 9588,
+    "title": "[AMD][NFC] replaced llvm intrinsics with rocdl (#9588)",
+    "date": "2026-02-27",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "89a775cfddca8808eaa67fdb11eb458e2d22f72f",
+    "pr": 9540,
+    "title": "Fix column numbers in source locations (#9540)",
+    "date": "2026-02-27",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ad6174ccb1aed1b1d2e4146408f914d3a4fecee8",
+    "pr": 9576,
+    "title": "[linux] [wheel] Increase timeout for build wheel worklfows (#9576)",
+    "date": "2026-02-27",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f7abce786e76cc411a63ba93ce1cd0430b2f0ac5",
+    "pr": 9599,
+    "title": "Fix operand A and B's doc for tcgen05_mma (#9599)",
+    "date": "2026-02-28",
+    "layer": "Gluon",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fb5c19719ff4e48efc85bf20d6fb48a8d202cfe2",
+    "pr": 9611,
+    "title": "[BACKEND] Fix uses of blockN in subslices (#9611)",
+    "date": "2026-03-01",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4473e294a12021df111dbb76dc9f849802c03ffd",
+    "pr": 9590,
+    "title": "[CI] Cleanup pytest usage (#9590)",
+    "date": "2026-03-02",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bd5b7fd0d653d7e9dd697d274fab4b47f88732ef",
+    "pr": 9614,
+    "title": "[AMD] Load libhipblaslt with rocm_sdk lib if installed via wheels (#9614)",
+    "date": "2026-03-02",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "be51b08a7f075f8f774674bf92fde97ac4d82b7b",
+    "pr": 9620,
+    "title": "[Gluon] Improve multi-CTA matmul example + tests (#9620)",
+    "date": "2026-03-02",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dd7e0a3bf1261bb93d29bcd505e6cdc876359071",
+    "pr": 9622,
+    "title": "Bump actions/upload-artifact from 4 to 7 (#9622)",
+    "date": "2026-03-02",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "1954693eaf860f8b48ad4ef5ed988a13daaabf23",
+    "pr": 9624,
+    "title": "[AMD] Add fence to workaround MachineSink issue (#9624)",
+    "date": "2026-03-03",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "58bc6d37af25737d388eb9bfd936edb444d5e426",
+    "pr": 9634,
+    "title": "[NVIDIA] Fix cublas block_scaled_matmul shapes (#9634)",
+    "date": "2026-03-03",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6915ba72d92fd660293ea76827262692de501b80",
+    "pr": 9632,
+    "title": "[Backend] Fix padded shared layout getter shape (#9632)",
+    "date": "2026-03-03",
+    "layer": "IR 定义",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "77f62a84b7d9e1ecc474c294d9761d547e6e1c75",
+    "pr": 9629,
+    "title": "[AMD] Fix two broken dot lit tests that missed -COUNT- (#9629)",
+    "date": "2026-03-03",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8688c8b6fa08aff2fc54d9d5e9278af1372dcbf0",
+    "pr": 9534,
+    "title": "Package up C++ artifacts (#9534)",
+    "date": "2026-03-04",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "11aac682e06edd071fea05dac9255176a6ddd7a9",
+    "pr": 9651,
+    "title": "[AMD] Add is_hip_gfx1250 target check (#9651)",
+    "date": "2026-03-05",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4b986a06e0fdb35e9745262c32714135068466b7",
+    "pr": 9585,
+    "title": "[AMD] Fixed MakeTensorDescOp findEncodingFromUsers crash  (#9585)",
+    "date": "2026-03-05",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "78378e27a3a091d53c6c4eacebab9ea247494764",
+    "pr": 9656,
+    "title": "[DRAFT][EXAMPLES][GLUON] Store pids in the next step to shared memory to avoid recomputing (#9656)",
+    "date": "2026-03-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a775dad14ec2b0674a85b95ba21fdf842001ec96",
+    "pr": 9649,
+    "title": "[GLUON][EXAMPLES] Correct subtile_stages in the epilogue and make it configurable (#9649)",
+    "date": "2026-03-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3847539838ddce7ee8fc15471281c53665348c29",
+    "pr": 9654,
+    "title": "[TUTORIALS] Add multicta tutorial (#9654)",
+    "date": "2026-03-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7cc51ac51ce0c3c09ccc5e47a674a6b9894880bb",
+    "pr": 9664,
+    "title": "[AMD] Fix gluon tests on RDNA (#9664)",
+    "date": "2026-03-06",
+    "layer": "Gluon",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7d027ccb04c2d8ff57f7b0650cd782ab7169ec16",
+    "pr": 9653,
+    "title": "[LLVM] Update llvm hash to 20902f0b7 (#9653)",
+    "date": "2026-03-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c52c9bdc19dd04440f0115433151547afaf36023",
+    "pr": 9638,
+    "title": "[TEST_DEBUG] Swap debug and should_overflow args in test_sanitize_int_sub_overflow (#9638)",
+    "date": "2026-03-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "d09655b28b8adda6afc48454b632313dae3bb3c3",
+    "pr": 9665,
+    "title": "[Build] Add versioned .so files to .gitignore (#9665)",
+    "date": "2026-03-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dbb23f1c707b81af4eda0c17a3f343861c0fd71e",
+    "pr": 9669,
+    "title": "[NFC] Remove \"legacy\" naming for load/store (#9669)",
+    "date": "2026-03-07",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5a9cfa6ab3e59608d2f210e41e024994626a838c",
+    "pr": 9136,
+    "title": "Use LivenessAnalysis for dead block arg elimination (#9136)",
+    "date": "2026-03-10",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dacfe7ad8939e2f79129a87359bce0785e6ec30a",
+    "pr": 9681,
+    "title": "Include TableGen definitions in C++ artifacts (#9681)",
+    "date": "2026-03-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "48079178730beab98330d15e7d672fc1abb3193f",
+    "pr": 9688,
+    "title": "Revert \"[LLVM] Update llvm hash to 20902f0b7 (#9653)\" (#9688)",
+    "date": "2026-03-11",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "080b9194a8cddca64d9853fd627aa8e52db34a8c",
+    "pr": 9705,
+    "title": "[AMD] Update gfx1250 MXFP FA example kernel (#9705)",
+    "date": "2026-03-12",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "62236ae262e519cb34201f113a50f98b417b5d8b",
+    "pr": 9715,
+    "title": "[AMD] Improved failure messages in `AccelerateAMDMatmul.cpp` (#9715)",
+    "date": "2026-03-13",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "93f05e19a8024938c320d82854e307d602b5a05d",
+    "pr": 9708,
+    "title": "[Build] Add missing dependencies to TritonPlugin.cpp build (#9708)",
+    "date": "2026-03-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f51f3b75dbaf26d2dbcd3cddfa623707e5561803",
+    "pr": 9697,
+    "title": "[Gluon] Add 2CTA block-scaled matmul example with cuBLAS comparison (#9697)",
+    "date": "2026-03-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "443f4fe96e1073cde55a2fd18fd344f1035a20dc",
+    "pr": 9605,
+    "title": "[AMD] Fix thread predicate in AtomicCASOpConversion for tensor operands (#9605)",
+    "date": "2026-03-14",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3516d522fced4935c3ac023d680f69a3b7581c5f",
+    "pr": 9727,
+    "title": "[AMD] Refactor ConvertToBufferOps to use TargetInfo for feature checks (#9727)",
+    "date": "2026-03-16",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "368771a0aec10ab3aedaf4b5d7bcae4d752ce26a",
+    "pr": 9733,
+    "title": "[Backend] Removed debug output form ll::checkInvariants (#9733)",
+    "date": "2026-03-16",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4aa9574d37d2f6fd11594b84990ce1336e4a72fc",
+    "pr": 9721,
+    "title": "[Backend] Fix intermittent SIGABRT in forked subprocess compilation (#9721)",
+    "date": "2026-03-16",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5fb6c44e0513e14f3c7af3f0b7da2b10db09eb21",
+    "pr": 9731,
+    "title": "[AMD] PrepareIfCombining: Only pair sibling ifs within the same block (#9731)",
+    "date": "2026-03-16",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "68f6dca13245191d3c0069f20b358193c3672239",
+    "pr": 9744,
+    "title": "[AMD] Enable buffer atomics for gfx1250 (#9744)",
+    "date": "2026-03-16",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a6faa492d250e6b1c25f0b87ec6d161b3384c7c2",
+    "pr": 9739,
+    "title": "[FPSAN] Adding a test for reduction vs loop sum (#9739)",
+    "date": "2026-03-16",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bd8fdecf55c25eea96e7cc8529b1017c93884e0e",
+    "pr": 9734,
+    "title": "[NVIDIA] Fix PTX codegen segfaults on consumer Blackwell (sm_120) (#9734)",
+    "date": "2026-03-16",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "55337eb0c8b87f05aea89adba5e9be88ae731c81",
+    "pr": 9755,
+    "title": "Revert \"[NVIDIA] Fix PTX codegen segfaults on consumer Blackwell (sm_120)\" (#9755)",
+    "date": "2026-03-17",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c833d995f93d2eadb5627afae129496a852bc9fb",
+    "pr": 9722,
+    "title": "[Build] Add llvm download progress bar + fix PYTHONSAFEPATH (#9722)",
+    "date": "2026-03-17",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dc2e4bc77c3f68a35a341986137e96fb8a60e94f",
+    "pr": 9750,
+    "title": "Include `<optional>` (#9750)",
+    "date": "2026-03-17",
+    "layer": "构建与 CI",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "11ee1144a737006921231bbd3386c187812c38e1",
+    "pr": 9769,
+    "title": "[AMD] Simplify Gluon examples about parent encoding (#9769)",
+    "date": "2026-03-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "56dc2b46c767d9c0d9cdb4dc71615a06ee7808f5",
+    "pr": 9761,
+    "title": "[AMD][BACKEND] Mask AsyncCopy by OOB shmem address on gfx1250 (#9761)",
+    "date": "2026-03-18",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "619220c07bc62f565837019864cf611a8abcaad7",
+    "pr": 9758,
+    "title": "[AMD][gfx1250] Use lds reduction for mxfp FA example (#9758)",
+    "date": "2026-03-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8a39b4df76037faeaf3d2ddeae2ad08fdd8647c6",
+    "pr": 9770,
+    "title": "[AMD] Update MXGEMM Gluon Kernel for GFX1250 (#9770)",
+    "date": "2026-03-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a3c843d603885967cc8171b8116402d1738149c8",
+    "pr": 9763,
+    "title": "[AMD] Fix test_amd_wmma_scaled_batched to new create_mxfp_scale API (#9763)",
+    "date": "2026-03-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e96f9656fb5cdd2463320546c04c5c8c8b3c2157",
+    "pr": 9767,
+    "title": "[AMD][gfx1250] Update example stream-k and attention decode kernels (#9767)",
+    "date": "2026-03-19",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4730ec899315f4368b16a54ee0e7bb3ec7bea179",
+    "pr": 9388,
+    "title": "[AMD][Test] Reenable test_hooks() for HIP CDNA2 (#9388)",
+    "date": "2026-03-20",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8902603028877ed4d4aff0670e1cc5be67ef4024",
+    "pr": 9729,
+    "title": "[Gluon][Backend] Fix encoding propagation through scf.yield to scf.if results (#9729)",
+    "date": "2026-03-20",
+    "layer": "Gluon",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "d48908a787293619bb2fe9aab52c696987104421",
+    "pr": 9709,
+    "title": "[Backend] Refactor OptimizeDescriptorEncoding to common path (#9709)",
+    "date": "2026-03-20",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ec573cd1309a17e8bc0e1e18aeeec24aa0c01d93",
+    "pr": 9790,
+    "title": "[AMD][gfx1250] Fix f16 gemm single warp schedule regression (#9790)",
+    "date": "2026-03-21",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "956d8af0cfc39db6d38b60fe21d6acf15684d150",
+    "pr": 9804,
+    "title": "[Dockerfile] Enable additional LLVM projects for build (#9804)",
+    "date": "2026-03-22",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fabd2eea047eae17481a1da6d841dd373edd93fe",
+    "pr": 9803,
+    "title": "Adding notes for the 2026-03-04 meeting and updating moderators guide (#9803)",
+    "date": "2026-03-22",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "44294a9e94d25d0cf909482495a9d3a4135c7734",
+    "pr": 9811,
+    "title": "[AMD] Fix allocation function mismatch in llvm conversion (#9811)",
+    "date": "2026-03-23",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "59c9ff171cd3adb5ca057cb40cfbf33bfb4c35ca",
+    "pr": 9781,
+    "title": "[tools] Fix SASS dumps being truncated (#9781)",
+    "date": "2026-03-23",
+    "layer": "其他",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "66f98b0454451a0a4e3917b09b17cf7b2a9033dc",
+    "pr": 9813,
+    "title": "[AMD][gfx1250] Use TDM store for mxfp fa example (#9813)",
+    "date": "2026-03-23",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a288c55f136cf0da22806226da7b7936cd8882de",
+    "pr": 9823,
+    "title": "Fix H100 CI (#9823)",
+    "date": "2026-03-23",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "48a58695919aa078a0b6a30be95b0a549657ecaf",
+    "pr": 9828,
+    "title": "Added reference to a new out-of-tree backend for Ascend. (#9828)",
+    "date": "2026-03-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7409f166c11aff7806a2b8e97261857866fcabb0",
+    "pr": 9818,
+    "title": "[GSan][Tests] Use atomics to synchronize instead of nanosleep (#9818)",
+    "date": "2026-03-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "787955000d61355a94c2cd2d04be8b1d8d3648d2",
+    "pr": 9837,
+    "title": "[AMD][Gluon][gfx1250] Remove unroll and fold constants in F16 FA (#9837)",
+    "date": "2026-03-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8afa7375fc788fea073c704917ad6a6c686039a9",
+    "pr": 9833,
+    "title": "[FRONTEND] Fix regression in dispatch overhead (#9833)",
+    "date": "2026-03-24",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "9f8ae05541d4c5387ffe688ebb2e3ec1e83ffb23",
+    "pr": 9807,
+    "title": "Remove dockerfile for AlmaLinux build (#9807)",
+    "date": "2026-03-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "64b1bceb530a62125933b756f69333f59495bdcf",
+    "pr": 9805,
+    "title": "[AMD] Support tensor-typed cmpi folding in FoldTrueCmpIOp (#9805)",
+    "date": "2026-03-25",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8c0094a4ae3c64c26e21c8f777b490cec09175db",
+    "pr": 9787,
+    "title": "[AMD] Capture LLD linker errors in link_hsaco instead of printing to stderr (#9787)",
+    "date": "2026-03-25",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8ef19f9e720cd0d7192e5995099066b34cfaa347",
+    "pr": 9848,
+    "title": "[Tests] Add missing forked mark (#9848)",
+    "date": "2026-03-25",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "9e3fab7ce77a4c2eb7feef174038f4fbbbf34243",
+    "pr": 9849,
+    "title": "[AMD][gfx1250] Fix TDM predicate and assume loop bound for f16 gemm (#9849)",
+    "date": "2026-03-25",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "b54b3aed1cf613980646c3aaeafa36ef5b850b08",
+    "pr": 9846,
+    "title": "[AMD] Avoid outputting debugging messages about schedule (#9846)",
+    "date": "2026-03-25",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e27ea0feae34eb70974a332b696ea43affd29203",
+    "pr": 9785,
+    "title": "[AMD][NFC] Small refactoring of `ScheduleLoop.cpp` (#9785)",
+    "date": "2026-03-25",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "eda6a2cdcc71fa8b7e54be49c815aee38a175b97",
+    "pr": 9835,
+    "title": "Install azure CLI in AlmaLinux container (#9835)",
+    "date": "2026-03-25",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "37a8ba88d5314c1806fae70f6cd87b398f0815a5",
+    "pr": 9873,
+    "title": "[LAYOUTS] Fix distributed layout and CGALayout invariants (#9873)",
+    "date": "2026-03-27",
+    "layer": "IR 定义",
+    "breaking": true,
+    "verdict": "与昇腾无关",
+    "verdict_reason": "改动在 lib/Dialect/TritonGPU 和 TritonNvidiaGPU 的 Dialect.cpp 里加 layout 校验（verifyDistributedLinearLayout、CGAEncodingAttr），昇腾没有 ttgir 阶段，这些符号在昇腾代码中没有出现，不受影响。",
+    "reason": null,
+    "verdict_version": 3
+   },
+   {
+    "sha": "730bcacb74363617f10f4a2eb4050ad88f5301a6",
+    "pr": 9879,
+    "title": "[AMD][gfx1250] Support MQA for prefill in mxfp fa example (#9879)",
+    "date": "2026-03-28",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6d2e38bfe1c96f7cacaf85661fe28d73473ca133",
+    "pr": 9885,
+    "title": "Advance version 3.6.0->3.7.0 (#9885)",
+    "date": "2026-03-30",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7d0756121cc95d6971112fc5c1fa99107b892444",
+    "pr": 9890,
+    "title": "Increase documentation job timeout (#9890)",
+    "date": "2026-03-30",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f50c8df8e4c78e237099966b96c752f024833447",
+    "pr": 9792,
+    "title": "[AMD][Backend] Add OptimizeDescriptorEncoding pass for AMDGPU (#9792)",
+    "date": "2026-03-30",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8e1e1fead36c47d6b95a3f06471ff1535f4c43fa",
+    "pr": 9779,
+    "title": "[AMD][gfx1250] Add GEMM tests using descriptors (#9779)",
+    "date": "2026-03-31",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e12b07ab6d694f4e217e5ae631375aefaee36071",
+    "pr": 9881,
+    "title": "[PROTON][TEST] Add cupti graph replay heap growth repro (#9881)",
+    "date": "2026-03-31",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "798d24cae7945d5a95fee6c18aca963113be019f",
+    "pr": 9896,
+    "title": "[Gluon] Functional multi-CTA block scale MMA support (#9896)",
+    "date": "2026-04-02",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ddecfcee34dfb211c4475994108aa5f5ecd9d922",
+    "pr": 9908,
+    "title": "Remove LLVM_ABI_BREAKING_CHECKS in llvm build (#9908)",
+    "date": "2026-04-02",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e1fbe4a2c8f7934e07c0a4be67cb07b61bfaad97",
+    "pr": 9909,
+    "title": "Fix and unify macOS LLVM build (#9909)",
+    "date": "2026-04-04",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5e485d437271a1b9f2e16120c5dd2cbd984c0604",
+    "pr": 9910,
+    "title": "Unify Ubuntu x64 and arm LLVM builds (#9910)",
+    "date": "2026-04-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f1ff6575ef2b7b24de60afa74a7c9ed3e9a48264",
+    "pr": 9920,
+    "title": "[AMD][GFX1250] Support permlane swap specific tests (#9920)",
+    "date": "2026-04-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "05d7c15df87cffc3467471c2495122f1c6922d7b",
+    "pr": 9880,
+    "title": "[AMD] Support optional symbols in driver.c (#9880)",
+    "date": "2026-04-06",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "42e54cbc972508337bedf5aef315c290cd21d838",
+    "pr": 9895,
+    "title": "[AMD] Skip fp8 data type tests on RDNA3 for test_conversions (#9895)",
+    "date": "2026-04-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "453d1c9c38afc06d2d22626cd011ebd644e9b110",
+    "pr": 9925,
+    "title": "Fix inferDstEncoding for rank 1 reduction (#9925)",
+    "date": "2026-04-06",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0bd2f6e8f153ec858e2d38525d59a43cd74bb9e6",
+    "pr": 9892,
+    "title": "[NVIDIA] Fix empty CMAKE_OSX_SYSROOT handling in GSan runtime build (#9892)",
+    "date": "2026-04-07",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "43badaac0b96e01d2b2f47ab1ba835dbaca5b8fe",
+    "pr": 9954,
+    "title": "Fix missing virtual destructor for base class for AMDGPUAssignDescriptorMemoryLayouts (#9954)",
+    "date": "2026-04-08",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "b64f4cfdc14c00c7e5fa941c5ff09f1e4d845f1d",
+    "pr": 9966,
+    "title": "Fix tl.rand range assertion: [0, 1) not [0, 1] (#9966)",
+    "date": "2026-04-08",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bf0e8a293c10ca0916ef20cc8a4e7e7a3c2ddfb3",
+    "pr": 9935,
+    "title": "Enable TRITON_EXT_ENABLED for Wheels Build (#9935)",
+    "date": "2026-04-08",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ce92c3f6d3b1b1811cc8d7da2fd7d3916f036a7a",
+    "pr": 9791,
+    "title": "[GSan] Robustly detect the right C++ stdlib for clang++ (#9791)",
+    "date": "2026-04-08",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4ddb0bde10fe4c1cf17cfc79075bec2cee236c7e",
+    "pr": 9985,
+    "title": "Fix some H100 CI inefficiency  (#9985)",
+    "date": "2026-04-09",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4ed910aa946f0a39535fb4018400f1ecc2e00990",
+    "pr": 9960,
+    "title": "Modified CONTRIBUTING.md to list Amy Wang as the administrator for tr… (#9960)",
+    "date": "2026-04-09",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7bb9bd97032554a9b40bca0173eacde422f1b034",
+    "pr": 9982,
+    "title": "Fix lit test failure in main due to collision (#9982)",
+    "date": "2026-04-09",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "1adf339071c4ce0ef9782d8939ccc9912e46af3f",
+    "pr": 10024,
+    "title": "[AMD] Fix missing numWarps definition due to collison (#10024)",
+    "date": "2026-04-13",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "27ea091eb48551310a8307a6bee0e87d4bf79085",
+    "pr": 9989,
+    "title": "[NFC] Remove unused variables (#9989)",
+    "date": "2026-04-13",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "28b3589b7b8b66b68c28f5db866d16054a281c6a",
+    "pr": 10022,
+    "title": "Bump softprops/action-gh-release from 2 to 3 (#10022)",
+    "date": "2026-04-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "87e53725b8d6c86cfea9c2bd88d71b889dc99bc2",
+    "pr": 9979,
+    "title": "[AMD][gfx1250] Use tdm store in epilogue for f16 gemm (#9979)",
+    "date": "2026-04-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c4fee81248194d494995584f057299b808fc6410",
+    "pr": 10025,
+    "title": "[AMD][gfx1250] Remove unused `import hip; hip.hip.hipInit(0)` (#10025)",
+    "date": "2026-04-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "802deb4fa335f101ecb624f6ebc5319d81c16b32",
+    "pr": 10028,
+    "title": "[BUILD] Make sure we pick the right cupti when overriding (#10028)",
+    "date": "2026-04-14",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a1f9a14ff51bf06eaf260cd612b9df2f84056e7c",
+    "pr": 9994,
+    "title": "[AMD][GFX1250] Split unsupported async store widths (#9994)",
+    "date": "2026-04-14",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "aac9a77a6a2566b23ba74503db28f72f4e15b540",
+    "pr": 10029,
+    "title": "Fix A100 CI (#10029)",
+    "date": "2026-04-14",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "035bcb5c4ca661f5345715901a58a3ee5bc65260",
+    "pr": 10027,
+    "title": "[TESTS] Run all tests in CI (#10027)",
+    "date": "2026-04-15",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6cbdfee6679b145c547bb760731334164b3f44dd",
+    "pr": 10023,
+    "title": "[triton-ext] Include `Version.h` during installation (#10023)",
+    "date": "2026-04-15",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "87c707256bb85aa701cf0dbb6748f856da7eb7f4",
+    "pr": 10043,
+    "title": "[FPSAN] Add missing barrier to the recently introduced test (#10043)",
+    "date": "2026-04-15",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e5e16219ce58589f82c3edc468778cf2b00e3a8b",
+    "pr": 10017,
+    "title": "[PROTON][TEST] Ensure nodes without any metrics are not dumped to the disk (#10017)",
+    "date": "2026-04-15",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5dc1b24e0267de47ed4441311b2e70b51b87ff6b",
+    "pr": 9975,
+    "title": "Fix LLVMDILocalVariable pass crash on external function declarations (#9975)",
+    "date": "2026-04-16",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "d32635775d9c284ed13ad0e2c25ff45e047b33fd",
+    "pr": 10054,
+    "title": "[AMD][CI] Switch to snapshot repos to workaround mirror issue (#10054)",
+    "date": "2026-04-16",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fa4db31206d0fad52d5270c02ad9d89b13fc70ff",
+    "pr": 9919,
+    "title": "Fix bench_mlp.py (#9919)",
+    "date": "2026-04-16",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0ee2ec2d12015ca0e2200aa9c8f470105caece19",
+    "pr": 10057,
+    "title": "[AMD][gfx1250] Improve gluon f16 gemm kernel pipeline (#10057)",
+    "date": "2026-04-17",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fe0c38b5262c0447fed6df0d37e02cb8ea75deb4",
+    "pr": 10038,
+    "title": "Use TargetInfo for shared memory accesses (#10038)",
+    "date": "2026-04-17",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ca6bd0c30e49b470772e3d47099d2a86692b83e8",
+    "pr": 10059,
+    "title": "[TritonGPU] Coalesce integer atomics (#10059)",
+    "date": "2026-04-19",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "cdac7148c49ac3f888a3334a93e35b3bfa9d2e11",
+    "pr": 10071,
+    "title": "[AMD][CI] Disable ASAN tests due to non-deterministic failures (#10071)",
+    "date": "2026-04-19",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "029b26092a50f8f618cd274b1c92a79b38ad197c",
+    "pr": 10092,
+    "title": "[AMD][CI] Continue on error if on gfx942 (#10092)",
+    "date": "2026-04-20",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "523a0445abbde73eeaeb2bfde4091535d23d9467",
+    "pr": 10030,
+    "title": "[Nvidia][Gluon] Refactor convolution fprop kernel, add wgrad and dgrad kernels  (#10030)",
+    "date": "2026-04-20",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "64a06a43a09e431076e76baa4402855c7f259e16",
+    "pr": 10074,
+    "title": "Fix `tl.fdiv` to respect `ieee_rounding` flag (#10074)",
+    "date": "2026-04-20",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6533931d7a1bff1a7c274cbdd06102151b036cd2",
+    "pr": 10085,
+    "title": "Revert \"[AMD][CI] Switch to snapshot repos to workaround mirror issue\" (#10085)",
+    "date": "2026-04-20",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "66842933081b61657b6f69c0643f8d5978ea10a8",
+    "pr": 10066,
+    "title": "Fix maskSpanAffineOffset bitmask in ldmatrix/stmatrix subslice check (#10066)",
+    "date": "2026-04-20",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6d63b16298ce65a1d7e86df2856daab66c7a7fd8",
+    "pr": 10077,
+    "title": "[NVIDIA] Add missing NVWS tablegen dependencies to NVHopperTransforms (#10077)",
+    "date": "2026-04-20",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8a72e805c91d6e2edb4d028e17ffc3a37e7050c5",
+    "pr": 10091,
+    "title": "Fix docs build with Sphinx 9 (#10091)",
+    "date": "2026-04-20",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a378eb93cbd7410eacc5da59bf10e96c2593a5af",
+    "pr": 10076,
+    "title": "[AMD][gfx1250] Add fused SwiGLU mode to gluon f16 GEMM examples (#10076)",
+    "date": "2026-04-20",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "37c9a4b569a0f1719bdd77ca5f666096e10b7227",
+    "pr": 9988,
+    "title": "[NFC] Kill a couple helpers and make internal functions static (#9988)",
+    "date": "2026-04-21",
+    "layer": "IR 定义",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dea2e9d7324309fdc9198144669621f57f3704a2",
+    "pr": 10093,
+    "title": "[AMD] Add atomic vectorization cap (#10093)",
+    "date": "2026-04-21",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "06179e48e9cd5812798ee6650a5c12ac050e333b",
+    "pr": 10101,
+    "title": "[Docs] Add gluon to rendered docs (#10101)",
+    "date": "2026-04-22",
+    "layer": "Gluon",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4b3185e36aa237efe5d74b994fb970f49840bd57",
+    "pr": 9865,
+    "title": "[Gluon] Fix auto layout for split op (#9865)",
+    "date": "2026-04-22",
+    "layer": "Gluon",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "63e38fe514711419810a54ad9ba5d9de856387e8",
+    "pr": 10114,
+    "title": "[Gluon][Examples] Add 2 CTA to 05-moe-bmm1-fused-gather (#10114)",
+    "date": "2026-04-22",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e6ecb6dce2a4a88756615648d185fd2aac21ce29",
+    "pr": 10004,
+    "title": "Fix nested `def` in `@triton.jit` to raise intended `UnsupportedLanguageConstruct` (#10004)",
+    "date": "2026-04-22",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e8495b918a3764d75a49aedb312c693527383fdf",
+    "pr": 10110,
+    "title": "[Gluon][examples] Some autotuning of the attention example (#10110)",
+    "date": "2026-04-22",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "9f34338674e41ebbc9744a97f1e8342cd7329989",
+    "pr": 10119,
+    "title": "[DOCS] Clarify tl.load semantics when other is None (#10119)",
+    "date": "2026-04-23",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fb3de49347babe1947e041eece0b79b5fb203138",
+    "pr": 9850,
+    "title": "Add dense matmul benchmark for triton_kernels (#9850)",
+    "date": "2026-04-23",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "393f634b461f10b0c20c4ad8b63934e0e3c665a2",
+    "pr": 10108,
+    "title": "[AMD][gfx1250] Add fused SwiGLU mode to gluon mxfp GEMM example (#10108)",
+    "date": "2026-04-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4097dd7e84c2c99a71910def0e1fcc860895272a",
+    "pr": 10088,
+    "title": "[AMD][gluon] Derive gfx1250 write slot from read phase (#10088)",
+    "date": "2026-04-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fdfded1d844afe5671934db452ee36ad1e689254",
+    "pr": 9922,
+    "title": "Minimize exported symbols of libtriton (#9922)",
+    "date": "2026-04-24",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "72eb2f4fecfc50ce7e6081dca643eb63442e2e37",
+    "pr": 10146,
+    "title": "[AMD][CI] Switch gfx942 to use normal pytorch docker (#10146)",
+    "date": "2026-04-27",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "9d9a2d7ac0b8b22d1888cb95056c94a64a4beed4",
+    "pr": 10124,
+    "title": "[Gluon][Examples] Update MoE BMM1 selector configs (#10124)",
+    "date": "2026-04-27",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a22f290269d98e88237c2f6c5ebd6aeda09f4053",
+    "pr": 10138,
+    "title": "[AMD] NFC: Unify AMD GFX architecture pass option (#10138)",
+    "date": "2026-04-27",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "07a41a498eea4a4a902d3cea90489ea4f7f977d8",
+    "pr": 10161,
+    "title": "[AMD][CI] Allow continue-on-error for all targets (#10161)",
+    "date": "2026-04-28",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5b3965b27eb331094854963b751709bcb148c3d4",
+    "pr": 10042,
+    "title": "[Triton] Fix LLVMDILocalVariable pass crash with LLVM_EXTRACT_DI_LOCAL_VARIABLES (#10042)",
+    "date": "2026-04-28",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7af313389094877ba9df2724bc745150f423b4d6",
+    "pr": 10151,
+    "title": "[Tutorials] Fix unbound local variable in Tutorial 10 (#10151)",
+    "date": "2026-04-28",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "9a9db537b332fdc5178787fa7db2dd66f6b565d7",
+    "pr": 10147,
+    "title": " [PROTON] Fix flakey test failure due to GPU memory pressure. (#10147)",
+    "date": "2026-04-28",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ce5391b2a49839a5f8f018f4ff9941559e3ce624",
+    "pr": 10162,
+    "title": "[CI] Disable flaky consan multicast case (#10162)",
+    "date": "2026-04-28",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "54581af3c250a700924531256212a5e7803dcd72",
+    "pr": 10159,
+    "title": "[AMD][Backend] Apply bitwise disjoint affine offset padding separately (#10159)",
+    "date": "2026-04-29",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "83210d5718daa24e174be8d1b6bcc8a3c54fcab0",
+    "pr": 9641,
+    "title": "setup.py: Make `is_git_repo` work for submodules & worktrees (#9641)",
+    "date": "2026-04-29",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bd476dfd8d51a27966028b0a2b2365f687548bc7",
+    "pr": 10179,
+    "title": "[Gluon for AMD] unwrap constexpr None in buffer_load/buffer_store/_ve… (#10179)",
+    "date": "2026-04-30",
+    "layer": "Gluon",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bf24f1052c8acd060c28348006ed7574907fb179",
+    "pr": 10072,
+    "title": "[build] Add nvidia include overrides to GSan build (#10072)",
+    "date": "2026-04-30",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "83940f4437515e0ef6caaaf27a684f7548e6d897",
+    "pr": 10180,
+    "title": "[Backend] Respect IEEE input precision for tcgen05 (#10180)",
+    "date": "2026-05-01",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7cff1f274a6b5a83d9dfb1db9837c72397c05f37",
+    "pr": 10177,
+    "title": "[FPSAN] Add fpsan docs to triton/docs/programming-guide/chapter-3 (#10177)",
+    "date": "2026-05-03",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "886365ca82b03edef597b0d2c8c32be62ac2546b",
+    "pr": 10208,
+    "title": "[AMD][gfx1250] Explicitly propagate NaN for MXFP attn example (#10208)",
+    "date": "2026-05-03",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "efea75912944d158b892bc079309148994536a33",
+    "pr": 10207,
+    "title": "[AMD][gfx1250] Update stale tests and examples (#10207)",
+    "date": "2026-05-03",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "560230d997393bd643d470c064d0e1753ada4526",
+    "pr": 10228,
+    "title": "[docs] Fix fpsan docs (#10228)",
+    "date": "2026-05-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7efdeb1f51aba5f08656e7d0d3d86398ab96dbd2",
+    "pr": 10226,
+    "title": "Fix ptr->int->ptr canonicalizer if types don't match (#10226)",
+    "date": "2026-05-05",
+    "layer": "IR 定义",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "cd8e4acc26516dcf9521a8d8b5ec1797f74098e7",
+    "pr": 10211,
+    "title": "[EXAMPLES] Implement multicta attention (#10211)",
+    "date": "2026-05-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f5d1442cde61308e2fc45cd06467de32d2d7928f",
+    "pr": 10223,
+    "title": "[PROTON] Skip flaky periodic flushing test (#10223)",
+    "date": "2026-05-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "36dbe0cb04a0340da37ab7e668f86ec7906dceb7",
+    "pr": 10237,
+    "title": "[PROTON][TEST] Fix test flakiness (#10237)",
+    "date": "2026-05-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "60c81a3b2de646c494529f511455295bb5b0c641",
+    "pr": 10245,
+    "title": "[CD] Pin DOCKER_API_VERSION job-wide for Wheels workflow (#10245)",
+    "date": "2026-05-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7a023215a3eb48ba45219b1d4d7e8f5dd8e48023",
+    "pr": 10252,
+    "title": "20260505 meetup notes (#10252)",
+    "date": "2026-05-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "23e48bec64ab9a363cad24395344978e10838ced",
+    "pr": 10238,
+    "title": "[CD] Reduce wheel size by excluding libtriton.so from auditwheel repair (#10238)",
+    "date": "2026-05-07",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3499593824a18756ba25d3e17eedf6e2946dce29",
+    "pr": 9886,
+    "title": "[AMD][gfx1250] Enable f32 WMMA for AccelerateMatmul (#9886)",
+    "date": "2026-05-07",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4a1df4740739d4cbceab49526139d3712ad26437",
+    "pr": 10235,
+    "title": "[NFC] Remove getElementType helper functions (#10235)",
+    "date": "2026-05-07",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4cd6bcbc9af7ae4816ddeca23ab7bf8fb9781aa0",
+    "pr": 10224,
+    "title": "[AMD][GFX1250] Reorder bf16 attn prologue TDM to match loop body (#10224)",
+    "date": "2026-05-07",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bc28f1b38f50f813686700688e9c6edc6c07ecdf",
+    "pr": 10216,
+    "title": "[AMD] Ignore tf32 precision for fp64 mfma dots (#10216)",
+    "date": "2026-05-07",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "dd2c08b2fd1e384921a02ca3d6ab5fb46dd81232",
+    "pr": 10259,
+    "title": "[AMD][NFC] Refactor lowerInst to a function, cleanup of TileKind (#10259)",
+    "date": "2026-05-07",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fe119ae67e9bfaf4f4433f6323197242e6aeb128",
+    "pr": 10247,
+    "title": "[NFC] Remove some dead functions (#10247)",
+    "date": "2026-05-07",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "153b63547f3d5188e1fe806d0485e1507ece9a7f",
+    "pr": 10270,
+    "title": "Fix negation of +0.0 (#10270)",
+    "date": "2026-05-08",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "70b3e39d6ef0f76a00dfa3d84329b858ec9677c9",
+    "pr": 10268,
+    "title": "[NFC] Clean up top-level `CMakeLists.txt` (#10268)",
+    "date": "2026-05-08",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bfb68874145761e23e7cf801ae436040cc92036c",
+    "pr": 10258,
+    "title": "[NFC][TUTORIALS] Add some more info to multicta tutorial (#10258)",
+    "date": "2026-05-08",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f451bad4f05aa83f63242e8be48490ab76031a0f",
+    "pr": 10261,
+    "title": "[NFC] Delete dead variables and functions (#10261)",
+    "date": "2026-05-08",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0ec31f488095ba4ab6266be4ce3379df983de730",
+    "pr": 10269,
+    "title": "[triton-ext] Allow testing triton plugins in isolation (#10269)",
+    "date": "2026-05-11",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fd68aebb2fe87d525af1c3e4fb65f59264dca1aa",
+    "pr": 10282,
+    "title": "[GSAN] Add CUDA feature flag for PTX 7.0 support in GSan build (#10282)",
+    "date": "2026-05-11",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "76763e9477a521073d5b38feee471b1df28cb477",
+    "pr": 10204,
+    "title": "[AMD][gfx1250] Add example MoE Gluon Kernel (#10204)",
+    "date": "2026-05-12",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "06788ae26052e1773dae14ebfcdc4df1c32b4f3a",
+    "pr": 10304,
+    "title": "[AMD] Skip triton-to-gluon translator tests on RDNA3/RDNA4 (#10304)",
+    "date": "2026-05-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6898a3288c28d50d1f4e1f91aa5867ca0d1f3c3b",
+    "pr": 10299,
+    "title": "[GLUON][TEST] Test convert layout codegen with multiple CTAs (#10299)",
+    "date": "2026-05-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "8bfe473d95ec78f86040ec87cca5b459dfc36d1e",
+    "pr": 10300,
+    "title": "[DOC] Add `do_bench_proton` and `do_bench_cudagraph_proton` to the documentation website (#10300)",
+    "date": "2026-05-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7de28f0b5b0706533d943a4922cae3133126ff85",
+    "pr": 10305,
+    "title": "[AMD] Guard MFMA store layout for small N dimensions (#10305)",
+    "date": "2026-05-14",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5e657f9948d91ca8f07fc8f447c741c8b81dc693",
+    "pr": 10314,
+    "title": "[BACKEND] Avoid creating dangling registers when `red` instruction is used in atomic operations (#10314)",
+    "date": "2026-05-15",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "67bcf4bf5c9a71354e0fe86bfaff35fdb57d4257",
+    "pr": 10295,
+    "title": "[runtime] Skip None args in autotune restore_value/reset_to_zero hooks (#10295)",
+    "date": "2026-05-15",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "7d4c7ce5e255597fc9f1a76d1b49daab3fb2d8ab",
+    "pr": 10127,
+    "title": "Fixing splitClusterBefore implicit-insert bug (#10127)",
+    "date": "2026-05-15",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a0370fe129ccfb6949371ed23aa8c629da6b7fbc",
+    "pr": 10335,
+    "title": "[Tests] Drop pytest-forked in favour of run_in_process (#10335)",
+    "date": "2026-05-19",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ed8317b20881e443aaf6c91d161cbacf6143dc53",
+    "pr": 10332,
+    "title": "[AMD][GFX9] Optimize warp-uniform direct to LDS predicates (#10332)",
+    "date": "2026-05-19",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "57a214fda2d58312c6e76e3c9baadd01e4f6ee18",
+    "pr": 10340,
+    "title": "[AMD] Fix invalid LLVM intrinsic name for float buffer atomic max/min (#10340)",
+    "date": "2026-05-20",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0158f1d0e9d1773732815ed821f213114fde683b",
+    "pr": 10346,
+    "title": "[BACKEND] Fix modeling of ld acquire op (#10346)",
+    "date": "2026-05-21",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c517f38c915df88c08f9b2a36fc817a29dbf35ad",
+    "pr": 10356,
+    "title": "[Docs] Clarify multiple_of / max_contiguous / max_constancy semantics (#10356)",
+    "date": "2026-05-26",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0475130d7a108bf0143ce3ed4d7a3720c8108c94",
+    "pr": 10344,
+    "title": "[Test] Add more tests for cross CTA local_load/local_store (#10344)",
+    "date": "2026-05-27",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "76d5b9219fa5f80675319018128cdb7707200094",
+    "pr": 10345,
+    "title": "[TEST] Add 2CTA tcgen05 Gluon coverage for transposed LHS shared layout (#10345)",
+    "date": "2026-05-27",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "06a81dfa68eae8aba0f1e60ffb0ca55da421b2cd",
+    "pr": 10383,
+    "title": "[AMD] Migrate to MMRA-annotated fences for memory barriers (#10383)",
+    "date": "2026-05-28",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6650ee37d72ab1bdb215fb04f538ab1dab442066",
+    "pr": 10399,
+    "title": "Fix gluon attention example for fp8 (#10399)",
+    "date": "2026-05-28",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ac7445bf3ef3628e2a26c801b6b601fb8986ec42",
+    "pr": 10398,
+    "title": "Update Blackwell ptxas to 13.3 (#10398)",
+    "date": "2026-05-28",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "d92727c2497c82fb384b3a0bf7782b01bf0533a6",
+    "pr": 10405,
+    "title": "[FRONTEND] Add descriptive messages to bare asserts (#10405)",
+    "date": "2026-05-28",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "07ee9d635d47f3f369a3814e45c84c53bb99dcb7",
+    "pr": 10409,
+    "title": "[TESTING] Fix expected error in 2CTA consan test (#10409)",
+    "date": "2026-05-29",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "091c40a8f27b164459a837f97648a3b571543f17",
+    "pr": 10416,
+    "title": "Update Blackwell cupti to 13.3 (#10416)",
+    "date": "2026-05-29",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "82138a01cd1aea440813a4487785a8116cc3b622",
+    "pr": 10418,
+    "title": "[Build] Allow resuming interrupted dependency downloads (#10418)",
+    "date": "2026-05-29",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "83adb20b1192cb271054f065b38aa5b53367f847",
+    "pr": 10411,
+    "title": "Treat incomplete cache groups as misses (#10411)",
+    "date": "2026-05-29",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "09500db9f0fe66fd176d1f080e2017b37e7e995d",
+    "pr": 10439,
+    "title": "[AMD][NFC] Replaced llvm intrinsic call with ROCDL (#10439)",
+    "date": "2026-06-01",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "1d8151ce47e7dc01a3c2bf5fd7ff9aed312c5f31",
+    "pr": 10437,
+    "title": "[Gluon] Add consan smoke coverage (#10437)",
+    "date": "2026-06-01",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f3fffd1859efa862d34d687fdd7f2da93ce09a3b",
+    "pr": 10445,
+    "title": "Remove redundant getNumOperands on scan/reduce (#10445)",
+    "date": "2026-06-01",
+    "layer": "IR 定义",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3b5446d4a84e3ca8d9548093f005dae9190a9875",
+    "pr": 10290,
+    "title": "[AMD] Fix incorrect kWidth selection for MFMA with kPack > 1 (#10290)",
+    "date": "2026-06-02",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0975de5a6f843732a5fad04be224853132dfb8dd",
+    "pr": 10454,
+    "title": "[FPSAN] Broaden FPSan MMA dtype and minimum-shape coverage (#10454)",
+    "date": "2026-06-03",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "0d13f1d81a047b24c7a30f64b7f06f9f3571d41c",
+    "pr": 10487,
+    "title": "Limit CI dependency cache writes (#10487)",
+    "date": "2026-06-04",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "18e6b58f102362f2881bfbaf12e768f22a72991e",
+    "pr": 10481,
+    "title": "Disable GitHub cache for gfx90a CI (#10481)",
+    "date": "2026-06-04",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4e7aabadcd18418f78ac3d93d22675433619e065",
+    "pr": 10484,
+    "title": "Revert \"[FPSAN] Broaden FPSan MMA dtype and minimum-shape coverage\" (#10484)",
+    "date": "2026-06-04",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "a7a7ea53f03ca3a7690e792091890dda606c4274",
+    "pr": 10482,
+    "title": "[AMD][CI] Improve runner target matching (#10482)",
+    "date": "2026-06-04",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c4a28fa17a23cd244c6d69a9a24c4ee5676508f4",
+    "pr": 10468,
+    "title": "Move LLVM build to main branch (#10468)",
+    "date": "2026-06-04",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "da0959b05cecd4fe9b884ee40bb35f55eb126871",
+    "pr": 10485,
+    "title": "[FRONTEND] Fix atomic_min float result type (pointer -> value), matching atomic_max (#10485)",
+    "date": "2026-06-04",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "074cc5cc09a2d3a850a79f3e1ee16a2e7dd6859c",
+    "pr": 10508,
+    "title": "[Backend] Generate new package for llvm/llvm-project@62b7cf9623fc (#10508)",
+    "date": "2026-06-05",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "55d07700ccbee79d9e52605376abf6bc99affb13",
+    "pr": 10494,
+    "title": "[FRONTEND] Make JIT dependency cache keys deterministic (#10494)",
+    "date": "2026-06-05",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "2104a207c0595da7d099dd320967afd0fc41f70d",
+    "pr": 10523,
+    "title": "[Backend] Use latest build for llvm/llvm-project@62b7cf9623fc (#10523)",
+    "date": "2026-06-06",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "192cdbe70c5a6b4c8724cac4bd83fc45b0f406ee",
+    "pr": 10529,
+    "title": "[AMD] Clean up AMD schedule control internals (#10529)",
+    "date": "2026-06-07",
+    "layer": "AMD 后端",
+    "breaking": true,
+    "verdict": "需要适配",
+    "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。 模型只看改动本身时判的是「与昇腾无关」：删除的是 AMD 后端的 InstructionSchedHint op、相关 pass 和编译器调用，这些符号（InstructionSchedHint、schedule_hint 等）在昇腾代码中无调用点，昇腾不接入 AMD dialect。",
+    "reason": "patch",
+    "verdict_version": 3
+   },
+   {
+    "sha": "c5b10674a143df19df70b1bd92e13383861bc7c3",
+    "pr": 10368,
+    "title": "[FRONTEND] Propagate init-handle locations to scf.while block arguments (#10368)",
+    "date": "2026-06-08",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ddf0447c57913ca8df4dc71c715877342a6219bf",
+    "pr": 10540,
+    "title": "[BUILD] Tweak download names to avoid repeated downloads of nvcc and cupti. (#10540)",
+    "date": "2026-06-08",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "17cc6c21b990fabbdf3101fb0985e4169011e5a1",
+    "pr": 10552,
+    "title": "Add an explicit cp.async -> async_proxy test (#10552)",
+    "date": "2026-06-09",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "2142c6087a460e22917748fa0d0373c9898bf6fa",
+    "pr": 10556,
+    "title": "[Gluon] Add static persistent scheduler for 2CTA block-scale MMA (#10556)",
+    "date": "2026-06-09",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "331823c7d3a1c5558e4cc33f2c330a415eaf2d26",
+    "pr": 10528,
+    "title": "[AMD] Fix portability of 1L << 31 on MSVC (#10528)",
+    "date": "2026-06-09",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f8fce823b908747bc2a923d822474ecc05d42042",
+    "pr": 10565,
+    "title": "[CI] Fix gluon tutorials not being run in CI (#10565)",
+    "date": "2026-06-10",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "fa602c949b872c7773b7c583183755027df58b67",
+    "pr": 10496,
+    "title": "[AMD] BuiltinFuncToLLVM: use Normal region simplification level (#10496)",
+    "date": "2026-06-10",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5838701feb5ce8131137b541460058495b23b154",
+    "pr": 10583,
+    "title": "Advance version 3.7.0->3.8.0 (#10583)",
+    "date": "2026-06-11",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "cc9bfee6cb553514df32104ddeec1d3573d492ef",
+    "pr": 10532,
+    "title": "[FPSAN] Broaden FPSan MMA dtype and minimum-shape coverage (#10532)",
+    "date": "2026-06-11",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "1c4dd06f90f03eb7b6945cd4ccd61d0f975f5e54",
+    "pr": 10589,
+    "title": "[CI] Fix integration runner preparation workflow lookup (#10589)",
+    "date": "2026-06-12",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4bd4762cfb39a63bc42a88221066ed1dda9bdd50",
+    "pr": 10588,
+    "title": "[AMD][BACKEND] Mask other stores with OOB LDS address (#10588)",
+    "date": "2026-06-12",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ddfaa7c9c624d2f8de34f77da4871e55799d942e",
+    "pr": 10550,
+    "title": "[AMD][Gluon][Test] Fix test bug in MXFP GEMM sliceK (#10550)",
+    "date": "2026-06-12",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6ac19011067d989f496e223d123f3ed4e65083db",
+    "pr": 10601,
+    "title": "[FRONTEND] Fix INT_MIN signed overflow in uint_to_uniform_float (#10601)",
+    "date": "2026-06-13",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e87b73d4dcb05e2b1e63e2041d6da833bcd93f67",
+    "pr": 10594,
+    "title": "[AMD][gfx1250] Fix race in f16 streamK gemm kernel (#10594)",
+    "date": "2026-06-13",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "007ef1530aa1c9d1a78d206417fb7721fbd53211",
+    "pr": 10605,
+    "title": "[AMD][gfx1250] TDM: add regression test for the uniform tensor_dim clamp (#10605)",
+    "date": "2026-06-14",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "f9ea808660019b512ac4b4d9616004e286c500eb",
+    "pr": 10609,
+    "title": "[TEST] Fix pytest collection warning in gluon frontend test (#10609)",
+    "date": "2026-06-14",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "ff8927b0ba02823316bbc461ae6a46a75465fd45",
+    "pr": 10607,
+    "title": "[testing] Fix stale do_bench docstring and add missing run docstring (#10607)",
+    "date": "2026-06-14",
+    "layer": "其他",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "19191ade7366751891d972c00f66f37743d0d28d",
+    "pr": 10615,
+    "title": "[BACKEND] Build LLVM package at 9ce06fd (#10615)",
+    "date": "2026-06-15",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "5900ea6b24a4d641363fb548afc5ebf8b9d79952",
+    "pr": 10547,
+    "title": "Remove 3.13t builds from wheels.yml (#10547)",
+    "date": "2026-06-15",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "56349494789820bb98a99e4acc196920c66f7158",
+    "pr": 10632,
+    "title": "Allow building a triton-release LLVM via workflow_dispatch (#10632)",
+    "date": "2026-06-16",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c7fa0528b9a24bd1c5ef0a8ef9c152e8954e3792",
+    "pr": 10638,
+    "title": "[AMD] Update MXFP GEMM Kernel on GFX1250 (#10638)",
+    "date": "2026-06-16",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "e2fdd9c755b0c1fc94c34ba7b1b50333556e7d41",
+    "pr": 10633,
+    "title": "[Gluon] Fix SharedLinearLayout.shape (#10633)",
+    "date": "2026-06-16",
+    "layer": "Gluon",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3a9e53347e785ee9aa636fd2c0c5c536b1d37a0d",
+    "pr": 10640,
+    "title": "[BACKEND] Relayout local loads after partition warp changes (#10640)",
+    "date": "2026-06-17",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "94b410b736383e6534f9f0f6b4ce068dce01ce0b",
+    "pr": 10643,
+    "title": "[Test] Replace np.concat with np.concatenate in test_libdevice_rint (#10643)",
+    "date": "2026-06-17",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bb2a2e0206e2e53fb1d2a00ed73347ac42f6d52e",
+    "pr": 10657,
+    "title": "[Gluon] Initialize CLC barriers only for CLC scheduler (#10657)",
+    "date": "2026-06-17",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "cc594eb19246a89f012e2d0bc44e4eccbf96df87",
+    "pr": 10653,
+    "title": "[DOC] Improve operation descriptions and alignments in TritonNvidiaGPUOps.td (#10653)",
+    "date": "2026-06-17",
+    "layer": "NVIDIA 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "03c83ada2696a93ff5321cebba552f0b09fa9012",
+    "pr": 10645,
+    "title": "Fix invalid kWidth widening heuristic for JoinOp (#10645)",
+    "date": "2026-06-18",
+    "layer": "编译 pass",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "3785150e4d097f32c11af3aa955b78f80e2c16a8",
+    "pr": 10662,
+    "title": "[Docs] Escape GROUP_SIZE_M in layer norm tutorial (#10662)",
+    "date": "2026-06-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "6023e1d9c3bbdce7097db4c23d94c331f3760f53",
+    "pr": 10670,
+    "title": "[TEST][GLUON] Add test for tensor memory load/store instruction sizes on Blackwell (#10670)",
+    "date": "2026-06-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "bb582d653bdb0a6fdb04424722079278cb331f16",
+    "pr": 10666,
+    "title": "[AMD] Reconcile unrealized casts unconditionally before make_llir (#10666)",
+    "date": "2026-06-18",
+    "layer": "AMD 后端",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "be7158e811f0a9971317f83b6c75013ad1c5e120",
+    "pr": 10413,
+    "title": "Skip benchmarking single pruned autotune configs (#10413)",
+    "date": "2026-06-18",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c4ee2fce8eea515343a2ec1d884d6bf37b226547",
+    "pr": 10660,
+    "title": "[CI] Pin Windows runner at 2022 in `llvm-build.yml` (#10660)",
+    "date": "2026-06-18",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "c1669b81b5e4d47bcb843a15d6ad61307963725b",
+    "pr": 10679,
+    "title": "[DOC] Fix heuristics function argument description (#10679)",
+    "date": "2026-06-19",
+    "layer": "运行时与驱动",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "de3afcc203224fe18cfa97a57451b71de571f6fb",
+    "pr": 10687,
+    "title": "fix: is_power_of_two returns True for 0 (#10687)",
+    "date": "2026-06-20",
+    "layer": "前端语言",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "1f097c85358be982f6dc41e86c7a3652fb708c82",
+    "pr": 10678,
+    "title": "[DOC] Document variable scoping across control flow (#10678)",
+    "date": "2026-06-21",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "4e99439762e8723d7b5c7e2a1f70c427adfb8132",
+    "pr": 10692,
+    "title": "[DOC] Document out-of-range float-to-int cast behavior (#10692)",
+    "date": "2026-06-22",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   },
+   {
+    "sha": "62e7ab2012114facfbec892fa8d646e0fa08a61f",
+    "pr": 10695,
+    "title": "[DOCS] Document map_elementwise and expect_zero in the language API reference (#10695)",
+    "date": "2026-06-22",
+    "layer": "非产品代码",
+    "breaking": false,
+    "verdict": null,
+    "verdict_reason": null
+   }
+  ]
+ },
+ "stats": {
+  "features": 92,
+  "reverted": 2,
+  "feature_commits": 528,
+  "other_commits": 291,
+  "total_commits": 819,
+  "review": {
+   "features": 94,
+   "prs": 642,
+   "assigned_prs": 528,
+   "unassigned_prs": 114,
+   "removed": 6,
+   "split": 2,
+   "dropped": 0,
+   "moved_in": 5
+  }
+ },
+ "analysis_updated_at": "2026-12-08T13:20:02Z",
+ "ascend": {
+  "baseline": "3.6.0",
+  "map_version": "2026-12-08-3",
+  "commit": "2e570705781334f1334bcd53f957a29d37369873",
+  "commit_date": "2026-12-08"
+ }
+}

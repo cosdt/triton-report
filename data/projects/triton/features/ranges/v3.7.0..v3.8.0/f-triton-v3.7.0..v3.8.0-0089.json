@@ -1,0 +1,102 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0089",
+ "project": "triton",
+ "name": "tl.topk 支持 descending 参数",
+ "definition": "为 tl 标准库的 topk 增加 descending 参数，使其也能返回最小的 k 个元素。这是独立的语言 API 新增；不包含其他标准库改动。",
+ "what": "为 tl.topk 增加 descending 参数，使其既能返回最大的 k 个元素也能返回最小的 k 个元素。",
+ "steps": [
+  "在 standard.py 中为 topk 新增 descending: core.constexpr = True 参数并传给 sort_impl，同时更新文档和单元测试（#9355）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "python/triton/language/standard.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；并且 topk 现在把 descending 传给 sort_impl，而昇腾在 language/cann/extension/vec_ops.py 里有自己的 sort_impl 实现，签名需要补 descending 参数，否则 topk(descending=False) 在昇腾上会报错或结果不一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "standard.py 是 Ascend patch 直接修改的上游文件，且上游把新参数下沉到 sort_impl，昇腾的 cann 扩展里有同名/同职责的 sort_impl 调用点。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language/cann/extension/vec_ops.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.standard.topk",
+   "triton.language.sort_impl"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾 main 基于上游 3.6.0，该改动落在 3.7.0..3.8.0，合入时需随 patch 一起 rebase",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/standard.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase standard.py 上的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把对 python/triton/language/standard.py 的 patch 改动重放到含 descending 参数的新版本上，确认 topk/sort 相关 hunk 不冲突或手工合并。"
+   },
+   {
+    "title": "让昇腾 sort_impl 接受 descending 参数",
+    "files": [
+     "third_party/ascend/language/cann/extension/vec_ops.py"
+    ],
+    "detail": "在昇腾自己的 sort_impl 中补 descending: core.constexpr 形参，并按其选择降序/升序（或在忽略时给出断言），保证上游 topk 传入 descending=False 时语义正确。"
+   }
+  ],
+  "tests": [
+   "跑上游 python/test/unit/language 中 topk 的单元测试（含 descending=True/False）",
+   "补一条昇腾上 tl.topk(descending=False) 返回最小 k 个元素的测试，并回归现有 sort/topk 测试"
+  ],
+  "risks": [
+   "若昇腾 sort_impl 不支持升序而只是忽略参数，topk(descending=False) 会静默返回错误结果"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-09",
+ "last_seen": "2026-02-09",
+ "commits": [
+  {
+   "sha": "743f17865afa35360348d809c69bd7c146032107",
+   "date": "2026-02-09",
+   "title": "Add descending flag to topk (#9355)",
+   "pr": 9355,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言"
+ ],
+ "areas": [],
+ "paths": [
+  "python/test/unit/language",
+  "python/triton/language"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8eddd5a46f42",
+  "analyzed_at": "2026-12-08T13:19:46Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

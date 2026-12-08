@@ -1,0 +1,119 @@
+{
+ "sha": "587f2c4a8daacb7f2e4fb62c3db84ff90523bfcb",
+ "title": "[AMD][gfx1250] Add `update_tensor_descriptor` op (#10225)",
+ "desc": "Add `update_tensor_descriptor` op",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "gfx1250"
+ ],
+ "type": null,
+ "pr": 10225,
+ "backport_pr": null,
+ "author": {
+  "name": "Lixun Zhang",
+  "email": "Lixun.Zhang@amd.com"
+ },
+ "committed_at": "2026-05-08T09:48:04-07:00",
+ "date": "2026-05-08",
+ "files": [
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/amd/gfx1250/tdm.py",
+   "status": "M",
+   "additions": 88,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_update_tensor_descriptor.mlir",
+   "status": "A",
+   "additions": 145,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/invalid.mlir",
+   "status": "M",
+   "additions": 39,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/Dialect/TritonAMDGPU/IR/TritonAMDGPUOps.td",
+   "status": "M",
+   "additions": 69,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/Dialect/TritonAMDGPU/IR/Dialect.cpp",
+   "status": "M",
+   "additions": 25,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp",
+   "status": "M",
+   "additions": 96,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.h",
+   "status": "M",
+   "additions": 19,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TensorPtrOpsToLLVM.cpp",
+   "status": "M",
+   "additions": 66,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 9,
+  "additions": 555,
+  "deletions": 2
+ },
+ "body_excerpt": "## Summary\n\nIntroduces `amdg.update_tensor_descriptor` as the only op that mutates a\nTDM\ndescriptor's mutable fields. Each kwarg is independently optional; only\nthe\nfields the caller names are written, everything else is inherited from\nthe\n  input descriptor.\n\n  | kwarg         | kind        | effect on descriptor|\n\n|---------------|-------------|---------------------------------------------------------------------|\n| `add_offsets` | incremental | `global_addr += sum(add_offsets[i] *\nstride[i] * elem_size)`|\n| `set_bounds` | rewrite | `tensor_dim[i] = set_bounds[i]` (absolute)|\n  | `dest`        | rewrite     | `lds_addr = dest`|\n  | `pred`        | rewrite     | `pred = pred`|\n| `barrier` | rewrite | `barrier_addr = barrier` (and enables barrier\nsignaling)|\n\n  The kwarg names embed the semantics:\n  - `add_offsets` is *incremental* (delta added to `global_addr`).\n  - `set_bounds` is an *absolute* rewrite of the descriptor's bounds.\n\nThe op mnemonic mirrors `tt.make_tensor_descriptor` (no `tdm_` prefix;\nthe\n  `amdg.` dialect provides the namespace).\n\nExisting `async_load` / `async_store` / `async_gather` / `async_scatter`\n/\n`fillTDMDescriptor` paths are unchanged, so existing kernel",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][gfx1250] Add `update_tensor_descriptor` op",
+  "base": "main",
+  "merge_commit_sha": "587f2c4a8daacb7f2e4fb62c3db84ff90523bfcb",
+  "labels": [],
+  "body": "  ## Summary\r\n\r\n  Introduces `amdg.update_tensor_descriptor` as the only op that mutates a TDM\r\n  descriptor's mutable fields. Each kwarg is independently optional; only the\r\n  fields the caller names are written, everything else is inherited from the\r\n  input descriptor.\r\n\r\n  | kwarg         | kind        | effect on descriptor|\r\n  |---------------|-------------|---------------------------------------------------------------------|\r\n  | `add_offsets` | incremental | `global_addr += sum(add_offsets[i] * stride[i] * elem_size)`|\r\n  | `set_bounds`  | rewrite     | `tensor_dim[i] = set_bounds[i]` (absolute)|\r\n  | `dest`        | rewrite     | `lds_addr = dest`|\r\n  | `pred`        | rewrite     | `pred = pred`|\r\n  | `barrier`     | rewrite     | `barrier_addr = barrier` (and enables barrier signaling)|\r\n\r\n  The kwarg names embed the semantics:\r\n  - `add_offsets` is *incremental* (delta added to `global_addr`).\r\n  - `set_bounds` is an *absolute* rewrite of the descriptor's bounds.\r\n\r\n  The op mnemonic mirrors `tt.make_tensor_descriptor` (no `tdm_` prefix; the\r\n  `amdg.` dialect provides the namespace).\r\n\r\n  Existing `async_load` / `async_store` / `async_gather` / `async_scatter` /\r\n  `fillTDMDescriptor` paths are unchanged, so existing kernels keep working\r\n  unmodified. The intent is for `update_tensor_descriptor()` plus a future\r\n  pure `async_load(d)` to replace the current per-call-operands forms; this\r\n  PR ships only the update op as the foundation.\r\n\r\n  ## Implementation\r\n\r\n  **Op definition**\r\n  - `TritonAMDGPUOps.td`: `UpdateTensorDescriptorOp` with `Pure` +\r\n    `AttrSizedOperandSegments` + `TypesMatchWith`. Assembly format uses\r\n    `oilist` so the kwargs can appear in any order.\r\n  - `Dialect.cpp`: verifier checks rank match on `add_offsets`/`set_bounds`\r\n    and rejects the no-kwarg form (must provide at least one).\r\n\r\n  **Lowering (2D only for now; 3D-5D TBD)**\r\n  - `TDMUtility.{h,cpp}`: `updateTensorDescriptor()` does per-field stamping.\r\n    `add_offsets` bumps the 48-bit `global_addr` through `group0[2..3]`,\r\n    preserving the VALID bit; `set_bounds` rewrites `tensor_dim` straddling\r\n    `group1[1..3]`; `dest` writes `group0[1]`; `pred` writes `group0[0]`;\r\n    `barrier` sets the enable bit in `group1[0]` and stamps the addr into\r\n    `group1[1]` low-16. The `add_offsets[i] * stride[i]` multiply is\r\n    performed in i64 (offsets sext'd as signed, stride zext'd as unsigned)\r\n    so it doesn't overflow i32 for large tensors.\r\n  - `TensorPtrOpsToLLVM.cpp`: `UpdateTensorDescriptorOpConversion` unpacks\r\n    the input descriptor into vector groups, applies\r\n    `updateTensorDescriptor()` in place, and re-packs into the flat MLIR\r\n    struct that matches `convertTensorDescType` / the host-side\r\n    `TDMDescriptor` ABI.\r\n\r\n  **Frontend**\r\n  - `gluon_ir.cc`: `create_update_tensor_descriptor` binding takes all\r\n    kwargs; optional ones use `ttgl.ir.value()` for \"absent\".\r\n  - `python/.../tdm.py`: `update_tensor_descriptor()` builtin with\r\n    `add_offsets`/`set_bounds`/`dest`/`pred`/`barrier` kwargs; validates\r\n    rank match, requires at least one kwarg.\r\n\r\n  ## Naming history\r\n\r\n  The op was originally named `tdm_advance_descriptor` with kwargs `offsets`\r\n  / `bounds` / `lds`. Reviewers (Lei, OAI) flagged that \"advance\" suggested\r\n  forward iteration even though the op rewrites independent fields, that\r\n  \"offsets\"/\"bounds\" didn't convey the incremental-vs-absolute distinction,\r\n  and that \"lds\" was inconsistent with the operand spelling \"dest\" used\r\n  elsewhere. Renamed accordingly:\r\n\r\n  ```\r\n  advance              -> update_tensor_descriptor\r\n  offsets= kwarg       -> add_offsets=\r\n  bounds= kwarg        -> set_bounds=\r\n  (C++ helper param) lds -> dest\r\n  ```\r\n\r\n  The rename is a separate commit on top so reviewers who already approved\r\n  the original commit can confirm the rename is purely lexical.\r\n\r\n## Performance impact\r\n\r\nFor a normal gemm kernel with tdm tile A and tile B inside the loop, this pr reduces the salu instruction counts from 28 to 8 without bounds checking",
+  "body_excerpt": "  ## Summary\r\n\r\n  Introduces `amdg.update_tensor_descriptor` as the only op that mutates a TDM\r\n  descriptor's mutable fields. Each kwarg is independently optional; only the\r\n  fields the caller names are written, everything else is inherited from the\r\n  input descriptor.\r\n\r\n  | kwarg         | kind        | effect on descriptor|\r\n  |---------------|-------------|---------------------------------------------------------------------|\r\n  | `add_offsets` | incremental | `global_addr += sum(add_offsets[i] * stride[i] * elem_size)`|\r\n  | `set_bounds`  | rewrite     | `tensor_dim[i] = set_bounds[i]` (absolute)|\r\n  | `dest`        | rewrite     | `lds_addr = dest`|\r\n  | `pred`        | rewrite     | `pred = pred`|\r\n  | `barrier`     | rewrite     | `barrier_addr = barrier` (and enables barrier signaling)|\r\n\r\n  The kwarg names embed the semantics:\r\n  - `add_offsets` is *incremental* (delta added to `global_addr`).\r\n  - `set_bounds` is an *absolute* rewrite of the descriptor's bounds.\r\n\r\n  The op mnemonic mirrors `tt.make_tensor_descriptor` (no `tdm_` prefix; the\r\n  `amdg.` dialect provides the namespace).\r\n\r\n  Existing `async_load` / `async_store` / `async_gather` / `async_scatter` /\r\n  `fillTDMDescriptor` paths are unchanged, so existing kernels keep working\r\n  unmodified. The intent is for `update_tensor_descriptor()` plus a future\r\n  pure `async_load(d)` to replace the current per-call-operands forms; this\r\n  PR ships only the update op as the foundation.\r\n\r\n  ## Implementation\r\n\r",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0004",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:32Z",
+ "card": {
+  "summary": "为 AMD gfx1250 新增 amdg.update_tensor_descriptor op，作为唯一修改 TDM descriptor 可变字段的操作，支持增量偏移、重写边界等，降低 gemm 内的标量指令数。",
+  "changes": [
+   "在 TritonAMDGPUOps.td 新增 UpdateTensorDescriptorOp（Pure、AttrSizedOperandSegments、oilist 组装格式），Dialect.cpp 中 verifier 校验 rank 匹配并要求至少提供一个 kwarg。",
+   "TDMUtility 新增 updateTensorDescriptor 实现逐字段写入（目前仅支持 2D），TensorPtrOpsToLLVM.cpp 新增 UpdateTensorDescriptorOpConversion lowering。",
+   "Gluon 侧在 gluon_ir.cc 增加 create_update_tensor_descriptor 绑定，tdm.py 新增带 add_offsets/set_bounds/dest/pred/barrier 参数的 update_tensor_descriptor builtin。"
+  ],
+  "layers": [
+   "amd",
+   "gluon",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

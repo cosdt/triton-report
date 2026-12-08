@@ -1,0 +1,80 @@
+{
+ "sha": "443f4fe96e1073cde55a2fd18fd344f1035a20dc",
+ "title": "[AMD] Fix thread predicate in AtomicCASOpConversion for tensor operands (#9605)",
+ "desc": "Fix thread predicate in AtomicCASOpConversion for tensor operands",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 9605,
+ "backport_pr": null,
+ "author": {
+  "name": "Bruce Changlong Xu",
+  "email": "brucechanglongxu@gmail.com"
+ },
+ "committed_at": "2026-03-14T14:56:23-07:00",
+ "date": "2026-03-14",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 0,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/amd/lib/Analysis/AMDGPUAllocation.cpp",
+   "status": "M",
+   "additions": 25,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp",
+   "status": "M",
+   "additions": 27,
+   "deletions": 6
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 52,
+  "deletions": 10
+ },
+ "body_excerpt": "This PR fixes two related bugs that prevented tensor atomic operations\nfrom returning correct results on HIP when the pointer tensor has\nbroadcasted dimensions. Both issues caused test_tensor_atomic_use_result\nto be blanket-skipped on HIP.\n\nThe first issue is in AtomicCASOpConversion (LoadStoreOpToLLVM.cpp). The\ntensor path passed b.true_val() as the thread predicate (marked with a\nFIXME), so every thread executed the cmpxchg including redundant ones\nmapped to the same address through layout broadcasting. CAS is not\nidempotent: the first successful swap changes the memory word, and\nsubsequent attempts by redundant threads observe a different comparison\nvalue and return a stale result. finalizeTensorAtomicResults then\nbroadcast these inconsistent values through shared memory. The fix\ncomputes a proper predicate via getFreeVariableMasks /\nemitRedundantThreadPredicate (matching AtomicRMWOpConversion and the\nNVIDIA backend), wraps each per-element CAS in CondBrOp/BrOp control\nflow so only canonical threads execute the instruction, and skips\nregister-redundant elements via the reg mask.\n\nThe second issue is in AMDAllocationAnalysisScratchSizeFn\n(AMDGPUAllocation.cpp). The allocation pas",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Fix thread predicate in AtomicCASOpConversion for tensor operands",
+  "base": "main",
+  "merge_commit_sha": "443f4fe96e1073cde55a2fd18fd344f1035a20dc",
+  "labels": [],
+  "body": "This PR fixes two related bugs that prevented tensor atomic operations from returning correct results on HIP when the pointer tensor has broadcasted dimensions. Both issues caused test_tensor_atomic_use_result to be blanket-skipped on HIP.\n\nThe first issue is in AtomicCASOpConversion (LoadStoreOpToLLVM.cpp). The tensor path passed b.true_val() as the thread predicate (marked with a FIXME), so every thread executed the cmpxchg including redundant ones mapped to the same address through layout broadcasting. CAS is not idempotent: the first successful swap changes the memory word, and subsequent attempts by redundant threads observe a different comparison value and return a stale result. finalizeTensorAtomicResults then broadcast these inconsistent values through shared memory. The fix computes a proper predicate via getFreeVariableMasks / emitRedundantThreadPredicate (matching AtomicRMWOpConversion and the NVIDIA backend), wraps each per-element CAS in CondBrOp/BrOp control flow so only canonical threads execute the instruction, and skips register-redundant elements via the reg mask.\n\nThe second issue is in AMDAllocationAnalysisScratchSizeFn (AMDGPUAllocation.cpp). The allocation pass recognizes standard tt.atomic_cas / tt.atomic_rmw and allocates shared memory when the result has broadcast dimensions, but it does not handle the AMD-specific amdg.buffer_atomic_cas / amdg.buffer_atomic_rmw operations. On AMD, atomics are lowered to buffer ops before the allocation pass runs. Without the allocation.offset attribute, finalizeTensorAtomicResults takes a fast-pack path that skips the shared-memory broadcast entirely. Non-canonical threads receive undefined values from the buffer instruction (the emitter sets an out-of-bounds offset to suppress the memory access, but the return register is uninitialized). A subsequent convert_layout then stores these undefined values to shared memory alongside the canonical thread's correct value, creating a data race that corrupts the broadcast. The fix adds getBufferAtomicScratchSizeInBytes to detect broadcast dimensions via the linear layout's free-variable masks and compute the required scratch size, mirroring the logic in defaultAllocationAnalysisScratchSizeFn for the standard atomic ops.\n\nThe third commit removes a stale HIP skip for float16 atomic_add. The DPP-packing path in AtomicRMWOpsEmitter (applyPackingF16, emitPairedAtomicForEvenTID) has supported f16 FADD on CDNA hardware for some time, but the skip predated that work and was never cleaned up. With the allocation fix in the second commit ensuring correct result broadcasting for buffer atomics, all float16 atomic_add test combinations pass without modification.\n\ntest_tensor_atomic_use_result goes from 12/12 skipped on HIP to 12/12 passed. Full atomic test suite (test_core.py -k atomic): 934 passed, 60 skipped, 0 failures.",
+  "body_excerpt": "This PR fixes two related bugs that prevented tensor atomic operations from returning correct results on HIP when the pointer tensor has broadcasted dimensions. Both issues caused test_tensor_atomic_use_result to be blanket-skipped on HIP.\n\nThe first issue is in AtomicCASOpConversion (LoadStoreOpToLLVM.cpp). The tensor path passed b.true_val() as the thread predicate (marked with a FIXME), so every thread executed the cmpxchg including redundant ones mapped to the same address through layout broadcasting. CAS is not idempotent: the first successful swap changes the memory word, and subsequent attempts by redundant threads observe a different comparison value and return a stale result. finalizeTensorAtomicResults then broadcast these inconsistent values through shared memory. The fix computes a proper predicate via getFreeVariableMasks / emitRedundantThreadPredicate (matching AtomicRMWOpConversion and the NVIDIA backend), wraps each per-element CAS in CondBrOp/BrOp control flow so only canonical threads execute the instruction, and skips register-redundant elements via the reg mask.\n\nThe second issue is in AMDAllocationAnalysisScratchSizeFn (AMDGPUAllocation.cpp). The allocation pass recognizes standard tt.atomic_cas / tt.atomic_rmw and allocates shared memory when the result has broadcast dimensions, but it does not handle the AMD-specific amdg.buffer_atomic_cas / amdg.buffer_atomic_rmw operations. On AMD, atomics are lowered to buffer ops before the allocation pass runs. Wit",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:43:28Z",
+ "card": {
+  "summary": "修复 HIP 上 tensor atomic 操作在指针 tensor 存在广播维度时返回错误结果的问题，使 test_tensor_atomic_use_result 在 HIP 上通过。",
+  "changes": [
+   "在 LoadStoreOpToLLVM.cpp 的 AtomicCASOpConversion 中用 getFreeVariableMasks/emitRedundantThreadPredicate 计算正确的线程谓词，并以 CondBrOp/BrOp 包裹每个 CAS，避免冗余线程执行非幂等的 cmpxchg。",
+   "在 AMDGPUAllocation.cpp 新增 getBufferAtomicScratchSizeInBytes，为 amdg.buffer_atomic_cas/rmw 在结果存在广播维度时分配 shared memory scratch。",
+   "移除 test_core.py 中 float16 atomic_add 的过期 HIP skip。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

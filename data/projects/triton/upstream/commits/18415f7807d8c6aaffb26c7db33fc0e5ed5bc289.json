@@ -1,0 +1,96 @@
+{
+ "sha": "18415f7807d8c6aaffb26c7db33fc0e5ed5bc289",
+ "title": "[AMD][gfx9] Restore token-aware wait count derivation on asyncmark targets (#10081)",
+ "desc": "Restore token-aware wait count derivation on asyncmark targets",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "gfx9"
+ ],
+ "type": null,
+ "pr": 10081,
+ "backport_pr": null,
+ "author": {
+  "name": "lijinpei-amd",
+  "email": "jinpli@amd.com"
+ },
+ "committed_at": "2026-04-29T17:36:45-07:00",
+ "date": "2026-04-29",
+ "files": [
+  {
+   "path": "test/TritonGPU/amd/amd-block-pingpong-asyncmark-multi-token.mlir",
+   "status": "A",
+   "additions": 68,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-pipeline-asyncmark-wait-num.mlir",
+   "status": "A",
+   "additions": 60,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-update-async-wait-count-asyncmark.mlir",
+   "status": "A",
+   "additions": 47,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/BlockPingpong.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Pipeline.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 4
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 198,
+  "deletions": 5
+ },
+ "body_excerpt": "PR #9883 made UpdateAsyncWaitCount a no-op for CDNA3/CDNA4. The lowering\nthen emits wait.asyncmark with the pipeliner-authored ttg.async_wait\nnum, which is 0 (\"wait for all groups\") for token-bearing waits. LLVM\nhonors that as s_waitcnt vmcnt(0), serializing the software pipeline. On\na 4096^3 a16w16 gemm (MI350X) that costs ~33% (888 -> 588 TFLOPS).\n\nRestore the analysis on asyncmark targets by walking each token's\ndef-use chain (across loop iter args / yield, taking the minimum across\npaths) and counting ttg.async_commit_group ops crossed - that count is\nthe correct N for wait.asyncmark, since each commit group lowers to one\nrocdl.asyncmark. Tokenless waits already carry a pipeliner-authored\ncommit-group count and are left unchanged.\n\nThe pass is restructured around a single loop parameterized by a\n(countFn, replaceFn) pair. Asyncmark targets pass (countCommitGroup,\nsetNum); other targets pass (countAsyncLoadInstructions, replace with\namdg.async_wait) - same shape, different lambdas. The two op-replacement\nlambdas share a templated helper to dedup the\ngetAsyncToken/getNum/replaceOpWithNewOp/setAttr boilerplate.\nModuleAxisInfoAnalysis is now lazy via std::optional and only\nconstruc",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][gfx9] Restore token-aware wait count derivation on asyncmark ta…",
+  "base": "main",
+  "merge_commit_sha": "18415f7807d8c6aaffb26c7db33fc0e5ed5bc289",
+  "labels": [],
+  "body": "…rgets\r\n\r\nPR #9883 made UpdateAsyncWaitCount a no-op for CDNA3/CDNA4. The lowering then emits wait.asyncmark with the pipeliner-authored ttg.async_wait num, which is 0 (\"wait for all groups\") for token-bearing waits. LLVM honors that as s_waitcnt vmcnt(0), serializing the software pipeline. On a 4096^3 a16w16 gemm (MI350X) that costs ~33% (888 -> 588 TFLOPS).\r\n\r\nRestore the analysis on asyncmark targets by walking each token's def-use chain (across loop iter args / yield, taking the minimum across paths) and counting ttg.async_commit_group ops crossed - that count is the correct N for wait.asyncmark, since each commit group lowers to one rocdl.asyncmark. Tokenless waits already carry a pipeliner-authored commit-group count and are left unchanged.\r\n\r\nThe pass is restructured around a single loop parameterized by a (countFn, replaceFn) pair. Asyncmark targets pass (countCommitGroup, setNum); other targets pass (countAsyncLoadInstructions, replace with amdg.async_wait) - same shape, different lambdas. The two op-replacement lambdas share a templated helper to dedup the\r\ngetAsyncToken/getNum/replaceOpWithNewOp/setAttr boilerplate. ModuleAxisInfoAnalysis is now lazy via std::optional and only constructed on the non-asyncmark branch where it is actually used.\r\n\r\nAdds amd-update-async-wait-count-asyncmark.mlir with cases for single-token, multi-token min, tokenless-unchanged, and loop-carried tokens.\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [ ] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [ ] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [ ] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "…rgets\r\n\r\nPR #9883 made UpdateAsyncWaitCount a no-op for CDNA3/CDNA4. The lowering then emits wait.asyncmark with the pipeliner-authored ttg.async_wait num, which is 0 (\"wait for all groups\") for token-bearing waits. LLVM honors that as s_waitcnt vmcnt(0), serializing the software pipeline. On a 4096^3 a16w16 gemm (MI350X) that costs ~33% (888 -> 588 TFLOPS).\r\n\r\nRestore the analysis on asyncmark targets by walking each token's def-use chain (across loop iter args / yield, taking the minimum across paths) and counting ttg.async_commit_group ops crossed - that count is the correct N for wait.asyncmark, since each commit group lowers to one rocdl.asyncmark. Tokenless waits already carry a pipeliner-authored commit-group count and are left unchanged.\r\n\r\nThe pass is restructured around a single loop parameterized by a (countFn, replaceFn) pair. Asyncmark targets pass (countCommitGroup, setNum); other targets pass (countAsyncLoadInstructions, replace with amdg.async_wait) - same shape, different lambdas. The two op-replacement lambdas share a templated helper to dedup the\r\ngetAsyncToken/getNum/replaceOpWithNewOp/setAttr boilerplate. ModuleAxisInfoAnalysis is now lazy via std::optional and only constructed on the non-asyncmark branch where it is actually used.\r\n\r\nAdds amd-update-async-wait-count-asyncmark.mlir with cases for single-token, multi-token min, tokenless-unchanged, and loop-carried tokens.\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (tha",
+  "linked_issues": [
+   9883
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0020",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:12Z",
+ "card": {
+  "summary": "在 CDNA3/CDNA4 等 asyncmark 目标上恢复基于 token 的异步等待计数推导，避免 wait.asyncmark 使用 0 而串行化软件流水（修复约 33% 的性能回退）。",
+  "changes": [
+   "重构 Pipeline.cpp 中 updateWaits 相关逻辑：按 AMD ISA family 区分，asyncmark 目标沿 token def-use 链统计跨过的 ttg.async_commit_group 数作为 AsyncWaitOp 的 num，其他目标保持基于 async load 指令计数并替换为 amdg.async_wait。",
+   "将 ModuleAxisInfoAnalysis 改为 std::optional 惰性构造，仅在非 asyncmark 分支创建。",
+   "修改 BlockPingpong.cpp 中创建 AsyncWaitOp 时对各路径取最小 num 而非固定 0，并新增多个 asyncmark 相关 MLIR 测试。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

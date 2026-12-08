@@ -1,0 +1,99 @@
+{
+ "sha": "7430fe9adc69a8d70d4e357bb0abc7fb43d0cfee",
+ "title": "[nvidia] Always insert bar sync before all mbarrier arrives (#10035)",
+ "desc": "Always insert bar sync before all mbarrier arrives",
+ "area": "nvidia",
+ "areas": [
+  "nvidia"
+ ],
+ "type": null,
+ "pr": 10035,
+ "backport_pr": null,
+ "author": {
+  "name": "Jeff Niu",
+  "email": "jeffniu22@gmail.com"
+ },
+ "committed_at": "2026-04-15T13:39:23-07:00",
+ "date": "2026-04-15",
+ "files": [
+  {
+   "path": "lib/Analysis/Membar.cpp",
+   "status": "M",
+   "additions": 10,
+   "deletions": 11
+  },
+  {
+   "path": "test/Analysis/test-membar-ttng.mlir",
+   "status": "M",
+   "additions": 28,
+   "deletions": 4
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm_blackwell.mlir",
+   "status": "M",
+   "additions": 5,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/tritonnvidiagpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/BarrierOpToLLVM.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv5.cpp",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 57,
+  "deletions": 17
+ },
+ "body_excerpt": "Barrier arrives are codegen'd to be executed by a leader warp. When\nmbarriers are used to create a ringbuffer between two asynchronously\nexecution partitions, deadlocks can occur if the leader warp signals the\nringbuffer before other warps in the partition finish waiting. Example:\n\n\n```python\n# producer\nidx, phase = 0, 1\nfor i in range(K):\n    mbarrier.wait(empty_bars[idx], phase)\n    <any arrive op on mbarrier>(ready_bars[idx])\n    idx, phase = advance(idx, phase, num_buffers)\n\n# consumer\nidx, phase = 0, 0\nfor i in range(K):\n    mbarrier.wait(ready_bars[idx], phase)\n    <any arrive op on mbarrier>(empty_bars[idx])\n    idx, phase = advance(idx, phase, num_buffers)\n```\n\nCurrently, we typically emit a bar sync before the mbarrier wait,\ncausing all the warps to enter the wait loop at the same time. However,\nsuppose the leader warp of the consumer exits the wait loop at index `k`\nand marks the buffer as consumed, before looping back around to wait on\nthe bar sync. This causes the producer, which have been waiting on `k`\nto be consumed, to populate `k` arrive on `empty_bars[k]` while other\nconsumer warps are still in the wait loop. The consumer warps will\n`SYNCS.TRY_WAIT` on their curre",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[nvidia] Always insert bar sync before all mbarrier arrives",
+  "base": "main",
+  "merge_commit_sha": "7430fe9adc69a8d70d4e357bb0abc7fb43d0cfee",
+  "labels": [],
+  "body": "Barrier arrives are codegen'd to be executed by a leader warp. When mbarriers are used to create a ringbuffer between two asynchronously execution partitions, deadlocks can occur if the leader warp signals the ringbuffer before other warps in the partition finish waiting. Example:\r\n\r\n\r\n```python\r\n# producer\r\nidx, phase = 0, 1\r\nfor i in range(K):\r\n    mbarrier.wait(empty_bars[idx], phase)\r\n    <any arrive op on mbarrier>(ready_bars[idx])\r\n    idx, phase = advance(idx, phase, num_buffers)\r\n\r\n# consumer\r\nidx, phase = 0, 0\r\nfor i in range(K):\r\n    mbarrier.wait(ready_bars[idx], phase)\r\n    <any arrive op on mbarrier>(empty_bars[idx])\r\n    idx, phase = advance(idx, phase, num_buffers)\r\n```\r\n\r\nCurrently, we typically emit a bar sync before the mbarrier wait, causing all the warps to enter the wait loop at the same time. However, suppose the leader warp of the consumer exits the wait loop at index `k` and marks the buffer as consumed, before looping back around to wait on the bar sync. This causes the producer, which have been waiting on `k` to be consumed, to populate `k` arrive on `empty_bars[k]` while other consumer warps are still in the wait loop. The consumer warps will `SYNCS.TRY_WAIT` on their current phase, which is now the next phase, and the partitions deadlock.\r\n\r\n\r\nThis PR fixes the issue by unconditionally emitting a barrier before barrier arrive ops. I also removed the special case for arrive barrier in membar because since then we unconditionally emit in the lowering, resulting in 2 `ttg.barrier` ops. I mark the ops as sync points in membar, but don't exit early as they have memory effects after the sync.",
+  "body_excerpt": "Barrier arrives are codegen'd to be executed by a leader warp. When mbarriers are used to create a ringbuffer between two asynchronously execution partitions, deadlocks can occur if the leader warp signals the ringbuffer before other warps in the partition finish waiting. Example:\r\n\r\n\r\n```python\r\n# producer\r\nidx, phase = 0, 1\r\nfor i in range(K):\r\n    mbarrier.wait(empty_bars[idx], phase)\r\n    <any arrive op on mbarrier>(ready_bars[idx])\r\n    idx, phase = advance(idx, phase, num_buffers)\r\n\r\n# consumer\r\nidx, phase = 0, 0\r\nfor i in range(K):\r\n    mbarrier.wait(ready_bars[idx], phase)\r\n    <any arrive op on mbarrier>(empty_bars[idx])\r\n    idx, phase = advance(idx, phase, num_buffers)\r\n```\r\n\r\nCurrently, we typically emit a bar sync before the mbarrier wait, causing all the warps to enter the wait loop at the same time. However, suppose the leader warp of the consumer exits the wait loop at index `k` and marks the buffer as consumed, before looping back around to wait on the bar sync. This causes the producer, which have been waiting on `k` to be consumed, to populate `k` arrive on `empty_bars[k]` while other consumer warps are still in the wait loop. The consumer warps will `SYNCS.TRY_WAIT` on their current phase, which is now the next phase, and the partitions deadlock.\r\n\r\n\r\nThis PR fixes the issue by unconditionally emitting a barrier before barrier arrive ops. I also removed the special case for arrive barrier in membar because since then we unconditionally emit in the lowering",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0042",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:44:30Z",
+ "card": {
+  "summary": "在所有 mbarrier arrive 操作前无条件插入 bar sync，修复异步执行分区之间用 mbarrier 构成 ringbuffer 时可能出现的死锁，并清理 membar 分析中的相关特例。",
+  "changes": [
+   "在 BarrierOpToLLVM.cpp 和 MMAv5.cpp 中将 arrive 前 ttg.barrier 的插入改为无条件执行。",
+   "修改 lib/Analysis/Membar.cpp，将 ttng::ArriveBarrierOp、ClusterBarrierOp 等标记为同步点但不再提前返回，并新增对 BarrierExpectOp、TCGen5CommitOp 的同步点判断。",
+   "更新 membar 与 NVIDIA lowering 相关的 MLIR 测试以匹配新的 barrier 输出。"
+  ],
+  "layers": [
+   "nvidia",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

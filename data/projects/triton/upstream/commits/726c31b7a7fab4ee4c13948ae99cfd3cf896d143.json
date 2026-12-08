@@ -1,0 +1,77 @@
+{
+ "sha": "726c31b7a7fab4ee4c13948ae99cfd3cf896d143",
+ "title": "[interpreter] fix NaN handling in argmin/argmax with tie_break_left=False (#10699)",
+ "desc": "fix NaN handling in argmin/argmax with tie_break_left=False",
+ "area": "interpreter",
+ "areas": [
+  "interpreter"
+ ],
+ "type": null,
+ "pr": 10699,
+ "backport_pr": null,
+ "author": {
+  "name": "Min Htet Myet",
+  "email": "88831350+Mattral@users.noreply.github.com"
+ },
+ "committed_at": "2026-06-22T18:28:48-04:00",
+ "date": "2026-06-22",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 59,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/runtime/interpreter.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 5
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 70,
+  "deletions": 5
+ },
+ "body_excerpt": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n- [x] I have added tests.\n  - `/python/test` for end-to-end tests\n- [x] I have not added any `lit` tests.\n\n---\n\n## What\n\n`tl.argmin` and `tl.argmax` with `tie_break_left=False` produced\nincorrect results in interpreter mode when the input contained NaN\nvalues: NaN propagated as the reduction winner instead of being\nskipped, causing the interpreter to diverge from JIT.\n\n## Why\n\n`ReduceOps.apply_impl` in `python/triton/runtime/interpreter.py`\nfast-dispatched the `tie_break_left=True` variants\n(`_argmin_combine_tie_break_left`, `_argmax_combine_tie_break_left`)\nto `np.nanmin`/`np.nanmax`, which correctly ignore NaN. However, the\n`tie_break_left=False` variants (`_argmin_combine_tie_break_fast`,\n`_argmax_combine_tie_break_fast`) had no corresponding branch and fell\nthrough to `generic_reduce`.\n\n`generic_reduce` applies the Python combine function element-by-element.\nInside `_argmax_combine`, the comparison ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[interpreter] fix NaN handling in argmin/argmax with tie_break_left=False",
+  "base": "main",
+  "merge_commit_sha": "726c31b7a7fab4ee4c13948ae99cfd3cf896d143",
+  "labels": [],
+  "body": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n- [x] I have added tests.\r\n  - `/python/test` for end-to-end tests\r\n- [x] I have not added any `lit` tests.\r\n\r\n---\r\n\r\n## What\r\n\r\n`tl.argmin` and `tl.argmax` with `tie_break_left=False` produced\r\nincorrect results in interpreter mode when the input contained NaN\r\nvalues: NaN propagated as the reduction winner instead of being\r\nskipped, causing the interpreter to diverge from JIT.\r\n\r\n## Why\r\n\r\n`ReduceOps.apply_impl` in `python/triton/runtime/interpreter.py`\r\nfast-dispatched the `tie_break_left=True` variants\r\n(`_argmin_combine_tie_break_left`, `_argmax_combine_tie_break_left`)\r\nto `np.nanmin`/`np.nanmax`, which correctly ignore NaN. However, the\r\n`tie_break_left=False` variants (`_argmin_combine_tie_break_fast`,\r\n`_argmax_combine_tie_break_fast`) had no corresponding branch and fell\r\nthrough to `generic_reduce`.\r\n\r\n`generic_reduce` applies the Python combine function element-by-element.\r\nInside `_argmax_combine`, the comparison `value1 > value2` returns\r\n`False` when either operand is NaN, so NaN silently wins the reduction\r\ninstead of being skipped. JIT mode compiles to hardware `fmaxf`/`fminf`,\r\nwhich conform to IEEE 754 `minNum`/`maxNum` and return the non-NaN\r\noperand — producing a different result than the interpreter.\r\n\r\n## How\r\n\r\nAdd two `elif` branches in `ReduceOps.apply_impl` for the fast variants,\r\nrouting them to the same `np.nanmin`/`np.nanmax` path already used by\r\nthe `tie_break_left` variants. The NaN-ignoring behaviour is identical\r\nfor both variants; the tie-breaking difference (left-most vs arbitrary\r\nindex for equal non-NaN values) does not affect NaN handling.\r\n\r\nAdd `test_argmax_argmin_tie_break_fast_with_nan` in\r\n`python/test/unit/language/test_core.py` as a regression guard, marked\r\n`@pytest.mark.interpreter` since it targets interpreter-mode correctness.\r\n\r\nFixes #10697.",
+  "body_excerpt": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n- [x] I have added tests.\r\n  - `/python/test` for end-to-end tests\r\n- [x] I have not added any `lit` tests.\r\n\r\n---\r\n\r\n## What\r\n\r\n`tl.argmin` and `tl.argmax` with `tie_break_left=False` produced\r\nincorrect results in interpreter mode when the input contained NaN\r\nvalues: NaN propagated as the reduction winner instead of being\r\nskipped, causing the interpreter to diverge from JIT.\r\n\r\n## Why\r\n\r\n`ReduceOps.apply_impl` in `python/triton/runtime/interpreter.py`\r\nfast-dispatched the `tie_break_left=True` variants\r\n(`_argmin_combine_tie_break_left`, `_argmax_combine_tie_break_left`)\r\nto `np.nanmin`/`np.nanmax`, which correctly ignore NaN. However, the\r\n`tie_break_left=False` variants (`_argmin_combine_tie_break_fast`,\r\n`_argmax_combine_tie_break_fast`) had no corresponding branch and fell\r\nthrough to `generic_reduce`.\r\n\r\n`generic_reduce` applies the Python combine function element-by-element.\r\nInside `_argmax_combine`, the comparison `value1 > value2` returns\r\n`False` when either operand is NaN, so NaN silently wins the reduction\r\ninstead of being skipped. JIT mode compiles to hardware `fmaxf`/`fminf`,\r\nwhich conform to IEEE 754 `minNum`/`maxNum` and return the non-NaN\r\noperand — producing a differen",
+  "linked_issues": [
+   10697
+  ],
+  "closing_issues": [
+   10697
+  ],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0076",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:47:01Z",
+ "card": {
+  "summary": "修复解释器模式下 tl.argmin/tl.argmax 在 tie_break_left=False 时未跳过 NaN 的问题，使其与 JIT 行为一致。",
+  "changes": [
+   "在 interpreter.py 的 ReduceOps.apply_impl 中为 _argmin_combine_tie_break_fast 和 _argmax_combine_tie_break_fast 增加 elif 分支，路由到 np.nanmin/np.nanmax。",
+   "在 python/test/unit/language/test_core.py 新增 test_argmax_argmin_tie_break_fast_with_nan 回归测试。"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

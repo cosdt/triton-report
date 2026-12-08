@@ -1,0 +1,168 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0054",
+ "project": "triton",
+ "name": "tt.tensordesc 类型重构与参数支持",
+ "definition": "重构 tt.tensordesc 类型（直接由 shape/elementType/sharedLayout 组成）并添加 verifier，支持 kernel 元组参数中包含 TensorDescriptor（NVIDIA/AMD 逻辑统一到公共 driver.py），并为分解参数生成有意义的名字。包含类型重构、参数绑定与命名；不包含 TDM 专属 op。",
+ "what": "把 tt.tensordesc 类型重构为直接由 shape/elementType/sharedLayout 组成并加 verifier，同时让 kernel 元组参数可包含 TensorDescriptor，并给分解出的参数起有意义的名字。",
+ "steps": [
+  "支持 kernel 元组参数中包含 TensorDescriptor，并把 NVIDIA/AMD 的 descriptor 处理逻辑统一到公共 driver.py（#9422）",
+  "在 RewriteTensorDescriptorToPointer 中为分解出的 shape/stride 等参数生成有意义的名字（#9587）",
+  "破坏性重构 tt.tensordesc 类型：去掉内部 tensor 包装，改为 shape/elementType/sharedLayout 直接组成，并遍历替换 getBlockType() 调用、同步更新 ir.cc 绑定（#9851）",
+  "清理残留的嵌套 tensor 标注并为 TensorDescType 添加 verifier（#9984）"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9851 删除了 TensorDescType::getBlockType()，而昇腾 lib/TritonToLinalg/DescriptorConverter.cpp 直接调用 getBlockType/getSignlessBlockType 并使用 TensorDescType；同时 TritonTypes.td、python/src/ir.cc 被 Ascend patch 直接修改，#9422 把 wrap_handle_tensordesc、make_tensordesc_arg 从各后端 driver.py 移到公共 driver.py，昇腾 backend/driver.py、launcher.py 有自己的同名实现，需要同步。",
+ "impact": {
+  "level": "high",
+  "rationale": "tt.tensordesc 的类型定义和访问接口（getBlockType 被删、改为 getShape/getElementType/getSharedLayout）是昇腾 DescriptorConverter / TritonToLinalg 直接使用的；ir.cc、TritonTypes.td 是 patch 文件；driver.py 公共化后昇腾需决定复用或保留自己的实现。",
+  "reason": "op",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+   "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+   "third_party/ascend/backend/driver.py",
+   "third_party/ascend/backend/launcher.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "TensorDescType::getBlockType()（已删除）",
+   "TensorDescType 类型语法 !tt.tensordesc<128x64xf16,#shared>",
+   "python/src/ir.cc 的 tensordesc 绑定",
+   "triton/backends/driver.py 的 make_tensordesc_arg / wrap_handle_tensordesc / expand_signature"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基线为上游 3.6.0，合入 3.7/3.8 时需 rebase triton-ascend-3.6.0.patch 中针对 TritonTypes.td、Ops.cpp、ir.cc 的改动。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "迁移 TensorDescType 访问接口",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp"
+    ],
+    "detail": "把 getBlockType()/getSignlessBlockType() 调用改为 getShape()/getElementType()/getSharedLayout()，若需 block 类型则用 getSignlessBlockType 等价逻辑自行重建，并适配新的类型语法和 verifier（不再允许嵌套 RankedTensorType）。"
+   },
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "重做针对 include/triton/Dialect/Triton/IR/TritonTypes.td、lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc 的 patch，使其在 #9851/#9984 之后的代码上应用。"
+   },
+   {
+    "title": "对齐 descriptor 参数绑定逻辑",
+    "files": [
+     "third_party/ascend/backend/driver.py",
+     "third_party/ascend/backend/launcher.py"
+    ],
+    "detail": "#9422 把 make_tensordesc_arg、wrap_handle_tensordesc、expand_signature 收进公共 driver.py；检查昇腾自己的实现，改为复用公共版本或确认语义一致（含元组参数含 descriptor 的 specialize 行为）。"
+   }
+  ],
+  "tests": [
+   "unittest 中涉及 TensorDescriptor / DescriptorConverter 的 lit 与 pytest 用例",
+   "tutorials 中使用 TensorDescriptor 的示例（09-persistent-matmul 等）",
+   "test/Triton/rewrite-tensor-descriptor-to-pointer.mlir 的昇腾对应验证"
+  ],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-24",
+ "last_seen": "2026-04-09",
+ "commits": [
+  {
+   "sha": "fa53db87ab781182caa203876c0204dc29baa510",
+   "date": "2026-02-24",
+   "title": "[TensorDescriptor] Support kernel tuple arguments containing descriptors (#9422)",
+   "pr": 9422,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "94da4f32c923f31084a01ed6fd687e894b52275d",
+   "date": "2026-03-10",
+   "title": "[IR] Update names of decomposed tensor descriptor args (#9587)",
+   "pr": 9587,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "354df74d71fa7e176736420ac04c9af5b7548c47",
+   "date": "2026-04-09",
+   "title": "[Backend] Remove inner tensor type inside tensordesc (#9851)",
+   "pr": 9851,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "58bc6763c0d3b84a5ca7537e529055a79fe1999e",
+   "date": "2026-04-09",
+   "title": "[DIALECT] Remove remaining nested tensor annotations in tensordesc and add a verifier (#9984)",
+   "pr": 9984,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "NVIDIA 后端",
+  "AMD 后端",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "TENSORDESCRIPTOR",
+  "IR",
+  "BACKEND",
+  "DIALECT"
+ ],
+ "paths": [
+  "test/TritonGPU",
+  "test/TritonGPU/amd",
+  "test/Conversion",
+  "test/TritonNvidiaGPU",
+  "include/triton/Dialect/Triton",
+  "test/Triton",
+  "test/NVWS",
+  "lib/Dialect/Triton/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "679ccc2f5fa4",
+  "analyzed_at": "2026-12-08T13:17:43Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

@@ -1,0 +1,169 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0027",
+ "project": "triton",
+ "name": "@aggregate 类型系统增强",
+ "definition": "为 @aggregate 增加 dataclass 式 OOP 特性（字段继承、默认值、aggregate_replace、不可变性）、自动生成默认 __init__、公开为 triton.aggregate/gluon.aggregate API，并修复 Python 3.14 惰性注解失效问题。包含 aggregate 的语言特性与兼容性修复；不包含 constexpr 机制改动。",
+ "what": "为 @aggregate 增加 dataclass 式的 OOP 特性（字段继承、默认值、aggregate_replace、构造后不可变、默认 __init__），公开为 triton.aggregate / gluon.aggregate，并修复 Python 3.14 惰性注解失效问题。",
+ "steps": [
+  "为 aggregate 自动生成默认 __init__，并把它加入 JIT 哈希、删除 gluon 示例里手写的 __init__（#9424）",
+  "把 Python 3.14 新增的 __annotate_func__ 排除在 aggregate 哈希属性之外（#9529）",
+  "增加字段继承、默认值、aggregate_replace 和构造后不可变（#9572）",
+  "把 _aggregate 提升为公开的 triton.aggregate / gluon.aggregate，并批量更新示例和测试（#10095）",
+  "改用 inspect.get_annotations() 访问注解，修复 PEP 649 下 @aggregate 失效（#10581）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "patch：改动落在被 Ascend patch 直接修改的上游文件 language/core.py、language/__init__.py、runtime/interpreter.py、runtime/jit.py 上，需要 rebase patch；feature 本身（aggregate、aggregate_replace、__annotate_func__ 等符号）在昇腾代码里没有调用点，昇腾不接入 Gluon，无需补实现。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动的四个上游文件都在 triton-ascend-3.6.0.patch 的修改范围内，合入时要 rebase patch；diff 里的标识符在昇腾源码中没有出现，不涉及昇腾有调用点的接口，也不新增需要昇腾实现的 IR op。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "core.py、__init__.py、interpreter.py、jit.py 被昇腾 patch 修改，aggregate 相关改动集中在 core.py 的 _aggregate 与 jit/interpreter 的注解读取处，可能与 patch 的上下文行冲突；另外昇腾基线对应 3.6.0，需先同步到 3.8.0。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到 3.8.0",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "对 language/core.py、language/__init__.py、runtime/interpreter.py、runtime/jit.py 的 patch hunk 重新定位，解决与 aggregate 改动（_resolve_aggregate_fields、inspect.get_annotations、hash_attrs 排除项、默认 __init__）的上下文冲突；昇腾若在 jit 哈希或 interpreter 注解读取上有自己的改动，需保留并与新逻辑合并。"
+   },
+   {
+    "title": "回归验证 language 扩展与运行时",
+    "files": [
+     "third_party/ascend/language/cann/extension/core.py",
+     "third_party/ascend/language/tla/core.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认 cann/tla 扩展对 triton.language 的 import（core / semantic / math）以及 __init__ 导出仍正常；__setattr__ 不可变限制只作用于 aggregate 实例，需确认昇腾自定义类型不受影响。"
+   }
+  ],
+  "tests": [
+   "重新生成并应用 patch 后构建 wheel，跑 third_party/ascend/unittest 与 tutorials 下的示例",
+   "python/test/unit/language 中 aggregate 相关的单元测试在昇腾 interpreter 下跑一遍",
+   "autotune_ut / reuse_ut 确认 kernel 哈希与缓存复用行为不变"
+  ],
+  "risks": [
+   "patch hunk 与 core.py 的 aggregate 改动冲突，需手工合并，合并时可能丢掉昇腾在 jit/interpreter 上的自定义逻辑",
+   "__setattr__ 构造后不可变若波及昇腾继承自上游的类型（如 custom_op 的 base_value 子类），可能在赋值时报错"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-11",
+ "last_seen": "2026-06-12",
+ "commits": [
+  {
+   "sha": "0a15086d7dde9c8b4415fcc81ebf188fafd3b7f6",
+   "date": "2026-02-11",
+   "title": "[Frontend] Add default `__init__` implementation for aggregates (#9424)",
+   "pr": 9424,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "47f7e923f17847aa2e482d3a9b94e341a32eed49",
+   "date": "2026-02-27",
+   "title": "Exclude __annotate__ from aggregate_value-s hash_attrs (#9529)",
+   "pr": 9529,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e91c088512d3da259cae78abff98cc8227f37957",
+   "date": "2026-04-21",
+   "title": "[Frontend] Promote `_aggregate` to public (#10095)",
+   "pr": 10095,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6fe3ed7954a16bf20280688537fbd2f3d63c7b85",
+   "date": "2026-05-08",
+   "title": "[Language] Add field inheritance, defaults, and aggregate_replace to @aggregate (#9572)",
+   "pr": 9572,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7eef28877ea964619aeb0c52d1e521d087819b61",
+   "date": "2026-06-12",
+   "title": "Using`inspect.get_annotations()` to access annotations for PEP 649 (#10581)",
+   "pr": 10581,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "Gluon",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "FRONTEND",
+  "LANGUAGE"
+ ],
+ "paths": [
+  "python/tutorials/gluon",
+  "python/examples/gluon",
+  "python/triton/language",
+  "python/triton/experimental/gluon",
+  "third_party/amd/python/examples",
+  "python/test/unit/language",
+  "python/test/gluon",
+  "python/triton/runtime"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8eae89d34955",
+  "analyzed_at": "2026-12-08T13:16:11Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

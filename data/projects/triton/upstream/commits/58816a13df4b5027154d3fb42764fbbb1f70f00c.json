@@ -1,0 +1,124 @@
+{
+ "sha": "58816a13df4b5027154d3fb42764fbbb1f70f00c",
+ "title": "[Tools][Translator] Add AMD backend support for Triton-to-Gluon translator (#9717)",
+ "desc": "Add AMD backend support for Triton-to-Gluon translator",
+ "area": "Tools",
+ "areas": [
+  "Tools",
+  "Translator"
+ ],
+ "type": null,
+ "pr": 9717,
+ "backport_pr": null,
+ "author": {
+  "name": "Aaryaman Vasishta",
+  "email": "aaryaman.vasishta@amd.com"
+ },
+ "committed_at": "2026-04-15T16:53:58-07:00",
+ "date": "2026-04-15",
+ "files": [
+  {
+   "path": "python/test/unit/tools/test_slice_kernel.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "python/test/unit/tools/test_triton_to_gluon.py",
+   "status": "M",
+   "additions": 90,
+   "deletions": 18
+  },
+  {
+   "path": "python/triton/_internal_testing.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/tools/triton_to_gluon_translator/amd_helpers.py",
+   "status": "A",
+   "additions": 410,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/tools/triton_to_gluon_translator/common_helpers.py",
+   "status": "A",
+   "additions": 273,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/tools/triton_to_gluon_translator/inline_helpers.py",
+   "status": "M",
+   "additions": 29,
+   "deletions": 12
+  },
+  {
+   "path": "python/triton/tools/triton_to_gluon_translator/nvidia_helpers.py",
+   "status": "R",
+   "additions": 138,
+   "deletions": 396
+  },
+  {
+   "path": "python/triton/tools/triton_to_gluon_translator/slice_kernel.py",
+   "status": "M",
+   "additions": 10,
+   "deletions": 2
+  },
+  {
+   "path": "python/triton/tools/triton_to_gluon_translator/target.py",
+   "status": "A",
+   "additions": 46,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/tools/triton_to_gluon_translator/translator.py",
+   "status": "M",
+   "additions": 13,
+   "deletions": 9
+  }
+ ],
+ "diff_stat": {
+  "files": 10,
+  "additions": 1014,
+  "deletions": 438
+ },
+ "body_excerpt": "Extends the existing NVIDIA Triton-to-Gluon translator to support AMD\nGPU architectures, with gfx1250 as the primary target and CDNA3/CDNA4\nsupport for non-descriptor ops.\n\n### Changes\n\n- **Added AMD backend to translator helpers**: Translates Triton ops to\nGluon equivalents using AMD-specific hardware features -- WMMA for\n`tl.dot`, TDM for tensor descriptors (`tl.make_tensor_descriptor`,\n`desc.load`, `desc.store`), and `PaddedSharedLayout` for shared memory.\n- **TDM gather/scatter** (`translator_helpers.py`): Implements\n`tl_obj_gather_amd` / `tl_obj_scatter_amd` as `@builtin` helpers that\nrecreate the TDM descriptor with the correct block shape for multi-row\ngather/scatter operations.\n- **CDNA3/CDNA4 support** (`translator_helpers.py`): Adds MFMA-based\n`tl.dot` translation, 64-thread-per-warp layouts, and target-aware\ndispatch for gfx942/gfx950.\n- **Target propagation** (`translator.py`, `translator_helpers.py`):\nInjects `helpers._current_target = helpers._make_target(\"{target}\")`\ninto generated code for non-NVIDIA targets. Architecture detection\nhelpers (`get_num_threads_per_warp`, `_is_gfx1250`, `_is_cdna`, etc.)\naccept an optional `target` parameter with fallback to\n`current_ta",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Tools][Translator] Add AMD backend support for Triton-to-Gluon translator",
+  "base": "main",
+  "merge_commit_sha": "58816a13df4b5027154d3fb42764fbbb1f70f00c",
+  "labels": [],
+  "body": "Extends the existing NVIDIA Triton-to-Gluon translator to support AMD GPU architectures, with gfx1250 as the primary target and CDNA3/CDNA4 support for non-descriptor ops.\r\n\r\n### Changes\r\n\r\n- **Added AMD backend to translator helpers**: Translates Triton ops to Gluon equivalents using AMD-specific hardware features -- WMMA for `tl.dot`, TDM for tensor descriptors (`tl.make_tensor_descriptor`, `desc.load`, `desc.store`), and `PaddedSharedLayout` for shared memory.\r\n- **TDM gather/scatter** (`translator_helpers.py`): Implements `tl_obj_gather_amd` / `tl_obj_scatter_amd` as `@builtin` helpers that recreate the TDM descriptor with the correct block shape for multi-row gather/scatter operations.\r\n- **CDNA3/CDNA4 support** (`translator_helpers.py`): Adds MFMA-based `tl.dot` translation, 64-thread-per-warp layouts, and target-aware dispatch for gfx942/gfx950.\r\n- **Target propagation** (`translator.py`, `translator_helpers.py`): Injects `helpers._current_target = helpers._make_target(\"{target}\")` into generated code for non-NVIDIA targets. Architecture detection helpers (`get_num_threads_per_warp`, `_is_gfx1250`, `_is_cdna`, etc.) accept an optional `target` parameter with fallback to `current_target()`.\r\n- **Host descriptor support** (`inline_helpers.py`): Adds `convert_host_descriptor_amd` using `gluon.amd.gfx1250.TensorDescriptor` with `PaddedSharedLayout`. Deduplicates shared `torch_dtype_to_triton` helper.\r\n- **Segfault fix** (`ir.cc`): Uses `isa_and_nonnull` / `dyn_cast_or_null` in `getTensorDescMetadata` to handle unencoded tensor descriptor block types from the `make_ttgir` path. This was needed in order to make the reference triton tensor descriptor tests pass, where the descriptors were created on the host side.\r\n- **Tests** (`test_triton_to_gluon.py`): Parametrizes existing tests across `nvidia`/`gfx1250`/`gfx942`/`gfx950` targets. Adds roundtrip tests for `tl.cat`, `tl.make_tensor_descriptor`, and gather/scatter.\r\n\r\n### Known limitation\r\n\r\n`tl.make_tensor_descriptor` / `desc.load` / `desc.store` translation is not yet supported for CDNA3/CDNA4 targets. The Gluon builder lacks generic `DescriptorLoad`/`DescriptorStore` ops, so descriptor-based kernels currently only translate for gfx1250 (TDM) and NVIDIA (TMA).",
+  "body_excerpt": "Extends the existing NVIDIA Triton-to-Gluon translator to support AMD GPU architectures, with gfx1250 as the primary target and CDNA3/CDNA4 support for non-descriptor ops.\r\n\r\n### Changes\r\n\r\n- **Added AMD backend to translator helpers**: Translates Triton ops to Gluon equivalents using AMD-specific hardware features -- WMMA for `tl.dot`, TDM for tensor descriptors (`tl.make_tensor_descriptor`, `desc.load`, `desc.store`), and `PaddedSharedLayout` for shared memory.\r\n- **TDM gather/scatter** (`translator_helpers.py`): Implements `tl_obj_gather_amd` / `tl_obj_scatter_amd` as `@builtin` helpers that recreate the TDM descriptor with the correct block shape for multi-row gather/scatter operations.\r\n- **CDNA3/CDNA4 support** (`translator_helpers.py`): Adds MFMA-based `tl.dot` translation, 64-thread-per-warp layouts, and target-aware dispatch for gfx942/gfx950.\r\n- **Target propagation** (`translator.py`, `translator_helpers.py`): Injects `helpers._current_target = helpers._make_target(\"{target}\")` into generated code for non-NVIDIA targets. Architecture detection helpers (`get_num_threads_per_warp`, `_is_gfx1250`, `_is_cdna`, etc.) accept an optional `target` parameter with fallback to `current_target()`.\r\n- **Host descriptor support** (`inline_helpers.py`): Adds `convert_host_descriptor_amd` using `gluon.amd.gfx1250.TensorDescriptor` with `PaddedSharedLayout`. Deduplicates shared `torch_dtype_to_triton` helper.\r\n- **Segfault fix** (`ir.cc`): Uses `isa_and_nonnull` / `dyn_cast_or_null",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0066",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:44:30Z",
+ "card": {
+  "summary": "为 Triton-to-Gluon 翻译工具添加 AMD 后端支持，主要面向 gfx1250（WMMA、TDM、PaddedSharedLayout），并部分支持 CDNA3/CDNA4（MFMA）。",
+  "changes": [
+   "新增 amd_helpers.py，提供 WMMA/MFMA dot 布局、TDM gather/scatter、架构探测（_is_gfx1250、_is_cdna 等）等 constexpr 帮助函数。",
+   "引入 target.py 中的 TranslatorTarget 枚举，并在 translator.py/slice_kernel.py 的 translate_kernels、translate_paths、convert_triton_to_gluon 等 API 中传递 target 参数。",
+   "在 inline_helpers.py 新增 convert_host_descriptor_amd 并去重 torch_dtype_to_triton 帮助函数，同时修复 ir.cc 中 getTensorDescMetadata 对未编码描述符的崩溃。"
+  ],
+  "layers": [
+   "gluon",
+   "other"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

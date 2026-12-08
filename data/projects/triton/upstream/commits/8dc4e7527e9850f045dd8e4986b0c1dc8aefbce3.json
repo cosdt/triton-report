@@ -1,0 +1,81 @@
+{
+ "sha": "8dc4e7527e9850f045dd8e4986b0c1dc8aefbce3",
+ "title": "[AMD][gfx1250] Improve TDM descriptor address advance and pred stamp (#10617)",
+ "desc": "Improve TDM descriptor address advance and pred stamp",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "gfx1250"
+ ],
+ "type": null,
+ "pr": 10617,
+ "backport_pr": null,
+ "author": {
+  "name": "Lixun Zhang",
+  "email": "Lixun.Zhang@amd.com"
+ },
+ "committed_at": "2026-06-15T20:19:08+00:00",
+ "date": "2026-06-15",
+ "files": [
+  {
+   "path": "test/Conversion/amd/tritongpu_tdm_to_llvm.mlir",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_update_tensor_descriptor.mlir",
+   "status": "M",
+   "additions": 17,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp",
+   "status": "M",
+   "additions": 33,
+   "deletions": 24
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 53,
+  "deletions": 28
+ },
+ "body_excerpt": "The in-loop TDM descriptor update and copy spent scalar-ALU on address\nbit-surgery that the backend never simplifies away:\n\n- update_tensor_descriptor (add_offsets) and the copy filler decoded\nglobal_addr from group0[2:3] by masking the valid bit, recombining to\ni64, adding, then splitting the result back with trunc/lshr and re-ORing\nthe valid bit. LLVM does not canonicalize that pattern into a bitcast,\nso the split survived as real scalar-ALU on every loop iteration.\n- the pure copy re-stamped pred into group0[0] even when pred was just\nthe value inherited from the descriptor (pure form, no per-warp mask).\n\nInstead this PR does:\n\n- Advance global_addr in place by viewing group0 as <2 x i64> and adding\nthe byte delta to lane 1. The i32<->i64 bitcasts are free, so this\nlowers to a single 64-bit add. The valid bit (bit 63) is preserved\nwithout masking: global_addr is a <=57-bit hardware address, so addr +\ndelta < 2^57 and the add can never carry from bit 62 into the valid bit.\nApplied to both update_tensor_descriptor and the copy filler; the filler\nalso drops its inttoptr -> getelementptr -> ptrtoint round-trip.\n- Skip re-writing pred when it equals the descriptor's existing\ngroup0[0",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][gfx1250] TDM: cheaper in-loop descriptor address advance + drop redundant pred stamp",
+  "base": "main",
+  "merge_commit_sha": "8dc4e7527e9850f045dd8e4986b0c1dc8aefbce3",
+  "labels": [],
+  "body": "The in-loop TDM descriptor update and copy spent scalar-ALU on address bit-surgery that the backend never simplifies away:\r\n\r\n- update_tensor_descriptor (add_offsets) and the copy filler decoded global_addr from group0[2:3] by masking the valid bit, recombining to i64, adding, then splitting the result back with trunc/lshr and re-ORing the valid bit. LLVM does not canonicalize that pattern into a bitcast, so the split survived as real scalar-ALU on every loop iteration.\r\n- the pure copy re-stamped pred into group0[0] even when pred was just the value inherited from the descriptor (pure form, no per-warp mask).\r\n\r\nInstead this PR does:\r\n\r\n- Advance global_addr in place by viewing group0 as <2 x i64> and adding the byte delta to lane 1. The i32<->i64 bitcasts are free, so this lowers to a single 64-bit add. The valid bit (bit 63) is preserved without masking: global_addr is a <=57-bit hardware address, so addr + delta < 2^57 and the add can never carry from bit 62 into the valid bit. Applied to both update_tensor_descriptor and the copy filler; the filler also drops its inttoptr -> getelementptr -> ptrtoint round-trip.\r\n- Skip re-writing pred when it equals the descriptor's existing group0[0] (pure form, no per-warp mask). A real pred or warp_used_hint still stamps it.\r\n\r\nNo change to the descriptor type, op set, in-memory ABI, or warp distribution. On a representative gluon GEMM the inner-loop scalar-ALU drops from 52 to 22. Triton vs Torch results are unchanged.\r\n",
+  "body_excerpt": "The in-loop TDM descriptor update and copy spent scalar-ALU on address bit-surgery that the backend never simplifies away:\r\n\r\n- update_tensor_descriptor (add_offsets) and the copy filler decoded global_addr from group0[2:3] by masking the valid bit, recombining to i64, adding, then splitting the result back with trunc/lshr and re-ORing the valid bit. LLVM does not canonicalize that pattern into a bitcast, so the split survived as real scalar-ALU on every loop iteration.\r\n- the pure copy re-stamped pred into group0[0] even when pred was just the value inherited from the descriptor (pure form, no per-warp mask).\r\n\r\nInstead this PR does:\r\n\r\n- Advance global_addr in place by viewing group0 as <2 x i64> and adding the byte delta to lane 1. The i32<->i64 bitcasts are free, so this lowers to a single 64-bit add. The valid bit (bit 63) is preserved without masking: global_addr is a <=57-bit hardware address, so addr + delta < 2^57 and the add can never carry from bit 62 into the valid bit. Applied to both update_tensor_descriptor and the copy filler; the filler also drops its inttoptr -> getelementptr -> ptrtoint round-trip.\r\n- Skip re-writing pred when it equals the descriptor's existing group0[0] (pure form, no per-warp mask). A real pred or warp_used_hint still stamps it.\r\n\r\nNo change to the descriptor type, op set, in-memory ABI, or warp distribution. On a representative gluon GEMM the inner-loop scalar-ALU drops from 52 to 22. Triton vs Torch results are unchanged.\r\n",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0004",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:47:01Z",
+ "card": {
+  "summary": "优化 AMD gfx1250 上 TDM 描述符地址推进和 pred 写回的 lowering，减少循环内标量 ALU 开销。",
+  "changes": [
+   "在 TDMUtility.cpp 新增 advanceGlobalAddr，将 group0 视为 <2 x i64> 直接对地址做 64 位加法，应用于 update_tensor_descriptor 和 copy filler。",
+   "当 pred 等于描述符已有的 group0[0] 时跳过重复写入 pred。",
+   "更新 tritongpu_tdm_to_llvm 和 tritongpu_update_tensor_descriptor 的 MLIR 测试。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

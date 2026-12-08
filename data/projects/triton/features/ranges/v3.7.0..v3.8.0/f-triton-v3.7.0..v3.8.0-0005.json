@@ -1,0 +1,122 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0005",
+ "project": "triton",
+ "name": "AMD 分区共享内存编码（PartitionedSharedEncodingAttr）",
+ "definition": "落地 PartitionedSharedEncodingAttr：把张量沿某一维拆为多个独立 shared memory 分配以消解 LDS 分区冲突，完成 LLVM lowering、GEMM 端到端打通与 memdesc_subslice 支持。包含该编码的定义、lowering 与 pass 支持；不包含一般 padded layout 启发式。",
+ "what": "为 AMD gfx1250 落地 PartitionedSharedEncodingAttr：把张量沿某一维拆成多个独立 shared memory 分配以消解 LDS 分区冲突，并完成 LLVM lowering、GEMM 端到端与 memdesc_subslice 支持。",
+ "steps": [
+  "重新引入 PartitionedSharedEncodingAttr 的 IR 定义、Allocation/Membar 的 buffer ID API 拆分（getAllBufferIdsWithAliases）与 AMD TargetInfo 的分区大小支持（#9374）",
+  "实现该编码到 LLVM 的 lowering：SharedMemoryObject 多 base 指针、LinearLayout 转换、Gluon gfx1250 的 PartitionedSharedLayout（#9362）",
+  "让 TDM load/store 按 LDS partition 边界对齐并拆分为多条指令（#9844）",
+  "让 ds_read_tr* 的 local-load lowering 支持该编码（#10062）",
+  "端到端打通 GEMM 的 LDS 分区冲突消解，新增 make_partitioned_dot_layouts 并加固 DotOp 校验（#10145）",
+  "让 memdesc_subslice 的 lowering 支持 partitioned encoding（#10099）",
+  "修复 ds_read_tr 分区选择：按源 lane 而非目标 lane 选 partition（#10334）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动集中在 TritonGPU 的 IR/lowering（lib/Conversion、lib/Dialect/TritonGPU）、AMD 专属 TritonAMDGPUToLLVM 与 Gluon gfx1250 布局；昇腾没有 ttgir 阶段、不接入 Gluon，Allocation/Membar 分析昇腾也不用。Allocation 的 getBufferIds 拆分和 AxisInfo 无关，昇腾 BlockAuto 只用 AxisInfo；diff 中出现的符号昇腾代码里都没有真实上游调用点（同名多为昇腾自己的字段）。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-04",
+ "last_seen": "2026-06-01",
+ "commits": [
+  {
+   "sha": "dca670e8c45b0f6dd756c6d6a556e9662b557fcc",
+   "date": "2026-02-04",
+   "title": "Reapply \"[AMD] Introduce PartitionedSharedEncodingAttr\" (#9367) (#9374)",
+   "pr": 9374,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3c995fc5d50fb025948b550f788cc7bdf0254829",
+   "date": "2026-02-11",
+   "title": "[AMD][Backend] Lower PartitionedSharedEncodingAttr to LLVM (#9362)",
+   "pr": 9362,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "565c08520dcdee3a949476395fbceb340e57b4ba",
+   "date": "2026-03-28",
+   "title": "[AMD] Partition-aware TDM split into multiple intrinsics (#9844)",
+   "pr": 9844,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ee5bc2617089f0e6069ef14f563422ef17ebe997",
+   "date": "2026-04-20",
+   "title": "[AMD] Enable ds_read_tr* lowering for PartitionedSharedEncodingAttr (#10062)",
+   "pr": 10062,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "799916e5b96425350c65464b12069336df3c2964",
+   "date": "2026-04-29",
+   "title": "[AMD][gfx1250] Enable resolve GEMM LDS partition conflicts e2e (#10145)",
+   "pr": 10145,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e9618a671e74b1559ddb599cb09b9b05878d2698",
+   "date": "2026-04-29",
+   "title": "Enable PartitionedSharedEncodingAttr in the memdesc_subslice lowering  (#10099)",
+   "pr": 10099,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f24145511b28c0cb6b6c68dc95258e83e6d0bca9",
+   "date": "2026-06-01",
+   "title": "[AMD][gfx1250] Fix partitioned layout by remapping lanes through transpose (#10334)",
+   "pr": 10334,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "IR 定义",
+  "编译 pass",
+  "Gluon"
+ ],
+ "areas": [
+  "AMD",
+  "GFX1250",
+  "BACKEND"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Dialect/TritonGPU/IR",
+  "include/triton/Dialect/TritonGPU",
+  "python/triton/experimental/gluon",
+  "third_party/amd/python/test",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "python/test/gluon"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "197517d6daea",
+  "analyzed_at": "2026-12-08T13:15:07Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

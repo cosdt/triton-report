@@ -1,0 +1,75 @@
+{
+ "sha": "331823c7d3a1c5558e4cc33f2c330a415eaf2d26",
+ "title": "[AMD] Fix portability of 1L << 31 on MSVC (#10528)",
+ "desc": "Fix portability of 1L << 31 on MSVC",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10528,
+ "backport_pr": null,
+ "author": {
+  "name": "Alona Meir",
+  "email": "alona.meir@intel.com"
+ },
+ "committed_at": "2026-06-09T01:54:16+00:00",
+ "date": "2026-06-09",
+ "files": [
+  {
+   "path": "third_party/amd/lib/Analysis/RangeAnalysis.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/ConvertToBufferOps.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 2,
+  "deletions": 2
+ },
+ "body_excerpt": "## Problem\n\n  `1L << 31` is undefined behavior on Windows MSVC (LLP64), where `long`\n  is 32 bits, so the shift overflows the signed range. When the result\n  is widened to `uint64_t` / `int64_t`, the negative bit pattern\n  sign-extends to `0xFFFFFFFF80000000`, producing incorrect values on\n  MSVC while continuing to compute the right value on Linux (LP64,\n  where `long` is 64 bits).\n\n  ### Where it actually crashes\n\n  In `third_party/amd/lib/Analysis/RangeAnalysis.cpp:69`:\n\n  ```cpp\n  constexpr uint64_t kDefaultMaxPrograms = 1L << 31; // 2147483648\n  ```\n\n  On MSVC this stores `0xFFFFFFFF80000000` instead of `2147483648`.\n  That value flows through `inferResultRangesPID` into an `APInt` ctor\n  that asserts the value fits in the result's bit width:\n\n  ```\n  Assertion failed: llvm::isUIntN(BitWidth, val) &&\n    \"Value is not an N-bit unsigned value\", llvm/ADT/APInt.h:128\n  ```\n\n  `triton-opt.exe` aborts with exception `0x80000003` and produces no\n  output, so FileCheck reports `'<stdin>' is empty`. This is the root\n  cause of the 5 failing AMD lit tests reported in\n  intel/intel-xpu-backend-for-triton#5664:\n\n  - `TritonGPU/amd/amd-convert-buffer-ops-range-analysis.mlir`\n  - `TritonGP",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Fix portability of 1L << 31 on MSVC",
+  "base": "main",
+  "merge_commit_sha": "331823c7d3a1c5558e4cc33f2c330a415eaf2d26",
+  "labels": [],
+  "body": "## Problem\r\n\r\n  `1L << 31` is undefined behavior on Windows MSVC (LLP64), where `long`\r\n  is 32 bits, so the shift overflows the signed range. When the result\r\n  is widened to `uint64_t` / `int64_t`, the negative bit pattern\r\n  sign-extends to `0xFFFFFFFF80000000`, producing incorrect values on\r\n  MSVC while continuing to compute the right value on Linux (LP64,\r\n  where `long` is 64 bits).\r\n\r\n  ### Where it actually crashes\r\n\r\n  In `third_party/amd/lib/Analysis/RangeAnalysis.cpp:69`:\r\n\r\n  ```cpp\r\n  constexpr uint64_t kDefaultMaxPrograms = 1L << 31; // 2147483648\r\n  ```\r\n\r\n  On MSVC this stores `0xFFFFFFFF80000000` instead of `2147483648`.\r\n  That value flows through `inferResultRangesPID` into an `APInt` ctor\r\n  that asserts the value fits in the result's bit width:\r\n\r\n  ```\r\n  Assertion failed: llvm::isUIntN(BitWidth, val) &&\r\n    \"Value is not an N-bit unsigned value\", llvm/ADT/APInt.h:128\r\n  ```\r\n\r\n  `triton-opt.exe` aborts with exception `0x80000003` and produces no\r\n  output, so FileCheck reports `'<stdin>' is empty`. This is the root\r\n  cause of the 5 failing AMD lit tests reported in\r\n  intel/intel-xpu-backend-for-triton#5664:\r\n\r\n  - `TritonGPU/amd/amd-convert-buffer-ops-range-analysis.mlir`\r\n  - `TritonGPU/amd/amd-convert-buffer-ops-small-tensor.mlir`\r\n  - `TritonGPU/amd/amd-convert-buffer-ops.mlir`\r\n  - `TritonGPU/amd/amd-fold-true-cmpi.mlir`\r\n  - `TritonGPU/amd/amd-range-analysis.mlir`\r\n\r\n  ### Latent occurrence\r\n\r\n  In `third_party/amd/lib/TritonAMDGPUTransforms/ConvertToBufferOps.cpp:103`:\r\n```cpp\r\n  int64_t szLimit2GB = (1L << 31) - 1;\r\n  ```\r\n\r\n  The same `1L << 31` UB happens here, but the subsequent `- 1` wraps\r\n  the bit pattern back to `0x7FFFFFFF`, which sign-extends to the\r\n  correct intended value. So this currently produces the right answer\r\n  on MSVC by accident; it's still UB and worth cleaning up alongside\r\n  the actual crash.\r\n\r\n  ## Fix\r\n\r\n  Match the destination's signedness with a literal that is guaranteed\r\n  ≥ 64 bits on every platform:\r\n\r\n  ```diff\r\n  -constexpr uint64_t kDefaultMaxPrograms = 1L << 31; // 2147483648\r\n  +constexpr uint64_t kDefaultMaxPrograms = 1ULL << 31; // 2147483648\r\n  ```\r\n\r\n  ```diff\r\n  -  int64_t szLimit2GB = (1L << 31) - 1;\r\n  +  int64_t szLimit2GB = (1LL << 31) - 1;\r\n  ```\r\n\r\n  On both Linux and Windows MSVC the stored values are now exactly\r\n  `2147483648` (`0x80000000`) and `2147483647` (`0x7FFFFFFF`) respectively.\r\n\r\n  ## Testing\r\n\r\n  No new test added: the existing AMD lit tests under\r\n  `test/TritonGPU/amd/` already exercise these code paths. They pass on\r\n  Linux today and fail on Windows MSVC (per the linked issue); they\r\n  will pass on both after this fix.\r\n\r\n  Verified locally on Linux: built `triton-opt` with this patch and ran\r\n  the 5 tests above — all pass.\r\n\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [x] This PR does not need a test because `the existing AMD lit tests under\r\n  `test/TritonGPU/amd/` already exercise these code paths`.\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "## Problem\r\n\r\n  `1L << 31` is undefined behavior on Windows MSVC (LLP64), where `long`\r\n  is 32 bits, so the shift overflows the signed range. When the result\r\n  is widened to `uint64_t` / `int64_t`, the negative bit pattern\r\n  sign-extends to `0xFFFFFFFF80000000`, producing incorrect values on\r\n  MSVC while continuing to compute the right value on Linux (LP64,\r\n  where `long` is 64 bits).\r\n\r\n  ### Where it actually crashes\r\n\r\n  In `third_party/amd/lib/Analysis/RangeAnalysis.cpp:69`:\r\n\r\n  ```cpp\r\n  constexpr uint64_t kDefaultMaxPrograms = 1L << 31; // 2147483648\r\n  ```\r\n\r\n  On MSVC this stores `0xFFFFFFFF80000000` instead of `2147483648`.\r\n  That value flows through `inferResultRangesPID` into an `APInt` ctor\r\n  that asserts the value fits in the result's bit width:\r\n\r\n  ```\r\n  Assertion failed: llvm::isUIntN(BitWidth, val) &&\r\n    \"Value is not an N-bit unsigned value\", llvm/ADT/APInt.h:128\r\n  ```\r\n\r\n  `triton-opt.exe` aborts with exception `0x80000003` and produces no\r\n  output, so FileCheck reports `'<stdin>' is empty`. This is the root\r\n  cause of the 5 failing AMD lit tests reported in\r\n  intel/intel-xpu-backend-for-triton#5664:\r\n\r\n  - `TritonGPU/amd/amd-convert-buffer-ops-range-analysis.mlir`\r\n  - `TritonGPU/amd/amd-convert-buffer-ops-small-tensor.mlir`\r\n  - `TritonGPU/amd/amd-convert-buffer-ops.mlir`\r\n  - `TritonGPU/amd/amd-fold-true-cmpi.mlir`\r\n  - `TritonGPU/amd/amd-range-analysis.mlir`\r\n\r\n  ### Latent occurrence\r\n\r\n  In `third_party/amd/lib/TritonAMDGPUTransforms/Co",
+  "linked_issues": [
+   5664
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:39Z",
+ "card": {
+  "summary": "修复 AMD 后端中 1L << 31 在 Windows MSVC（LLP64，long 为 32 位）下的未定义行为，该问题导致 triton-opt 崩溃并使多个 AMD lit 测试失败。",
+  "changes": [
+   "将 RangeAnalysis.cpp 中 kDefaultMaxPrograms 从 1L << 31 改为 1ULL << 31。",
+   "将 ConvertToBufferOps.cpp 中 szLimit2GB 从 (1L << 31) - 1 改为 (1LL << 31) - 1。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

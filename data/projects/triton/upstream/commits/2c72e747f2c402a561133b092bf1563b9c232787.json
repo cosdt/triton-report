@@ -1,0 +1,95 @@
+{
+ "sha": "2c72e747f2c402a561133b092bf1563b9c232787",
+ "title": "[AMD][GLUON] Expose padd layout deduction logic to Python (#10302)",
+ "desc": "Expose padd layout deduction logic to Python",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "GLUON"
+ ],
+ "type": null,
+ "pr": 10302,
+ "backport_pr": null,
+ "author": {
+  "name": "xiaohuguo2023",
+  "email": "149615094+xiaohuguo2023@users.noreply.github.com"
+ },
+ "committed_at": "2026-05-21T07:49:15-07:00",
+ "date": "2026-05-21",
+ "files": [
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 49,
+   "deletions": 0
+  },
+  {
+   "path": "python/test/gluon/test_frontend.py",
+   "status": "M",
+   "additions": 62,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/amd/cdna4/__init__.py",
+   "status": "M",
+   "additions": 64,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Utility.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Utility.h",
+   "status": "M",
+   "additions": 7,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 183,
+  "deletions": 3
+ },
+ "body_excerpt": "This PR exposes the existing CDNA4 padded-layout math\n(composePaddedLayoutForAsyncCopyCDNA4) to Gluon so kernels can share the\nsame layout calculation that LowerLoops uses for autotuned @triton.jit\nkernels — instead of reimplementing the math in Python or hardcoding\nconstants per kernel.\n\n- Add compute_amd_efficient_padded_shared_layout pybind binding in\ngluon_ir.cc. It takes primitive MFMA fields, reconstructs\nAMDMfmaEncodingAttr and calls the AMD function directly. Element\nbitwidth gate accepts {4, 8, 16}; packed fp4 is supported today via\nuint8 storage since the algorithm treats 4-bit identically to 8-bit at\nthe LDS level.\n\n- Add Gluon wrapper\nttgl.amd.cdna4.compute_efficient_padded_shared_layout(dot_operand_layout,\nshape, dtype, is_k_contig=True) as a @constexpr_function so its result\ncan be passed to allocate_shared_memory.\n \n- Lit-style snapshot tests for opA fp16 and opB fp8 (verifying the bases\nordering and padding interval round-trip through the MLIR IR), plus a\nNone-return test for invalid k_width and unsupported dtype.\n\n  What kernels look like today\n```\n@constexpr_function\n  def _make_shared_layout_A(BM, BK, padding_interval=512, padding=16):\n      # padding hardcoded —",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][GLUON] Expose compute_padded_layout_cdna4 to Python",
+  "base": "main",
+  "merge_commit_sha": "2c72e747f2c402a561133b092bf1563b9c232787",
+  "labels": [],
+  "body": " **Context**:  The current Gluon GEMM kernels lack tuning support — the autotuner can't sweep arbitrary (BM, BN, BK) combinations the same way it already does for @triton.jit kernels. For that to work, the Gluon kernels must construct correct shared-memory layouts for any tile shape and dtype the autotuner picks.\r\n\r\nThis PR exposes the existing CDNA4 padded-layout math (composePaddedLayoutForAsyncCopyCDNA4) to Gluon so kernels can share the same layout calculation that LowerLoops uses for autotuned @triton.jit kernels — instead of reimplementing the math in Python or hardcoding constants per kernel.\r\n\r\n- Add compute_amd_efficient_padded_shared_layout pybind binding in gluon_ir.cc. It takes primitive MFMA fields, reconstructs AMDMfmaEncodingAttr and calls the AMD function directly. Element bitwidth gate accepts {4, 8, 16}; packed fp4 is supported today via uint8 storage since the algorithm treats 4-bit identically to 8-bit at the LDS level.\r\n\r\n- Add Gluon wrapper ttgl.amd.cdna4.compute_efficient_padded_shared_layout(dot_operand_layout, shape, dtype, is_k_contig=True) as a @constexpr_function so its result can be passed to allocate_shared_memory.\r\n \r\n - Lit-style snapshot tests for opA fp16 and opB fp8 (verifying the bases ordering and padding interval round-trip through the MLIR IR), plus a None-return test for invalid k_width and unsupported dtype.\r\n\r\n  What kernels look like today\r\n```\r\n@constexpr_function\r\n  def _make_shared_layout_A(BM, BK, padding_interval=512, padding=16):\r\n      # padding hardcoded — function can't see dtype or kWidth\r\n      k_bases = [[0, 1 << i] for i in range(int(math.log2(BK)))]\r\n      m_bases = [[1 << i, 0] for i in range(int(math.log2(BM)))]\r\n      return gl.PaddedSharedLayout(\r\n          [[padding_interval, padding]], k_bases + m_bases, [], [BM, BK])\r\n\r\n  sharedLayoutA = _make_shared_layout_A(BLOCK_M, BLOCK_K)\r\n```\r\n\r\n  What this PR enables\r\n```\r\n  from triton.experimental.gluon.language.amd import cdna4 as ttgl_cdna4\r\n\r\n  @constexpr_function\r\n  def _make_shared_layout_A(dot_op_layout, BM, BK, dtype):\r\n      return ttgl_cdna4.compute_efficient_padded_shared_layout(\r\n          dot_op_layout, [BM, BK], dtype, is_k_contig=True)\r\n\r\n  sharedLayoutA = _make_shared_layout_A(dot_op_a, BLOCK_M, BLOCK_K, ttgl.float16)\r\n```\r\n   The wrapper pulls all MFMA fields and the dot-operand metadata it needs from the DotOperandLayout already on hand, and returns a PaddedSharedLayout ready for allocate_shared_memory. Returns None for unsupported inputs (k_width or element bitwidth not in {4, 8, 16}, or an MFMA shape × kWidth combo the algorithm doesn't handle), letting callers fall back to a hand-coded layout.\r\n",
+  "body_excerpt": " **Context**:  The current Gluon GEMM kernels lack tuning support — the autotuner can't sweep arbitrary (BM, BN, BK) combinations the same way it already does for @triton.jit kernels. For that to work, the Gluon kernels must construct correct shared-memory layouts for any tile shape and dtype the autotuner picks.\r\n\r\nThis PR exposes the existing CDNA4 padded-layout math (composePaddedLayoutForAsyncCopyCDNA4) to Gluon so kernels can share the same layout calculation that LowerLoops uses for autotuned @triton.jit kernels — instead of reimplementing the math in Python or hardcoding constants per kernel.\r\n\r\n- Add compute_amd_efficient_padded_shared_layout pybind binding in gluon_ir.cc. It takes primitive MFMA fields, reconstructs AMDMfmaEncodingAttr and calls the AMD function directly. Element bitwidth gate accepts {4, 8, 16}; packed fp4 is supported today via uint8 storage since the algorithm treats 4-bit identically to 8-bit at the LDS level.\r\n\r\n- Add Gluon wrapper ttgl.amd.cdna4.compute_efficient_padded_shared_layout(dot_operand_layout, shape, dtype, is_k_contig=True) as a @constexpr_function so its result can be passed to allocate_shared_memory.\r\n \r\n - Lit-style snapshot tests for opA fp16 and opB fp8 (verifying the bases ordering and padding interval round-trip through the MLIR IR), plus a None-return test for invalid k_width and unsupported dtype.\r\n\r\n  What kernels look like today\r\n```\r\n@constexpr_function\r\n  def _make_shared_layout_A(BM, BK, padding_interval=512, padding=16",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0016",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:10Z",
+ "card": {
+  "summary": "将 CDNA4 的 padded shared layout 推导逻辑（composePaddedLayoutForAsyncCopyCDNA4）通过 pybind 暴露给 Gluon Python API，使 Gluon GEMM 内核在 autotune 任意 tile 形状时能构造正确的 shared memory layout。",
+  "changes": [
+   "把 composePaddedLayoutForAsyncCopyCDNA4 从 static 改为导出函数并更新 Utility.h 声明。",
+   "在 gluon_ir.cc 中新增 compute_amd_efficient_padded_shared_layout pybind 绑定，由 MFMA 字段重建 AMDMfmaEncodingAttr 并调用该函数。",
+   "新增 Gluon 包装 ttgl.amd.cdna4.compute_efficient_padded_shared_layout（constexpr_function），对不支持的输入返回 None，并在 test_frontend.py 中加测试。"
+  ],
+  "layers": [
+   "gluon",
+   "amd",
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

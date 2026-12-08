@@ -1,0 +1,138 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0048",
+ "project": "triton",
+ "name": "TMA im2col 模式端到端支持",
+ "definition": "为 TMA 启用 im2col 模式：AsyncTMACopyGlobalToLocalOp 支持 TensorDescIm2ColType 的 LLVM lowering、Gluon DSL 端到端支持（Python API 到运行时 descriptor 创建）与教程示例。包含该系列全部 PR；不包含 TMA gather/scatter。",
+ "what": "在 NVIDIA 后端为 TMA 启用 im2col 模式：AsyncTMACopyGlobalToLocalOp 的 LLVM lowering、Gluon 的 TensorDescriptorIm2Col API 与运行时 descriptor 填充，外加教程示例。",
+ "steps": [
+  "先做 IR 与 lowering：新增 TMAMode 枚举，为 AsyncTMACopyGlobalToLocalOpConversion 增加 im2col 分支，PTX 加 .im2col 后缀，元数据加 is_im2col（#9322）",
+  "再做 Gluon 端到端：新增 TensorDescriptorIm2Col 类与类型，重构 tensor_descriptor_type 基类结构，特化签名发射 tensordesc_im2col，NVIDIA driver 运行时 fill_tma_descriptor_im2col（#9391）",
+  "最后补教程并把 TritonGPU IR 中 TensorDescType 判断改为 TensorDescInterface（#9406）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动落在 NVIDIA lowering、Gluon 与 TritonGPU pass，昇腾都不接入；但 #9391 把 python/triton/language/__init__.py 里的 tensor_descriptor_type 重构为基类/子类结构并增加 tensordesc_im2col 解析，而该文件被 triton-ascend-3.6.0.patch 直接修改，昇腾 language 扩展也 import 它，需要 rebase patch 并验证类型解析不受影响。",
+ "impact": {
+  "level": "medium",
+  "rationale": "功能本身（NVIDIA TMA im2col、Gluon API、TritonGPUToLLVM lowering）昇腾用不到，但没有新增昇腾要实现的 op；唯一适配点是被 Ascend patch 直接修改的 python/triton/language/__init__.py 上 tensor_descriptor_type 结构变化。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "tensor_descriptor_type（python/triton/language/__init__.py 中被重构为基类/子类结构）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，language/__init__.py 在 patch 中有改动，rebase 时需保留昇腾 extra 注册逻辑并适配新的类型基类结构",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend-3.6.0.patch 中 language/__init__.py 的改动",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把 patch 对 tensor_descriptor_type / 类型解析的改动迁移到 _tensor_descriptor_type_base 基类结构之上，确认 triton.language.extra（cann/tla）的注册与类型还原（tensordesc 签名解析）仍正确。"
+   },
+   {
+    "title": "回归验证 language 与 tla/cann 扩展",
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑 tla_ut、custom_op 与基础 e2e 测试，确认 descriptor 类型解析行为未变。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_tensor_descriptor.py 类相关用例（如有对应昇腾适配）",
+   "third_party/ascend/unittest/tla_ut、custom_op 用例",
+   "tutorials/01~10 端到端跑通"
+  ],
+  "risks": [
+   "tensor_descriptor_type 结构变化若与 patch 冲突处理不当，可能导致 TMA descriptor 签名解析或 extra op 注册失效"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-05",
+ "last_seen": "2026-02-16",
+ "commits": [
+  {
+   "sha": "639808d6c71ad0473777707f1b54cfdddd91ae16",
+   "date": "2026-02-05",
+   "title": "[Nvidia] Enable TMA im2col mode - LLVM lowering (#9322)",
+   "pr": 9322,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2a41426da62cc57652a17ceb85e4175b79e63cbc",
+   "date": "2026-02-08",
+   "title": "[Nvidia] Enable TMA im2col mode - Gluon API (#9391)",
+   "pr": 9391,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c0ba2f1c2f6234683132369aea66aee0ad26524f",
+   "date": "2026-02-16",
+   "title": "[Nvidia] Enable TMA im2col mode -  Tutorial (#9406)",
+   "pr": 9406,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "IR 定义",
+  "Gluon",
+  "编译 pass"
+ ],
+ "areas": [
+  "NVIDIA"
+ ],
+ "paths": [
+  "lib/Dialect/TritonGPU/IR",
+  "python/src",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Conversion/TritonGPUToLLVM",
+  "python/triton/experimental/gluon",
+  "third_party/nvidia/backend",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "lib/Dialect/TritonNvidiaGPU/Transforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "4b0f9dee73c9",
+  "analyzed_at": "2026-12-08T13:17:20Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

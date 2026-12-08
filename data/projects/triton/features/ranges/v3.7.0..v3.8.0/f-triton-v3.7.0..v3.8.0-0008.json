@@ -1,0 +1,137 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0008",
+ "project": "triton",
+ "name": "AMD buffer 偏移拆分到 SGPR soffset 与 Uniformity 分析",
+ "definition": "在 AMD lowering 阶段引入 UniformityAnalysis，把 wave-uniform 的 buffer 偏移分量拆到 SGPR soffset 槽以缩小循环，并配套 AnnotateBufferOpSplitSafety 的安全性收紧与 64 位偏移支持。包含拆分分析与安全性修复；不包含 CanonicalizePointers 与 ConvertToBufferOps。",
+ "what": "在 AMD 后端 lowering 阶段引入 Uniformity 分析，把 wave-uniform 的 buffer 偏移拆到 SGPR soffset 以缩小循环，并随后连续收紧 AnnotateBufferOpSplitSafety 的安全性判定，修复误编译。",
+ "steps": [
+  "引入 UniformityAnalysis 与 OffsetUniformitySplit，在 lowering 中把 uniform 偏移路由到 soffset，并新增 AnnotateBufferOpSplitSafety pass（#10362）",
+  "修复 addi 被误判为安全叶子节点的问题（#10450）",
+  "修复偏移被 reshape/broadcast 等透明包装包裹时检查失效的问题（#10498）",
+  "修复 masked buffer op 因 soffset 拆分导致 OOB 哨兵回绕的错误编译（#10673）",
+  "进一步收紧安全性分析，要求拆分项可证明非负并穿透值转发类 op（#10690）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#10362 新增 pass 并接入 RegisterTritonDialects.h / bin 下的注册文件，该文件被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，rebase 3.8 时 patch 会冲突；功能本身只在 AMD lowering 路径，昇腾不运行。",
+ "impact": {
+  "level": "medium",
+  "rationale": "功能代码在 TritonAMDGPUToLLVM / TritonAMDGPUTransforms，昇腾不用；唯一交集是 bin/RegisterTritonDialects.h 的 pass/dialect 注册被 Ascend patch 改过，上游在该文件新增注册会造成 patch 冲突，需 rebase 而不改逻辑。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾当前基于 3.6.0，升级到 3.8.0 时需按 setup_patch.py 流程重做 dev patch。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 改动",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "在新增的 AMD pass 注册之外保留 Ascend dialect / pass 的注册行，重新生成 dev patch 并验证 setup_patch.py 能干净应用。"
+   }
+  ],
+  "tests": [
+   "运行 setup_patch.py 应用 patch，确认无冲突",
+   "构建 triton-opt / libtriton 并跑 third_party/ascend/unittest 的 lit 与 pytest 冒烟"
+  ],
+  "risks": [
+   "RegisterTritonDialects.h 的 include 列表冲突处理不当会导致 Ascend dialect 未注册、编译产物无法解析 Ascend IR"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-05-30",
+ "last_seen": "2026-06-23",
+ "commits": [
+  {
+   "sha": "7f032dd5d0d6bb42562eaa4fcc4714f9fb488fa9",
+   "date": "2026-05-30",
+   "title": "[AMD] Split uniform buffer offsets into soffset during lowering (#10362)",
+   "pr": 10362,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4c3e0d3ca7cf38a976834df39277aaac9b7fc1dd",
+   "date": "2026-06-03",
+   "title": "[AMD] Fix add leaf nodes in AnnotateBufferOpSplitSafety (#10450)",
+   "pr": 10450,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0cf3eebd047d3d76a40a26f42cf29c50371ac922",
+   "date": "2026-06-12",
+   "title": "[AMD] Fix buffer-op offset split for shape ops (#10498)",
+   "pr": 10498,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba1f2062e2c6af0a809836e8c67597b931b65ee3",
+   "date": "2026-06-19",
+   "title": "[AMD] Compensate split soffset in masked buffer OOB sentinel (#10673)",
+   "pr": 10673,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "17736268609b3c1853f6201f6f52e81edba7cf03",
+   "date": "2026-06-23",
+   "title": "[AMD] Prevent unsafe buffer soffset splits (#10690)",
+   "pr": 10690,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "编译 pass"
+ ],
+ "areas": [
+  "AMD"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "test/Conversion/amd",
+  "test/TritonGPU/amd",
+  "bin",
+  "python/test/unit/runtime",
+  "third_party/amd/backend",
+  "third_party/amd/include/TritonAMDGPUToLLVM"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "65a417f45a1e",
+  "analyzed_at": "2026-12-08T13:15:25Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

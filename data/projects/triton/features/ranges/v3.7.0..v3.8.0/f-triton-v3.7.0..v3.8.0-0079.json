@@ -1,0 +1,181 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0079",
+ "project": "triton",
+ "name": "内置 LLVM 版本升级",
+ "definition": "多次把内置 LLVM 依赖升级到更新的 llvm-project commit 并适配上游 API 变化（OpaqueProperties→PropertyRef、intrinsic 变更等）。包含各次 LLVM bump 及其适配；不包含构建脚本本身的改进。",
+ "what": "多次把内置 LLVM 依赖升级到更新的 llvm-project commit，并同步适配上游 MLIR/LLVM API 变化。",
+ "steps": [
+  "把 LLVM 升到 979132a，删除已被上游移除的 NoInfsFPMath 设置并调整测试期望（#9431）",
+  "把 LLVM 升到 27d654c4c4e6，适配 AMD intrinsic 签名、add_mlir_doc 的 -dialect 参数并移除废弃的 usePropertiesForAttributes（#9552）",
+  "把 LLVM 升到 278dba37d0ac，为各 dialect 的内存空间 getName 加 const final（#9689）",
+  "把 LLVM 升到 7f77ca0dbda4，去掉 debug info 的 sizeInBits 参数、删除 NoNaNsFPMath、改用 DenseTypedElementsAttr（#9746）",
+  "把 LLVM 升到 87717bf9f81f，OpaqueProperties 改为 PropertyRef、SideEffects 资源实现 getParent，并调整 AMD WMMA intrinsic 操作数顺序（#9992）",
+  "把 LLVM 升到 7ec6f1771114，适配 Barrier0Op→BarrierOp、UniformityAnalysis TypeID 等变化，并在 sm_80 上禁用 SLP vectorizer（#10503）"
+ ],
+ "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "LLVM/MLIR 升级带来 OpaqueProperties→PropertyRef、内存空间 getName 需 const final、SideEffects 资源需实现 getParent 等 API 变化；昇腾的 TritonAscendOps.cpp 直接使用 OpaqueProperties 和 SideEffectInterfaces，且 #9992 修改的被 patch 的 lib/Dialect/Triton/IR/Ops.cpp 要 rebase triton-ascend-3.6.0.patch，llvm_patch_*.patch 也要基于新 LLVM 重做。",
+ "impact": {
+  "level": "high",
+  "rationale": "昇腾的 C++（136 个文件包含 Triton Dialect.h、TritonAscendOps.cpp 用 OpaqueProperties/SideEffectInterfaces）建立在上游 MLIR/LLVM API 上；这次升级改了 OpaqueProperties→PropertyRef、内存空间 getName 的 const final、SideEffects 资源的 getParent、debug info 创建签名等，昇腾的 Dialect 定义和 llvm patch 必须同步，否则 C++ 编译失败。",
+  "reason": "deps",
+  "affected_components": [
+   "third_party/ascend/lib/Dialect/TritonAscend/IR/TritonAscendOps.cpp",
+   "third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendOps.td",
+   "third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/patch/llvm_patch_f6ded0b.patch",
+   "third_party/ascend/build/setup_patch.py"
+  ],
+  "upstream_interfaces": [
+   "OpaqueProperties→PropertyRef",
+   "usePropertiesForAttributes",
+   "内存空间 getName() const final",
+   "SideEffects 资源 getParent",
+   "DIBuilder 创建接口的 sizeInBits 参数"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "triton-ascend main 目前对应上游 3.6.0，合入这批改动意味着同时跳到新 LLVM 基线，llvm_patch_*.patch 与 AscendNPU-IR 子仓库所用的 MLIR 版本都要一起对齐。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "L",
+  "steps": [
+   {
+    "title": "升级内置 LLVM 并重做 LLVM patch",
+    "files": [
+     "third_party/ascend/patch/llvm_patch_f6ded0b.patch",
+     "third_party/ascend/patch/proton_patch.patch",
+     "cmake/llvm-hash.txt 或 llvm-info.json"
+    ],
+    "detail": "把 llvm_patch_*.patch 在新 LLVM commit 上重新落地或确认已合入上游；确认 AscendNPU-IR 子仓库与新版 MLIR 兼容。"
+   },
+   {
+    "title": "适配昇腾 Dialect 的属性与 SideEffects 接口",
+    "files": [
+     "third_party/ascend/lib/Dialect/TritonAscend/IR/TritonAscendOps.cpp",
+     "third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendOps.td",
+     "third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td"
+    ],
+    "detail": "OpaqueProperties 改为 PropertyRef，移除 usePropertiesForAttributes，内存空间枚举的 getName 加 const final，自定义内存资源按需实现 getParent；各 dialect 的 CMakeLists add_mlir_doc 补 -dialect 参数。"
+   },
+   {
+    "title": "rebase triton-ascend 补丁并回归",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "Ops.cpp 上游已改成 PropertyRef，patch 需要重新应用；检查昇腾各 pass 中 denseAttr、DenseIntOrFPElementsAttr 等用法在新 LLVM 下的签名。"
+   }
+  ],
+  "tests": [
+   "C++ 编译与 lit 单元测试（third_party/ascend/unittest）",
+   "tutorials 01~10 端到端运行",
+   "pytest_ut / tla_ut / DynamicCVPipeline_ut 回归",
+   "对比升级前后 matmul / attention 的数值正确性与性能"
+  ],
+  "risks": [
+   "新版 MLIR 可能删除昇腾 pass 依赖的其它接口，编译失败点不止本特性列出的几处",
+   "LLVM 升级带来的代码生成或优化行为变化可能引起昇腾性能回退",
+   "AscendNPU-IR 子仓库与新版 MLIR 不兼容，需要同步升级设备侧工具链"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-12",
+ "last_seen": "2026-06-05",
+ "commits": [
+  {
+   "sha": "552306fcaf0b533596c7f477e0a275633942327c",
+   "date": "2026-02-12",
+   "title": "[Backend] Bump to llvm/llvm-project@979132a (#9431)",
+   "pr": 9431,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9a39c7c61ce9a3fc2400779aa754646be00d81db",
+   "date": "2026-03-03",
+   "title": "[Backend] Bump to llvm/llvm-project@27d654c4c4e6 (#9552)",
+   "pr": 9552,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3e2b612ba22883c4c72ed56e9f52e4ccb174d460",
+   "date": "2026-03-13",
+   "title": "[Backend] Bump to llvm/llvm-project@278dba37d0ac (#9689)",
+   "pr": 9689,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba295c0218e8e64841a1b0f37d3bbad3023bb019",
+   "date": "2026-03-18",
+   "title": "[Backend] Bump to llvm/llvm-project@7f77ca0dbda4 (#9746)",
+   "pr": 9746,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6ea516a6e4cb1878fb6969d222e23294712b3955",
+   "date": "2026-04-16",
+   "title": "[Backend] Bump to llvm/llvm-project@87717bf9f81f (#9992)",
+   "pr": 9992,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "94c6b6e130e3af86f1b9942bd76f472897be393b",
+   "date": "2026-06-05",
+   "title": "Update LLVM to 7ec6f1771114  (#10503)",
+   "pr": 10503,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "构建与 CI",
+  "AMD 后端",
+  "IR 定义",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "test/Conversion",
+  "cmake",
+  "include/triton/Dialect/Triton",
+  "include/triton/Dialect/TritonGPU",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/proton/Dialect/include",
+  "python/src"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "cd4f44d1b0a8",
+  "analyzed_at": "2026-12-08T13:19:05Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

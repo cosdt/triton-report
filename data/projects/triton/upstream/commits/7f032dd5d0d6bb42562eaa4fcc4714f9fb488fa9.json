@@ -1,0 +1,183 @@
+{
+ "sha": "7f032dd5d0d6bb42562eaa4fcc4714f9fb488fa9",
+ "title": "[AMD] Split uniform buffer offsets into soffset during lowering (#10362)",
+ "desc": "Split uniform buffer offsets into soffset during lowering",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 10362,
+ "backport_pr": null,
+ "author": {
+  "name": "Sanket Pandit",
+  "email": "sanket.p25@gmail.com"
+ },
+ "committed_at": "2026-05-30T00:21:00+00:00",
+ "date": "2026-05-30",
+ "files": [
+  {
+   "path": "bin/RegisterTritonDialects.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "python/test/unit/runtime/test_autotuner.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/amd/buffer_load_store.mlir",
+   "status": "M",
+   "additions": 64,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/amd/buffer_load_to_local_to_llvm.mlir",
+   "status": "M",
+   "additions": 6,
+   "deletions": 5
+  },
+  {
+   "path": "test/Conversion/amd/buffer_load_uniformity.mlir",
+   "status": "A",
+   "additions": 307,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/backend/compiler.py",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/TritonAMDGPUToLLVM/UniformityAnalysis.h",
+   "status": "A",
+   "additions": 81,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/TritonAMDGPUTransforms/Passes.td",
+   "status": "M",
+   "additions": 22,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/BufferOpsEmitter.cpp",
+   "status": "M",
+   "additions": 62,
+   "deletions": 38
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/BufferOpsEmitter.h",
+   "status": "M",
+   "additions": 21,
+   "deletions": 10
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/CMakeLists.txt",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp",
+   "status": "M",
+   "additions": 104,
+   "deletions": 61
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/OffsetUniformitySplit.cpp",
+   "status": "A",
+   "additions": 86,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/OffsetUniformitySplit.h",
+   "status": "A",
+   "additions": 33,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/PatternTritonGPUOpToLLVM.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TritonGPUToLLVM.cpp",
+   "status": "M",
+   "additions": 16,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/UniformityAnalysis.cpp",
+   "status": "A",
+   "additions": 362,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/AnnotateBufferOpSplitSafety.cpp",
+   "status": "A",
+   "additions": 117,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/CMakeLists.txt",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/python/triton_amd.cc",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 20,
+  "additions": 1297,
+  "deletions": 117
+ },
+ "body_excerpt": "## Summary\n\nAMD raw buffer instructions compute addresses as base + voffset +\nsoffset. Today the AMD lowering hard-codes soffset = 0 and puts the full\noffset in voffset, so uniform address work like K-loop tile advancement\nruns as per-lane VGPR adds. Route wave-uniform AMD buffer offset\ncomponents through the raw buffer soffset SGPR slot during LLVM\nlowering, instead of folding them into per-lane voffset VGPRs.\n\n Before:\n\n ```asm\n   buffer_load_ubyte v121, v98,  s[0:3], 0 offen     ; soffset = 0\nbuffer_load_ubyte v122, v99, s[0:3], 0 offen ; uniform part baked into\neach vN\n ```\n\n After:\n\n ```asm\nbuffer_load_ubyte v117, v80, s[20:23], s30 offen ; s30 carries the\nuniform offset\nbuffer_load_ubyte v118, v82, s[20:23], s30 offen ; vN only has the\nper-lane part\n ```\n\n## What changed\n\n**New files:**\n- `UniformityAnalysis.{h,cpp}`: dataflow lattice, solver,\nphi-under-divergent-branch handling, recursive fallback for values\ncreated mid-rewrite.\n- `OffsetUniformitySplit.{h,cpp}`: additive tree walker, leaf\npartitioner.\n\n**Modified files:**\n- `BufferOpsEmitter.cpp`: splits offset in `fillCommonArgs`, routes\nparts to soffset/voffset.\n- `LoadStoreOpToLLVM.cpp`: passes the solver through buffer ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Split uniform buffer offsets into soffset during lowering",
+  "base": "main",
+  "merge_commit_sha": "7f032dd5d0d6bb42562eaa4fcc4714f9fb488fa9",
+  "labels": [],
+  "body": "This PR is re-implementation of [PR 10248](https://github.com/triton-lang/triton/pull/10248). \r\n\r\n## Summary\r\n\r\n AMD raw buffer instructions compute addresses as base + voffset + soffset. Today the AMD lowering hard-codes soffset = 0 and puts the full offset in voffset, so uniform address work like K-loop tile advancement runs as per-lane VGPR adds. Route wave-uniform AMD buffer offset components through the raw buffer soffset SGPR slot during LLVM lowering, instead of folding them into per-lane voffset VGPRs.\r\n\r\n Before:\r\n\r\n ```asm\r\n   buffer_load_ubyte v121, v98,  s[0:3], 0 offen     ; soffset = 0\r\n   buffer_load_ubyte v122, v99,  s[0:3], 0 offen     ; uniform part baked into each vN\r\n ```\r\n\r\n After:\r\n\r\n ```asm\r\n   buffer_load_ubyte v117, v80, s[20:23], s30 offen   ; s30 carries the uniform offset\r\n   buffer_load_ubyte v118, v82, s[20:23], s30 offen   ; vN only has the per-lane part\r\n ```\r\n\r\n## What changed\r\n\r\n**New files:**\r\n- `UniformityAnalysis.{h,cpp}`: dataflow lattice, solver, phi-under-divergent-branch handling, recursive fallback for values created mid-rewrite.\r\n- `OffsetUniformitySplit.{h,cpp}`: additive tree walker, leaf partitioner.\r\n\r\n**Modified files:**\r\n- `BufferOpsEmitter.cpp`: splits offset in `fillCommonArgs`, routes parts to soffset/voffset.\r\n- `LoadStoreOpToLLVM.cpp`: passes the solver through buffer op conversions.\r\n- `TritonGPUToLLVM.cpp`: runs the solver once before populating patterns.\r\n\r\n**Tests (12 lit cases):**\r\nUniform loop IVs, divergent phis, uniform/divergent selects, extractvalue chains, divergent-cond_br soundness case, disjoint-or, subtraction, kernel args, non-kernel functions, multi-leaf trees, plus OOB masking tests for load and store.\r\n\r\n## Impact\r\n\r\n**Gluon `gemm_mxfp4`** (5 variants where the split fires): 12–20% reduction in inner loop size depending on the variant. Runtime varies by variant at production shapes: −10.6% to +6.1% (median −2.0%) for kernels where the split fires.\r\n\r\n**AITER `gemm_afp4wfp4`**: 30 of 40 K-loop buffer_loads moved to SGPR soffset. Inner loop shrinks by 13–18 instructions. Runtime neutral at large shapes (median −1.1% at M ≥ 1024).\r\n\r\n**AITER `batched_gemm_a16w16`**: 10–44 buffer ops moved to soffset. Inner loop unchanged at standard tiles, −29 at M=8192. Runtime neutral (median −0.4% at M ≥ 1024).\r\n\r\nNote: These kernels are not necessarily optimized so the numbers here are just to get a sense of impact both in terms of assembly output and runtime impact.\r\n\r\n## New contributor declaration\r\n\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)",
+  "body_excerpt": "This PR is re-implementation of [PR 10248](https://github.com/triton-lang/triton/pull/10248). \r\n\r\n## Summary\r\n\r\n AMD raw buffer instructions compute addresses as base + voffset + soffset. Today the AMD lowering hard-codes soffset = 0 and puts the full offset in voffset, so uniform address work like K-loop tile advancement runs as per-lane VGPR adds. Route wave-uniform AMD buffer offset components through the raw buffer soffset SGPR slot during LLVM lowering, instead of folding them into per-lane voffset VGPRs.\r\n\r\n Before:\r\n\r\n ```asm\r\n   buffer_load_ubyte v121, v98,  s[0:3], 0 offen     ; soffset = 0\r\n   buffer_load_ubyte v122, v99,  s[0:3], 0 offen     ; uniform part baked into each vN\r\n ```\r\n\r\n After:\r\n\r\n ```asm\r\n   buffer_load_ubyte v117, v80, s[20:23], s30 offen   ; s30 carries the uniform offset\r\n   buffer_load_ubyte v118, v82, s[20:23], s30 offen   ; vN only has the per-lane part\r\n ```\r\n\r\n## What changed\r\n\r\n**New files:**\r\n- `UniformityAnalysis.{h,cpp}`: dataflow lattice, solver, phi-under-divergent-branch handling, recursive fallback for values created mid-rewrite.\r\n- `OffsetUniformitySplit.{h,cpp}`: additive tree walker, leaf partitioner.\r\n\r\n**Modified files:**\r\n- `BufferOpsEmitter.cpp`: splits offset in `fillCommonArgs`, routes parts to soffset/voffset.\r\n- `LoadStoreOpToLLVM.cpp`: passes the solver through buffer op conversions.\r\n- `TritonGPUToLLVM.cpp`: runs the solver once before populating patterns.\r\n\r\n**Tests (12 lit cases):**\r\nUniform loop IVs, divergent phis, un",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0008",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:28Z",
+ "card": {
+  "summary": "在 AMD lowering 阶段把 wave-uniform 的 buffer 偏移分量拆分到 raw buffer 指令的 SGPR soffset 槽，而非全部放进 per-lane voffset，从而缩小内层循环；新增 UniformityAnalysis 数据流分析和一个标注偏移非负性的 pass。",
+  "changes": [
+   "新增 UniformityAnalysis.{h,cpp}（基于 dataflow lattice 的一致性分析）与 OffsetUniformitySplit.{h,cpp}（加法树划分 uniform/per-lane 叶子）。",
+   "修改 BufferOpsEmitter 与 LoadStoreOpToLLVM，在 fillCommonArgs 中按 splitSoffsetSafe 标志将 uniform 偏移路由到 soffset，并在 TritonGPUToLLVM 中一次性运行 solver 传入各 pattern。",
+   "新增 TritonAMDGPUAnnotateBufferOpSplitSafety pass（AnnotateBufferOpSplitSafety.cpp），利用 TritonIntegerRangeAnalysis 标注 amdgpu.buffer_* 偏移非负，并接入 compiler.py 与 RegisterTritonDialects。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

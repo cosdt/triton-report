@@ -1,0 +1,210 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0082",
+ "project": "triton",
+ "name": "Triton 插件机制（triton-ext）",
+ "definition": "建设 out-of-tree 插件机制：addPass 支持字符串选项、TRITON_EXT_ENABLED 构建开关、版本校验、C ABI 的 PluginInfo 与多插件支持、顶层 Python DSL 自定义 op 扩展及加载失败修复。包含插件机制的全部演进；不包含普通 MLIR Python 绑定扩展。",
+ "what": "为 Triton 建设完整的 out-of-tree 插件机制（triton-ext）：通过 C ABI 的 PluginInfo 加载外部 dialect / pass / 自定义 op，支持字符串 pass 参数、多插件、版本校验与构建开关。",
+ "steps": [
+  "修复插件加载失败时错误信息为乱码的问题（#9687）",
+  "为插件 addPass API 增加字符串参数列表，支持带选项的 pass（#9691）",
+  "支持 out-of-tree 的顶层 Python DSL 自定义 op 及其 lowering（#9626）",
+  "引入 TRITON_EXT_ENABLED 构建开关控制 libtriton 符号可见性与示例插件构建，移除 LLVM_BUILD_SHARED_LIBS（#9783）",
+  "重构为传递单个 PluginInfo* 指针、完全依赖 C ABI，支持多插件与 TRITON_PLUGIN_PATHS（#9748）",
+  "修复 TritonOpBuilder 添加 op 时丢失返回值的问题，并纳入 python/src 头文件到安装产物（#9864、#9847）",
+  "为插件增加 Triton 版本校验与 TRITON_PLUGIN_VERSION_CHECK 控制（#9937）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "特性直接改动了被 Ascend patch 修改的 CMakeLists.txt、bin/RegisterTritonDialects.h 和 python/src/ir.cc（#9783 的 TRITON_EXT_ENABLED 开关与 CMake 改动、#9748 的 RegisterTritonDialects.h 改为 loadPlugins、#9626/#9864 的 ir.cc 改动），昇腾 patch 必须 rebase；#9847 还把 GetEnv.hpp 等重命名为 .h，而昇腾的 include/Utils/DebugUtils.h、TritonAscendOps.cpp 等多处 include 了 GetEnv.hpp，需要同步修改。",
+ "impact": {
+  "level": "medium",
+  "rationale": "被 patch 修改的三个上游文件均在本特性内变动，rebase patch 时需重新对齐 Ascend dialect/pass 的注册代码（RegisterTritonDialects.h 的注册逻辑被 #9748 改为 loadPlugins 形式）；同时 GetEnv.hpp→GetEnv.h 的重命名会让昇腾 C++ 编译失败。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/include/Utils/DebugUtils.h",
+   "third_party/ascend/lib/Dialect/TritonAscend/IR/TritonAscendOps.cpp",
+   "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+   "third_party/ascend/ascend_ir.cc"
+  ],
+  "upstream_interfaces": [
+   "CMakeLists.txt（Ascend 目标）",
+   "bin/RegisterTritonDialects.h（Ascend dialect 注册）",
+   "python/src/ir.cc（TritonOpBuilder 绑定、create_custom_op）",
+   "GetEnv.hpp → GetEnv.h"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线为上游 3.6.0，合入 3.7.0..3.8.0 时 triton-ascend-3.6.0.patch 需整体 rebase；TRITON_EXT_ENABLED 默认关闭不影响昇腾自身注册路径。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新的 CMakeLists.txt / RegisterTritonDialects.h / ir.cc",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "CMakeLists.txt（patch 目标）",
+     "bin/RegisterTritonDialects.h（patch 目标）",
+     "python/src/ir.cc（patch 目标）"
+    ],
+    "detail": "#9783 在 CMakeLists.txt 引入 TRITON_EXT_ENABLED 并移除 LLVM_BUILD_SHARED_LIBS；#9748 把 RegisterTritonDialects.h 改为 loadPlugins 注册；#9626/#9864 改了 ir.cc 的 TritonOpBuilder 绑定。需重新生成对应 patch，保留 Ascend dialect/pass 注册和 create_custom_op 等昇腾改动，并确认与上游 registerCustomOps 不冲突。"
+   },
+   {
+    "title": "跟进 python/src 头文件重命名（.hpp → .h）",
+    "files": [
+     "third_party/ascend/include/Utils/DebugUtils.h",
+     "third_party/ascend/lib/Dialect/TritonAscend/IR/TritonAscendOps.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp"
+    ],
+    "detail": "#9847 将 GetEnv.hpp 重命名为 GetEnv.h，昇腾多处 #include 该头文件，需更新 include 路径。"
+   },
+   {
+    "title": "验证 Ascend 编译链路不受插件加载逻辑影响",
+    "files": [
+     "third_party/ascend/build/setup_patch.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "TRITON_EXT_ENABLED 默认关闭时上游会跳过插件加载并打印一次警告；确认昇腾构建下 triton-opt / python 绑定照常注册 Ascend dialect，无多余警告或加载失败。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/plugins（上游）在昇腾构建下可编译通过",
+   "third_party/ascend/unittest 全量 lit/pytest 回归",
+   "tutorials 01-vector-add、05-layer-norm 端到端冒烟",
+   "language/cann 自定义 op 扩展（create_custom_op）相关 tla_ut/cann 测试"
+  ],
+  "risks": [
+   "RegisterTritonDialects.h 注册逻辑被 #9748 重写，patch 上下文冲突需手工合并，可能遗漏 Ascend dialect 注册",
+   "ir.cc 中 TritonOpBuilder 返回值约定（#9864 operands[0] 槽位）变化可能影响昇腾 tla_builder.cc / ascend_ir.cc 对上游 ir.cc API 的使用",
+   "移除 LLVM_BUILD_SHARED_LIBS 可能改变 libtriton 链接方式，需确认 AscendNPU-IR 子仓库与 Proton 构建不受影响"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-10",
+ "last_seen": "2026-04-24",
+ "commits": [
+  {
+   "sha": "47f9e511bfb4a923d97c99b6f0a9b3ba0d3b4c50",
+   "date": "2026-03-10",
+   "title": "[triton-ext] Fix garbage string in reported errors (#9687)",
+   "pr": 9687,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8ecbfb066a28e231e9fd54ca0ce6de8ace4950aa",
+   "date": "2026-03-17",
+   "title": "[triton-ext] add string arguments to addPass API (#9691)",
+   "pr": 9691,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "152d5f00ae81fdad3e5dee2dce5580a80b96b137",
+   "date": "2026-03-19",
+   "title": "[triton-ext][FrontEnd] Custom DSL Plugin Ops (#9626)",
+   "pr": 9626,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6cb844590c72cd8e0e827007c2d5cd04fc64b1bb",
+   "date": "2026-03-24",
+   "title": "[triton-ext] Drop LLVM_BUILD_SHARED_LIBS, enable libtriton visibility through TRITON_EXT_ENABLED (#9783)",
+   "pr": 9783,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "283dc318a3f65a030721bb895d55e737ea850126",
+   "date": "2026-03-25",
+   "title": "[triton-ext] Pass a single `PluginInfo *` pointer (#9748)",
+   "pr": 9748,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "82e4bce33c234c2a4781a518c7082a87f2b5dfaa",
+   "date": "2026-03-26",
+   "title": "[triton-ext] Insert return Value into args for TritonOpBuilder (#9864)",
+   "pr": 9864,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8497c845afebe03cb029dcacafc67e3356490734",
+   "date": "2026-04-08",
+   "title": "[triton-ext] plugin extension's version check (#9937)",
+   "pr": 9937,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "27c402843d9201afc22bde4df223934373721709",
+   "date": "2026-04-24",
+   "title": "Include `python/src` headers in installation artifacts (#9847)",
+   "pr": 9847,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "构建与 CI",
+  "其他",
+  "编译 pass",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "TRITON-EXT",
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/src",
+  "lib/Tools",
+  "examples/plugins",
+  "",
+  "examples/plugins/DialectPlugins/DialectPlugin",
+  "python/test/unit/plugins",
+  "include/triton/Tools",
+  "test/Plugins"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "61352967f23a",
+  "analyzed_at": "2026-12-08T13:19:25Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

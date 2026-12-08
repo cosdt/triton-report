@@ -1,0 +1,79 @@
+{
+ "sha": "0914a04af03c8345d15fa41af6f2fab618f07b43",
+ "title": "Fix alignment error in unpacked tmem store with `16x32bx2` message (#10321)",
+ "desc": "Fix alignment error in unpacked tmem store with `16x32bx2` message",
+ "area": "lib/Dialect",
+ "areas": [],
+ "type": null,
+ "pr": 10321,
+ "backport_pr": null,
+ "author": {
+  "name": "masahi",
+  "email": "masahi129@gmail.com"
+ },
+ "committed_at": "2026-05-21T15:08:16+09:00",
+ "date": "2026-05-21",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/IR/TensorMemoryUtils.cpp",
+   "status": "M",
+   "additions": 0,
+   "deletions": 13
+  },
+  {
+   "path": "python/test/unit/language/test_matmul.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm_blackwell.mlir",
+   "status": "M",
+   "additions": 17,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 19,
+  "deletions": 15
+ },
+ "body_excerpt": "When copying a small scale tensor of shape `16x2xi8` from `BLOCK_N = 16`\nand `BLOCK_K = 64`, currently we end up using unpacked store with\n[secondHalfOffset =\n1](https://github.com/triton-lang/triton/blob/main/lib/Dialect/TritonNvidiaGPU/IR/TensorMemoryUtils.cpp#L250C9-L250C23).\nIn my understanding, this results in the following TMEM access:\n\n```\n  For 16x2 with .unpack::16b:                                                                                                                                                                \n                                                                                                                                                                                             \n  real half:   cols 0,1                                                                                                                                                                      \n  dummy half:  cols 1,2   // secondHalfOffset = 1   \n```\n\nApparently, the second message causes misaligned access - running a\nblock-scaled test with `BLOCK_N = 16` and `BLOCK_K = 64` results in the\n`cudaErrorMisalignedAddress` error. Setting `secondHalfOffset = 2` fixes\nthe issue.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "Fix alignment error in unpacked tmem store with `16x32bx2` message",
+  "base": "main",
+  "merge_commit_sha": "0914a04af03c8345d15fa41af6f2fab618f07b43",
+  "labels": [],
+  "body": "When copying a small scale tensor of shape `16x2xi8` from `BLOCK_N = 16` and `BLOCK_K = 64`, currently we end up using unpacked store with [secondHalfOffset = 1](https://github.com/triton-lang/triton/blob/main/lib/Dialect/TritonNvidiaGPU/IR/TensorMemoryUtils.cpp#L250C9-L250C23). In my understanding, this results in the following TMEM access:\r\n\r\n```\r\n  For 16x2 with .unpack::16b:                                                                                                                                                                \r\n                                                                                                                                                                                             \r\n  real half:   cols 0,1                                                                                                                                                                      \r\n  dummy half:  cols 1,2   // secondHalfOffset = 1   \r\n```\r\n\r\nApparently, the second message causes misaligned access - running a block-scaled test with `BLOCK_N = 16` and `BLOCK_K = 64` results in the `cudaErrorMisalignedAddress` error. Setting  `secondHalfOffset = 2` fixes the issue. \r\n\r\nThe surrounding comment indicates that padding columns are allocated to accommodate such use of `secondHalfOffset`. Setting it to 2 requires more padding. The only evidence I found, that we allocate extra columns for scales, is the [columnAlignment = 4](https://github.com/triton-lang/triton/blob/main/lib/Dialect/TritonNvidiaGPU/Transforms/TensorMemoryAllocation.cpp#L365) convention which is already compatible with `secondHalfOffset = 2`. To make this extra allocation for scales explicit, I modified `getTmemAllocSizes` to always allocates 4 columns for scales at minimum.\r\n",
+  "body_excerpt": "When copying a small scale tensor of shape `16x2xi8` from `BLOCK_N = 16` and `BLOCK_K = 64`, currently we end up using unpacked store with [secondHalfOffset = 1](https://github.com/triton-lang/triton/blob/main/lib/Dialect/TritonNvidiaGPU/IR/TensorMemoryUtils.cpp#L250C9-L250C23). In my understanding, this results in the following TMEM access:\r\n\r\n```\r\n  For 16x2 with .unpack::16b:                                                                                                                                                                \r\n                                                                                                                                                                                             \r\n  real half:   cols 0,1                                                                                                                                                                      \r\n  dummy half:  cols 1,2   // secondHalfOffset = 1   \r\n```\r\n\r\nApparently, the second message causes misaligned access - running a block-scaled test with `BLOCK_N = 16` and `BLOCK_K = 64` results in the `cudaErrorMisalignedAddress` error. Setting  `secondHalfOffset = 2` fixes the issue. \r\n\r\nThe surrounding comment indicates that padding columns are allocated to accommodate such use of `secondHalfOffset`. Setting it to 2 requires more padding. The only evidence I found, that we allocate extra columns for scales, is the [columnAlignment = 4](https://github.com/triton-lang/",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0036",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:10Z",
+ "card": {
+  "summary": "修复 Blackwell 上以 unpacked 方式存储小尺寸 scale 张量（如 16x2xi8）时 TMEM 访问未对齐导致的 cudaErrorMisalignedAddress 错误。修改了 TensorMemoryUtils.cpp 中 unpacked store 的 secondHalfOffset 处理。",
+  "changes": [
+   "在 lib/Dialect/TritonNvidiaGPU/IR/TensorMemoryUtils.cpp 中将 unpacked 存储的 secondHalfOffset 从 1 改为 2，避免第二个消息未对齐",
+   "修改 getTmemAllocSizes，使 scale 张量至少分配 4 列（columnAlignment = 4）以显式容纳额外 padding",
+   "更新 test/Conversion/tritongpu_to_llvm_blackwell.mlir 与 python/test/unit/language/test_matmul.py 的相应测试"
+  ],
+  "layers": [
+   "nvidia",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

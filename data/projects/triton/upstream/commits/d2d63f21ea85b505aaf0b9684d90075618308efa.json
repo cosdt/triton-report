@@ -1,0 +1,99 @@
+{
+ "sha": "d2d63f21ea85b505aaf0b9684d90075618308efa",
+ "title": "[NVIDIA] Support swizzle 0 TMA + MMA for Hopper and Blackwell (#9931)",
+ "desc": "Support swizzle 0 TMA + MMA for Hopper and Blackwell",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 9931,
+ "backport_pr": null,
+ "author": {
+  "name": "masahi",
+  "email": "masahi129@gmail.com"
+ },
+ "committed_at": "2026-04-10T17:59:36+09:00",
+ "date": "2026-04-10",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonGPU/Transforms/DescriptorMemoryLayouts.h",
+   "status": "M",
+   "additions": 9,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/DescriptorMemoryLayouts.cpp",
+   "status": "M",
+   "additions": 31,
+   "deletions": 15
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/OptimizeDotOperands.cpp",
+   "status": "M",
+   "additions": 114,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/OptimizeDescriptorEncoding.cpp",
+   "status": "M",
+   "additions": 45,
+   "deletions": 2
+  },
+  {
+   "path": "test/TritonGPU/dot-operands.mlir",
+   "status": "M",
+   "additions": 93,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonNvidiaGPU/optimize_descriptor_encoding.mlir",
+   "status": "M",
+   "additions": 43,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 335,
+  "deletions": 21
+ },
+ "body_excerpt": "A `nvmma_shared` layout with swizzle=0 represents a flat, contiguous\nlayout. This is valid for TMA but it is never the correct layout for\nHopper WGMMA and Blackwell tcgen05 MMA instructions, since operand SMEMs\nwith swizzle=0 are required to be in the special layout (\"core matrices\"\nformat). Being able to use swizzle=0 for MMA is useful in case other\nswizzling modes cannot be applied for some reason.\n\nIn principle, if the operand in gmem is already in the right format that\nMMA expects, using TMA with swizzle 0 and directly feeding the result\ninto MMA can work. But currently I'm not aware of a way to express that\nin Triton. This PR adds a key rewrite pass that enables that. The idea\nis the same as how we enable blocked-scale load via TMA and `tmem_copy`.\nSee the attached test case for a fully worked-out example.\n* Users must prepare the operand in gmem in the correct, swizzle-0\ncore-matrices format. Conceptually, an operand would have a shape like\n`(num_blocks_m, num_blocks_k, num_cm_m, num_cm_k, 16, 8)` for fp8.\n* In a kernel, use `tt.trans` and `tt.reshape` to \"undo\" the\ncore-matrices transformation. The op sequence looks like\n`desc_load<swizzle=0> -> tt.reshape / tt.trans -> loca",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[NVIDIA] Support swizzle 0 TMA + MMA for Hopper and Blackwell",
+  "base": "main",
+  "merge_commit_sha": "d2d63f21ea85b505aaf0b9684d90075618308efa",
+  "labels": [],
+  "body": "A `nvmma_shared` layout with swizzle=0 represents a flat, contiguous layout. This is valid for TMA but it is never the correct layout for Hopper WGMMA and Blackwell tcgen05 MMA instructions, since operand SMEMs with swizzle=0 are required to be in the special layout (\"core matrices\" format). Being able to use swizzle=0 for MMA is useful in case other swizzling modes cannot be applied for some reason.\r\n\r\nIn principle, if the operand in gmem is already in the right format that MMA expects, using TMA with swizzle 0 and directly feeding the result into MMA can work. But currently I'm not aware of a way to express that in Triton. This PR adds a key rewrite pass that enables that. The idea is the same as how we enable blocked-scale load via TMA and `tmem_copy`. See the attached test case for a fully worked-out example. \r\n* Users must prepare the operand in gmem in the correct, swizzle-0 core-matrices format. Conceptually, an operand would have a shape like `(num_blocks_m, num_blocks_k, num_cm_m, num_cm_k, 16, 8)` for fp8.\r\n* In a kernel, use `tt.trans` and `tt.reshape` to \"undo\" the core-matrices transformation. The op sequence looks like `desc_load<swizzle=0> -> tt.reshape / tt.trans -> local_alloc -> mma`\r\n* The new rewrite pass bubbles up `local_alloc` so that it immediately follows `desc_load`. It also lifts those reshape / trans into transformations on memdesc. The op sequence now looks like `desc_load<swizzle=0> -> local_alloc<swizzle=0> -> memdesc reshape / trans -> mma<swizzle=0>`.\r\n* Thanks to the LinearLayout inference machinery on memdesc reshape / trans, the MMA now gets an operand smem with a special `#shared_linear` layout. If the `tt.trans` and `tt.reshape` transformations the user specified are correct, the operand linear layout is correctly identified as representing the swizzle-0 core-matrices format and lowered to the corresponding SMEM descriptor.",
+  "body_excerpt": "A `nvmma_shared` layout with swizzle=0 represents a flat, contiguous layout. This is valid for TMA but it is never the correct layout for Hopper WGMMA and Blackwell tcgen05 MMA instructions, since operand SMEMs with swizzle=0 are required to be in the special layout (\"core matrices\" format). Being able to use swizzle=0 for MMA is useful in case other swizzling modes cannot be applied for some reason.\r\n\r\nIn principle, if the operand in gmem is already in the right format that MMA expects, using TMA with swizzle 0 and directly feeding the result into MMA can work. But currently I'm not aware of a way to express that in Triton. This PR adds a key rewrite pass that enables that. The idea is the same as how we enable blocked-scale load via TMA and `tmem_copy`. See the attached test case for a fully worked-out example. \r\n* Users must prepare the operand in gmem in the correct, swizzle-0 core-matrices format. Conceptually, an operand would have a shape like `(num_blocks_m, num_blocks_k, num_cm_m, num_cm_k, 16, 8)` for fp8.\r\n* In a kernel, use `tt.trans` and `tt.reshape` to \"undo\" the core-matrices transformation. The op sequence looks like `desc_load<swizzle=0> -> tt.reshape / tt.trans -> local_alloc -> mma`\r\n* The new rewrite pass bubbles up `local_alloc` so that it immediately follows `desc_load`. It also lifts those reshape / trans into transformations on memdesc. The op sequence now looks like `desc_load<swizzle=0> -> local_alloc<swizzle=0> -> memdesc reshape / trans -> mma<swiz",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0047",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:44:30Z",
+ "card": {
+  "summary": "为 Hopper 与 Blackwell 启用 swizzle=0 的 TMA 加载直接喂给 MMA，通过新的重写模式将 local_alloc 上浮并利用 SharedLinearEncodingAttr 推断 core-matrices 布局。",
+  "changes": [
+   "在 OptimizeDotOperands.cpp 中新增 RewriteMmaOperandViewsToMemDescForDotOp 模式，把 desc_load 后的 tt.reshape/tt.trans 转成 memdesc 上的变换并上浮 local_alloc。",
+   "在 DescriptorMemoryLayouts 中引入可覆写的 getCompatibleSharedEncoding 虚函数，用于判断编码与 desc_load 的兼容性。",
+   "在 OptimizeDescriptorEncoding.cpp 中覆写 NvidiaGPUAssignDescriptorMemoryLayouts::getCompatibleSharedEncoding，支持 SharedLinearEncodingAttr 与 NVMMASharedEncodingAttr。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

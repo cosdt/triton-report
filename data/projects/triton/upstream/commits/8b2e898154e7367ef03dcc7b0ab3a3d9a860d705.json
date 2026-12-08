@@ -1,0 +1,112 @@
+{
+ "sha": "8b2e898154e7367ef03dcc7b0ab3a3d9a860d705",
+ "title": "[CONSAN] Fix cluster_barrier handling (#10323)",
+ "desc": "Fix cluster_barrier handling",
+ "area": "CONSAN",
+ "areas": [
+  "CONSAN"
+ ],
+ "type": null,
+ "pr": 10323,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-05-19T19:24:39+02:00",
+ "date": "2026-05-19",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/Utility.h",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Conversion/TritonInstrumentToLLVM/InstrumentationToLLVM.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/FunctionBuilder.cpp",
+   "status": "M",
+   "additions": 44,
+   "deletions": 30
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/Utility.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp",
+   "status": "M",
+   "additions": 17,
+   "deletions": 2
+  },
+  {
+   "path": "python/test/gluon/test_consan.py",
+   "status": "M",
+   "additions": 39,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/tritoninstrument_to_llvm.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "test/TritonGPU/consan.mlir",
+   "status": "M",
+   "additions": 26,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 135,
+  "deletions": 35
+ },
+ "body_excerpt": "**Reviewers** Read the OP and then review commit by commit as it'll be\neasier!\n\nThere were a number of issues with the previous handling of\n`cluster_barrier`.\n\n1. We were emitting the shadow memory update from all CTAs without\nanother cluster barrier afterwards, so this was not seen as cross-cta\nsynchronous and this update was tripping updates after it at times\n2. There was a reduction that was incorrect (more on this later)\n3. (minor) We were emitting the shadow memory update even for a cluster\nbarrier that we were emitting to synchronise the consan shadow memory\ninitialisation.\n\n3 Was triggering 1. which caused the race. We fix these by not\ninstrumenting ClusterBarrierOps emitted by consan. Also, for\ncluster_barriers we now emit the shadow memory update just from CTA0 and\nwe emit another ClusterBarrierOp so that all CTAs see it.\n\n2 was a different issue found while looking into this.\nWe had tensors\n```\nwriteVisibility: <Cbuf x B x Cmask>\nreadVisibility: <Cbuf x B x Cthr x T x Cmask>\n```\nThe first one we were reducing to a <Cbuf x B> but the second one we\nwere mistakenly reducing just along dims 2, 4, rather than 2, 3, 4. This\nmeant we were not really computing the full visibility",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[CONSAN] Fix cluster_barrier handling",
+  "base": "main",
+  "merge_commit_sha": "8b2e898154e7367ef03dcc7b0ab3a3d9a860d705",
+  "labels": [],
+  "body": "**Reviewers** Read the OP and then review commit by commit as it'll be easier!\r\n\r\nThere were a number of issues with the previous handling of `cluster_barrier`.\r\n\r\n1. We were emitting the shadow memory update from all CTAs without another cluster barrier afterwards, so this was not seen as cross-cta synchronous and this update was tripping updates after it at times\r\n2. There was a reduction that was incorrect (more on this later)\r\n3. (minor) We were emitting the shadow memory update even for a cluster barrier that we were emitting to synchronise the consan shadow memory initialisation.\r\n\r\n3 Was triggering 1. which caused the race. We fix these by not instrumenting ClusterBarrierOps emitted by consan. Also, for cluster_barriers we now emit the shadow memory update just from CTA0 and we emit another ClusterBarrierOp so that all CTAs see it.\r\n\r\n2 was a different issue found while looking into this.\r\nWe had tensors\r\n```\r\nwriteVisibility: <Cbuf x B x Cmask>\r\nreadVisibility: <Cbuf x B x Cthr x T x Cmask>\r\n```\r\nThe first one we were reducing to a  <Cbuf x B> but the second one we were mistakenly reducing just along dims 2, 4, rather than 2, 3, 4. This meant we were not really computing the full visibility of a given buffer.\r\n\r\nTo fix this, we start adding an [NFC] commit that allows to reduce several axis combined, to simplify multi-axis reduction code. In the next commit we push the fix.\r\n\r\nWe also add a simplification of the global lock semantics doing the release via `release` rather than `acq_rel`.\r\n",
+  "body_excerpt": "**Reviewers** Read the OP and then review commit by commit as it'll be easier!\r\n\r\nThere were a number of issues with the previous handling of `cluster_barrier`.\r\n\r\n1. We were emitting the shadow memory update from all CTAs without another cluster barrier afterwards, so this was not seen as cross-cta synchronous and this update was tripping updates after it at times\r\n2. There was a reduction that was incorrect (more on this later)\r\n3. (minor) We were emitting the shadow memory update even for a cluster barrier that we were emitting to synchronise the consan shadow memory initialisation.\r\n\r\n3 Was triggering 1. which caused the race. We fix these by not instrumenting ClusterBarrierOps emitted by consan. Also, for cluster_barriers we now emit the shadow memory update just from CTA0 and we emit another ClusterBarrierOp so that all CTAs see it.\r\n\r\n2 was a different issue found while looking into this.\r\nWe had tensors\r\n```\r\nwriteVisibility: <Cbuf x B x Cmask>\r\nreadVisibility: <Cbuf x B x Cthr x T x Cmask>\r\n```\r\nThe first one we were reducing to a  <Cbuf x B> but the second one we were mistakenly reducing just along dims 2, 4, rather than 2, 3, 4. This meant we were not really computing the full visibility of a given buffer.\r\n\r\nTo fix this, we start adding an [NFC] commit that allows to reduce several axis combined, to simplify multi-axis reduction code. In the next commit we push the fix.\r\n\r\nWe also add a simplification of the global lock semantics doing the release via `release` ra",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0001",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:46:10Z",
+ "card": {
+  "summary": "修复 ConSan 中对 cluster_barrier 的插桩处理：不再对 ConSan 自身发出的 ClusterBarrierOp 做插桩，shadow memory 更新改由 CTA0 发布并补一个 barrier 让所有 CTA 可见，同时修复了多轴 visibility 归约的错误。",
+  "changes": [
+   "ConcurrencySanitizer 不再插桩 ConSan 自己发出的 cluster barrier，并将它们记录在 nonPublishingClusterBarriers 中，shadow memory 发布只从 CTA0 执行后再发出一个 ClusterBarrierOp。",
+   "FunctionBuilder 新增支持多轴联合归约的 reduce 实现（含 reduceLastDim、transpose、flatten），修复 readVisibility 只沿部分维度归约的 bug。",
+   "全局锁的发布语义从 acq_rel 改为 release，并在 InstrumentationToLLVM 中相应修改原子操作。"
+  ],
+  "layers": [
+   "instrument",
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

@@ -1,0 +1,148 @@
+{
+ "sha": "483327f0336aac7feb02a0eed45c2a6e2207ca00",
+ "title": "[BACKEND] Improve and simplify ReduceOp's lowering (#9219)",
+ "desc": "Improve and simplify ReduceOp's lowering",
+ "area": "BACKEND",
+ "areas": [
+  "BACKEND"
+ ],
+ "type": null,
+ "pr": 9219,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-02-05T21:51:03+00:00",
+ "date": "2026-02-05",
+ "files": [
+  {
+   "path": "include/triton/Analysis/Utility.h",
+   "status": "M",
+   "additions": 17,
+   "deletions": 13
+  },
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "lib/Analysis/Allocation.cpp",
+   "status": "M",
+   "additions": 40,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Analysis/Utility.cpp",
+   "status": "M",
+   "additions": 119,
+   "deletions": 50
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp",
+   "status": "M",
+   "additions": 238,
+   "deletions": 276
+  },
+  {
+   "path": "python/test/gluon/test_lowerings.py",
+   "status": "M",
+   "additions": 40,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 0,
+   "deletions": 1
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 2,
+   "deletions": 6
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm_blackwell.mlir",
+   "status": "M",
+   "additions": 0,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 13
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 37,
+   "deletions": 36
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 13,
+  "additions": 510,
+  "deletions": 406
+ },
+ "body_excerpt": "Stacked PRs:\n * #9327\n * #9318\n * #9317\n * #9221\n * #9220\n * __->__#9219\n\n\n--- --- ---\n\n### [BACKEND] Improve and simplify ReduceOp's lowering\n\n\nWe implement a LinearLayout-based `ReduceOp` lowering. This has a\nnumber of benefits:\n\n- The logic is noticeably simpler as we barely have to implement\nanything. ConvertLayout and some LL helpers do all the heavy lifting\n- We get shmem swizzling for free\n- We sometimes save a shmem round-trip (before we did it\nunconditionally)\n- It is now clear that we have a `tmpLl` variable we can carefully\nchoose (we'll do so in a future PR)\n- It opens the door to returning an arbitrary layout (fusing a\n`convert_layout` into this op)\n- It is now really simple to generalise this op to perform cross-cluster\nreductions, provided that `convert_layout` supports them.\n- We fix some latent issues the previous implementation had when run on\narbitrary linear layouts. We add a funky regression test that used to\nfail and now passes.\n- All this while being LOC-neutral!\n\nIn future PRs we will improve the choice fo `tmpLl` to avoid in many\ncases the last `convert_layout`, and we will pack the inputs in shmem to\nbe able to vectorize the load/stores for full reductions",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[BACKEND] Improve and simplify ReduceOp's lowering",
+  "base": "main",
+  "merge_commit_sha": "483327f0336aac7feb02a0eed45c2a6e2207ca00",
+  "labels": [],
+  "body": "Stacked PRs:\n * #9327\n * #9318\n * #9317\n * #9221\n * #9220\n * __->__#9219\n\n\n--- --- ---\n\n### [BACKEND] Improve and simplify ReduceOp's lowering\n\n\nWe implement a LinearLayout-based `ReduceOp` lowering. This has a\nnumber of benefits:\n\n- The logic is noticeably simpler as we barely have to implement anything. ConvertLayout and some LL helpers do all the heavy lifting\n- We get shmem swizzling for free\n- We sometimes save a shmem round-trip (before we did it unconditionally)\n- It is now clear that we have a `tmpLl` variable we can carefully choose (we'll do so in a future PR)\n- It opens the door to returning an arbitrary layout (fusing a `convert_layout` into this op)\n- It is now really simple to generalise this op to perform cross-cluster reductions, provided that `convert_layout` supports them.\n- We fix some latent issues the previous implementation had when run on arbitrary linear layouts. We add a funky regression test that used to fail and now passes.\n- All this while being LOC-neutral!\n\nIn future PRs we will improve the choice fo `tmpLl` to avoid in many\ncases the last `convert_layout`, and we will pack the inputs in shmem to\nbe able to vectorize the load/stores for full reductions with multiple inputs.\n\nThis PR was the result of quite a long (but rather successful) vibe-coding session together with `gpt-5.2-codex`. I found particularly useful being able to emit a ConvertLayout within this lowering rather than having to call the lowering of the function manually. This simplifies the code quite a bit and I would have struggled to convince MLIR to do so myself.\n",
+  "body_excerpt": "Stacked PRs:\n * #9327\n * #9318\n * #9317\n * #9221\n * #9220\n * __->__#9219\n\n\n--- --- ---\n\n### [BACKEND] Improve and simplify ReduceOp's lowering\n\n\nWe implement a LinearLayout-based `ReduceOp` lowering. This has a\nnumber of benefits:\n\n- The logic is noticeably simpler as we barely have to implement anything. ConvertLayout and some LL helpers do all the heavy lifting\n- We get shmem swizzling for free\n- We sometimes save a shmem round-trip (before we did it unconditionally)\n- It is now clear that we have a `tmpLl` variable we can carefully choose (we'll do so in a future PR)\n- It opens the door to returning an arbitrary layout (fusing a `convert_layout` into this op)\n- It is now really simple to generalise this op to perform cross-cluster reductions, provided that `convert_layout` supports them.\n- We fix some latent issues the previous implementation had when run on arbitrary linear layouts. We add a funky regression test that used to fail and now passes.\n- All this while being LOC-neutral!\n\nIn future PRs we will improve the choice fo `tmpLl` to avoid in many\ncases the last `convert_layout`, and we will pack the inputs in shmem to\nbe able to vectorize the load/stores for full reductions with multiple inputs.\n\nThis PR was the result of quite a long (but rather successful) vibe-coding session together with `gpt-5.2-codex`. I found particularly useful being able to emit a ConvertLayout within this lowering rather than having to call the lowering of the function manually. This simplif",
+  "linked_issues": [
+   9220,
+   9221,
+   9317,
+   9318,
+   9327
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0058",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:42:17Z",
+ "card": {
+  "summary": "将 ReduceOp 的 lowering 重写为基于 LinearLayout 的实现，借助 ConvertLayout 完成大部分工作，代码更简单、可免费获得 shmem swizzling，并修复了旧实现在任意 linear layout 下的潜在问题。",
+  "changes": [
+   "重写 lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp，用 LinearLayout 驱动归约流程并可通过 ConvertLayout 返回任意 layout",
+   "ReduceOpHelper 新增 reducedRegLaneLayout、moveAxisBasesToFront、isReduceWithinCTA 等辅助函数",
+   "TargetInfoBase 的 warpReduce 接口由 numLaneToReduce/interleave 改为 reduceLaneIdMask，并同步更新 AMD/NVIDIA 的 TargetInfo 实现"
+  ],
+  "layers": [
+   "passes",
+   "nvidia",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

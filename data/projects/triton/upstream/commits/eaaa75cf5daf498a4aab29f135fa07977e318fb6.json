@@ -1,0 +1,74 @@
+{
+ "sha": "eaaa75cf5daf498a4aab29f135fa07977e318fb6",
+ "title": "[AMD][BACKEND] Fix mixed types MFMA fp8 instruction selection (#9567)",
+ "desc": "Fix mixed types MFMA fp8 instruction selection",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "BACKEND"
+ ],
+ "type": null,
+ "pr": 9567,
+ "backport_pr": null,
+ "author": {
+  "name": "Pablo Antonio Martinez",
+  "email": "pamartin@amd.com"
+ },
+ "committed_at": "2026-02-27T00:25:58+00:00",
+ "date": "2026-02-27",
+ "files": [
+  {
+   "path": "test/TritonGPU/amd/mfma-mixed-f8-types.mlir",
+   "status": "A",
+   "additions": 40,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 3
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 52,
+  "deletions": 3
+ },
+ "body_excerpt": "When running GEMM kernels with mixed F8 types (i.e, bf8 / fp8), the\ninstruction selection selects the wrong MFMA instruction.\n\nThe MFMA lowering code in `DotOpMFMAConversionHelper::convertDot` will\nswap operands when the MFMA layout is transposed. For example, for\nA=bf8, B=fp8, 16x16 MFMA tiles, `isTransposed=true`, causing operands A\nand B to be swapped before being passed to the MFMA intrinsic. However,\nthe intrinsic selection uses the original element types (A=bf8, B=fp8),\nresulting in the `rocdl.mfma.f32.16x16x32.bf8.fp8` intrinsic. But\nactually operands are swapped, so the passed types are fp8 and bf8. So,\nfor symmetric types (bf8/bf8 or fp8/fp8), this swap is fine, since both\noperands have the same type. But for asymmetric types, the instruction\nselected is wrong.\n\nThe fix is to swap the element types used for intrinsic selection when\nthe layout is transposed and the operand types differ (i.e.,\n`dataType(A) != dataType(B)`). With this fix, for transposed layouts\nlike in our previous example, where A=bf8, B=fp8, the instruction\nselected is `rocdl.mfma.f32.16x16x32.fp8.bf8`, which correctly handles\nthe swapped operands.\n\nAdditionally, a secondary fix ensures operandB uses\n`bTen",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][BACKEND] Fix mixed types MFMA fp8 instruction selection bug",
+  "base": "main",
+  "merge_commit_sha": "eaaa75cf5daf498a4aab29f135fa07977e318fb6",
+  "labels": [],
+  "body": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# Description\r\nWhen running GEMM kernels with mixed F8 types (i.e, bf8 / fp8), the instruction selection selects the wrong MFMA instruction. \r\n\r\nThe MFMA lowering code in `DotOpMFMAConversionHelper::convertDot` will swap operands when the MFMA layout is transposed. For example, for A=bf8, B=fp8, 16x16 MFMA tiles, `isTransposed=true`, causing operands A and B to be swapped before being passed to the MFMA intrinsic. However, the intrinsic selection uses the original element types (A=bf8, B=fp8), resulting in the `rocdl.mfma.f32.16x16x32.bf8.fp8` intrinsic. But actually operands are swapped, so the passed types are fp8 and bf8. So, for symmetric types (bf8/bf8 or fp8/fp8), this swap is fine, since both operands have the same type. But for asymmetric types, the instruction selected is wrong.\r\n\r\nThe fix is to swap the element types used for intrinsic selection when the layout is transposed and the operand types differ (i.e., `dataType(A) != dataType(B)`). With this fix, for transposed layouts like in our previous example, where A=bf8, B=fp8, the instruction selected is `rocdl.mfma.f32.16x16x32.fp8.bf8`, which correctly handles the swapped operands.\r\n\r\nAdditionally, a secondary fix ensures operandB uses `bTensorTy.getElementType` instead of incorrectly using `aTensorTy.getElementType` (this assumed `dataType(A) == dataType(B)`, which is not always the case).\r\n\r\n# New contributor declaration\r\n- [X] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [X] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [X] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [X] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [X] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# Description\r\nWhen running GEMM kernels with mixed F8 types (i.e, bf8 / fp8), the instruction selection selects the wrong MFMA instruction. \r\n\r\nThe MFMA lowering code in `DotOpMFMAConversionHelper::convertDot` will swap operands when the MFMA layout is transposed. For example, for A=bf8, B=fp8, 16x16 MFMA tiles, `isTransposed=true`, causing operands A and B to be swapped before being passed to the MFMA intrinsic. However, the intrinsic selection uses the original element types (A=bf8, B=fp8), resulting in the `rocdl.mfma.f32.16x16x32.bf8.fp8` intrinsic. But actually operands are swapped, so the passed types are fp8 and bf8. So, for symmetric types (bf8/bf8 or fp8/fp8), this swap is fine, since both operands have the same type. But for asymmetric types, the instruction selected is wrong.\r\n\r\nThe fix is to swap the element types used for intrinsic selection when the layout is transposed and the operand types differ (i.e., `dataType(A) != dataType(B)`). With this fix, for transposed layouts like in our previous example, where A=bf8, B=fp8, the instruction selec",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0006",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:42:54Z",
+ "card": {
+  "summary": "修复 AMD 后端在混合 FP8 类型（如 bf8/fp8）下 MFMA intrinsic 选择错误的问题：当 layout transposed 且操作数类型不同时交换用于选择的元素类型。",
+  "changes": [
+   "DotOpMFMAConversionHelper::convertDot 中，当 mfmaLayout.getIsTransposed() 且 elemTyA != elemTyB 时交换 intrinsicElemTyA/intrinsicElemTyB。",
+   "修正 operandB 的类型来源，由 aTensorTy.getElementType 改为 bTensorTy.getElementType。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:53:34Z"
+}

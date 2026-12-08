@@ -1,0 +1,74 @@
+{
+ "sha": "f258f68fa51797b62daf59896fa3451e666340b1",
+ "title": "[LinearLayout] fix defect in invertAndCompose (#10116)",
+ "desc": "fix defect in invertAndCompose",
+ "area": "LinearLayout",
+ "areas": [
+  "LinearLayout"
+ ],
+ "type": null,
+ "pr": 10116,
+ "backport_pr": null,
+ "author": {
+  "name": "yangshuxin",
+  "email": "shuxyang@amd.com"
+ },
+ "committed_at": "2026-04-24T10:13:34+02:00",
+ "date": "2026-04-24",
+ "files": [
+  {
+   "path": "lib/Tools/LinearLayout.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 3
+  },
+  {
+   "path": "unittest/Tools/LinearLayoutTest.cpp",
+   "status": "M",
+   "additions": 38,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 43,
+  "deletions": 3
+ },
+ "body_excerpt": "I come across bunch of problems when using memdesc_subslice with\nmulti-ctas. This PR is to resolve one of these problems. It is a defect\nbut bug. However, this defect incur lots of troubles about dealing with\nblock layout.\n\nIn invertAndCompose(A, B), it uses identity map for common bases shared\nby A and B. Sublayouts are constructed, say aSub and bSub. It then uses\n`LineaLayout::== operation(aSub, bSub)` to determine if these two\nsublayout equal. The `== operation` return true iff\n  - bases from both LLs are equal, and\n  - out-dim-sizes are equal\n\nThe second condition is problematic for memdesc_subslice -- it's\nout-dim-size is certainly not equals to the shared-memory buffer where\nit slices from.\n\nThis PR is to use equalIgnoringOutDimSizes() instead of `== operaiton`\nto dodge the 2nd condition.\n\nThe unit-test is copied from real example verbatim, where destination\nlayout is following\n \nand dest layout is\n  ```\n  regLayout:\n   - register=1 -> (0, 1)\n     register=2 -> (0, 2)\n     register=4 -> (0, 4)\n     register=8 -> (0, 16)\n     register=16 -> (32, 0)\n     register=32 -> (64, 0)\n     register=64 -> (128, 0)\n   - lane=1 -> (1, 0)\n     lane=2 -> (2, 0)\n     lane=4 -> (4, 0)\n     la",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[LinearLayout] fix defect in invertAndCompose",
+  "base": "main",
+  "merge_commit_sha": "f258f68fa51797b62daf59896fa3451e666340b1",
+  "labels": [],
+  "body": "I come across bunch of problems when using memdesc_subslice with multi-ctas. This PR is to resolve one of these problems. It is a defect but bug. However, this defect incur lots of troubles about dealing with block layout.\r\n\r\nIn invertAndCompose(A, B), it uses identity map for common bases shared by A and B. Sublayouts are constructed, say aSub and bSub. It then uses `LineaLayout::== operation(aSub, bSub)` to determine if these two sublayout equal. The `== operation` return true iff\r\n  - bases from both LLs are equal, and\r\n  - out-dim-sizes are equal\r\n\r\nThe second condition is problematic for memdesc_subslice -- it's out-dim-size is certainly not equals to the shared-memory buffer where it slices from.\r\n\r\nThis PR is to use equalIgnoringOutDimSizes() instead of `== operaiton` to dodge the 2nd condition.\r\n\r\nThe unit-test is copied from real example verbatim, where destination layout is following\r\n \r\nand dest layout is\r\n  ```\r\n  regLayout:\r\n   - register=1 -> (0, 1)\r\n     register=2 -> (0, 2)\r\n     register=4 -> (0, 4)\r\n     register=8 -> (0, 16)\r\n     register=16 -> (32, 0)\r\n     register=32 -> (64, 0)\r\n     register=64 -> (128, 0)\r\n   - lane=1 -> (1, 0)\r\n     lane=2 -> (2, 0)\r\n     lane=4 -> (4, 0)\r\n     lane=8 -> (8, 0)\r\n     lane=16 -> (0, 8)\r\n   - warp=1 -> (0, 0)\r\n     warp=2 -> (16, 0)\r\n   - block=1 -> (0, 0)\r\n  where out dims are: [dim0 (size 256), dim1 (size 32)]\r\n  ```\r\n  \r\n  The src layout is \r\n  ```\r\n  shared layout:\r\n   - offset=1 -> (0, 1)\r\n     offset=2 -> (0, 2)\r\n     offset=4 -> (0, 4)\r\n     offset=8 -> (0, 8)\r\n     offset=16 -> (0, 16)\r\n     offset=32 -> (0, 32)\r\n     offset=64 -> (0, 64)\r\n     offset=128 -> (1, 0)\r\n     offset=256 -> (2, 0)\r\n     offset=512 -> (4, 0)\r\n     offset=1024 -> (8, 0)\r\n     offset=2048 -> (16, 0)\r\n     offset=4096 -> (32, 0)\r\n     offset=8192 -> (64, 0)\r\n     offset=16384 -> (128, 0)\r\n   - block=1 -> (0, 0)\r\n  where out dims are: [dim0 (size 256), dim1 (size 128)]\r\n  ```\r\n\r\nand without this PR, `cvt = regLayout.invertAndCompose(sharedLayout)` yields\r\n   ```\r\n   cvt:\r\n   - register=1 -> (1, 0)\r\n     register=2 -> (2, 0)\r\n     register=4 -> (4, 0)\r\n     register=8 -> (16, 0)\r\n     register=16 -> (4096, 0)\r\n     register=32 -> (8192, 0)\r\n     register=64 -> (16384, 0)\r\n   - lane=1 -> (128, 0)\r\n     lane=2 -> (256, 0)\r\n     lane=4 -> (512, 0)\r\n     lane=8 -> (1024, 0)\r\n     lane=16 -> (8, 0)\r\n   - warp=1 -> (0, 0)\r\n     warp=2 -> (2048, 0)\r\n   - block=1 -> (0, 0)  # !!!!! problematic!!!!!\r\n  where out dims are: [offset (size 32768), block (size 2)]\r\n  ```\r\n\r\nwith this PR, the \"block\"-in-dim becomes `block=1 -> (0, 1)`",
+  "body_excerpt": "I come across bunch of problems when using memdesc_subslice with multi-ctas. This PR is to resolve one of these problems. It is a defect but bug. However, this defect incur lots of troubles about dealing with block layout.\r\n\r\nIn invertAndCompose(A, B), it uses identity map for common bases shared by A and B. Sublayouts are constructed, say aSub and bSub. It then uses `LineaLayout::== operation(aSub, bSub)` to determine if these two sublayout equal. The `== operation` return true iff\r\n  - bases from both LLs are equal, and\r\n  - out-dim-sizes are equal\r\n\r\nThe second condition is problematic for memdesc_subslice -- it's out-dim-size is certainly not equals to the shared-memory buffer where it slices from.\r\n\r\nThis PR is to use equalIgnoringOutDimSizes() instead of `== operaiton` to dodge the 2nd condition.\r\n\r\nThe unit-test is copied from real example verbatim, where destination layout is following\r\n \r\nand dest layout is\r\n  ```\r\n  regLayout:\r\n   - register=1 -> (0, 1)\r\n     register=2 -> (0, 2)\r\n     register=4 -> (0, 4)\r\n     register=8 -> (0, 16)\r\n     register=16 -> (32, 0)\r\n     register=32 -> (64, 0)\r\n     register=64 -> (128, 0)\r\n   - lane=1 -> (1, 0)\r\n     lane=2 -> (2, 0)\r\n     lane=4 -> (4, 0)\r\n     lane=8 -> (8, 0)\r\n     lane=16 -> (0, 8)\r\n   - warp=1 -> (0, 0)\r\n     warp=2 -> (16, 0)\r\n   - block=1 -> (0, 0)\r\n  where out dims are: [dim0 (size 256), dim1 (size 32)]\r\n  ```\r\n  \r\n  The src layout is \r\n  ```\r\n  shared layout:\r\n   - offset=1 -> (0, 1)\r\n     offset=2 -> (0, 2)\r",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0032",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:45:12Z",
+ "card": {
+  "summary": "修复 LinearLayout::invertAndCompose 在处理 memdesc_sub_slice 等 out-dim 大小不一致场景时的缺陷，避免产生错误的 block 维映射。",
+  "changes": [
+   "将子 layout 相等判断从 operator== 改为 equalIgnoringOutDimSizes，忽略 out-dim-size 差异",
+   "在 unittest/Tools/LinearLayoutTest.cpp 新增来自真实用例的单元测试"
+  ],
+  "layers": [
+   "passes",
+   "gluon"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

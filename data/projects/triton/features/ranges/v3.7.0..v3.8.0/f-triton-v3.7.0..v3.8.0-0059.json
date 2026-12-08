@@ -1,0 +1,115 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0059",
+ "project": "triton",
+ "name": "Combine pass 中 dot 合并模式",
+ "definition": "扩展 Combine pass：修复 broadcast-mul-reduce 转 dot 模式的精度/形状 bug 并增加正确性检查，让 dot 与 add 的合并覆盖 dot_scaled 的 += 写法。仅包含这两个合并模式；不包含其他 canonicalize 工作。",
+ "what": "扩展并修复 Combine pass 中与 dot 相关的两个合并模式：让 dot+add 合并覆盖 dot_scaled，并修正 broadcast-mul-reduce 转 dot 的精度与形状错误、补上正确性前置检查。",
+ "steps": [
+  "#9616 将 CombineDotAddPattern 泛化为 DotOpType/AddOpType 双模板，使 tl.dot_scaled 的 += 写法也能合并，减少寄存器使用与溢出",
+  "#9831 修复 CombineBroadcastMulReducePattern：生成的 DotOp 的 InputPrecision 从 TF32 改为 IEEE，并修正 broadcastRhsShape 取错 broadcastLhsOp 形状的 bug",
+  "#10574 为 broadcast-reduce 转 dot 模式新增 isBroadcastAlongAxis 校验及 rank==3、reduce 轴==1 等前置条件，防止错误合并"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "三个 PR 全部改 lib/Dialect/Triton/Transforms/Combine.cpp，该文件被 triton-ascend-3.6.0.patch 修改，且昇腾 make_ttir 直接运行这个 Combine pass，必须 rebase patch；行为本身对昇腾是直接生效的。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Combine.cpp 是昇腾 patch 修改过的上游文件，且昇腾 make_ttir 运行该 pass，上游改动会导致 patch 冲突需要 rebase。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "Combine.cpp 的 CombineDotAddPattern / CombineBroadcastMulReducePattern"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基于 3.6.0，合入时需将 patch 中对 Combine.cpp 的修改 rebase 到新模板化结构上。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Combine.cpp 上的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把 patch 对 Combine.cpp 的修改重新应用到模板化的 CombineDotAddPattern 及修复后的 CombineBroadcastMulReducePattern 上，确认昇腾自定义模式不受新增的 isBroadcastAlongAxis / 前置条件影响。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 中涉及 ttir Combine 的 lit/pytest 用例",
+   "tutorials 下的 matmul / attention 示例跑通并核对结果精度"
+  ],
+  "risks": [
+   "patch 中的自定义 combine 模式与新泛化模板结构不匹配，需要手工调整",
+   "IEEE 精度默认值在昇腾硬件路径上的行为需验证"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-03",
+ "last_seen": "2026-06-13",
+ "commits": [
+  {
+   "sha": "12aa288babcfe6103cda24451fd0b9dc6c45ddc6",
+   "date": "2026-03-03",
+   "title": "[BACKEND] Extended combiner regarding dot scaled ops (#9616)",
+   "pr": 9616,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1392823c7686036227ed37fe88634b163ba8c882",
+   "date": "2026-03-24",
+   "title": "[Triton] Fix precision and shape bugs in CombineBroadcastMulReducePattern (#9831)",
+   "pr": 9831,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9d9147894339613f25b09c5abdd438e0fbf851f2",
+   "date": "2026-06-13",
+   "title": "Fix broadcast-reduce dot combine (#10574)",
+   "pr": 10574,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass"
+ ],
+ "areas": [
+  "BACKEND",
+  "TRITON"
+ ],
+ "paths": [
+  "lib/Dialect/Triton/Transforms",
+  "test/Triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "9ace2648230c",
+  "analyzed_at": "2026-12-08T13:17:55Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

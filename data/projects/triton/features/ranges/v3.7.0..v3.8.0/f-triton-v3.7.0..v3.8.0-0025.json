@@ -1,0 +1,183 @@
+{
+ "id": "f-triton-v3.7.0..v3.8.0-0025",
+ "project": "triton",
+ "name": "AxisInfoAnalysis 改进与开放扩展",
+ "definition": "改进 AxisInfo 分析：修复有符号常量/移位正确性问题、新增 ReshapeOp 支持、引入全局可除性、修复 SelectOp 高估 divisibility，并把分析类暴露支持第三方后端继承扩展。包含 AxisInfo 及其 canonicalization 配套；不包含 block pointer 删除本身。",
+ "what": "改进 AxisInfo 分析（ReshapeOp 支持、有符号常量/移位/SelectOp 正确性修复、全局可除性），并把 AxisInfoAnalysis 类暴露到头文件供第三方后端继承扩展。",
+ "steps": [
+  "新增 ReshapeOp 的 AxisInfo visitor，恢复 block pointer 向量化（#9670）",
+  "修复有符号常量、未知移位量与移位越界的正确性问题（#9613）",
+  "AMD AxisInfoExt 补 ExtractSliceOp visitor 并补 lit 测试（#9752）",
+  "把 AxisInfoAnalysis 移到 AxisInfo.h，改为继承扩展并移除旧回调机制，AMD 后端随之改成继承（#9736）",
+  "为 IntToPtrOp 加 ptr_to_int->add->int_to_ptr 重写为 addptr 的 canonicalization，便于 AxisInfo 跟踪连续性（#9971）",
+  "钳制 SelectOp 在 tensor-cond 下的 divisibility（#10359）",
+  "引入 global divisibility 并用于提升各维 divisibility 与 reshape 分析（#10575）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9736 把 AxisInfoAnalysis 移入 AxisInfo.h 并移除旧的 addVisitors/回调机制，而昇腾 lib/BlockAuto/Analysis.cpp 直接使用 ModuleAxisInfoAnalysis、DataFlowSolver 并重写 visitOperation 等来扩展分析，必须改为继承 triton::AxisInfoAnalysis 的新方式；#9736 标记为破坏性变更。",
+ "impact": {
+  "level": "medium",
+  "rationale": "昇腾 BlockAuto 的 Analysis.cpp 基于 ModuleAxisInfoAnalysis 与 DataFlowSolver 扩展 AxisInfo，#9736 移除回调机制后需改成继承 AxisInfoAnalysisExt 风格；#9971 改了被 Ascend patch 修改的 Ops.cpp，需 rebase patch。",
+  "reason": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "AxisInfoAnalysis",
+   "ModuleAxisInfoAnalysis",
+   "loadDefaultAnalysis"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线为上游 3.6.0，合入 3.7~3.8 时 Ops.cpp patch 需 rebase",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "把 BlockAuto 的 AxisInfo 扩展改为继承 AxisInfoAnalysis",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+     "third_party/ascend/include/BlockAuto/Analysis.h"
+    ],
+    "detail": "#9736 移除了 ModuleAxisInfoAnalysis 的回调/visitor 注册机制，需参照 AMD 的 AxisInfoAnalysisExt，把昇腾的自定义 visitor 改成继承 triton::AxisInfoAnalysis 并通过新的工厂/回调注入 ModuleAxisInfoAnalysis。"
+   },
+   {
+    "title": "rebase Ops.cpp 的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "#9971 在 Ops.cpp 中新增 IntToPtrOp 的 canonicalization 模式并开启 hasCanonicalizer，Ops.cpp 被 Ascend patch 修改，需重新应用 patch。"
+   },
+   {
+    "title": "验证 AxisInfo 正确性修复与 global divisibility 对昇腾的影响",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/",
+     "third_party/ascend/unittest/Analysis/"
+    ],
+    "detail": "#9613/#10359/#10575 改变分析结果（更保守或有提升），确认昇腾依赖 getContiguity/getDivisibility 的 BlockAuto 行为不变。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/Analysis/ 下的 AxisInfo 相关用例",
+   "test/Analysis/test-alignment.mlir 移植或对照运行",
+   "BlockAuto 端到端性能与正确性回归"
+  ],
+  "risks": [
+   "#9736 为破坏性接口变更，若不同步昇腾 BlockAuto 的用法会直接编译失败",
+   "global divisibility 提升可能让昇腾下游对 divisibility 的假设发生变化，需回归验证"
+  ]
+ },
+ "range": {
+  "from": "v3.7.0",
+  "to": "v3.8.0",
+  "from_sha": "76e2689732e23734028dc4659e388dfd803cb908",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-09",
+ "last_seen": "2026-06-11",
+ "commits": [
+  {
+   "sha": "68442694b853d825abe6370c227cee92cbccc4d0",
+   "date": "2026-03-09",
+   "title": "[AxisInfo] Add ReshapeOp (#9670)",
+   "pr": 9670,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c09aee645a575d7273887b5c4b99482512325b12",
+   "date": "2026-03-19",
+   "title": "[AMD] Fix test-alignment lit (#9752)",
+   "pr": 9752,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "58ea7461713f4c84744b6c038df81f6dcf512071",
+   "date": "2026-03-20",
+   "title": "Allow third party backends to extend AxisInfoAnalysis (#9736)",
+   "pr": 9736,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "89d154dea73122786bfdf6e268c03ec1759e8792",
+   "date": "2026-04-10",
+   "title": "[Canonicalize] Transform ptr_to_int->add->int_to_ptr to addptr (#9971)",
+   "pr": 9971,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "243c16a2ef74ddbea453df60adfd194f23a89aed",
+   "date": "2026-04-25",
+   "title": "Fix AxisInfo correctness: signed constants, unknown shift, and shift UB (#9613)",
+   "pr": 9613,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fb2ee67d721273d208ddb32ede557e4dd1b350b9",
+   "date": "2026-05-27",
+   "title": "[Analysis] Clamp SelectOp divisibility when condConstancy reduces output contiguity (#10359)",
+   "pr": 10359,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1859e68dbbfa746c31adc44ddd399975bc03c91b",
+   "date": "2026-06-11",
+   "title": "[AxisAnalysis] Use global divisibility in AxisAnalysis (#10575)",
+   "pr": 10575,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "IR 定义",
+  "Gluon"
+ ],
+ "areas": [
+  "AXISINFO",
+  "AMD",
+  "CANONICALIZE",
+  "ANALYSIS",
+  "AXISANALYSIS"
+ ],
+ "paths": [
+  "lib/Analysis",
+  "test/Analysis",
+  "third_party/amd/lib/Analysis",
+  "include/triton/Analysis",
+  "test/Analysis/amd",
+  "third_party/amd/include/Analysis",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Gluon/Transforms"
+ ],
+ "confidence": 0.88,
+ "provenance": {
+  "built_at": "2026-12-08T13:14:27Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "53b62abf4bf5",
+  "analyzed_at": "2026-12-08T13:16:07Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

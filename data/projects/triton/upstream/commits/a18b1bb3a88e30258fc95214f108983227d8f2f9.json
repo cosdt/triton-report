@@ -1,0 +1,77 @@
+{
+ "sha": "a18b1bb3a88e30258fc95214f108983227d8f2f9",
+ "title": "[triton_kernels] Avoid uint32 overflow in _keyed_add (#10667)",
+ "desc": "Avoid uint32 overflow in _keyed_add",
+ "area": "triton_kernels",
+ "areas": [
+  "triton_kernels"
+ ],
+ "type": null,
+ "pr": 10667,
+ "backport_pr": null,
+ "author": {
+  "name": "Arsalan Shakil",
+  "email": "shakil.arsalan@yahoo.com"
+ },
+ "committed_at": "2026-06-21T09:09:38+01:00",
+ "date": "2026-06-21",
+ "files": [
+  {
+   "path": "python/triton_kernels/tests/test_tensor.py",
+   "status": "M",
+   "additions": 31,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton_kernels/triton_kernels/tensor_details/bitmatrix.py",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 32,
+  "deletions": 1
+ },
+ "body_excerpt": "## Summary\n\n`_keyed_add` (used by the bitmatrix metadata kernels) packs a key in the\nupper 16 bits of a `uint32` and a running count in the lower 16 bits,\ncombining entries with `x + y - kx`.\n\nFor a large key — in particular the `0xffff0000` padding sentinel\nproduced for masked lanes — the intermediate `x + y` evaluates to `2*key\n+ counts`, which **overflows `uint32`**. The final result is still\ncorrect via wraparound, but with `TRITON_DEBUG=1` the integer-overflow\nchecker fires a device-side assertion and aborts the kernel:\n\n```\nAssertion `int32 overflow detected for operation add` failed.\n```\n\nThis is what users hit when serving GPT-OSS with `TRITON_DEBUG=1`\n(#7945).\n\n## Fix\n\nAdd only the counts (lower 16 bits) and re-attach the shared key:\n\n```python\nz = tl.where(kx == ky, kx | ((x & count_mask) + (y & count_mask)), y)\n```\n\nThe counts are bounded by `BLOCK_SIZE <= 32768` (enforced by an existing\n`static_assert`), so their sum stays within 16 bits and `kx | sum`\nreproduces `x + y - kx` exactly — but the add never overflows `uint32`.\n\nEquivalence was checked exhaustively in Python over all key/count\ncombinations within the `BLOCK_SIZE` bound: the new form is\nbitwise-identical to t",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[triton_kernels] Avoid uint32 overflow in _keyed_add",
+  "base": "main",
+  "merge_commit_sha": "a18b1bb3a88e30258fc95214f108983227d8f2f9",
+  "labels": [],
+  "body": "## Summary\n\n`_keyed_add` (used by the bitmatrix metadata kernels) packs a key in the upper 16 bits of a `uint32` and a running count in the lower 16 bits, combining entries with `x + y - kx`.\n\nFor a large key — in particular the `0xffff0000` padding sentinel produced for masked lanes — the intermediate `x + y` evaluates to `2*key + counts`, which **overflows `uint32`**. The final result is still correct via wraparound, but with `TRITON_DEBUG=1` the integer-overflow checker fires a device-side assertion and aborts the kernel:\n\n```\nAssertion `int32 overflow detected for operation add` failed.\n```\n\nThis is what users hit when serving GPT-OSS with `TRITON_DEBUG=1` (#7945).\n\n## Fix\n\nAdd only the counts (lower 16 bits) and re-attach the shared key:\n\n```python\nz = tl.where(kx == ky, kx | ((x & count_mask) + (y & count_mask)), y)\n```\n\nThe counts are bounded by `BLOCK_SIZE <= 32768` (enforced by an existing `static_assert`), so their sum stays within 16 bits and `kx | sum` reproduces `x + y - kx` exactly — but the add never overflows `uint32`.\n\nEquivalence was checked exhaustively in Python over all key/count combinations within the `BLOCK_SIZE` bound: the new form is bitwise-identical to the old, the old form overflows `uint32` for large keys, and the new low-bits add maxes at `0x1fffe`.\n\n## Test\n\n`test_keyed_add_large_key_no_int_overflow` runs the keyed inclusive scan with the `0xffff0000` sentinel key under `debug=True`: it aborts with the overflow assertion before the fix and passes after.\n\nFixes #7945\n",
+  "body_excerpt": "## Summary\n\n`_keyed_add` (used by the bitmatrix metadata kernels) packs a key in the upper 16 bits of a `uint32` and a running count in the lower 16 bits, combining entries with `x + y - kx`.\n\nFor a large key — in particular the `0xffff0000` padding sentinel produced for masked lanes — the intermediate `x + y` evaluates to `2*key + counts`, which **overflows `uint32`**. The final result is still correct via wraparound, but with `TRITON_DEBUG=1` the integer-overflow checker fires a device-side assertion and aborts the kernel:\n\n```\nAssertion `int32 overflow detected for operation add` failed.\n```\n\nThis is what users hit when serving GPT-OSS with `TRITON_DEBUG=1` (#7945).\n\n## Fix\n\nAdd only the counts (lower 16 bits) and re-attach the shared key:\n\n```python\nz = tl.where(kx == ky, kx | ((x & count_mask) + (y & count_mask)), y)\n```\n\nThe counts are bounded by `BLOCK_SIZE <= 32768` (enforced by an existing `static_assert`), so their sum stays within 16 bits and `kx | sum` reproduces `x + y - kx` exactly — but the add never overflows `uint32`.\n\nEquivalence was checked exhaustively in Python over all key/count combinations within the `BLOCK_SIZE` bound: the new form is bitwise-identical to the old, the old form overflows `uint32` for large keys, and the new low-bits add maxes at `0x1fffe`.\n\n## Test\n\n`test_keyed_add_large_key_no_int_overflow` runs the keyed inclusive scan with the `0xffff0000` sentinel key under `debug=True`: it aborts with the overflow assertion before the fix and pass",
+  "linked_issues": [
+   7945
+  ],
+  "closing_issues": [
+   7945
+  ],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0078",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:47:01Z",
+ "card": {
+  "summary": "修复 triton_kernels 中 _keyed_add 在 TRITON_DEBUG=1 下因 uint32 中间结果溢出触发 device 断言的问题，GPT-OSS 大 key（0xffff0000 哨兵）场景不再 abort。",
+  "changes": [
+   "将 bitmatrix.py 中 _keyed_add 的合并逻辑从 x + y - kx 改为 (x - kx) + y，避免大 key 时 x + y 的 uint32 溢出。",
+   "新增 test_keyed_add_large_key_no_int_overflow 在 debug=True 下用 0xffff0000 哨兵 key 验证不再触发溢出断言。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}

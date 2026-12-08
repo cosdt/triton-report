@@ -1,0 +1,73 @@
+{
+ "sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+ "title": "Fix stale remat value reuse in RemoveLayoutConversions (#10646)",
+ "desc": "Fix stale remat value reuse in RemoveLayoutConversions",
+ "area": "lib/Dialect",
+ "areas": [],
+ "type": null,
+ "pr": 10646,
+ "backport_pr": null,
+ "author": {
+  "name": "warrendeng",
+  "email": "35615489+warrendeng@users.noreply.github.com"
+ },
+ "committed_at": "2026-06-23T17:11:57-05:00",
+ "date": "2026-06-23",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp",
+   "status": "M",
+   "additions": 4,
+   "deletions": 2
+  },
+  {
+   "path": "test/TritonGPU/remove-layout-conversions-backward-remat-reuse.mlir",
+   "status": "A",
+   "additions": 33,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 37,
+  "deletions": 2
+ },
+ "body_excerpt": "## Summary\n\n#9511 made `LayoutRematerialization` erase ops eagerly mid-walk. One of\nthose eager erases is the rewritten `ConvertLayoutOp` in `rewriteSlice`.\nIt is erased while the pass's remat state can still hand its result back\nto later conversions in the same walk, which produces a wrong-layout\nrematerialization. This silently miscompiles a **load address**, which\nwe observed as NaN in PyTorch Inductor's timm training-accuracy\nbenchmark.\n\nThe failure requires this sequence:\n\n  1. A `ttg.convert_layout` is eliminated by backward rematerialization.\n2. `rewriteSlice` replaces its uses, but #9511 erases the convert\nimmediately.\n3. The erased convert's result is still reachable through `rematMapping`\nand `mappedValues` as the same rematerialization walk continues.\n  4. A later `ttg.convert_layout` asks for the same value and layout.\n5. The pass reuses the stale remat entry instead of rebuilding the\ncorrect value.\n6. In the repro this drops the `row % 192` term from the load address\nand reuses the `(row / 192) * 128`-derived term instead.\n\nThis PR removes the convert from the remat state before erasing it,\nleaving the rest of #9511 intact, and adds a lit regression test.\n\n## Root caus",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "Fix stale remat value reuse in RemoveLayoutConversions",
+  "base": "main",
+  "merge_commit_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+  "labels": [],
+  "body": "## Summary\r\n\r\n#9511 made `LayoutRematerialization` erase ops eagerly mid-walk. One of those eager erases is the rewritten `ConvertLayoutOp` in `rewriteSlice`. It is erased while the pass's remat state can still hand its result back to later conversions in the same walk, which produces a wrong-layout rematerialization. This silently miscompiles a **load address**, which we observed as NaN in PyTorch Inductor's timm training-accuracy benchmark.\r\n\r\nThe failure requires this sequence:\r\n\r\n  1. A `ttg.convert_layout` is eliminated by backward rematerialization.\r\n  2. `rewriteSlice` replaces its uses, but #9511 erases the convert immediately.\r\n  3. The erased convert's result is still reachable through `rematMapping` and `mappedValues` as the same rematerialization walk continues.\r\n  4. A later `ttg.convert_layout` asks for the same value and layout.\r\n  5. The pass reuses the stale remat entry instead of rebuilding the correct value.\r\n  6. In the repro this drops the `row % 192` term from the load address and reuses the `(row / 192) * 128`-derived term instead.\r\n\r\nThis PR removes the convert from the remat state before erasing it, leaving the rest of #9511 intact, and adds a lit regression test.\r\n\r\n## Root cause\r\n\r\n`LayoutRematerialization` walks every `ConvertLayoutOp` and rematerializes its backward slice. It keeps remat state across the walk: `rematMapping` caches the rematerialized `Value` for each old value and encoding, and `mappedValues` records which values have already been rematerialized. Together they let *later* conversions in the same walk reuse earlier results. Pre-#9511, ops produced during the walk were collected in `SetVector<Operation*> opToDelete` and erased together at the end by `cleanup()`, so a rewritten convert was never erased while the walk was still running.\r\n\r\n#9511 dropped `opToDelete` and `cleanup()` and erased eagerly. The rewritten convert in `rewriteSlice` is still reachable through this remat state when it is erased, so a later conversion's `getRematValue` can return an entry that leads back to the erased convert. It then rematerializes against the wrong value and gets the wrong layout.\r\n\r\n## Fix\r\n\r\n`rewriteSlice` already keeps the remat state consistent when it deletes ops, by adding them to a `replacements` list that `updateRematMapping` processes. Give the rewritten convert the same treatment: add `(convertOp.getResult(), mapping.lookup(convertOp.getSrc()))` to `replacements`. `updateRematMapping` then rewrites the remat state so it no longer refers to the convert, and the shared replacement loop replaces the convert's IR uses with its rematerialized source. With nothing left pointing at the convert, the existing eager erase is safe and the rest of #9511 is untouched.\r\n\r\n## Regression test\r\n\r\n`test/TritonGPU/remove-layout-conversions-backward-remat-reuse.mlir`, reduced from the failing inductor_timm welford kernel. On the unfixed pass, `-tritongpu-remove-layout-conversions` drops the rematerialization of the per-row load-address base `row % 192` (an `arith.remsi` producing `tensor<64x1xi32>`) and reuses the divsi-derived `(row / 192) * 128` term in its place. The result is valid IR with a silently wrong load address. The test pins the full data-flow chain: it captures the rematerialized `row % 192`, its `tt.broadcast` to the loop's `64x8` shape, the `arith.addi` that folds it into the address, and requires the `tt.addptr` to consume that exact `arith.addi` result. This proves `row % 192` reaches the load address, not merely that an `arith.remsi` survives somewhere. The unfixed output omits the `tensor<64x1xi32>` remat entirely, so the first CHECK already fails.\r\n\r\n## Test plan\r\n\r\n- The lit test above fails on the unfixed pass and passes with the fix.\r\n- The existing remove-layout-conversions lit tests still pass (`combine`, `remove-layout-conversions-scf-cleanup`, `matmul`, `pipeline-loop-nest`).\r\n- End-to-end on H100 (PyTorch Inductor `inductor_timm --accuracy --training --amp`, source PyTorch and Triton trunk): correcting this load address flips the affected models from `fail_accuracy` to `pass` (`inception_v3`, `adv_inception_v3`, `ghostnet_100`, `repvgg_a2`, `tf_efficientnet_b0`, `mobilenetv2_100`, `mobilenetv3_large_100`).\r\n",
+  "body_excerpt": "## Summary\r\n\r\n#9511 made `LayoutRematerialization` erase ops eagerly mid-walk. One of those eager erases is the rewritten `ConvertLayoutOp` in `rewriteSlice`. It is erased while the pass's remat state can still hand its result back to later conversions in the same walk, which produces a wrong-layout rematerialization. This silently miscompiles a **load address**, which we observed as NaN in PyTorch Inductor's timm training-accuracy benchmark.\r\n\r\nThe failure requires this sequence:\r\n\r\n  1. A `ttg.convert_layout` is eliminated by backward rematerialization.\r\n  2. `rewriteSlice` replaces its uses, but #9511 erases the convert immediately.\r\n  3. The erased convert's result is still reachable through `rematMapping` and `mappedValues` as the same rematerialization walk continues.\r\n  4. A later `ttg.convert_layout` asks for the same value and layout.\r\n  5. The pass reuses the stale remat entry instead of rebuilding the correct value.\r\n  6. In the repro this drops the `row % 192` term from the load address and reuses the `(row / 192) * 128`-derived term instead.\r\n\r\nThis PR removes the convert from the remat state before erasing it, leaving the rest of #9511 intact, and adds a lit regression test.\r\n\r\n## Root cause\r\n\r\n`LayoutRematerialization` walks every `ConvertLayoutOp` and rematerializes its backward slice. It keeps remat state across the walk: `rematMapping` caches the rematerialized `Value` for each old value and encoding, and `mappedValues` records which values have already been",
+  "linked_issues": [
+   9511
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.7.0..v3.8.0-0030",
+ "first_seen_range": "v3.7.0..v3.8.0",
+ "phase1_at": "2026-12-08T12:47:02Z",
+ "card": {
+  "summary": "修复 RemoveLayoutConversions 中 LayoutRematerialization 因急切擦除被重写的 ConvertLayoutOp 而复用过期 remat 状态的问题，该问题会导致 load 地址静默错误编译。",
+  "changes": [
+   "在 rewriteSlice 中将被重写的 convert 的 (结果, mapping.lookup(src)) 加入 replacements 列表，由 updateRematMapping 更新 remat 状态后再擦除。",
+   "新增 lit 回归测试 remove-layout-conversions-backward-remat-reuse.mlir，固定 row % 192 remat 到 tt.addptr 的完整数据流链。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-08T12:57:39Z"
+}
