@@ -20,6 +20,7 @@ def _setup(tmp_path, monkeypatch, version: str = "3.6.0") -> Path:
     monkeypatch.setattr(ascend_context, "ASCEND_CLONE", clone)
     monkeypatch.setattr(ascend_context, "ROOT", clone)                     # read this fake checkout in place of a snapshot
     monkeypatch.setattr(ascend_context, "_META", None)
+    monkeypatch.setattr(ascend_context, "_SYMBOLS", None)
     (clone / "python" / "triton").mkdir(parents=True)
     if version:
         (clone / "python" / "triton" / "__init__.py").write_text(f"__version__ = '{version}'\n", encoding="utf-8")

@@ -117,10 +117,14 @@ data/
   "steps": ["定义 TT_ApproxDivFOp 与 tl.fdiv 的 approx 参数，AMD/NVIDIA lowering 与测试（#11900）",
             "NVIDIA 侧把常量分母的除法规范化为近似倒数（#11901）"],
   "one_thing": "是",
+  "category": "new",
+  "reverted": false,
+  "revert_note": "",
   "verdict": "需要适配",
   "verdict_reason": "新增 IR op 与前端语义，昇腾不实现 lowering 就编译不了；改动的四个文件都被 Ascend patch 修改。",
   "impact": {
     "level": "medium",
+    "reason": "op",
     "rationale": "……",
     "affected_components": ["third_party/ascend/lib/TritonToLLVM", "third_party/ascend/language"],
     "upstream_interfaces": ["tt.approx_divf", "tl.fdiv(approx=True)"],
@@ -136,12 +140,13 @@ data/
   "range": {"from": "v3.8.0", "to": "v3.9.0", "from_sha": "3bb23dde", "to_sha": "aad2a60d"},
   "first_seen": "2026-09-03", "last_seen": "2026-09-10",
   "commits": [
-    {"sha": "…", "date": "2026-09-03", "title": "…", "pr": 11900, "votes": "3/3"}
+    {"sha": "…", "date": "2026-09-03", "title": "…", "pr": 11900, "votes": "3/3", "breaking": false}
   ],
   "layers": ["IR 定义", "前端语言"], "areas": ["LANG", "AMD"], "paths": ["lib/Dialect/Triton/IR", "python/triton/language"],
   "confidence": 1.0,
   "provenance": {"built_at": "…", "model": "glm-5.4", "pipeline": "cards > feature list > assignment > review",
-                 "members_hash": "…", "analyzed_at": "…", "analysis_model": "glm-5.4", "context": "map 2026-11-30 / baseline 3.6.0 / patches …"}
+                 "members_hash": "…", "analyzed_at": "…", "analysis_model": "glm-5.4", "analysis_version": 3,
+                 "context": "map 2026-12-08-2 / ascend … / baseline 3.6.0 / patches …"}
 }
 ```
 
@@ -149,14 +154,16 @@ data/
 |---|---|---|
 | `name` / `definition` | `materialize`，照抄复核结果 | 定义来自提清单阶段 |
 | `what` / `steps` / `one_thing` | `analyze`（pro 模型） | 一句话说做成了什么；按时间分几步、每步合入了哪些 PR；`one_thing` 是"是不是一件事"的最后一次检查（是，或混了什么） |
-| `verdict` / `verdict_reason` | `analyze` | 仅 triton：**需要适配 / 不需要 / 与昇腾无关** 三选一，必须明确；理由引用具体改动。triton-ascend 没有这两个字段 |
-| `impact` / `adaptation` | `analyze` | 仅 triton。`与昇腾无关` 时为 `null`。`impact.level` 与结论对应：无关 → none，不需要 → low，需要适配 → medium / high。`impact.kind` 说明需要适配的是哪一种：`code`（新增或修改昇腾的实现）、`interface`（昇腾依赖的上游接口变了）、`patch`（只是昇腾 patch 改过的文件变了，要 rebase）。`impact.patch_hits` 列出这个特性改动的、被 Ascend patch 直接修改的上游文件——**有这样文件的特性一定是需要适配（脚本定的，不看模型怎么说）**。`affected_components` 只收昇腾仓里真实存在的路径 |
+| `category` | `analyze` | 这个特性是哪一类改动，七选一（`vocab.CATEGORIES`：`new` 新功能 / `perf` 性能优化 / `fix` 缺陷修复 / `refactor` 重构 / `api` 接口变更 / `tooling` 工具与调试 / `build` 构建与依赖） |
+| `reverted` / `revert_note` | `analyze` | `reverted` 为 `true` 表示该特性在区间结束前已被上游全部回退（最终版本里不存在）；模型结合脚本从 commit 标题和 PR 正文提取的回退记录（`reverts.py`）和卡片内容判定，并在 `revert_note` 写明哪几个 PR 引入、被哪几个回退。被回退的特性不给昇腾结论（`verdict` / `impact` / `adaptation` 为 `null`），在 `index.json` 里单独放进 `reverted[]` |
+| `verdict` / `verdict_reason` | `analyze` | 仅 triton（且非已回退）：**需要适配 / 不需要 / 与昇腾无关** 三选一，必须明确；理由引用具体改动。triton-ascend 没有这两个字段 |
+| `impact` / `adaptation` | `analyze` | 仅 triton（且非已回退）。`与昇腾无关` 时为 `null`。`impact.level` 与结论对应：无关 → none，不需要 → low，需要适配 → medium / high。`impact.reason` 说明需要适配的最主要原因，五选一（`vocab.REASONS`：`op` op 变更 / `interface` 接口变更 / `behavior` 行为变化 / `patch` patch 冲突 / `deps` 依赖升级）。`impact.patch_hits` 列出这个特性改动的、被 Ascend patch 直接修改的上游文件——**有这样文件的特性一定是需要适配（脚本定的，不看模型怎么说；模型没有给更具体原因时 `reason` 写 `patch`）**。`affected_components` 只收昇腾仓里真实存在的路径 |
 | `commits[].votes` | `materialize` | 这个成员在归类阶段的投票结果：`3/3`、`2/3`、`裁定`（三次都不一致后对照裁定）、`复核补入` |
 | `layers` / `areas` / `paths` | `materialize` | 成员卡片的层、标题标签、改动目录各自的计数前几名 |
 | `confidence` | `materialize` | 成员投票可信度的平均（3/3 = 1.0，复核补入 0.8，2/3 = 0.67，裁定 0.5） |
-| `provenance.context` | `analyze` | 分析时依据的昇腾上下文版本（§8）。`members_hash` 与 `context` 都相同的特点，重建区间时分析原样保留；否则重新分析 |
+| `provenance.context` | `analyze` | 分析时依据的昇腾上下文版本（§8）。`members_hash`、`context` 与 `analysis_version` 都相同的特性，重建区间时分析原样保留；否则重新分析 |
 
-字段里不再有由成员标签推导的 `type` / `breaking` / `ascend_relevance`，也没有跨区间的 `continues`：前者对"这件事对昇腾意味着什么"没有用，后者要等开放区间的处理定了再说。
+字段里不再有由成员标签推导的 `type` / `breaking` / `ascend_relevance`，也没有跨区间的 `continues`：特性类别由 `analyze` 基于成员整体直接判 `category`，跨区间延续要等开放区间的处理定了再说。
 
 ### 5.1 index.json（区间目录）
 
@@ -164,19 +171,30 @@ data/
 {"range": "v3.8.0..v3.9.0", "project": "triton", "frozen": true, "generated_at": "…",
  "from_sha": "…", "to_sha": "…", "total_commits": 684,
  "features": [
-   {"id": "…", "name": "…", "what": "一句话", "verdict": "需要适配", "verdict_reason": "…", "one_thing": "是",
+   {"id": "…", "name": "…", "what": "一句话", "category": "new",
+    "verdict": "需要适配", "verdict_reason": "…", "reverted": false, "revert_note": "", "one_thing": "是",
     "layers": ["…"], "areas": ["…"], "first_seen": "…", "last_seen": "…", "confidence": 1.0,
-    "commit_count": 9, "impact_level": "medium", "impact_kind": "interface", "effort": "M"}
+    "commit_count": 9, "adapt_level": "medium", "adapt_reason": "interface", "effort": "M"}
  ],
+ "reverted": [
+   {"id": "…", "name": "…", "what": "一句话", "category": "perf",
+    "verdict": null, "verdict_reason": null, "reverted": true, "revert_note": "#11458 等引入，#11518 回退", "one_thing": "是",
+    "layers": ["…"], "areas": ["…"], "first_seen": "…", "last_seen": "…", "confidence": 1.0,
+    "commit_count": 4, "adapt_level": null, "adapt_reason": null, "effort": null}
+ ],
+ "vocab": {"category": {"new": {"label": "新功能", "definition": "…"}}, "reason": {"op": {"label": "op 变更", "definition": "…"}},
+           "category_order": ["new", "…"], "reason_order": ["op", "…"]},
  "other_bucket": {"count": 237, "by_layer": {"非产品代码": 105, "AMD 后端": 38}, "by_area": {"AMD": 61},
                   "flagged": 2,
                   "prs": [{"sha": "…", "pr": 11053, "title": "…", "date": "…", "layer": "前端语言",
-                           "breaking": true, "verdict": "需要适配", "verdict_reason": "…"}]},
- "stats": {"features": 62, "feature_commits": 447, "other_commits": 237, "total_commits": 684, "review": {…}}}
+                           "breaking": true, "verdict": "需要适配", "reason": "patch", "verdict_reason": "…"}]},
+ "stats": {"features": 61, "reverted": 1, "feature_commits": 447, "other_commits": 237, "total_commits": 684, "review": {…}}}
 ```
 
-- `features[]` 只放列表页要用的字段；详情读特性记录。
-- `other_bucket`：不属于任何特性的 commit。`by_layer` 按卡片的主层计数，没有卡片的记为 `非产品代码`；`prs` 列出全部（带 PR 号的可以点进去），其中 `breaking` 为 true 的是改了产品代码又带破坏性变更的 PR，`analyze` 给它们各自的结论（`flagged` 是个数）。区间里的每个 commit 要么在某个特性里，要么在这里。
+- `features[]` 只放主体保留特性在列表页要用的字段；详情读特性记录。
+- `reverted[]` 放在区间结束前已被上游全部回退的尝试（与 `features[]` 隔离，不计入主体特性数与昇腾结论统计；仍然保留特性记录文件可供点开看）。
+- `vocab`：特性类别和昇腾适配原因的代码、显示名、完整定义及展示顺序（来自 `src/features/vocab.py`），确保看板悬浮提示里显示的含义和模型做选择时读到的一字不差。
+- `other_bucket`：不属于任何特性的 commit。`by_layer` 按卡片的主层计数，没有卡片的记为 `非产品代码`；`prs` 列出全部（带 PR 号的可以点进去），其中 `breaking` 为 true 的是改了产品代码又带破坏性变更的 PR，`analyze` 给它们各自的结论与适配原因（`flagged` 是个数）。区间里的每个 commit 要么在某个特性（`features` 或 `reverted`）里，要么在这里。
 - `frozen`：闭区间为 true，`..HEAD` 的开放区间为 false。
 
 ## 6. 分配账本 `_assignments.json` 与区间列表 `_ranges.json`
@@ -233,6 +251,7 @@ data/
 - `path_rules`：只列这个特性**触及**的上游区域；`ignore_prefixes` 里的路径不触发。`ascend` 为空的规则是明确告诉模型"这块昇腾用不到"。
 - patch 清单（`patch_catalog.json`，由 `_extract_patches.py` 确定性解析，快照换了就重建）：这个特性改动的上游文件里被 Ascend patch 直接修改的。triton-ascend main 2026-12-07 的 `triton-ascend-3.6.0.patch` 改 26 个上游文件（一个月前是 20 个：新加了 `cache.py`、`language/__init__.py`、`Combine.cpp`、`ReorderBroadcast.cpp`、`Ops.cpp`、`TritonTypes.td`），`proton_patch.patch` 改 37 个。清单后面明写一句：没列出的文件就是没有被 patch 修改（模型曾凭空说 `driver.py` 被 patch 改过）。
 - 基线版本：读快照里的 `python/triton/__init__.py`（当前 3.6.0）。区间目录的 `ascend` 记下结论对着哪个 commit、哪一天的昇腾代码做的。
+- 符号调用点对照（`ascend_context.symbols()` × `insight.changed_symbols()`）：把特性成员 commit 的非测试代码 diff 里 `+`/`-` 行涉及的命名标识符，与昇腾快照源码（不含 `unittest/`、`tutorials/`）里的全部标识符逐一比对，拆成"昇腾代码里没有出现的"与"昇腾代码里出现过的（带文件数）"带进提示词。接口变更是否算需要适配以此为准：昇腾没有调用点的函数 / 类改名或改签名不会破坏昇腾编译，只包含同一个头文件不算。
 - `context_version()`：`map 版本 / 昇腾代码（third_party/ascend 的 git tree）/ 基线版本 / patch 集合哈希`，记录在特性的 `provenance.context`；任一变化，已有的分析不再复用。用 tree 而不是 commit：昇腾仓里只改文档、CI 的提交不会让全部特性重问。
 
 **事实不能悄悄过期**：`checks` 把每条事实重述成一次 grep（在哪个目录、哪些文件、期望多少个文件命中；只是描述"用得很广"的计数给一个区间）。`ascend-context` 命令取最新 main、重建 patch 清单、跑一遍 checks、写 `context.json`；`analyze` 开跑前也跑一遍，有一条不成立就拒绝分析并指出是哪一条，等人对照昇腾代码重新核实、改 `map.json`。2026-12-08 在一个月前的 clone 上跑这 22 条，7 条不成立——包括 BlockAuto 已经用上了上游的 AxisInfo、"昇腾不用 TritonGPUToLLVM / Allocation / Membar"在那份带着子仓库拷贝的工作区里根本不成立。
@@ -241,9 +260,23 @@ data/
 
 不再有单独的聚合层：看板直接读 §5.1 的 `index.json`（KPI、特性列表、不归属的改动都在里面）和点开后的特性记录、commit 记录。旧的 `publish.py` 和 `data/views/` 随旧聚类实现一起移除。看板的两个视图（triton 特性按规模、昇腾适配按结论）共用这一份 `index.json`，见 [05](05-frontend.md)。
 
-## 10. 标签定义（初始版本，Phase 1 评估后校准）
+## 10. 标签定义（2026-12-08 定稿，`src/features/vocab.py`）
 
-- **昇腾结论**（仅 triton，三选一）：`需要适配` 昇腾要改自己的后端、passes 或 patch 才能跟上（新增 op 要补 lowering、接口变了、默认行为变了）。**动了昇腾 patch 改过的上游文件，就算需要适配**，`impact.kind` 记成 `patch`，由脚本按 patch 清单判定，不交给模型；`不需要` 合入上游代码就能用，至多做验证；`与昇腾无关` 只涉及昇腾没有的硬件（NVIDIA、AMD 的后端代码），或是非产品代码。判不准时的判据：昇腾合入这批代码、自己一行不改，昇腾上的对应测试或行为会不会与上游不一致。
+- **特性类别**（`category`，七选一，单选最主要的）：
+  - `new` **新功能**：新增的能力：新的算子、API、语言特性、后端能力
+  - `perf` **性能优化**：让编译或运行更快、更省资源，不改变语义
+  - `fix` **缺陷修复**：围绕同一个问题的一批正确性修复：误编译、崩溃、结果错误
+  - `refactor` **重构**：结构调整、重命名、代码整理，行为不变
+  - `api` **接口变更**：用户可见的 API 或语义发生了变化（含破坏性变更），不是新增能力
+  - `tooling` **工具与调试**：Proton、profiler、调试与诊断工具、AOT 工具
+  - `build` **构建与依赖**：工具链升级、构建系统、依赖、CI
+- **昇腾结论**（仅 triton，且非已回退，三选一）：`需要适配` 昇腾要改自己的后端、passes 或 patch 才能跟上（新增 op 要补 lowering、**昇腾有真实调用点**的接口变了、默认行为变了、或改到 patch 文件）。**动了昇腾 patch 改过的上游文件，就算需要适配**，由脚本按 patch 清单判定，不交给模型；`不需要` 合入上游代码就能用，至多做验证；`与昇腾无关` 只涉及昇腾没有的硬件（NVIDIA、AMD 的后端代码），或是昇腾不运行的 pass / Gluon / sanitizer / 非产品代码。判不准时的判据：昇腾合入这批代码、自己一行不改，昇腾上的对应测试或行为会不会与上游不一致。
+- **昇腾适配原因**（`impact.reason`，仅 `需要适配`，五选一，单选最主要的）：
+  - `op` **op 变更**：上游新增、修改或删除了 op、类型、属性、trait（IR 定义），昇腾要实现或补处理
+  - `interface` **接口变更**：昇腾代码有真实调用点的上游接口（函数、类、Python 模块）变了
+  - `behavior` **行为变化**：昇腾共用的代码（前端语义、运行时、昇腾运行的公共 pass 和分析）行为变了，需要验证或同步
+  - `patch` **patch 冲突**：只是昇腾 patch 改过的上游文件变了，要 rebase patch，不改逻辑
+  - `deps` **依赖升级**：LLVM / MLIR / 工具链版本变化，昇腾的 C++ 要适配
 - **影响等级**（仅 triton，由结论推出）：无关 → `none`；不需要 → `low`；需要适配 → `medium`（改 patch 或新增局部适配）或 `high`（核心接口变更、patch 冲突、新增 backend 能力）。
 - **工作量**（仅 triton）：`S` ≤ 1 人日；`M` 数人日至两周；`L` 超过两周或需跨团队。
 - **置信度**：成员投票可信度的平均；它只说明成员归属有多稳，不是特性的质量分。

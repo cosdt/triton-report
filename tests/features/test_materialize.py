@@ -42,6 +42,7 @@ def _setup(tmp_path, monkeypatch) -> config.ProjectConfig:
     monkeypatch.setattr(ascend_context, "ASCEND_CLONE", tmp_path / "clone")
     monkeypatch.setattr(ascend_context, "ROOT", tmp_path / "clone")        # a fake Ascend checkout in place of the snapshot
     monkeypatch.setattr(ascend_context, "_META", None)
+    monkeypatch.setattr(ascend_context, "_SYMBOLS", None)
     (tmp_path / "clone" / "python" / "triton").mkdir(parents=True)
     (tmp_path / "clone" / "python" / "triton" / "__init__.py").write_text("__version__ = '3.6.0'\n", encoding="utf-8")
     write_json(tmp_path / "ascend" / "map.json", ascend_context.DEFAULT_MAP | {"checks": []})   # the facts are not checked against a fake checkout
@@ -98,7 +99,9 @@ def test_materialize_writes_features_index_and_ledger(tmp_path, monkeypatch):
     assert index["frozen"] is True and index["range"] == LABEL and index["total_commits"] == 6
     assert [(f["id"], f["name"], f["commit_count"]) for f in index["features"]] == [
         ("f-t-v1.0.0..v2.0.0-0001", "甲", 3), ("f-t-v1.0.0..v2.0.0-0002", "乙", 1)]
-    assert set(index["features"][0]) == set(materialize.INDEX_FIELDS) | {"commit_count", "impact_level", "impact_kind", "effort"}
+    assert set(index["features"][0]) == set(materialize.INDEX_FIELDS) | {"commit_count", "adapt_level", "adapt_reason", "effort", "reverted"}
+    assert index["reverted"] == [] and index["vocab"]["category"]["new"]["label"] == "新功能"
+    assert materialize.split_reverted([{"id": "a"}, {"id": "b", "reverted": True}]) == ([{"id": "a"}], [{"id": "b", "reverted": True}])
     other = index["other_bucket"]
     assert other["count"] == 2 and other["by_layer"] == {"编译 pass": 1, "非产品代码": 1}
     assert other["by_area"] == {"BE": 2} and other["flagged"] == 1
@@ -124,7 +127,7 @@ def test_analysis_text_is_carried_only_for_the_same_feature(tmp_path, monkeypatc
     cfg = _setup(tmp_path, monkeypatch)
     materialize.materialize(cfg, LABEL, REVIEW)
     rdir = cfg.features_dir / "ranges" / LABEL
-    answer = {"what": "做成了一件事", "steps": ["第一步 #101"], "verdict": "需要适配", "verdict_reason": "因为"}
+    answer = {"what": "做成了一件事", "steps": ["第一步 #101"], "category": "new", "verdict": "需要适配", "verdict_reason": "因为"}
     first = read_json(rdir / "f-t-v1.0.0..v2.0.0-0001.json")
     first.update(answer)
     first["provenance"].update({"analyzed_at": "t0", "analysis_model": "m", "analysis_version": materialize.ANALYSIS_VERSION,
