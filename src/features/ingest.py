@@ -183,30 +183,76 @@ def build_commit_record(cfg: ProjectConfig, meta: gitutil.CommitMeta, label: str
     }
 
 
+def fill_pr_meta(cfg: ProjectConfig, recs: list[dict]) -> dict:
+    """Fill ``pr_meta`` of ``recs`` from GitHub: one GraphQL query per 40 pull requests.
+    Records without a PR number are left alone.  A number that is not a pull request
+    gets ``is_pr: false``; a failed query is recorded per record in ``pr_meta_error``."""
+    stats = {"fetched": 0, "not_pr": 0, "failed": 0}
+    by_number: dict[int, list[dict]] = {}
+    for rec in recs:
+        if rec.get("pr"):
+            by_number.setdefault(int(rec["pr"]), []).append(rec)
+    numbers = sorted(by_number)
+    for i in range(0, len(numbers), githubapi.PR_BATCH):
+        batch = numbers[i:i + githubapi.PR_BATCH]
+        try:
+            metas = githubapi.get_pr_meta_batch(cfg.repo, batch)
+        except Exception as exc:  # network / quota: keep going, record the failure
+            for n in batch:
+                for rec in by_number[n]:
+                    rec["pr_meta_error"] = str(exc)[:200]
+                    stats["failed"] += 1
+            print(f"  pr metadata batch {i // githubapi.PR_BATCH + 1} failed: {str(exc)[:120]}", flush=True)
+            continue
+        for n in batch:
+            meta = metas.get(n) or githubapi.parse_pr(None, cfg.repo)
+            for rec in by_number[n]:
+                rec["pr_meta"] = meta
+                rec["pr_meta_error"] = None
+                stats["fetched" if meta.get("is_pr") else "not_pr"] += 1
+        print(f"  pr metadata {min(i + githubapi.PR_BATCH, len(numbers))}/{len(numbers)}", flush=True)
+    for rec in recs:
+        if rec.get("pr"):
+            write_json(cfg.commits_dir / f"{rec['sha']}.json", rec)
+    return stats
+
+
 def ingest_range(cfg: ProjectConfig, from_sha: str, to_sha: str, label: str,
                  fetch_pr_meta: bool = True, force: bool = False) -> dict:
     metas = gitutil.iter_commits(cfg.clone, from_sha, to_sha)
-    stats = {"total": len(metas), "written": 0, "skipped": 0, "pr_meta_ok": 0, "pr_meta_failed": 0}
+    stats = {"total": len(metas), "written": 0, "skipped": 0, "pr_meta_ok": 0, "pr_meta_failed": 0,
+             "pr_meta_not_pr": 0}
+    fresh: list[dict] = []
     for i, meta in enumerate(metas, 1):
         path = cfg.commits_dir / f"{meta.sha}.json"
         if path.exists() and not force:
             stats["skipped"] += 1
             continue
         rec = build_commit_record(cfg, meta, label)
-        if fetch_pr_meta and rec["pr"]:
-            try:
-                rec["pr_meta"] = githubapi.get_pr_meta(cfg.repo, rec["pr"])
-                stats["pr_meta_ok"] += 1
-            except Exception as exc:  # network / 404: keep going, record the failure
-                rec["pr_meta_error"] = str(exc)[:200]
-                stats["pr_meta_failed"] += 1
         write_json(path, rec)
         stats["written"] += 1
+        if fetch_pr_meta and rec["pr"]:
+            fresh.append(rec)
         if i % 50 == 0:
             print(f"  ingested {i}/{len(metas)}", flush=True)
+    if fresh:
+        st = fill_pr_meta(cfg, fresh)
+        stats["pr_meta_ok"], stats["pr_meta_failed"] = st["fetched"], st["failed"]
+        stats["pr_meta_not_pr"] = st["not_pr"]
     refresh_date_index(cfg)
     stats["range"] = label
     return stats
+
+
+def refresh_pr_meta(cfg: ProjectConfig, force: bool = False) -> dict:
+    """Re-fetch the PR metadata of stored records that predate the GitHub link relation
+    (``pr_meta.link_source`` is not ``"github"``): full description, closing issues.
+    Every other field of the records is left untouched."""
+    records = read_commit_records(cfg.commits_dir)
+    todo = [r for r in records.values()
+            if r.get("pr") and (force or (r.get("pr_meta") or {}).get("link_source") != "github")]
+    stats = fill_pr_meta(cfg, todo)
+    return {"records": len(records), "refreshed": len(todo), **stats}
 
 
 def refresh_date_index(cfg: ProjectConfig) -> None:
