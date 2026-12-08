@@ -2,7 +2,7 @@
  "range": "v3.8.0..v3.9.0",
  "project": "triton",
  "frozen": true,
- "generated_at": "2026-12-08T04:14:51Z",
+ "generated_at": "2026-12-08T05:02:20Z",
  "from_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
  "total_commits": 684,
@@ -12,6 +12,7 @@
    "name": "ConSan 并发 sanitizer 持续演进",
    "what": "持续增强上游 ConSan 并发 sanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写可见性，并多轮优化插桩开销。",
    "verdict": "需要适配",
+   "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件（bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）），合入时要 rebase patch。",
    "layers": [
     "插桩与 sanitizer",
     "编译 pass",
@@ -36,6 +37,7 @@
    "name": "GSan 竞争检测器增强",
    "what": "持续增强上游 GSan 竞争检测器（GSan 变换与运行库）：建模 atomic release、cluster/mbarrier、PDL/GDC 与 CUDA graph 依赖，并新增 write-once 分配和矩形 TMA 访问描述以降低开销。",
    "verdict": "需要适配",
+   "verdict_reason": "GSan 本身昇腾不接入，TritonInstrument dialect、TritonInstrumentToLLVM、GSanLibrary.cu 和 NVIDIA 后端改动都与昇腾无关；但 #11020 改了被 Ascend patch 直接修改的 python/triton/language/semantic.py 和 python/src/ir.cc，#11020/#10944 还在 TritonOps.td 新增 GDC op 并在 TritonOpInterfaces.td 引入 AtomicOpInterface（昇腾 TritonToGraph 依赖 OpInterfaces.h），rebase 时必须处理。",
    "layers": [
     "插桩与 sanitizer",
     "运行时与驱动",
@@ -60,6 +62,7 @@
    "name": "FpSan 浮点 sanitizer 增强",
    "what": "持续增强上游 FpSan 浮点 sanitizer：支持 tl.clampf 与 inline assembly 插桩、修正 payload 窄化/宽化与常量哈希语义、优化 MMA 仿真与 scratch 布局，并把 embed/unembed 暴露给 Gluon。",
    "verdict": "需要适配",
+   "verdict_reason": "17 个 PR 的核心改动都在 lib/Dialect/TritonInstrument、lib/Conversion/TritonInstrumentToLLVM、Gluon 和 NVIDIA/AMD 后端编译管线里，昇腾不接入 FpSanitizer，行为变化不会传到昇腾；但该区间改动了被 triton-ascend-3.6.0.patch 直接修改的 python/triton/runtime/jit.py，按规则需 rebase patch。",
    "layers": [
     "插桩与 sanitizer",
     "编译 pass",
@@ -84,6 +87,7 @@
    "name": "Proton Profiler 改进",
    "what": "在 v3.8.0..v3.9.0 内持续改进 Proton profiler：新增事件级/跨 warp 异步插桩（pl.allocate_event/start_event/end_event）、CPU-GPU 时间戳对齐、HIP graph 与 PC sampling 支持、周期性 flush/任务跟踪重构及退出阶段稳定性修复。",
    "verdict": "需要适配",
+   "verdict_reason": "特性触及的 Proton 文件中有 12 个（如 InstrumentationProfiler.cpp、profile.py、instrumentation.py、TraceWriter.cpp、CircularLayoutParser.cpp、Metric.h、Proton.cpp、Session.cpp 等）被 proton_patch.patch 直接修改，上游合入后必须 rebase patch；此外 Metric.h 新增 IsAsync/EndUnitId、tag 新增异步标志位、TraceData 构造签名变化（TimestampOffsetProvider）等也会波及 proton_patch 与 third_party/ascend/lib/ProtonToHIVM 所依赖的接口。",
    "layers": [
     "Proton",
     "AMD 后端",
@@ -109,6 +113,7 @@
    "name": "同步与屏障分析重构（Membar/BufferRegion/ProxyFence 分析）",
    "what": "重构同步与屏障分析（Membar/BufferRegion/ProxyFence/ConSan）：改为由声明式 shared-memory effects 推导，支持跨函数调用数据流、细粒度别名与 footprint 复用，并减少冗余 barrier。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 lib/Analysis、include/triton/Analysis、TritonGPU/TritonNvidiaGPU/TritonAMDGPU dialect 与 ConSan/ProxyFence 等 ttgir 层分析，昇腾没有 ttgir 阶段、不运行上游 Membar/Allocation/AxisInfo 分析，也不接入上游 sanitizer；触及的 Traits.h/Ops.td/TritonGPUMemoryEffects.td 都属于 TritonGPU/AMD dialect 定义，不在昇腾直接依赖的 Triton dialect 头文件之列，且无 Ascend patch 涉及的文件。",
    "layers": [
     "编译 pass",
     "AMD 后端",
@@ -137,6 +142,7 @@
    "name": "跨 CTA cluster barrier 与 proxy fence 插入",
    "what": "完善 NVIDIA 后端多 CTA kernel 的 ClusterBarrierInsertion / ProxyFenceInsertion：区分 CTA/cluster 作用域的 fence、mbarrier 双缓冲与预留、from_cta arrive/expect 语义、跨 CTA 同步的正确性修复，并移除 ClusterArrive/ClusterWait op。",
    "verdict": "需要适配",
+   "verdict_reason": "绝大部分改动在 TritonNvidiaGPU 的 pass、NVIDIA lowering、ConSan 与 Gluon 中，昇腾不运行；但 #11128 改了 python/triton/compiler/compiler.py（按 PID 缓存 module），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；#11051 删除的 op 在 TritonNvidiaGPU dialect 中，昇腾不依赖。",
    "layers": [
     "NVIDIA 后端",
     "编译 pass",
@@ -165,6 +171,7 @@
    "name": "RemoveLayoutConversions 重物化与转换消除改进",
    "what": "围绕 TritonGPU 的 RemoveLayoutConversions pass 持续改进重物化与 layout conversion 消除（悬垂指针修复、reshape/broadcast/while 处理、sanitizer 专用 disable-remat-splitting 选项），并伴随多次回退与重落地。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "全部核心改动在 lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp、TritonGPU 的 Utility.cpp/Passes.td 及 FpSanitizer/NVIDIA compiler 调用点；昇腾没有 ttgir 阶段、不运行 TritonGPU pass，也不接入上游 sanitizer 和 NVIDIA 后端。#11758 改的 canUseResultEncoding 属于 TritonGPU 的 Utility，不在昇腾依赖的 Analysis/Utility.h 之列。",
    "layers": [
     "编译 pass",
     "插桩与 sanitizer",
@@ -190,6 +197,7 @@
    "name": "OptimizeThreadLocality 改进",
    "what": "重写并扩展 OptimizeThreadLocality pass 的 reduce 重写，支持 rank-one、非最内轴与跨 CTA 划分，并修复一系列累加器匹配/gather 局部性 bug（含中途回退）。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动落在 lib/Dialect/TritonGPU/Transforms/OptimizeThreadLocality.cpp 及其测试。昇腾后端没有 ttgir 阶段，不运行 TritonGPU 下的 pass，这些改动不会传到昇腾；且该文件未被 Ascend patch 修改。",
    "layers": [
     "编译 pass"
    ],
@@ -212,6 +220,7 @@
    "name": "FuseNestedLoops 循环融合修复",
    "what": "修复 TritonGPU FuseNestedLoops 循环展平 pass 的多处正确性问题（空内层循环识别、LICM 提升后的融合、epilogue 多 loop-carried user、assume 支配关系），并保留显式 tt.num_stages。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "所有改动都在 lib/Dialect/TritonGPU/Transforms 的 FuseNestedLoops.cpp 及其 lit/python 测试。昇腾后端没有 ttgir 阶段，不运行 TritonGPU 的 pass，这些修复不会传到昇腾；该文件也不在 Ascend patch 修改范围内。",
    "layers": [
     "编译 pass"
    ],
@@ -232,6 +241,7 @@
    "name": "atomic_load / atomic_store 新操作",
    "what": "新增专用的 tl.atomic_load / tl.atomic_store 操作（替代 atomic_rmw 表达原子读写），并贯通前端、IR、NVIDIA/AMD lowering（inline ptx、128 位向量化）、sanitizer 与解释器。",
    "verdict": "需要适配",
+   "verdict_reason": "#11591 在 Triton dialect 新增了 TT_AtomicLoadOp/TT_AtomicStoreOp，且 tl.atomic_load/atomic_store 在 semantic 层直接生成这些新 op；昇腾在 ttir 层跑自己的 TritonToStructured/TritonToLLVM 等 passes，遇到未处理的新 op 会失败，需要补实现。同时 core.py、semantic.py、interpreter.py、ir.cc、RegisterTritonDialects.h 被 Ascend patch 直接修改，需要 rebase。",
    "layers": [
     "编译 pass",
     "NVIDIA 后端",
@@ -256,6 +266,7 @@
    "name": "tl.atomic_poll 操作",
    "what": "新增 tl.atomic_poll 操作：由单线程在硬件层自旋轮询并一次 barrier 同步，后泛化为支持张量指针、返回布尔张量；中间的 inline asm 去重修复最终被回退。",
    "verdict": "需要适配",
+   "verdict_reason": "特性在 include/triton/Dialect/Triton/TritonOps.td 新增了 TT_AtomicPollOp（op/trait 变化会影响包含 Dialect.h 的 104 个昇腾文件），且 core.py、semantic.py、interpreter.py、ir.cc 均被 Ascend patch 直接修改，需要 rebase；同时昇腾若要支持该新 op 需在自己的 TritonToStructured/TritonToLLVM 中补实现。",
    "layers": [
     "编译 pass",
     "前端语言",
@@ -280,6 +291,7 @@
    "name": "近似除法 tt.approx_divf",
    "what": "新增 tt.approx_divf 近似除法 op 并通过 tl.fdiv(..., approx=True) 暴露，NVIDIA/AMD 各自 lowering 到近似除法 intrinsic，NVIDIA 另把常量分母 FP32 divf 规范化到该形式。",
    "verdict": "需要适配",
+   "verdict_reason": "#11900 在 python/src/ir.cc、language/math.py、language/semantic.py、runtime/interpreter.py 中改动，这四个文件都被 triton-ascend-3.6.0.patch 直接修改，需 rebase patch；同时新增的 tt.approx_divf op 在昇腾 ttir 层的 TritonToStructured/TritonToLLVM passes 中没有处理，tl.fdiv(approx=True) 在昇腾上会失败。#11901 的 NVIDIA 规范化与昇腾无关。",
    "layers": [
     "IR 定义",
     "前端语言",
@@ -304,6 +316,7 @@
    "name": "NVIDIA Rubin 初始支持",
    "what": "为 NVIDIA Rubin（cc 10.7）添加初始支持：SMEM/TMEM 容量、FP8/FP4 2x MMA 吞吐、4xNVFP4 scale 布局、独立 Gluon rubin 模块、驱动属性查询与 cluster barrier multicast 代码生成。",
    "verdict": "需要适配",
+   "verdict_reason": "改动主体在 NVIDIA 后端 / Gluon / TritonNvidiaGPU IR，昇腾用不到；但 #10936 为支持 sm107 更新了 python/triton/compiler/compiler.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
    "layers": [
     "NVIDIA 后端",
     "Gluon",
@@ -330,6 +343,7 @@
    "name": "CLC（Cluster Launch Control）核心支持",
    "what": "在 NVIDIA 后端落地核心 CLC（Cluster Launch Control）：tile kernel 转 CLC 及其 lowering、自动 warp specialization、结果缓冲与 mbarrier 的 contiguous layout 约束，并在 triton_kernels matmul 中接入 CLC 模式。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 TritonGPU/TritonNvidiaGPU dialect 与 pass（lib/Dialect/TritonGPU、TritonNvidiaGPU）、NVIDIA 后端编译管线、triton_kernels 算子库和 NVWS 测试里。昇腾没有 ttgir 阶段，不运行这些 pass，也不接入 triton_kernels；#11501 删除的 verifyBarrierType 及 mbarrier trait 校验也只作用于 TritonGPU/NVIDIA/AMD 的 op，昇腾不使用，且本特性未触及被 Ascend patch 修改的文件。",
    "layers": [
     "编译 pass",
     "NVIDIA 后端",
@@ -357,6 +371,7 @@
    "name": "L2 cache policy 支持",
    "what": "把 tt.load/store 的 cache_modifier/eviction_policy 重构为 TT_CachePolicyAttr（及 NVIDIA 专用 TTNG_CachePolicyAttr），在 Gluon 与 NVIDIA 后端中暴露并修复 L2 cache policy 的代码生成。",
    "verdict": "需要适配",
+   "verdict_reason": "#11482 删除了 tt.load/tt.store 的 cache/evict 字段并换成 cachePolicy 属性，还改了 TritonAttrDefs.td、core.py、semantic.py、ir.cc 这些被 Ascend patch 直接修改的文件；昇腾的 TritonToLLVM/TritonToStructured 等 104 个包含 Triton Dialect.h 的文件若引用了旧字段会编译失败，language 侧的 cache_modifier/eviction_policy 语义路径也要跟上。NVIDIA lowering 与 Gluon 部分与昇腾无关。",
    "layers": [
     "NVIDIA 后端",
     "IR 定义",
@@ -381,6 +396,7 @@
    "name": "AMD gfx1250/CDNA5 支持与 TDM",
    "what": "为 AMD gfx1250（CDNA5）落地完整支持：TDM 融合/拆分加载与流水调度、multicast 拆分、WMMA/MFMA 布局推导、ds_read_tr4 lowering、sched_barrier 暴露及各项修复，并把 Gluon API 迁移到 cdna5 规范路径。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动几乎全部落在 third_party/amd 的后端、TritonAMDGPU dialect/Transforms/ToLLVM 和 Gluon cdna5/gfx1250 模块，昇腾不接入 AMD 后端也不接入 Gluon；少数触及的共享文件（python/src/gluon_ir.cc、lib/Analysis/Allocation.cpp、lib/Conversion/TritonGPUToLLVM/Utility.cpp）也分别属于 Gluon 绑定和昇腾不走的上游 Allocation/Conversion 路径，且均不在 Ascend patch 直接修改的文件之列。",
    "layers": [
     "AMD 后端",
     "Gluon",
@@ -409,6 +425,7 @@
    "name": "AMD scaled matmul 与 compact scales",
    "what": "在 AMD CDNA4/CDNA5（含 GFX1250）上为 fp4 scaled_upcast/scaled_dot 支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked 等 Gluon AMD API，并修复 XF32 MFMA、RDNA 分解、CGA layout 等问题",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动几乎全部落在 third_party/amd、TritonAMDGPU dialect/lowering 和 Gluon AMD 模块（python/triton/experimental/gluon），昇腾不接入 Gluon 和 AMD 后端；#11613/#11909 触及的 AccelerateMatmul.cpp、Gather/Reshape 的 EfficientLayoutOpInterface 属于 TritonGPU 层 pass 与 ttgir 层接口，昇腾没有 ttgir 阶段，不运行这些 pass；被改的上游文件中没有被 Ascend patch 直接修改的。",
    "layers": [
     "AMD 后端",
     "Gluon",
@@ -434,6 +451,7 @@
    "name": "默认关闭隐式浮点融合",
    "what": "把隐式浮点融合（enable_fp_fusion）的默认值改为关闭，并新增 TRITON_DEFAULT_FP_FUSION / TRITON_FORCE_DISABLE_FP_FUSION 两个环境变量来恢复或强制禁用。",
    "verdict": "需要适配",
+   "verdict_reason": "knobs.py 的 default_fp_fusion 默认值和 fp_fusion_enabled() 是昇腾后端会读取的公共前端开关（昇腾有自己一份 third_party/ascend/backend/knobs.py 并 18 处 import triton.knobs），而上游 NVIDIA/AMD compiler.py 的默认行为改了、昇腾 compiler.py 不在 #11270 的改动里——不合入则昇腾默认行为与上游不一致（仍默认开启融合），且缺少 fp_fusion_enabled / TRITON_FORCE_DISABLE_FP_FUSION 的解析。",
    "layers": [
     "前端语言",
     "NVIDIA 后端",
@@ -454,6 +472,7 @@
    "name": "Python Stable ABI 支持（nanobind 迁移）",
    "what": "把 Triton 的 Python C++ 绑定从 pybind11 迁移到 nanobind，并在 Python 3.12+ 上启用 Stable ABI (abi3) wheel。",
    "verdict": "需要适配",
+   "verdict_reason": "被 Ascend patch 直接修改的 CMakeLists.txt、python/src/ir.cc、third_party/proton/CMakeLists.txt、third_party/proton/csrc/Proton.cpp 都在本特性中被改（pybind11→nanobind、新增 TRITON_STABLE_ABI），patch 必须 rebase；且昇腾自己的绑定 triton_ascend.cc、ascend_ir.cc 建在上游 C++ 绑定 API 之上，pybind11→nanobind 的接口变化会让昇腾绑定编译失败。",
    "layers": [
     "构建与 CI",
     "运行时与驱动",
@@ -479,6 +498,7 @@
    "name": "LLVM 依赖升级与 API 适配",
    "what": "多次升级 Triton 的 LLVM/MLIR 依赖并适配上游 API 变更（含一次因 ptxas bug 的回退和为 LLVM 24 做的 PassInfoMixin 准备）。",
    "verdict": "需要适配",
+   "verdict_reason": "LLVM pin 与 llvm-info.json 变化会直接改变昇腾构建所用的 LLVM 基线（昇腾还有自己的 llvm_patch_*.patch 需要跟着 rebase）；同时 python/src/llvm.cc 中 createTargetMachine/translateLLVMIRToASM 的签名变化是昇腾 triton_ascend.cc/ascend_ir.cc 绑定和 TritonToLLVM 编译路径依赖的上游 C++ API，且 bin/RegisterTritonDialects.h 被 Ascend patch 直接修改、在 #11163 中发生变化。",
    "layers": [
     "构建与 CI",
     "AMD 后端",
@@ -504,6 +524,7 @@
    "name": "AMD 独立 codegen 共享库",
    "what": "把 AMDGCN 代码生成与 ELF 组装拆成独立 LLVM pin 的 triton_amd_codegen 共享库，并配套 subarch triple 与 MIR 调度 DAG 改进。",
    "verdict": "需要适配",
+   "verdict_reason": "功能本身只在 AMD 后端，昇腾不运行；但 #11485 改了顶层 CMakeLists.txt（新增共享库目标），而该文件被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），rebase 时会冲突，需要重新整理 patch。",
    "layers": [
     "AMD 后端",
     "构建与 CI",
@@ -527,6 +548,7 @@
    "name": "编译器升级到 C++20",
    "what": "把 Triton 编译器构建升级到 C++20，并在各模块用 contains、requires、std::ranges 等新特性做 NFC 现代化。",
    "verdict": "需要适配",
+   "verdict_reason": "#11920 修改了被 triton-ascend-3.6.0.patch 直接修改的顶层 CMakeLists.txt（C++ 标准变更），以及被 proton_patch.patch 修改的 6 个 Proton 文件（Session.h、Session.cpp、TraceData.cpp、InstrumentationProfiler.cpp、CircularLayoutParser.cpp、TraceWriter.cpp），昇腾合入后必须 rebase 这两个 patch；同时 C++20 标准要求昇腾自己的 C++ 构建（triton_ascend.cc、AscendNPU-IR 构建工具链）也满足，否则编译失败。",
    "layers": [
     "构建与 CI",
     "编译 pass",
@@ -551,6 +573,7 @@
    "name": "移除 block pointer 前端支持",
    "what": "移除已废弃的 block pointer 前端支持（tl.advance、_block_ptr 及 boundary_check/padding_option 逻辑），属于破坏性清理。",
    "verdict": "需要适配",
+   "verdict_reason": "改动的 core.py 和 semantic.py 均被 triton-ascend-3.6.0.patch 直接修改，rebase 时 patch 大概率冲突；且 load/store 的签名变化会影响昇腾 language 扩展（cann/tla 直接 import triton.language 的 core/semantic）和 op_dtype_config.py 对这些接口的使用。",
    "layers": [
     "前端语言"
    ],
@@ -572,6 +595,7 @@
    "name": "移除 tt.CatOp",
    "what": "彻底移除 tt.CatOp 及 tl.cat 的 can_reorder 路径，并收紧 tl.cat 要求两输入形状完全一致。",
    "verdict": "需要适配",
+   "verdict_reason": "改动直接触及被 Ascend patch 修改的文件 ir.cc、core.py、semantic.py、interpreter.py，patch 必然冲突；且 tt.CatOp 被从 TritonOps.td 删除，昇腾 104 个包含 Dialect.h 的 C++ 文件中若有引用 CatOp 的 pass 会编译失败，tl.cat 前端行为变化也会影响昇腾用户。",
    "layers": [
     "前端语言",
     "IR 定义",
@@ -595,6 +619,7 @@
    "name": "前端类型提升语义统一",
    "what": "统一前端类型提升语义：标量-张量二元运算统一规则、删除 div/mod 与 bf16 的过时 float32 提升规则、修复 minimum/maximum 的 constexpr 提升和 constexpr 过早 to_tensor，并为 cumsum/cumprod 增加 dtype 参数。",
    "verdict": "需要适配",
+   "verdict_reason": "改动集中在 python/triton/language 的 core/math/semantic/standard.py，这些文件均被 triton-ascend-3.6.0.patch 直接修改且被昇腾 language 扩展直接 import；多处 BC-breaking（div/mod 不再提升 fp32、bf16 不再提升 fp32、minimum/maximum 与 constexpr 提升变化）会改变昇腾 kernel 的默认行为，cumsum/cumprod 的 dtype 参数等新 API 昇腾侧也需要核对语义。",
    "layers": [
     "前端语言",
     "NVIDIA 后端",
@@ -618,6 +643,7 @@
    "name": "softmax keep_dims 修复与 keyword-only 参数支持",
    "what": "修复 tl.softmax 因 keep_dims 透传导致的错误轴归一化，并为前端/JIT/解释器增加 keyword-only 参数支持（softmax 的 ieee_rounding 改为 keyword-only，恢复已废弃的 keep_dims 关键字以保兼容）。",
    "verdict": "需要适配",
+   "verdict_reason": "改动触及被 Ascend patch 直接修改的 core.py、standard.py、code_generator.py、jit.py、interpreter.py，合入后需 rebase patch；且 keyword-only 参数支持是前端/运行时新行为，昇腾若不跟进，用户在昇腾上用 keyword-only 参数的 kernel 会与上游行为不一致。",
    "layers": [
     "前端语言",
     "算子库与基准",
@@ -641,6 +667,7 @@
    "name": "前端切片索引语义收紧",
    "what": "收紧前端切片索引语义：索引维度数超过源张量 rank 时报 too many indices，None/newaxis 只增加输出维度，expand_dims 对越界 axis 报错。",
    "verdict": "需要适配",
+   "verdict_reason": "改动落在 python/triton/language/core.py 和 semantic.py，昇腾 language 扩展直接 import 这些模块，且两个文件都被 triton-ascend-3.6.0.patch 直接修改；昇腾基线是 3.6.0，升到 3.8/3.9 时 patch 需 rebase，且这是 BC-breaking 的默认行为变化，需验证昇腾 tla/cann 扩展中的切片与 expand_dims 用法是否越界。",
    "layers": [
     "前端语言"
    ],
@@ -661,6 +688,7 @@
    "name": "前端链式比较支持",
    "what": "前端支持 Python 风格链式比较（如 0 <= x <= 8），逐对比较并用逐元素 AND 合并，Triton 与 Gluon 均适用。",
    "verdict": "需要适配",
+   "verdict_reason": "改动落在 code_generator.py 和 interpreter.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，昇腾 rebase 时需合并；功能本身昇腾合入后可直接用，无需新增实现。",
    "layers": [
     "前端语言",
     "运行时与驱动"
@@ -682,6 +710,7 @@
    "name": "tl.clamp 支持整数",
    "what": "让 tl.clamp 从仅支持浮点扩展到支持整数类型，整型时展开为 minimum(maximum(x, min), max)。",
    "verdict": "需要适配",
+   "verdict_reason": "唯一改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，合入时必须 rebase patch；昇腾合入后 clamp 整数支持即可用，无需新增实现。",
    "layers": [
     "前端语言"
    ],
@@ -702,6 +731,7 @@
    "name": "TensorDescriptor stride 对齐校验",
    "what": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验（静态编译期 + iisan 动态断言），并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 类型问题。",
    "verdict": "需要适配",
+   "verdict_reason": "semantic.py 被 triton-ascend-3.6.0.patch 直接修改，#10931 在其中新增了 _check_tensor_descriptor_alignment_static 等函数，rebase 时必然冲突；同时昇腾 language 直接 import triton.language.semantic，新的 16 字节 stride 校验会让昇腾上不满足对齐的 make_tensor_descriptor 用例编译报错，需验证昇腾是否适用该约束。",
    "layers": [
     "Gluon",
     "前端语言",
@@ -725,6 +755,7 @@
    "name": "triton_kernels 算子库改进",
    "what": "持续改进 triton_kernels 算子库：FP4/MX 布局转换融合、matmul 启发式与调优约束、topk 任意宽度、mixed FP8 matmul、元数据修复、去除 PyTorch 导入依赖等。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "35 个 PR 全部落在 python/triton_kernels 算子库（matmul/topk/布局转换启发式，主要面向 NVIDIA 与 AMD 后端），昇腾不接入 triton_kernels 算子库，且改动的上游文件没有 Ascend patch 直接修改的。",
    "layers": [
     "算子库与基准",
     "AMD 后端",
@@ -750,6 +781,7 @@
    "name": "Histogram 优化与修复",
    "what": "为 tl.histogram 强制 32 位整数输入，修复解释器计数溢出、重复计数、multi-CTA 合并与 AMD RangeAnalysis 推断，并为小规模 histogram 新增 warp ballot + popcount 实现路径。",
    "verdict": "需要适配",
+   "verdict_reason": "#10891 改了被 Ascend patch 直接修改的 python/triton/language/semantic.py（32 位整数检查，破坏性变更），#11139 改了同样被 patch 修改的 python/triton/runtime/interpreter.py；其余 GPU lowering/Analysis 改动昇腾用不到，但语义层的行为变化昇腾合入后直接生效。",
    "layers": [
     "编译 pass",
     "AMD 后端",
@@ -777,6 +809,7 @@
    "name": "归约 lowering 优化",
    "what": "优化 reduction 的 lowering：让 NVIDIA/AMD 后端更多使用 redux.sync（小归约、64 位整数归约、三元 min/max、fabs 融合），并简化公共 ReduceOp lowering 与 combiner 识别。",
    "verdict": "需要适配",
+   "verdict_reason": "#10734 修改了 lib/Dialect/Triton/IR/Ops.cpp 中 ReduceOp::getSingleCombiner 的语义（接受可交换 combiner 的反向映射），这是昇腾 104 个文件依赖的 Triton Dialect 接口；#12011/#12013 改变了 getSingleCombiner / op.getCombineOp() 的调用约定。但其余改动都在 lib/Conversion/TritonGPUToLLVM、lib/Analysis、NVIDIA/AMD 后端，昇腾不运行。",
    "layers": [
     "NVIDIA 后端",
     "编译 pass",
@@ -802,6 +835,7 @@
    "name": "Scan 修复与优化",
    "what": "修复 scan 在单 lane 轴/多 block 与 blocked 布局下前缀和计算错误，并把 reversed scan 的 warp 级翻转化为单次 shuffleXor 优化。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 lib/Conversion/TritonGPUToLLVM/ScanOpToLLVM.cpp 的 scan lowering 和 lib/Analysis/Utility.cpp 的 TritonGPU 布局辅助函数，昇腾不走上游 TritonGPUToLLVM lowering，也不用上游 AxisInfo 等分析（只在 DynamicCVPipeline 用到 Analysis/Utility.h 头文件，本次改的是 .cpp 里 TritonGPU 布局相关实现）；测试在 Gluon，昇腾不接入。",
    "layers": [
     "编译 pass",
     "Gluon"
@@ -823,6 +857,7 @@
    "name": "Blackwell 256-bit 向量化访存",
    "what": "在 NVIDIA Blackwell 上支持 256 位全局 load/store 的 LLVM lowering，并把 atomic 向量宽度限制在 128 bit。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM 的 LoadStoreOpToLLVM.cpp 和 test/Conversion 的 NVIDIA 专属 lowering 测试中，昇腾不走 TritonGPUToLLVM 路径，也未 patch 这些文件。",
    "layers": [
     "NVIDIA 后端"
    ],
@@ -845,6 +880,7 @@
    "name": "Warp specialization 与非内联函数调用修复",
    "what": "修复 warp specialization 及 noinline 函数调用的一批正确性问题（迭代器失效、barrier 对齐、共享内存偏移、寄存器分配、warp 上下文传递、relayout 崩溃、分区切片判断等），并把 partition 元数据下沉到 TritonGPU IR 层。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动落在 lib/Dialect/TritonGPU、lib/Conversion/TritonGPUToLLVM、third_party/nvidia 等 warp specialization 相关的 ttgir pass 和 NVIDIA/AMD lowering，昇腾没有 ttgir 阶段，不运行这些 pass 和 lowering；新增的 ttg.warp-id-offset 属性和 Partitioning.h 也不在昇腾依赖的 Triton dialect 头文件里，且无 Ascend patch 冲突文件。",
    "layers": [
     "编译 pass",
     "NVIDIA 后端",
@@ -871,6 +907,7 @@
    "name": "AssignCGALayouts / OptimizeCTALocality 取代 PlanCTA",
    "what": "用 AssignCGALayouts 和 OptimizeCTALocality 两个新 pass 取代 NVIDIA 的 PlanCTA，并调整 CUDA 流水线中 CTA layout 的分配与优化顺序。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 TritonNvidiaGPU 的 pass、third_party/nvidia/backend/compiler.py 流水线、TritonGPU 的 IR/Transforms/Utility 和 lib/Analysis，昇腾没有 ttgir 阶段、不运行这些 pass 也不改 NVIDIA 后端，行为变化不会传到昇腾；且没有 Ascend patch 直接修改的文件。",
    "layers": [
     "NVIDIA 后端",
     "编译 pass",
@@ -894,6 +931,7 @@
    "name": "warp shuffle 转换放宽与 atomic 结果广播优化",
    "what": "放宽 warp shuffle 转换条件并用 shuffle 广播 warp 内本地的 atomic 结果，绕过 shared memory 与结果屏障",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 lib/Conversion/TritonGPUToLLVM、NVIDIA/AMD 专属 lowering 及 lib/Analysis 的 Allocation/Utility；昇腾不走上游 ttgir lowering，也不使用 Allocation/Membar/AxisInfo 分析（仅 DynamicCVPipeline 用到 Analysis/Utility.h，但该文件不在本特性的 patch 冲突列表中，且改动只影响 shuffle 转换的辅助函数）。",
    "layers": [
     "编译 pass",
     "NVIDIA 后端",
@@ -916,6 +954,7 @@
    "name": "Blackwell TMEM 与 tcgen05 MMA 完善与优化",
    "what": "完善 Blackwell TMEM 切分/子视图/reinterpret 语义，新增 TMEM wait 插入与 tmem_load 归约融合 pass，并优化/修复 TCGen5 MMA 与 MMAv2/FP4 的误编译。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "25 个 PR 全部落在 TritonNvidiaGPU dialect、lib/Dialect/TritonGPU 的 pass 与 IR verifier、NVGPU lowering 和 Gluon blackwell API（python/src/gluon_ir.cc），昇腾没有 ttgir 阶段、不运行这些 pass，也不接入 Gluon；TritonGPU Ops.cpp/Types.cpp 的变化不在昇腾依赖的 Triton dialect 头文件之列，且无 Ascend patch 直接修改的文件。",
    "layers": [
     "NVIDIA 后端",
     "编译 pass",
@@ -944,6 +983,7 @@
    "name": "NVIDIA packed 算术与打包转换指令",
    "what": "为 Blackwell/Rubin 新增 ttng.packed_arith op、Gluon packed 算术 API（add2/fma2 等），并用原生打包 PTX 指令优化 BF16/FP8/FP4/S8 转换的 lowering。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 TritonNvidiaGPU dialect（include/triton/Dialect/TritonNvidiaGPU）、NVIDIA lowering（third_party/nvidia/lib/TritonNVIDIAGPUToLLVM）、Gluon（python/triton/experimental/gluon）和上游 FpSan 中，这些昇腾都不接入；没有触及昇腾依赖的 Triton dialect 头文件、triton.language 或运行时，也没有被 Ascend patch 修改的文件。",
    "layers": [
     "NVIDIA 后端",
     "IR 定义",
@@ -969,6 +1009,7 @@
    "name": "packed FP 标量化 workaround（最终回退）",
    "what": "为 NVIDIA 引入两个 LLVM workaround（packed FP 标量化 ScalarizePackedFOpsPass 与 VectorizeExtractedAdds）以控制 f32x2 指令生成，随后全部回退，恢复原有管线。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 lib/Target/LLVMIR、python/src/llvm.cc 的 LLVM 管线 API 参数、triton-llvm-opt 选项和 third_party/nvidia/backend/compiler.py，都是 NVIDIA 专属的 LLVM 级 lowering 路径；昇腾走自己的 TritonToLLVM/HIVM 等管线，不调用这些 pass，且最终 #11514 全部回退，净变化为零。",
    "layers": [
     "NVIDIA 后端",
     "构建与 CI",
@@ -992,6 +1033,7 @@
    "name": "Pipeliner 改进",
    "what": "改进 NVIDIA 软件流水线（TMA store 扩展到 scf.while、TMA 对齐回退、gdc_wait 调度限制、useStage 修复、谓词化尝试与回退）。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU 的 pipeliner pass（AssignLatencies、LowerLoops、PipeliningUtility、ScheduleLoops 等）及 TritonGPU/TritonNvidiaGPU IR 定义；昇腾没有 ttgir 阶段，不运行这些 pass，也没有 Ascend patch 修改的文件受影响。",
    "layers": [
     "编译 pass",
     "NVIDIA 后端",
@@ -1017,6 +1059,7 @@
    "name": "解释器与 GPU 语义对齐",
    "what": "让 TRITON_INTERPRET=1 的解释器在 int1 回绕、整数归约/直方图溢出与 bin 边界、umulhi、位取反、FMA、tf32 舍入、while 条件求值、atomic_load/store 等行为上与 GPU 编译版一致。",
    "verdict": "需要适配",
+   "verdict_reason": "改动集中在 python/triton/runtime/interpreter.py（部分配套 python/src/interpreter.cc），该文件被 triton-ascend-3.6.0.patch 直接修改，合入上游后需 rebase patch；昇腾有 ascend_interpreter.py 建在上游解释器之上。",
    "layers": [
     "运行时与驱动",
     "前端语言"
@@ -1038,6 +1081,7 @@
    "name": "Gluon 语言持续改进",
    "what": "围绕 Gluon 语言持续演进：API 清理（移除 multi-CTA 低层指令、废弃 async_load/store 别名、descriptor reinterpret 公开化）、支持 .glir 离线编译与 GluonASTSource 导出、aggregate 运算符分派、auto layout 距离消歧、inline asm 描述符操作数及 cumsum/cumprod 导出。",
    "verdict": "需要适配",
+   "verdict_reason": "成员 PR 修改了被 Ascend patch 直接修改的上游文件：#10990 重写了 code_generator.py 的二元运算符分派，#11628 改了 compiler.py 的 IRSource 与 stage 解析，#11685/#11623 改了 Triton dialect 的 Traits 与 IR 定义（昇腾 104 个文件包含 Dialect.h）；昇腾基于 3.6.0 patch 需 rebase。",
    "layers": [
     "Gluon",
     "NVIDIA 后端",
@@ -1063,6 +1107,7 @@
    "name": "Hopper+ 使用 CUDA 13 ptxas",
    "what": "让 NVIDIA 后端对 sm_90 及以上（含 Hopper）编译时改用 CUDA 13 的 ptxas，sm_90 以下仍用旧版，经历一次回退后重新落地。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "三个 PR 全部只改 third_party/nvidia/backend/compiler.py 的 ptxas 选择逻辑，昇腾用自己的后端和驱动，不运行 NVIDIA 后端代码，knobs.nvidia.* 也与昇腾无关。",
    "layers": [
     "NVIDIA 后端"
    ],
@@ -1083,6 +1128,7 @@
    "name": "sched4reg 寄存器压力调度",
    "what": "为 NVIDIA NVPTX 后端新增可选的 per-kernel 寄存器压力调度选项 sched4reg，并透传到 LLVM 汇编生成，同时修复 HIP 链接时调度策略被重置丢失的问题。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 llvm.cc 中 NVPTX 专属的 MachineScheduler 注册和 third_party/nvidia/backend/compiler.py 的选项透传，昇腾后端不调用 NVPTX 汇编生成路径，也不设置 pre-RA-sched；虽然 llvm.cc 被 Ascend patch 修改，但本特性改动的上游文件不在 patch 直接修改范围内，且调度器逻辑昇腾不使用。",
    "layers": [
     "NVIDIA 后端",
     "运行时与驱动",
@@ -1105,6 +1151,7 @@
    "name": "LLVM 命令行选项线程安全",
    "what": "通过新增带注册表锁的 ScopedLLVMOptions/ExclusiveLLVMOptionAccess，使 LLVM 命令行选项的使用线程安全，并把 NVIDIA/AMD 后端的全局选项改动收敛到一次 pipeline 运行的 scope 内。",
    "verdict": "不需要",
+   "verdict_reason": "改动主要是新增的 TritonTools 工具类和 NVIDIA/AMD 专属后端（triton_nvidia.cc、third_party/amd、third_party/nvidia）的选项收敛，昇腾不运行这些后端；昇腾合入后新增的 LLVMOptions.h/cpp 与 attach_datalayout 传 flags 属于增量式上游 C++/Python 接口，不改变昇腾依赖的现有行为，也没有触及 Ascend patch 直接修改的文件，一行不改也能正常编译运行，至多做一次合入验证。",
    "layers": [
     "构建与 CI",
     "NVIDIA 后端",
@@ -1127,6 +1174,7 @@
    "name": "AMD RDNA 目标支持更新",
    "what": "扩展并整理 AMD RDNA 目标支持：新增 RDNA4m（gfx117*）目标、重新启用 gfx11 true16、为 RDNA3/RDNA4m 启用 buffer atomics、新增 wgp_cu_mode 选项，并移除 RDNA1/2 占位支持。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "全部改动落在 third_party/amd 下的 AMD 后端（TargetFeatures、BufferOpsEmitter、TargetInfo、compiler.py、hip/utils.py）及 test/Conversion/amd、test/TritonGPU/amd 测试中，昇腾不接入 AMD 专属后端，且没有任何改动文件被 Ascend patch 修改。",
    "layers": [
     "AMD 后端"
    ],
@@ -1147,6 +1195,7 @@
    "name": "tt.ptr 地址空间枚举化",
    "what": "把 tt.ptr 的地址空间从裸整数改为命名枚举 PtrAddrSpace（含新增 Constant(4)），IR 按关键字打印，并让 HIP 用上常量地址空间、AMD buffer op 携带基址指针类型。",
    "verdict": "需要适配",
+   "verdict_reason": "getPointerType/getAddressSpace 等 Triton Dialect 接口改为枚举类型，昇腾 C++ 在 104 个文件里包含 Triton Dialect.h，TritonToStructured/TritonToLLVM 等需要跟着改；且前端 pointer_type 的 address_space 参数改为字符串，被 patch 直接修改的 python/triton/language/semantic.py、core.py 以及 python/src/ir.cc 都变了，需要 rebase patch。",
    "layers": [
     "AMD 后端",
     "IR 定义",
@@ -1171,6 +1220,7 @@
    "name": "LinearLayout 基础设施统一",
    "what": "统一 LinearLayout 基础设施：抽公共工具函数、把 shared/DotOperand 布局转 LinearLayout 改为 trait 接口分派、共享内存分配大小基于 LinearLayout，并修复 invertAndCompose。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "五个 PR 全部落在 lib/Dialect/TritonGPU、lib/Analysis/Allocation、TritonNvidiaGPU 及 LinearLayout 工具层；昇腾没有 ttgir 阶段，不跑这些 pass/lowering/分析，MmaEncodingTrait/SharedEncodingTrait 也只影响昇腾不用的 TritonGPU 编码。",
    "layers": [
     "编译 pass",
     "IR 定义",
@@ -1196,6 +1246,7 @@
    "name": "移除 blocked layout 零寄存器基（BC）",
    "what": "在 blocked→linear layout 转换中移除寄存器维度上的零基，使更多 blocked layout 等价、block layout 切片的 expand_dims 成为 no-op。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部落在 lib/Dialect/TritonGPU/IR（blocked→linear layout 转换）和 third_party/amd AMD 后端，昇腾没有 ttgir 阶段、不运行 TritonGPU 的 layout 逻辑，也不接入 AMD 后端；且这些文件不在 Ascend patch 修改范围内。",
    "layers": [
     "IR 定义",
     "AMD 后端"
@@ -1217,6 +1268,7 @@
    "name": "Lowering 只处理唯一元素",
    "what": "把 TritonGPUToLLVM 及 AMD/NVIDIA 后端的 lowering 改为只对唯一（unique）元素操作，convert_layout 前先压缩寄存器布局，不再把广播重复值打包进 LLVM struct。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "三个 PR 全部改在 lib/Conversion/TritonGPUToLLVM、TritonInstrumentToLLVM 以及 AMD/NVIDIA 后端的 lowering 中，昇腾在 ttir 层用自己的 TritonToStructured / TritonToLLVM，不走这些 lowering；触动的上游文件也没有被 Ascend patch 直接修改。",
    "layers": [
     "编译 pass",
     "AMD 后端",
@@ -1239,6 +1291,7 @@
    "name": "ExpandDims 向 Reshape 迁移",
    "what": "引入“expand-dims reshape”（仅插入 size-1 维度的 ReshapeOp）概念，把编译器内部创建 ExpandDimsOp 的地方改写为 ReshapeOp，并在 legacy 编码路径下为这类 reshape 推断 slice encoding。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 lib/Dialect/TritonGPU（encoding 推断、canonicalize、RemoveLayoutConversions、PlanCTA）、AMD/NVIDIA pass、FpSan 和 Gluon，昇腾没有 ttgir 阶段也不接入 Gluon/sanitizer；唯一可能相关的 RewriteTensorDescriptorToPointer 只是在 ttir pass 内用 ReshapeOp 替代 ExpandDimsOp（两者都是既有 op，无 op/接口增删），昇腾 patch 未触及这些文件，合入后行为不变。",
    "layers": [
     "IR 定义",
     "编译 pass",
@@ -1260,6 +1313,7 @@
    "name": "IR 规范化与折叠增强",
    "what": "增强 Triton IR 的 canonicalize：折叠 join/split 往返、擦除 false 谓词操作、放宽 BroadcastOp/split/join 的布局约束，并泛化 broadcast-reduce 与 dot 的 combine。",
    "verdict": "需要适配",
+   "verdict_reason": "Combine.cpp 是昇腾 make_ttir 直接运行的上游 ttir 层 pass，#10545/#11683 改变其行为；#11759 在 Dialect.h 新增 verifyBroadcastOpEncoding 虚接口并去掉 BroadcastOp 的 SameOperandsAndResultEncoding，#11695 在 OpInterfaces.h 新增接口——昇腾 104 个文件包含 Dialect.h 且 TLA/Dialect 需要为新虚接口提供实现，否则编译失败或行为与上游不一致。",
    "layers": [
     "编译 pass",
     "IR 定义",
@@ -1283,6 +1337,7 @@
    "name": "AxisInfo 分析修复与增强",
    "what": "修复并增强 AxisInfo 轴信息分析：常量传播改用 APInt、masked load constancy 对所有操作数求 gcd、指针 bitcast 连续性重置、MakeTensorPtr 整除性推导修复，并让 AxisInfo 提示在内联后保留。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动主体在 lib/Analysis/AxisInfo.cpp 与 NVIDIA 的 LoadStoreOpToLLVM.cpp，昇腾后端不运行上游 AxisInfo/Allocation/Membar 分析也不用 TritonGPU lowering，这些行为变化传不到昇腾；#11150 的 handleResult 是 TritonInlinerInterface 内部增强（昇腾跑上游 inliner 会直接受益），#11314 的 PointerType 校验收紧只拒绝非法 pointee 类型，不改 op/属性接口，昇腾合入后无需改代码。",
    "layers": [
     "编译 pass",
     "IR 定义",
@@ -1306,6 +1361,7 @@
    "name": "统一 pass 插桩接口",
    "what": "新增统一的上游 pass 插桩接口 triton._instrumentation，替代各处对 instrumentation_mode 字符串的直接解析和 Proton 自有的 Instrumentation monkey-patch。",
    "verdict": "需要适配",
+   "verdict_reason": "成员 PR 改动了两个被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）和 third_party/proton/proton/hooks/instrumentation.py（proton_patch.patch 修改 37 个 Proton 文件接入昇腾 MSPTI/CANN）；且 Proton 的 Instrumentation 类被整体替换为 InstrumentationHook，昇腾 patch 里的插桩 hook 逻辑需要 rebase 到新接口上。",
    "layers": [
     "插桩与 sanitizer",
     "NVIDIA 后端",
@@ -1328,6 +1384,7 @@
    "name": "triton-ext 插件接口调整",
    "what": "把 triton-ext 插件机制从 TRITON_PLUGIN_PATHS 环境变量加载改为显式 .extend_with()/extend_dialects_with() API，并统一 pass/builder 函数的 add_/create_ 前缀。",
    "verdict": "需要适配",
+   "verdict_reason": "该特性直接修改 python/src/ir.cc（新增 extend_dialects_with、移除 loadPlugins 调用），而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，rebase 时会冲突；同时移除环境变量插件加载是默认行为变化，若昇腾依赖或 patch 涉及该路径需跟随调整。",
    "layers": [
     "其他",
     "编译 pass",
@@ -1351,6 +1408,7 @@
    "name": "TheRock 运行时支持",
    "what": "让 AMD 后端与 Proton 能正确发现并加载 TheRock ROCm wheel 提供的 HIP/ROCm 库（路径可覆盖、nightly 发现、误判与死锁修复）。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 third_party/amd（driver.py、triton_amd.cc、dylib_utils）、Proton 的 HIP/HSA/Roctracer 加载逻辑和 triton_kernels，均为昇腾不运行的 AMD 专属路径；唯一触及公共文件的是 python/triton/knobs.py 新增 AMD 专属开关（TRITON_HSA_RUNTIME_PATH 等），昇腾不读取这些开关，且上下文说明这批文件未被 Ascend patch 直接修改。",
    "layers": [
     "AMD 后端",
     "运行时与驱动",
@@ -1374,6 +1432,7 @@
    "name": "共享内存中的指针按 i64 读写",
    "what": "让 NVIDIA 与 AMD 后端对共享内存中的指针元素统一按 i64 加载/存储再 inttoptr，修复指针加载 lowering。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "两个 PR 分别只改 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM 与 third_party/amd/lib/TritonAMDGPUToLLVM 的 lowering 以及 Gluon/Conversion 测试，昇腾不使用这两个硬件后端的 lowering，也没有 patch 触及这些文件。",
    "layers": [
     "NVIDIA 后端",
     "AMD 后端"
@@ -1396,6 +1455,7 @@
    "name": "TMA 共享内存 subview 正确性",
    "what": "修复 NVIDIA 后端 TMA 对 shared-memory subview 的 lowering 正确性（CTA 归属、multicast mask、verifier）。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动全部在 lib/Dialect/TritonNvidiaGPU、third_party/nvidia 的 TritonNVIDIAGPUToLLVM lowering 和 Gluon 测试（python/triton/experimental/gluon）里，昇腾不运行 NVIDIA 的 lowering 与 Gluon，也没有 Ascend patch 触及这些文件。",
    "layers": [
     "NVIDIA 后端",
     "IR 定义"
@@ -1417,6 +1477,7 @@
    "name": "CI 编译预热与测试调度优化",
    "what": "优化上游 CI 的编译预热流程：集中 FakeTensor 预热、动态均衡编译进程池、重新平衡 NVIDIA/AMD GPU 测试分配，并惰性初始化 cuBLAS，缩短 CI 时间。",
    "verdict": "与昇腾无关",
+   "verdict_reason": "改动集中在 CI workflow、测试 runner/预热脚本（_compile_warmup*.py、_test_runner.py、conftest.py）和 NVIDIA/AMD 专属的 CUDA/cuBLAS 预热路径；昇腾不运行这些上游 CI 与 NVIDIA/AMD 硬件路径，且被改的上游文件均不在 Ascend patch 直接修改范围内。",
    "layers": [
     "运行时与驱动",
     "构建与 CI",
@@ -1439,6 +1500,7 @@
    "name": "移除宿主架构 LLVM target 链接依赖",
    "what": "移除 Triton 对宿主架构 LLVM target 库的链接依赖，只初始化 NVPTX 与 AMDGPU 目标，使新 CPU 架构上的构建可行。",
    "verdict": "需要适配",
+   "verdict_reason": "改动的 CMakeLists.txt 被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），需 rebase patch；另外 llvm.cc 从 InitializeAllTargets 改为只初始化 NVPTX/AMDGPU，昇腾若依赖宿主（如 aarch64/x86）target 注册会受影响，需核实。",
    "layers": [
     "构建与 CI"
    ],
@@ -2083,7 +2145,7 @@
     "layer": "前端语言",
     "breaking": true,
     "verdict": "需要适配",
-    "verdict_reason": "code_generator.py 虽被 Ascend patch 修改，但该改动只是 tuple 解包加 arity 检查，合入即可；注意 patch 重放时该文件可能冲突，需重新 rebase。 改动了被 Ascend patch 直接修改的上游文件（python/triton/compiler/code_generator.py（triton-ascend-3.6.0.patch）），合入时要 rebase patch。",
+    "verdict_reason": "code_generator.py 被 triton-ascend-3.6.0.patch 直接修改，合入时 patch 很可能冲突，需重新整理 patch 并验证昇腾语言扩展（tla/cann）的元组解包不受新 arity 检查和星号目标拒绝的影响。",
     "kind": "patch",
     "verdict_version": 2
    },
@@ -2295,7 +2357,7 @@
     "layer": "前端语言",
     "breaking": true,
     "verdict": "需要适配",
-    "verdict_reason": "standard.py 的 tl.topk 加 static_assert 是纯 Python 前端校验，昇腾 language 直接 import 上游 standard，合入后行为一致，只需验证昇腾上 k=1/8 的边界用例仍可编译。 改动了被 Ascend patch 直接修改的上游文件（python/triton/language/standard.py（triton-ascend-3.6.0.patch）），合入时要 rebase patch。",
+    "verdict_reason": "standard.py 被 Ascend patch 直接修改，合入会产生冲突需重新生成 patch；同时需确认昇腾 tl.topk 实现（若 patch 覆盖该函数）与新的 static_assert 约束（k 为 2 的幂等）一致。",
     "kind": "patch",
     "verdict_version": 2
    },
@@ -2597,7 +2659,7 @@
     "layer": "AMD 后端",
     "breaking": true,
     "verdict": "与昇腾无关",
-    "verdict_reason": "只改 AMD amdg dialect 的 extract_slice/concat 规范化与 verifier，昇腾不用 AMD 后端。",
+    "verdict_reason": "只改 AMD 后端 Dialect.cpp（amdg.extract_slice/concat）和 AMD 测试，昇腾不接入 AMD 后端。",
     "kind": null,
     "verdict_version": 2
    },
@@ -2879,7 +2941,7 @@
     "layer": "IR 定义",
     "breaking": true,
     "verdict": "与昇腾无关",
-    "verdict_reason": "改动在 TritonGPU/IR/Types.cpp 与 TritonGPUToLLVM/AMD/NVIDIA lowering，昇腾没有 ttgir 阶段，不用共享内存描述符。",
+    "verdict_reason": "改动集中在 lib/Dialect/TritonGPU、TritonGPUToLLVM、AMD/NVIDIA lowering，昇腾没有 ttgir 阶段、不走这些 pass 和分析，仅 TritonToGraph 一个文件含 TritonGPU 头文件，本次改动不触及该头文件。",
     "kind": null,
     "verdict_version": 2
    },
@@ -3031,7 +3093,7 @@
     "layer": "运行时与驱动",
     "breaking": true,
     "verdict": "需要适配",
-    "verdict_reason": "autotuner.py 被 Ascend patch 修改，但此改动是纯 Python 校验与 restore_copies 初始化修复，合入即可；若昇腾 patch 触及 __init__ 附近需 rebase，并确认昇腾用户没有传非参数名的 key。 改动了被 Ascend patch 直接修改的上游文件（python/triton/runtime/autotuner.py（triton-ascend-3.6.0.patch）），合入时要 rebase patch。",
+    "verdict_reason": "autotuner.py 被 Ascend patch 直接修改，需重新整理 patch；且昇腾运行时调优（runtime/、ubtuner）若依赖 lenient 的 key/restore_value 校验或 restore_copies 行为，需验证并在昇腾单测中确认不回归。",
     "kind": "patch",
     "verdict_version": 2
    },
@@ -3763,7 +3825,7 @@
     "layer": "AMD 后端",
     "breaking": true,
     "verdict": "与昇腾无关",
-    "verdict_reason": "纯 AMD 后端死代码清理（memory_counter_wait op、AMD TargetInfo 等），昇腾不编译 AMD 目标。",
+    "verdict_reason": "纯 AMD 后端死代码清理（TritonAMDGPUOps.td、MemoryOpToLLVM.cpp、AMDGPUAllocation.h），昇腾不接入 AMD 后端，且 NFC 无行为变化。",
     "kind": null,
     "verdict_version": 2
    },
@@ -3835,7 +3897,7 @@
     "layer": "IR 定义",
     "breaking": true,
     "verdict": "与昇腾无关",
-    "verdict_reason": "NvidiaMmaEncodingAttr verifier 和 toLinearLayout 在 TritonGPU dialect/分析内，昇腾无 ttgir 阶段不使用。",
+    "verdict_reason": "改动在 TritonGPUAttrDefs.td、TritonGPU IR Dialect.cpp 和 LinearLayoutConversions.cpp，均为昇腾用不到的 TritonGPU dialect 验证与布局分析，昇腾不构造 NvidiaMmaEncodingAttr。",
     "kind": null,
     "verdict_version": 2
    },
@@ -3917,7 +3979,7 @@
    "moved_in": 3
   }
  },
- "analysis_updated_at": "2026-12-08T04:15:00Z",
+ "analysis_updated_at": "2026-12-08T05:02:30Z",
  "ascend": {
   "baseline": "3.6.0",
   "map_version": "2026-12-08"
