@@ -37,25 +37,45 @@
  "body_excerpt": "The AMD backend registers two competing patterns for\n`arith.minimumf`/`arith.maximumf`,\nfrom the same function at the same benefit:\n\n- a direct translation to `llvm.minimum`/`llvm.maximum`\n- `populateMinMaxFOpToLLVMPattern`, adding the shared\n  `MinMaxFOpConversion`, which hand-expands the NaN\n  propagation into two `fcmp`s, an `or`, a `minnum`/`maxnum`\n  and a `select` unless the target reports\n  supportMaximumMinimum`\n\nThe later registration wins, so the direct pattern never fires. This PR\nremoves the second\none, leaving instruction selection and NaN propagation to the backend\ncompiler.\n\n## Test IR\n\nTwo Triton IR modules compute the IEEE NaN-propagating min and max of\nthe same two f32\nkernel arguments. Compiling a `.ttir` file enters the pipeline after the\nTriton stage, so\neverything down to assembly is the real compiler and no AMD GPU is\nneeded.\n\n`direct.ttir` asks for it directly, which is what this PR now emits:\n\n```mlir\nmodule {\n  tt.func public @direct_minmax(%lhs: f32, %rhs: f32, %min_ptr: !tt.ptr<f32>, %max_ptr: !tt.ptr<f32>) {\n    %minimum = arith.minimumf %lhs, %rhs : f32\n    %maximum = arith.maximumf %lhs, %rhs : f32\n    tt.store %min_ptr, %minimum : !tt.ptr<f32>\n    tt",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Delegate NaN-propagating min/max to LLVM",
+  "base": "main",
+  "merge_commit_sha": "9ab6453a83ac74808b3dd9ecfcd7a4335270b8d0",
   "labels": [],
+  "body": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\nThe AMD backend registers two competing patterns for `arith.minimumf`/`arith.maximumf`,\r\nfrom the same function at the same benefit:\r\n\r\n- a [direct translation](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp#L505-L510)\r\n  to `llvm.minimum`/`llvm.maximum`\r\n- [`populateMinMaxFOpToLLVMPattern`](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp#L554-L557),\r\n  adding the shared [`MinMaxFOpConversion`](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/lib/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVM.cpp#L448-L502),\r\n  which hand-expands the NaN propagation into two `fcmp`s, an `or`, a `minnum`/`maxnum` and\r\n  a `select` unless the target reports [`supportMaximumMinimum`](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp#L281-L284)\r\n\r\nThe later registration wins, so the direct pattern never fires. This PR removes the second\r\none, leaving instruction selection and NaN propagation to the backend compiler.\r\n\r\n## Test IR\r\n\r\nTwo Triton IR modules compute the IEEE NaN-propagating min and max of the same two f32\r\nkernel arguments. Compiling a `.ttir` file enters the pipeline after the Triton stage, so\r\neverything down to assembly is the real compiler and no AMD GPU is needed.\r\n\r\n`direct.ttir` asks for it directly, which is what this PR now emits:\r\n\r\n```mlir\r\nmodule {\r\n  tt.func public @direct_minmax(%lhs: f32, %rhs: f32, %min_ptr: !tt.ptr<f32>, %max_ptr: !tt.ptr<f32>) {\r\n    %minimum = arith.minimumf %lhs, %rhs : f32\r\n    %maximum = arith.maximumf %lhs, %rhs : f32\r\n    tt.store %min_ptr, %minimum : !tt.ptr<f32>\r\n    tt.store %max_ptr, %maximum : !tt.ptr<f32>\r\n    tt.return\r\n  }\r\n}\r\n```\r\n\r\n`manual.ttir` writes the expansion out, modelling what the backend emitted before. On\r\ngfx942 it reproduces the old assembly exactly:\r\n\r\n```mlir\r\nmodule {\r\n  tt.func public @manual_minmax(%lhs: f32, %rhs: f32, %min_ptr: !tt.ptr<f32>, %max_ptr: !tt.ptr<f32>) {\r\n    %nan = arith.constant 0x7FC00000 : f32\r\n    %lhs_is_nan = arith.cmpf une, %lhs, %lhs : f32\r\n    %rhs_is_nan = arith.cmpf une, %rhs, %rhs : f32\r\n    %is_nan = arith.ori %lhs_is_nan, %rhs_is_nan : i1\r\n    %min_num = arith.minnumf %lhs, %rhs : f32\r\n    %max_num = arith.maxnumf %lhs, %rhs : f32\r\n    %minimum = arith.select %is_nan, %nan, %min_num : f32\r\n    %maximum = arith.select %is_nan, %nan, %max_num : f32\r\n    tt.store %min_ptr, %minimum : !tt.ptr<f32>\r\n    tt.store %max_ptr, %maximum : !tt.ptr<f32>\r\n    tt.return\r\n  }\r\n}\r\n```\r\n\r\n## What changes\r\n\r\n`supportMaximumMinimum` is true only for CDNA4 and GFX1250, so those targets already got\r\nthe intrinsics and are unchanged. Every other AMD target used the hand-written expansion.\r\nCompiling `direct.ttir` before and after:\r\n\r\n| Architecture | Before | After |\r\n| ------------ | ----------------------- | ----------------------- |\r\n| gfx942       | 7 instructions, 5 VGPRs | 5 instructions, 3 VGPRs |\r\n| gfx950       | 2 instructions, 3 VGPRs | unchanged               |\r\n| gfx1250      | 2 instructions, 3 VGPRs | unchanged               |\r\n\r\ngfx942 has no native IEEE min/max, so both forms detect NaN with `v_cmp_u_f32` and select\r\nthe same canonical `0x7fc00000` quiet NaN, giving identical results. The hand-written one\r\nadditionally quiets both operands up front with two `v_max_f32_e64 vN, sX, sX`, which\r\n`minnum`/`maxnum` require but which the select then discards. This also drops a hardware\r\ngate that Triton has to keep in sync with new targets.\r\n\r\n\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n\r\n\r\nCC: @zhanglx13  @antiagainst  @AlexAUT  @yiqian1 ",
   "body_excerpt": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\nThe AMD backend registers two competing patterns for `arith.minimumf`/`arith.maximumf`,\r\nfrom the same function at the same benefit:\r\n\r\n- a [direct translation](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp#L505-L510)\r\n  to `llvm.minimum`/`llvm.maximum`\r\n- [`populateMinMaxFOpToLLVMPattern`](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp#L554-L557),\r\n  adding the shared [`MinMaxFOpConversion`](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/lib/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVM.cpp#L448-L502),\r\n  which hand-expands the NaN propagation into two `fcmp`s, an `or`, a `minnum`/`maxnum` and\r\n  a `select` unless the target reports [`supportMaximumMinimum`](https://github.com/triton-lang/triton/blob/84cae05df02548bf0bb0a286d65b4943a1acbb2f/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp#L281-L284)\r\n\r\nThe late",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Let LLVM handle NaN-propagating AMD min/max lowering instead of custom expansion.",
-  "category": "refactor",
+  "intent": "Removes custom AMD lowering of NaN-propagating min/max in favor of delegating to LLVM.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd",
-   "test/Conversion/amd"
+   "third_party/amd"
   ],
-  "touched_interfaces": [
-   "ElementwiseOpToLLVM min/max lowering"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0024",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:15Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "AMD 后端不再为 arith.minimumf/maximumf 手写 NaN 传播展开，删除重复注册的 pattern，将 NaN 传播交给 LLVM 的 llvm.minimum/maximum。",
+  "changes": [
+   "在 third_party/amd 的 ElementwiseOpToLLVM.cpp 中删除 populateMinMaxFOpToLLVMPattern 的调用及 hwNanPropagationSupported 判断",
+   "更新 test/Conversion/amd/minmax.mlir 以匹配新的 lowering 结果"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

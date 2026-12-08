@@ -200,33 +200,56 @@
  "body_excerpt": "First in a stack of three PRs. #12541 builds on this to add the\nconversion and compacting TMA store for regular Triton kernels.\n\nGluon's `NVMMASharedLayout` describes physical packing. Use\n`padding=\"b6x16_p32\"` for a TMA load or MMA operand. Each 16-byte atom\ncontains 12 packed bytes followed by four padding bytes. Use\n`padding=\"b6p2x16\"` for a TMA store. Each byte holds a code in its low\nsix bits. TMA compacts 128 of these lanes into 96 bytes in global\nmemory. [PTX FP6\npacking](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tensor-dimension-size-format-sub-bytes-padding-align-b6-p2-16).\n\nSpecify the numerical formats on the MMA operation, for example\n`tcgen05_mma(a, b, acc, a_type=\"e2m3\", b_type=\"e3m2\")`. Plain and scaled\nMMA can use different formats for two operands with the same packing. A\ngeneric per-element linear-layout query fails for the packed load\nformat. TMA, MMA and allocation analysis use physical offsets at\nwhole-atom boundaries.\n\nThis PR uses 128-value boxes with host- or device-built tensor maps.\nCoordinates count logical FP6 values and outer strides count bytes.\nDraft #12614 adds the SM103-specific 64-value host store.\n\nBuilt independently on GB",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA][Gluon] Support FP6 shared tiles for TMA and tcgen05",
+  "base": "main",
+  "merge_commit_sha": "d86c8b2f0064bd936afc6b5ea66dca4c0e760f4b",
   "labels": [],
+  "body": "Gluon kernels can use FP6 tiles with TMA and `tcgen05` on Blackwell. TMA uses **128-value boxes** on SM100 and SM103. Each box row occupies 96 packed bytes in global memory.\n\n`NVMMASharedLayout.padding` describes how the values occupy shared memory. The TMA direction determines which layout to use.\n\n| Operation | Shared-memory layout | Representation of 16 FP6 values |\n| --- | --- | --- |\n| TMA load into shared memory, then MMA | `b6x16_p32` | 12 packed bytes followed by 4 padding bytes. MMA consumes the loaded tile directly. |\n| TMA store to global memory | `b6p2x16` | 16 byte lanes, each holding one FP6 code in its low six bits. TMA compacts them into 12 bytes. |\n\nThe MMA instruction takes the numerical format separately for each operand. Both `tcgen05_mma` and `tcgen05_mma_scaled` accept E2M3 and E3M2, including mixed-format operands. Layout analysis handles the packed load format in groups of 16 values. [PTX shared-memory packing](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tensor-dimension-size-format-sub-bytes-padding-align-b6-p2-16)\n\nGB300 tests cover host- and device-built maps for 128-value stores, TMA loads feeding plain and block-scaled MMA, mixed operand formats, and transposed operands.\n\n#12541 builds on these layouts to expose FP6 conversion and 128-value stores in regular Triton kernels.\n",
   "body_excerpt": "Gluon kernels can use FP6 tiles with TMA and `tcgen05` on Blackwell. TMA uses **128-value boxes** on SM100 and SM103. Each box row occupies 96 packed bytes in global memory.\n\n`NVMMASharedLayout.padding` describes how the values occupy shared memory. The TMA direction determines which layout to use.\n\n| Operation | Shared-memory layout | Representation of 16 FP6 values |\n| --- | --- | --- |\n| TMA load into shared memory, then MMA | `b6x16_p32` | 12 packed bytes followed by 4 padding bytes. MMA consumes the loaded tile directly. |\n| TMA store to global memory | `b6p2x16` | 16 byte lanes, each holding one FP6 code in its low six bits. TMA compacts them into 12 bytes. |\n\nThe MMA instruction takes the numerical format separately for each operand. Both `tcgen05_mma` and `tcgen05_mma_scaled` accept E2M3 and E3M2, including mixed-format operands. Layout analysis handles the packed load format in groups of 16 values. [PTX shared-memory packing](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#tensor-dimension-size-format-sub-bytes-padding-align-b6-p2-16)\n\nGB300 tests cover host- and device-built maps for 128-value stores, TMA loads feeding plain and block-scaled MMA, mixed operand formats, and transposed operands.\n\n#12541 builds on these layouts to expose FP6 conversion and 128-value stores in regular Triton kernels.\n",
   "linked_issues": [
    12541
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Add FP6 shared-tile support to Gluon for TMA loads/stores and tcgen05 on Blackwell, including new layout padding and encoding handling.",
-  "category": "new_feature",
+  "intent": "Adds FP6 shared-tile support for TMA and tcgen05 on Blackwell Gluon kernels with padded NVMMASharedLayouts.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/TritonGPU",
-   "include/triton/Dialect/TritonNvidiaGPU",
+   "include/triton",
    "lib/Dialect/TritonGPU",
    "lib/Dialect/TritonNvidiaGPU",
    "python/src"
   ],
   "touched_interfaces": [
    "NVMMASharedLayout.padding",
-   "TritonGPU enums/types",
    "TMAUtils",
-   "Gluon IR bindings"
+   "gluon_ir"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "other-NVIDIA",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:40Z"
+ "phase1_at": "2026-12-06T10:51:28Z",
+ "card": {
+  "summary": "为 Gluon 在 Blackwell 上支持 FP6 shared tile 配合 TMA 与 tcgen05 MMA，定义了 b6x16_p32 和 b6p2x16 两种打包布局，并让 tcgen05_mma 与 tcgen05_mma_scaled 支持 E2M3/E3M2 及混合格式操作数。",
+  "changes": [
+   "新增 NVMmaPadding 枚举，将 NVMMASharedEncodingAttr 的 fp4Padded 布尔参数改为 padding 属性，并在 TritonGPU/TritonNvidiaGPU 的解析、校验、LinearLayout 转换与 TMA 相关工具中支持 FP6 打包布局",
+   "为 tcgen05_mma 与 tcgen05_mma_scaled op 增加 a_type/b_type 操作数数值格式属性，并校验 TMA descriptor 与 shared memory 打包模式匹配（load 用 b6x16_p32，store 用 b6p2x16）",
+   "更新 Gluon 的 _layouts.py、blackwell/hopper API 与 gluon_ir.cc 绑定以暴露 padding 属性，同时在 NVIDIA 后端的 MMAv5 与 LoadStoreOpToLLVM 中完成 FP6 的 lower"
+  ],
+  "layers": [
+   "nvidia",
+   "gluon",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

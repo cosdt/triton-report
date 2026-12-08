@@ -31,24 +31,43 @@
  "body_excerpt": "# Problem\n\nThe AMD jobs on PyTorch PR\nhttps://github.com/pytorch/pytorch/pull/190440 fail when TorchInductor\ninitializes Triton. One example is\nhttps://github.com/pytorch/pytorch/actions/runs/33027829505/job/98404275210.\n\nTriton reports that TheRock provides\n`.../_rocm_sdk_core/lib/libamdhip64.so.7` while\n`.../_rocm_sdk_devel/lib/libamdhip64.so.7` is already loaded, then\nrefuses to continue.\n\n# Root Cause\n\nTriton PR https://github.com/triton-lang/triton/pull/11028 compares the\ntwo real paths and treats them as different ROCm installations. TheRock\ngives the same HIP runtime two hard-link names: one under\n`_rocm_sdk_core` and one under `_rocm_sdk_devel`. `realpath` does not\nrecognize that hard links identify the same file.\n\n# This Diff\n\nBefore: `realpath(core) != realpath(devel)`, so Triton rejects the\nruntime.\n\nAfter: `samefile(core, devel)` is true because both paths have the same\ndevice and inode, so Triton accepts the runtime. Different files are\nstill rejected.\n\n# Test Plan\n\n- `pre-commit run --files third_party/amd/backend/driver.py`\n- `HIP_VISIBLE_DEVICES=0 python tools/dynamo/verify_dynamo.py`\n\nReproduced on MI300X with PyTorch\n`01c0ad24e4c6e0bcae4847351630ff641968926e` and ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Avoid false HIP runtime mismatch with TheRock",
+  "base": "main",
+  "merge_commit_sha": "528fece5304c654941b1a810057a0aa7de86757a",
   "labels": [],
+  "body": "# Problem\n\nThe AMD jobs on PyTorch PR https://github.com/pytorch/pytorch/pull/190440 fail when TorchInductor initializes Triton. One example is https://github.com/pytorch/pytorch/actions/runs/33027829505/job/98404275210.\n\nTriton reports that TheRock provides `.../_rocm_sdk_core/lib/libamdhip64.so.7` while `.../_rocm_sdk_devel/lib/libamdhip64.so.7` is already loaded, then refuses to continue.\n\n# Root Cause\n\nTriton PR https://github.com/triton-lang/triton/pull/11028 compares the two real paths and treats them as different ROCm installations. TheRock gives the same HIP runtime two hard-link names: one under `_rocm_sdk_core` and one under `_rocm_sdk_devel`. `realpath` does not recognize that hard links identify the same file.\n\n# This Diff\n\nBefore: `realpath(core) != realpath(devel)`, so Triton rejects the runtime.\n\nAfter: `samefile(core, devel)` is true because both paths have the same device and inode, so Triton accepts the runtime. Different files are still rejected.\n\n# Test Plan\n\n- `pre-commit run --files third_party/amd/backend/driver.py`\n- `HIP_VISIBLE_DEVICES=0 python tools/dynamo/verify_dynamo.py`\n\nReproduced on MI300X with PyTorch `01c0ad24e4c6e0bcae4847351630ff641968926e` and TheRock ROCm 7.14. The `core` and `devel` paths have the same device and inode, and `os.path.samefile` returns true.\n\nAuthored with assistance from Codex.\n",
   "body_excerpt": "# Problem\n\nThe AMD jobs on PyTorch PR https://github.com/pytorch/pytorch/pull/190440 fail when TorchInductor initializes Triton. One example is https://github.com/pytorch/pytorch/actions/runs/33027829505/job/98404275210.\n\nTriton reports that TheRock provides `.../_rocm_sdk_core/lib/libamdhip64.so.7` while `.../_rocm_sdk_devel/lib/libamdhip64.so.7` is already loaded, then refuses to continue.\n\n# Root Cause\n\nTriton PR https://github.com/triton-lang/triton/pull/11028 compares the two real paths and treats them as different ROCm installations. TheRock gives the same HIP runtime two hard-link names: one under `_rocm_sdk_core` and one under `_rocm_sdk_devel`. `realpath` does not recognize that hard links identify the same file.\n\n# This Diff\n\nBefore: `realpath(core) != realpath(devel)`, so Triton rejects the runtime.\n\nAfter: `samefile(core, devel)` is true because both paths have the same device and inode, so Triton accepts the runtime. Different files are still rejected.\n\n# Test Plan\n\n- `pre-commit run --files third_party/amd/backend/driver.py`\n- `HIP_VISIBLE_DEVICES=0 python tools/dynamo/verify_dynamo.py`\n\nReproduced on MI300X with PyTorch `01c0ad24e4c6e0bcae4847351630ff641968926e` and TheRock ROCm 7.14. The `core` and `devel` paths have the same device and inode, and `os.path.samefile` returns true.\n\nAuthored with assistance from Codex.\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Relax HIP runtime .so mismatch detection so TheRock's split core/devel HIP libraries don't produce a false error.",
-  "category": "hardware_specific",
+  "intent": "Fixes the AMD driver's HIP runtime check so differing TheRock SDK library paths no longer trigger a false mismatch error.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
-  "touched_interfaces": [
-   "AMD backend driver"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "other-amd",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0058",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:23Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 AMD driver 中对 TheRock 提供的同一 HIP 运行时被误判为不匹配的问题。",
+  "changes": [
+   "在 third_party/amd/backend/driver.py 中将 realpath 路径比较改为 os.path.samefile，识别硬链接的同一文件。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -193,27 +193,50 @@
  "body_excerpt": "Choosing GSan's shadow granularity and `write_once` policy currently\nrequires manual inspection. Add a `gsan-profile` instrumentation mode\nthat records observed accesses and reports granularity and write-once\ncandidates for each tracked storage lifetime.\n\nThe profiler uses a dedicated allocator with compact metadata, while\nsharing allocation and descriptor helpers with GSan. A direct PyTorch\nCUDAAllocator is installed explicitly before CUDA initialization;\nprofiling is enabled only inside `AllocationProfile`. Storage retirement\nsummarizes and resets metadata in stream order, allowing allocator reuse\nwithout retaining tracked tensors. Reports are available after context\nexit.\n\nSupports multiple CUDA devices, shared IPC/FABRIC mappings, and\ncollective Gloo/NCCL reports. Unmanaged memory and raw allocator clients\nare ignored. Runtime constants are shared through native bindings, and\nthe device entry points match the current atomic instrumentation ABI,\nincluding vectorized atomic element widths.\n\nIncludes an explicit test bootstrap and regression coverage for storage\nreuse, streams, graph capture, TMA, atomic accesses, and distributed\nprofiling. Recommendations describe observed instru",
  "pr_meta": {
   "is_pr": true,
+  "title": "[GSan] Add memory access profiler",
+  "base": "main",
+  "merge_commit_sha": "6caee94f73b140877238364d3ce37b9688e7dfb9",
   "labels": [],
+  "body": "Choosing GSan's shadow granularity and `write_once` policy currently requires manual inspection. Add a `gsan-profile` instrumentation mode that records observed accesses and reports granularity and write-once candidates for each tracked storage lifetime.\n\nThe profiler uses a dedicated allocator with compact metadata, while sharing allocation and descriptor helpers with GSan. A direct PyTorch CUDAAllocator is installed explicitly before CUDA initialization; profiling is enabled only inside `AllocationProfile`. Storage retirement summarizes and resets metadata in stream order, allowing allocator reuse without retaining tracked tensors. Reports are available after context exit.\n\nSupports multiple CUDA devices, shared IPC/FABRIC mappings, and collective Gloo/NCCL reports. Unmanaged memory and raw allocator clients are ignored. Runtime constants are shared through native bindings, and the device entry points match the current atomic instrumentation ABI, including vectorized atomic element widths.\n\nIncludes an explicit test bootstrap and regression coverage for storage reuse, streams, graph capture, TMA, atomic accesses, and distributed profiling. Recommendations describe observed instrumented executions and require validation in a separate GSan run.\n\n## Validation\n\n- Rebuilt on GB300 and ran `make`.\n- Full profiler suite: **110 passed**, including single-node multi-GPU and Gloo/NCCL distributed cases.\n- Startup isolation: **6 passed**; new vectorized atomic coverage: **8 passed**.\n- Compiler lit suite: **305 passed, 2 unsupported**.\n- Existing GSan allocator/race and TMA-marker checks: **19 passed**.\n- Python syntax, Ruff, shell syntax, and diff whitespace checks passed.\n\nMulti-node FABRIC tests were not rerun after this rebase.\n",
   "body_excerpt": "Choosing GSan's shadow granularity and `write_once` policy currently requires manual inspection. Add a `gsan-profile` instrumentation mode that records observed accesses and reports granularity and write-once candidates for each tracked storage lifetime.\n\nThe profiler uses a dedicated allocator with compact metadata, while sharing allocation and descriptor helpers with GSan. A direct PyTorch CUDAAllocator is installed explicitly before CUDA initialization; profiling is enabled only inside `AllocationProfile`. Storage retirement summarizes and resets metadata in stream order, allowing allocator reuse without retaining tracked tensors. Reports are available after context exit.\n\nSupports multiple CUDA devices, shared IPC/FABRIC mappings, and collective Gloo/NCCL reports. Unmanaged memory and raw allocator clients are ignored. Runtime constants are shared through native bindings, and the device entry points match the current atomic instrumentation ABI, including vectorized atomic element widths.\n\nIncludes an explicit test bootstrap and regression coverage for storage reuse, streams, graph capture, TMA, atomic accesses, and distributed profiling. Recommendations describe observed instrumented executions and require validation in a separate GSan run.\n\n## Validation\n\n- Rebuilt on GB300 and ran `make`.\n- Full profiler suite: **110 passed**, including single-node multi-GPU and Gloo/NCCL distributed cases.\n- Startup isolation: **6 passed**; new vectorized atomic coverage: **8 passed**.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Add a gsan-profile instrumentation mode that records memory accesses and reports shadow granularity and write-once candidates.",
-  "category": "new_feature",
+  "intent": "Adds a gsan-profile instrumentation mode that records memory accesses and reports shadow-granularity and write-once candidates per allocation.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
    "python/triton/experimental/gsan",
-   "python/src",
-   "CMakeLists.txt"
+   "python/src"
   ],
   "touched_interfaces": [
-   "gsan profile instrumentation mode",
-   "gsan _profile_allocator"
+   "gsan-profile"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "other-GSan",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:02Z"
+ "phase1_at": "2026-12-06T10:50:44Z",
+ "card": {
+  "summary": "为 GSan 新增 gsan-profile 内存访问 profiler 模式，通过独立的 ProfileAllocator 记录被跟踪存储的访问，报告 shadow granularity 和 write_once 候选，支持多 GPU、IPC/FABRIC 共享映射及 Gloo/NCCL 分布式汇总。",
+  "changes": [
+   "新增 AllocationProfile Python API（_profile_allocator.py、profile.py）及 CUDA 侧 ProfileAllocator.cc、AllocationProfile.cu/.h、gsan_profile.cc，并在 python/src/main.cc 注册 gsan_profile 子模块。",
+   "把 GSan 分配器共用逻辑抽取到 _allocator_common.py、AllocatorCommon.h、AllocatorPython.h、Compat.h，_allocator.py 改为通过 load_allocator 加载。",
+   "修改 third_party/nvidia/backend/compiler.py、driver.py 及 CMake 构建以接入 profile 模式，新增 test_gsan_profile.py、validate_gsan_profile.sh 覆盖存储复用、流、图捕获、TMA、原子访问与分布式 profiling。"
+  ],
+  "layers": [
+   "instrument",
+   "runtime",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

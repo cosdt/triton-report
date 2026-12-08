@@ -73,25 +73,48 @@
  "body_excerpt": "An opt-in LLVM-IR pass for gfx950 that interleaves the MFMAs of a\nmatrix-core hot loop with the memory operations that are independent of\nthem, so the matrix unit stays busy while loads and LDS accesses issue.\nIt is enabled per kernel through the existing `schedule_hint` option:\n\n```python\nkernel[grid](..., schedule_hint=\"mfma-schedule\")\n```\n\n### Why\n\nOn gfx950 the stock machine schedulers leave the MFMA pipe idle for\nabout 30% of a GEMM hot loop: the `buffer_load`s and `ds_read`s of the\nnext K tile end up clustered, and the MFMAs wait on them. The LLVM pass\nbelow spaces the MFMAs around those memory ops at the rate each op's\nissue port needs, and pins the result so the machine schedulers keep it.\nOn the intra-wave GEMMs of the [gfx950 Gluon\ntutorials](https://github.com/ROCm/gfx950-gluon-tutorials) this takes\nthe in-loop MFMA utilization from about 70% to 96% and TFLOPS up by\n10–16% (table below). The same pass has been shipped there as an\nout-of-tree LLVM plugin since the tutorials' v2.0; this PR proposes it\nin-tree, where it needs no plugin loading and sees the kernel's own\n`cd_regclass` pins.\n\n### What the pass does\n\n`third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp`, r",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Add an opt-in MFMA scheduler for gfx950",
+  "base": "main",
+  "merge_commit_sha": "3b0c7f081a3fc8471cae4941d1c579f2348bcbca",
   "labels": [],
+  "body": "An opt-in LLVM-IR pass for gfx950 that interleaves the MFMAs of a matrix-core hot loop with the memory operations that are independent of them, so the matrix unit stays busy while loads and LDS accesses issue. It is enabled per kernel through the existing `schedule_hint` option:\n\n```python\nkernel[grid](..., schedule_hint=\"mfma-schedule\")\n```\n\n### Why\n\nOn gfx950 the stock machine schedulers leave the MFMA pipe idle for about 30% of a GEMM hot loop: the `buffer_load`s and `ds_read`s of the next K tile end up clustered, and the MFMAs wait on them. The LLVM pass below spaces the MFMAs around those memory ops at the rate each op's issue port needs, and pins the result so the machine schedulers keep it. On the intra-wave GEMMs of the [gfx950 Gluon tutorials](https://github.com/ROCm/gfx950-gluon-tutorials) this takes the in-loop MFMA utilization from about 70% to 96% and TFLOPS up by 10–16% (table below). The same pass has been shipped there as an out-of-tree LLVM plugin since the tutorials' v2.0; this PR proposes it in-tree, where it needs no plugin loading and sees the kernel's own `cd_regclass` pins.\n\n### What the pass does\n\n`third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp`, run from `HIPBackend.make_llir` after `optimize_module`, only for gfx950 and only with the hint.\n\n- **Spans.** Per basic block, the instructions are cut into spans: a span is a run of MFMAs that ends at the first MFMA after a memory op. The loads feeding a span's MFMAs therefore sit in an earlier span, and reordering inside a span is dependency-safe. A block that already carries `llvm.amdgcn.sched.barrier`s (an explicit `gl.amd.hint.sched_barrier`, or a block-pingpong cluster boundary) is scheduled range by range between them; nothing moves across a barrier.\n- **Inside a span.** The MFMA-input prep (`shufflevector`, `insertelement`) is hoisted to the span start and the MFMA-result `extractelement`s are sunk past the last memory op, so the MFMA run in between can be reordered freely. The MFMAs are then spaced around the span's memory anchors with a throughput model: a global load gets `ceil(64 / mfma_cycles)` MFMAs of cover (its issue path is busy for about 64 cycles), an LDS read or write gets MFMAs at one byte of access width per cycle with a running balance across the span's accesses, two MFMAs drain the tail, and surplus compute is split between the span's head and tail. The MFMA cost is the pass count × 4 cycles from `SISchedule.td`, with the scaled f8f6f4 shapes priced by their `cbsz`/`blgp` operands.\n- **Pinning.** A `sched.barrier(0)` goes in front of each memory anchor, so every window between fences is `anchor, mfma...` and LLVM's pre- and post-RA schedulers keep the interleave. Machine scheduling stays enabled everywhere else, including the prologue, the epilogue and any span the pass skipped. MFMA accumulators pinned with Gluon's `cd_regclass` (an empty tied inline asm on C and D) travel with their MFMA and get a fence after the D pin; without it the machine scheduler reorders the pinned MFMAs between anchors and leaves the pins behind as `v_accvgpr` copies.\n- **Safety.** A span whose MFMA shape is not in the cycle table, or that has no memory op to interleave with, is left alone. Every block is scheduled transactionally: snapshot, schedule, `verifyFunction`, and roll the block back if the IR is invalid.\n\n### Results\n\nMI355X, this branch on upstream `main` at 8627ec5be, the tutorial's intra-wave GEMMs (M x N x K below, 256 workgroups), measured with the tutorial harness: kernel time from a `rocprofv3` kernel trace, in-loop MFMA utilization from a thread trace of the hot loop. Each cell is TFLOPS (in-loop MFMA utilization); one run each, same GPU, stock and scheduled back to back.\n\n| Kernel | M x N x K | stock LLVM schedule | `mfma-schedule` | TFLOPS |\n|---|---|---:|---:|---:|\n| a16w16 v9 fp16 | 4096 x 4096 x 8192 | 1415 (71.77%) | 1590 (96.15%) | +12% |\n| a16w16 v9 bf16 | 4096 x 4096 x 8192 | 1452 (71.78%) | 1651 (96.15%) | +14% |\n| a8w8 | 4096 x 4096 x 16384 | 2902 (72.12%) | 3371 (96.29%) | +16% |\n| a4w4 v1 | 4096 x 4096 x 32768 | 5166 (68.02%) | 5677 (84.16%) | +10% |\n\nThe tutorial publishes the same kernels with the plugin form of this pass on its pinned Triton: [intra-wave GEMM results](https://github.com/ROCm/gfx950-gluon-tutorials/tree/main/kernels/gemm/intra_wave).\n\n### Tests\n\n`third_party/amd/python/test/test_schedule_hint.py` compiles a small Gluon GEMM with local prefetch for gfx950 (no launch) and checks the IR: the scheduler is off by default, fires on the hot loop, keeps every accumulator pin, respects pre-existing `sched.barrier`s, leaves a kernel without an MFMA loop alone, ignores the hint on other targets, and rejects an unknown value.\n\n### Scope and open questions\n\n- gfx950 only for now. The cycle table and the 64-cycle global-load cover are gfx950 numbers; other CDNA targets need their own entries before the hint is accepted there.\n- This PR carries the MFMA ↔ memory model only. The tutorial plugin also has an MFMA ↔ VALU co-execution model for warp-pipelined attention kernels (declared with `sched_group_barrier`); that is a separate proposal.\n- `schedule_hint` has been a no-op string option; this gives it its first and only recognized value, `mfma-schedule`. Any other value is rejected in `parse_options`, so a misspelled hint cannot pass for an off hint.\n- Design reference with the illustrated algorithm: [llir_scheduler.html](https://github.com/ROCm/gfx950-gluon-tutorials/blob/llirsched-review-sync/plugins/llir_scheduler/llir_scheduler.html) in the tutorial repo.\n",
   "body_excerpt": "An opt-in LLVM-IR pass for gfx950 that interleaves the MFMAs of a matrix-core hot loop with the memory operations that are independent of them, so the matrix unit stays busy while loads and LDS accesses issue. It is enabled per kernel through the existing `schedule_hint` option:\n\n```python\nkernel[grid](..., schedule_hint=\"mfma-schedule\")\n```\n\n### Why\n\nOn gfx950 the stock machine schedulers leave the MFMA pipe idle for about 30% of a GEMM hot loop: the `buffer_load`s and `ds_read`s of the next K tile end up clustered, and the MFMAs wait on them. The LLVM pass below spaces the MFMAs around those memory ops at the rate each op's issue port needs, and pins the result so the machine schedulers keep it. On the intra-wave GEMMs of the [gfx950 Gluon tutorials](https://github.com/ROCm/gfx950-gluon-tutorials) this takes the in-loop MFMA utilization from about 70% to 96% and TFLOPS up by 10–16% (table below). The same pass has been shipped there as an out-of-tree LLVM plugin since the tutorials' v2.0; this PR proposes it in-tree, where it needs no plugin loading and sees the kernel's own `cd_regclass` pins.\n\n### What the pass does\n\n`third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp`, run from `HIPBackend.make_llir` after `optimize_module`, only for gfx950 and only with the hint.\n\n- **Spans.** Per basic block, the instructions are cut into spans: a span is a run of MFMAs that ends at the first MFMA after a memory op. The loads feeding a span's MFMAs therefore sit in an earlier spa",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds an opt-in gfx950 LLVM-IR pass interleaving MFMAs with independent memory operations, enabled via schedule_hint=\"mfma-schedule\".",
-  "category": "new_feature",
+  "intent": "Adds an opt-in LLVM-IR MFMA scheduling pass for gfx950 that interleaves matrix-core ops with independent memory ops, enabled via schedule_hint.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
   "touched_interfaces": [
-   "schedule_hint",
-   "MFMASchedule"
+   "MFMASchedule pass",
+   "schedule_hint kernel option"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "other-AMD",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:31Z"
+ "phase1_at": "2026-12-06T10:49:48Z",
+ "card": {
+  "summary": "为 gfx950 新增可选的 MFMA 调度 LLVM pass，把矩阵核心热循环中的 MFMA 与独立访存操作交错以提升 MFMA 利用率，通过 schedule_hint=\"mfma-schedule\" 启用。",
+  "changes": [
+   "新增 third_party/amd/lib/Target/MFMASchedule/MFMASchedule.{cpp,h}，实现 runMFMASchedulePass：按 span 划分指令、按吞吐模型交错 MFMA 与访存锚点并用 sched.barrier 固定",
+   "在 triton_amd.cc 中暴露 add_mfma_schedule_pass，compiler.py 的 make_llir 在 optimize_module 之后仅对 gfx950 且带 schedule_hint 时调用，并校验 hint 取值",
+   "新增 test_schedule_hint.py，检查默认关闭、热循环触发、保留 cd_regclass pin、尊重已有 sched.barrier、其他目标忽略 hint 等"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

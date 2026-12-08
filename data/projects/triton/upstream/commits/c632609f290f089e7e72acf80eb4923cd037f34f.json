@@ -43,26 +43,47 @@
  "body_excerpt": "Disabling packed FP32 operations on gfx950 can prevent bundled\ndevice-library functions from inlining. The kernel carries\n`-packed-fp32-ops`, but generic library functions retain CPU-default\nfeatures. LLVM correctly rejects inlining across this mismatch after\nhttps://github.com/llvm/llvm-project/pull/209345 went in. In the\naffected FP8 MQA kernel, the surviving OCKL call introduces descriptor\nwaterfalls, additional VALU instructions, and register spills that\nsignificantly impact performance.\n\nCompile bundled OCML/OCKL functions with the destination CPU and kernel\nfeature settings so that generic library code reflects the requested\ncompilation target. This restores inlining compatibility without\nweakening LLVM’s safety checks. Explicit library feature settings retain\nprecedence, including LLVM’s order-dependent feature semantics.\nAutomatic specialization is limited to the bundled libraries.\n\nMeasured using aiter’s [gfx950 Gluon FP8 MQA logits\nkernel](https://github.com/ROCm/aiter/blob/6d8351b9398febebf4738e9dd01603067287ddb1/aiter/ops/triton/_gluon_kernels/gfx950/attention/fp8_mqa_logits.py)\non MI350X, with packed FP32 operations disabled.\n\n| Metric | Previous linking behavior | Thi",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Apply target CPU and features to bundled device libraries before linking",
+  "base": "main",
+  "merge_commit_sha": "c632609f290f089e7e72acf80eb4923cd037f34f",
   "labels": [],
+  "body": "Disabling packed FP32 operations on gfx950 can prevent bundled device-library functions from inlining. The kernel carries `-packed-fp32-ops`, but generic library functions retain CPU-default features. LLVM correctly rejects inlining across this mismatch after https://github.com/llvm/llvm-project/pull/209345 went in. In the affected FP8 MQA kernel, the surviving OCKL call introduces descriptor waterfalls, additional VALU instructions, and register spills that significantly impact performance.\n\nCompile bundled OCML/OCKL functions with the destination CPU and kernel feature settings so that generic library code reflects the requested compilation target. This restores inlining compatibility without weakening LLVM’s safety checks. Explicit library feature settings retain precedence, including LLVM’s order-dependent feature semantics. Automatic specialization is limited to the bundled libraries.\n\nMeasured using aiter’s [gfx950 Gluon FP8 MQA logits kernel](https://github.com/ROCm/aiter/blob/6d8351b9398febebf4738e9dd01603067287ddb1/aiter/ops/triton/_gluon_kernels/gfx950/attention/fp8_mqa_logits.py) on MI350X, with packed FP32 operations disabled.\n\n| Metric | Previous linking behavior | This PR |\n|---|---:|---:|\n| Median kernel latency | 2065.6 µs | 1580.4 µs |\n| Loop VALU instructions | 146 | 89 |\n| Loop MFMA instructions | 4 | 4 |\n| Loop `v_readfirstlane_b32` instructions | 28 | 0 |\n| Loop 64-bit equality comparisons | 14 | 0 |\n| Register spills | 8 | 0 |\n\n\n",
   "body_excerpt": "Disabling packed FP32 operations on gfx950 can prevent bundled device-library functions from inlining. The kernel carries `-packed-fp32-ops`, but generic library functions retain CPU-default features. LLVM correctly rejects inlining across this mismatch after https://github.com/llvm/llvm-project/pull/209345 went in. In the affected FP8 MQA kernel, the surviving OCKL call introduces descriptor waterfalls, additional VALU instructions, and register spills that significantly impact performance.\n\nCompile bundled OCML/OCKL functions with the destination CPU and kernel feature settings so that generic library code reflects the requested compilation target. This restores inlining compatibility without weakening LLVM’s safety checks. Explicit library feature settings retain precedence, including LLVM’s order-dependent feature semantics. Automatic specialization is limited to the bundled libraries.\n\nMeasured using aiter’s [gfx950 Gluon FP8 MQA logits kernel](https://github.com/ROCm/aiter/blob/6d8351b9398febebf4738e9dd01603067287ddb1/aiter/ops/triton/_gluon_kernels/gfx950/attention/fp8_mqa_logits.py) on MI350X, with packed FP32 operations disabled.\n\n| Metric | Previous linking behavior | This PR |\n|---|---:|---:|\n| Median kernel latency | 2065.6 µs | 1580.4 µs |\n| Loop VALU instructions | 146 | 89 |\n| Loop MFMA instructions | 4 | 4 |\n| Loop `v_readfirstlane_b32` instructions | 28 | 0 |\n| Loop 64-bit equality comparisons | 14 | 0 |\n| Register spills | 8 | 0 |\n\n\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Applies the kernel's target CPU and features to externally linked device libraries before linking to allow inlining on gfx950.",
-  "category": "hardware_specific",
+  "intent": "Applies AMD target CPU/features to bundled device libraries before linking so LLVM no longer rejects inlining on feature mismatch.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/src",
-   "third_party/amd/backend",
-   "third_party/amd/python"
+   "third_party/amd"
   ],
-  "touched_interfaces": [
-   "AMD backend linker"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "other-AMD",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:25Z"
+ "phase1_at": "2026-12-06T10:52:19Z",
+ "card": {
+  "summary": "AMD 后端在链接前把内核的 target CPU 和 target features 应用到内置 OCML/OCKL 库函数，恢复其与内核的内联兼容性。",
+  "changes": [
+   "在 llvm.cc 中新增 get_fn_attr 接口，用于读取函数的 target-cpu/target-features 属性。",
+   "compiler.py 中读取内核函数的 target-cpu/target-features（可被 options.llvm_fn_attrs 覆盖），并应用到内置 ocml/ockl 库。",
+   "新增 test_extern_lib_target_attrs.py 测试。"
+  ],
+  "layers": [
+   "amd",
+   "build"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

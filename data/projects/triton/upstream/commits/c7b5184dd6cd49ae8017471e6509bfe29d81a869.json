@@ -103,34 +103,55 @@
  "body_excerpt": "Online softmax can center the same score around different maxima when\nthe number of shards changes. The merge compensates with `alpha =\nexp2(local_max - global_max)`. An ordinary FPSan downcast mixes the\nweight before that correction, so equivalent FP8 implementations can\nproduce different signatures.\n\nThis adds an opt-in FPSan encoding that lets the correction commute with\nthe FP8 conversion. Call `fpsan.compact_exp2` for the centered\nprobabilities and their correction factors, then mark the cast and the\noperand that reads the probabilities.\n\n```python\nalpha = gl.fpsan.compact_exp2(old_max - m)\nweights = gl.fpsan.compact_exp2(scores - m[:, None])\np = gl.fpsan.probability_cast(weights, gl.float8e4nv, expect_zero=mask)\np_mem.store(p)\ntcgen05_mma(p_mem, v_mem, acc, a_type=\"fpsan_probability\", mbarriers=[done])\n```\n\nBoth `tcgen05_mma` and `tcgen05_mma_scaled` accept the tag. Use `b_type`\nfor a right operand, or `gl.fpsan.probability_cast(p, gl.float32)` to\nwiden in registers. The producer writes one byte per weight. The\nconsumer's static tag tells FPSan how to decode the byte it actually\nreads from SMEM or TMEM. This makes copies, aliases and intervening\nwrites observable through the ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FPSAN] compact_exp2 and probability_cast for shard-invariant attention ",
+  "base": "main",
+  "merge_commit_sha": "c7b5184dd6cd49ae8017471e6509bfe29d81a869",
   "labels": [],
+  "body": "Online softmax can center the same score around different maxima when the number of shards changes. The merge compensates with `alpha = exp2(local_max - global_max)`. An ordinary FPSan downcast mixes the weight before that correction, so equivalent FP8 implementations can produce different signatures.\n\nThis adds an opt-in FPSan encoding that lets the correction commute with the FP8 conversion. Call `fpsan.compact_exp2` for the centered probabilities and their correction factors, then mark the cast and the operand that reads the probabilities.\n\n```python\nalpha = gl.fpsan.compact_exp2(old_max - m)\nweights = gl.fpsan.compact_exp2(scores - m[:, None])\np = gl.fpsan.probability_cast(weights, gl.float8e4nv, expect_zero=mask)\np_mem.store(p)\ntcgen05_mma(p_mem, v_mem, acc, a_type=\"fpsan_probability\", mbarriers=[done])\n```\n\nBoth `tcgen05_mma` and `tcgen05_mma_scaled` accept the tag. Use `b_type` for a right operand, or `gl.fpsan.probability_cast(p, gl.float32)` to widen in registers. The producer writes one byte per weight. The consumer's static tag tells FPSan how to decode the byte it actually reads from SMEM or TMEM. This makes copies, aliases and intervening writes observable through the existing memory operations and eliminates producer tracing and probability shadow storage. In a separate Triton merge kernel, compute the weight with `tl.fpsan.compact_exp2(local_max - global_max)`. Native execution uses the regular `exp2`, FP8 conversion and MMA.\n\n#### Encoding and limits\n\nThe compact FP32 exponential uses `E(x) = (1 + 2^25)^x mod 2^32`. Its 128 distinct powers fit in a byte alongside a separate code for masked zero. Widening recovers the power multiplied by an odd format-specific marker `t`. Thus `t E(s - m) E(m - M) = t E(s - M)`, and the signature records the FP8 cast. Other nonzero inputs map to a disjoint set of lossy codes. For a tagged block-scaled operand, FPSan applies the block scale to the expanded payload in the FP32 ring. Shard invariance assumes each token retains its scale across the comparison. Recomputing block scales from shard-dependent weights can change the quantization.\n\nEach `compact_exp2` call selects the compact algebra for that expression. Exponent differences divisible by 128 hide a missing correction, and differences divisible by 64 hide a reversed correction. Accumulation can also cancel differences.\n\n#### Tests\n\n- Compare 1, 2 and 4 shards with an independent full-width integer reference for both SMEM operand positions and a reinterpreted TMEM score allocation, including a scaled MMA with alternating block scales. Check the numerator and denominator, including masked tokens.\n- Check that missing and reversed corrections, ordinary `exp2` for the merge correction, dropping a token, extra narrowing, overwriting the tile, omitting the consumer tag and using an ordinary cast change the result for the test inputs. Compare against the uncast reference as well.\n- Check E4M3 and E5M2 round trips across all 128 powers, masked zero and native parity. Check ordinary `exp2` on the same input against its usual FPSan reference in the same kernel.\n- On GB300 the Gluon FPSan suite passed (267 passed, 118 skipped, 1 expected failure). Compute Sanitizer memcheck passed all six new cases with zero errors. Four related lit tests and pre-commit passed.\n\n",
   "body_excerpt": "Online softmax can center the same score around different maxima when the number of shards changes. The merge compensates with `alpha = exp2(local_max - global_max)`. An ordinary FPSan downcast mixes the weight before that correction, so equivalent FP8 implementations can produce different signatures.\n\nThis adds an opt-in FPSan encoding that lets the correction commute with the FP8 conversion. Call `fpsan.compact_exp2` for the centered probabilities and their correction factors, then mark the cast and the operand that reads the probabilities.\n\n```python\nalpha = gl.fpsan.compact_exp2(old_max - m)\nweights = gl.fpsan.compact_exp2(scores - m[:, None])\np = gl.fpsan.probability_cast(weights, gl.float8e4nv, expect_zero=mask)\np_mem.store(p)\ntcgen05_mma(p_mem, v_mem, acc, a_type=\"fpsan_probability\", mbarriers=[done])\n```\n\nBoth `tcgen05_mma` and `tcgen05_mma_scaled` accept the tag. Use `b_type` for a right operand, or `gl.fpsan.probability_cast(p, gl.float32)` to widen in registers. The producer writes one byte per weight. The consumer's static tag tells FPSan how to decode the byte it actually reads from SMEM or TMEM. This makes copies, aliases and intervening writes observable through the existing memory operations and eliminates producer tracing and probability shadow storage. In a separate Triton merge kernel, compute the weight with `tl.fpsan.compact_exp2(local_max - global_max)`. Native execution uses the regular `exp2`, FP8 conversion and MMA.\n\n#### Encoding and limits\n\nThe comp",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds FpSan compact_exp2 and probability_cast ops/APIs enabling shard-invariant attention where softmax rescaling commutes with FP8 conversion.",
-  "category": "new_feature",
+  "intent": "Adds opt-in FPSan compact_exp2 and probability_cast encodings so shard-invariant attention scores produce consistent FP8 signatures despite varying softmax maxima.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/Triton",
-   "include/triton/Dialect/TritonInstrument",
-   "lib/Conversion/TritonToTritonGPU",
    "lib/Dialect/TritonInstrument",
-   "python/src",
-   "python/triton/language",
+   "include/triton/Dialect",
    "python/triton/experimental/gluon",
-   "docs"
+   "python/triton/language"
   ],
   "touched_interfaces": [
-   "tl.fpsan.compact_exp2",
-   "tl.fpsan.probability_cast",
-   "TritonInstrument ops",
-   "TritonOps.td"
+   "TritonInstrumentOps",
+   "FpSanitizer",
+   "tl.fpsan API",
+   "gluon fpsan"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P016",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:25Z"
+ "phase1_at": "2026-12-06T10:52:38Z",
+ "card": {
+  "summary": "为 FpSan 新增可选的紧凑指数编码 compact_exp2 与 probability_cast，使在线 softmax 分片合并中的 alpha 校正能与 FP8 转换交换，消除等价实现因分片数不同而产生的签名差异。",
+  "changes": [
+   "新增 TT_FpSanCompactExp2Op（fpsan_compact_exp2，基于 (1+2^25)^x mod 2^32）及 TTI_ExperimentalFPSanProbabilityCastOp，并在 FpSanitizer.cpp 中加入 CompactExp2Pattern 与 ProbabilityCastPattern，在 TritonToTritonGPUPass 中加入对应 lowering pattern。",
+   "在 Python 侧新增 tl.fpsan.compact_exp2 与 gl.fpsan.probability_cast（含 expect_zero），并允许 tcgen05_mma / tcgen05_mma_scaled 通过 a_type/b_type=\"fpsan_probability\" 标记概率操作数，在读取时按静态标记解码。",
+   "扩展 gluon_ir.cc / ir.cc 的 builder 绑定、semantic.py 的 fpsan_compact_exp2 校验（仅 FP32），并在 test_fpsan.py 中加入 1/2/4 分片、缺失/反向校正等测试。"
+  ],
+  "layers": [
+   "instrument",
+   "gluon",
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

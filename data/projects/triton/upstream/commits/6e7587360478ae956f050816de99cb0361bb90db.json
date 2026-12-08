@@ -37,27 +37,51 @@
  "body_excerpt": "Fixes #11526 \n\nIf `getRematerializableSlice` / `getConvertBackwardSlice` returns an\nempty slice, it doesn't mean we don't have to rewrite it. Consider this\ncase:\n\n```\n#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>\n#dot0 = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\n#dot1 = #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 2}>\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 1 : i32, ttg.target = \"cuda:89\", \"ttg.threads-per-warp\" = 32 : i32} {\n  tt.func public @hoist_dot_operand_existing_remat(%xp: tensor<16x16x!tt.ptr<f32>, #blocked>, %w: tensor<16x16xf32, #dot1>, %acc: tensor<16x16xf32, #mma>) -> tensor<16x16xf32, #mma> {\n    %x = tt.load %xp : tensor<16x16x!tt.ptr<f32>, #blocked>\n    %hi = tt.elementwise_inline_asm \"cvt.rna.tf32.f32 $0, $1;\" {constraints = \"=r,r\", packed_element = 1 : i32, pure = true} %x : tensor<16x16xf32, #blocked> -> tensor<16x16xf32, #blocked>\n    %lo = arith.subf %x, %hi : tensor<16x16xf32, #blocked>\n    %a0 = ttg.convert_layout %lo : tensor<16x16xf32, #blocked> -> ten",
  "pr_meta": {
   "is_pr": true,
+  "title": "[TRITONGPU] Try reusing existing layout rematerialization before hoisting layout conversion ",
+  "base": "main",
+  "merge_commit_sha": "6e7587360478ae956f050816de99cb0361bb90db",
   "labels": [],
+  "body": "Fixes #11526 \r\n\r\nIf `getRematerializableSlice` / `getConvertBackwardSlice` returns an empty slice, it doesn't mean we don't have to rewrite it. Consider this case:\r\n\r\n```\r\n#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>\r\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>\r\n#dot0 = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\r\n#dot1 = #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 2}>\r\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 1 : i32, ttg.target = \"cuda:89\", \"ttg.threads-per-warp\" = 32 : i32} {\r\n  tt.func public @hoist_dot_operand_existing_remat(%xp: tensor<16x16x!tt.ptr<f32>, #blocked>, %w: tensor<16x16xf32, #dot1>, %acc: tensor<16x16xf32, #mma>) -> tensor<16x16xf32, #mma> {\r\n    %x = tt.load %xp : tensor<16x16x!tt.ptr<f32>, #blocked>\r\n    %hi = tt.elementwise_inline_asm \"cvt.rna.tf32.f32 $0, $1;\" {constraints = \"=r,r\", packed_element = 1 : i32, pure = true} %x : tensor<16x16xf32, #blocked> -> tensor<16x16xf32, #blocked>\r\n    %lo = arith.subf %x, %hi : tensor<16x16xf32, #blocked>\r\n    %a0 = ttg.convert_layout %lo : tensor<16x16xf32, #blocked> -> tensor<16x16xf32, #dot0>\r\n    %d0 = tt.dot %a0, %w, %acc, inputPrecision = tf32 : tensor<16x16xf32, #dot0> * tensor<16x16xf32, #dot1> -> tensor<16x16xf32, #mma>\r\n    %a1 = ttg.convert_layout %hi : tensor<16x16xf32, #blocked> -> tensor<16x16xf32, #dot0>\r\n    %d1 = tt.dot %a1, %w, %d0, inputPrecision = tf32 : tensor<16x16xf32, #dot0> * tensor<16x16xf32, #dot1> -> tensor<16x16xf32, #mma>\r\n    tt.return %d1 : tensor<16x16xf32, #mma>\r\n  }\r\n}\r\n```\r\n\r\nAfter the first `ttg.convert_layout` is hoisted, we have the following:\r\n\r\n```\r\ntt.func public @hoist_dot_operand_existing_remat(%arg0: tensor<16x16x!tt.ptr<f32>, #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>>, %arg1: tensor<16x16xf32, #ttg.dot_op<{opIdx = 1, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>>, %arg2: tensor<16x16xf32, #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>>) -> tensor<16x16xf32, #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>> {\r\n  %0 = tt.load %arg0 : tensor<16x16x!tt.ptr<f32>, #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>>\r\n  %1 = ttg.convert_layout %0 : tensor<16x16xf32, #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>> -> tensor<16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>>\r\n  %2 = tt.elementwise_inline_asm \"cvt.rna.tf32.f32 $0, $1;\" {constraints = \"=r,r\", packed_element = 1 : i32, pure = true} %1 : tensor<16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>> -> tensor<16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>>\r\n  %3 = tt.elementwise_inline_asm \"cvt.rna.tf32.f32 $0, $1;\" {constraints = \"=r,r\", packed_element = 1 : i32, pure = true} %0 : tensor<16x16xf32, #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>> -> tensor<16x16xf32, #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>>\r\n  %4 = arith.subf %1, %2 : tensor<16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>>\r\n  %5 = arith.subf %0, %3 : tensor<16x16xf32, #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>>\r\n  %6 = tt.dot %4, %arg1, %arg2, inputPrecision = tf32 : tensor<16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>> * tensor<16x16xf32, #ttg.dot_op<{opIdx = 1, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>> -> tensor<16x16xf32, #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>>\r\n  %7 = ttg.convert_layout %3 : tensor<16x16xf32, #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>> -> tensor<16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>>\r\n  %8 = tt.dot %7, %arg1, %6, inputPrecision = tf32 : tensor<16x16xf32, #ttg.dot_op<{opIdx = 0, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>> * tensor<16x16xf32, #ttg.dot_op<{opIdx = 1, parent = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>, kWidth = 2}>> -> tensor<16x16xf32, #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>>\r\n  tt.return %8 : tensor<16x16xf32, #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>>\r\n}\r\n```\r\n\r\nAnd then we try to hoist `%7 = ttg.convert_layout %3`. Because the layout of `%7` is already rematerialized from the first hoisting process, we will return false here without rewriting it. However, what we should do here is to eliminate `%7` and `%3` and let `%8` use `%2` instead which is already in `#ttg.dot_op ` layout. I called `rewriteSlice` because when slice is empty, it doesn't do anything but only replace the rematerialized layout, which is exactly what we want.",
   "body_excerpt": "Fixes #11526 \r\n\r\nIf `getRematerializableSlice` / `getConvertBackwardSlice` returns an empty slice, it doesn't mean we don't have to rewrite it. Consider this case:\r\n\r\n```\r\n#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [2, 16], warpsPerCTA = [1, 1], order = [1, 0]}>\r\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 8]}>\r\n#dot0 = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\r\n#dot1 = #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 2}>\r\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 1 : i32, ttg.target = \"cuda:89\", \"ttg.threads-per-warp\" = 32 : i32} {\r\n  tt.func public @hoist_dot_operand_existing_remat(%xp: tensor<16x16x!tt.ptr<f32>, #blocked>, %w: tensor<16x16xf32, #dot1>, %acc: tensor<16x16xf32, #mma>) -> tensor<16x16xf32, #mma> {\r\n    %x = tt.load %xp : tensor<16x16x!tt.ptr<f32>, #blocked>\r\n    %hi = tt.elementwise_inline_asm \"cvt.rna.tf32.f32 $0, $1;\" {constraints = \"=r,r\", packed_element = 1 : i32, pure = true} %x : tensor<16x16xf32, #blocked> -> tensor<16x16xf32, #blocked>\r\n    %lo = arith.subf %x, %hi : tensor<16x16xf32, #blocked>\r\n    %a0 = ttg.convert_layout %lo : tensor<16x16xf32, #blocked> -> tensor<16x16xf32, #dot0>\r\n    %d0 = tt.dot %a0, %w, %acc, inputPrecision = tf32 : tensor<16x16xf32, #dot0> * tensor<16x16xf32, #dot1> -> tensor<16x16xf32, #mma>\r\n    %a1 = ttg.convert_layout %hi : tensor<16x16xf32, #blocked> -> tensor<16x16xf32, #dot0>\r\n    %d1 = tt.dot %a1, %w, %d0, inpu",
   "linked_issues": [
    11526
-  ]
+  ],
+  "closing_issues": [
+   11526
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Reuses existing layout rematerialization before hoisting layout conversions when slice rewrites return empty.",
-  "category": "improvement",
+  "intent": "Fix RemoveLayoutConversions to rewrite empty rematerializable slices by trying to reuse existing layouts before hoisting layout conversions.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonGPU",
-   "test"
+   "lib/Dialect/TritonGPU"
   ],
   "touched_interfaces": [
-   "RemoveLayoutConversions"
+   "getRematerializableSlice",
+   "getConvertBackwardSlice"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.8.0..v3.9.0-0007",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:35Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 RemoveLayoutConversions 中提升 layout conversion 时对空 remat slice 的处理，使其先尝试复用已有的重物化切片。",
+  "changes": [
+   "在 lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp 中调整 innerSlice 为空时的分支逻辑，不再直接放弃重写而是尝试复用现有重物化。",
+   "在 test/TritonGPU/combine.mlir 增加 dot operand 已有 remat 情形的回归用例。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

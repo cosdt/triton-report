@@ -38,26 +38,49 @@
  "body_excerpt": "`ttgl.CoalescedLayout()` crashes the compiler on the AMD backend:\n\n```\npython: lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp:\n  TritonGPUDialect::toLinearLayout(...): Assertion `0 && \"unknown layout\"' failed.\n```\n\n#8604 added the layout along with `gluon-infer-coalesced-encodings`, the\npass that resolves `#gluon.coalesced_encoding`, but registered it only\nin the NVIDIA `gluon_to_ttgir`. On AMD the encoding survives into\n`gluon-resolve-auto-encodings` and reaches TritonGPU code that can't\nhandle it.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Register gluon-infer-coalesced-encodings in the HIP pipeline",
+  "base": "main",
+  "merge_commit_sha": "08486e7575e3c965f5ab888e69e983fc1ed869e7",
   "labels": [],
+  "body": "`ttgl.CoalescedLayout()` crashes the compiler on the AMD backend:\r\n\r\n```\r\npython: lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp:\r\n  TritonGPUDialect::toLinearLayout(...): Assertion `0 && \"unknown layout\"' failed.\r\n```\r\n\r\n#8604 added the layout along with `gluon-infer-coalesced-encodings`, the pass that resolves `#gluon.coalesced_encoding`, but registered it only in the NVIDIA `gluon_to_ttgir`. On AMD the encoding survives into `gluon-resolve-auto-encodings` and reaches TritonGPU code that can't handle it.\r\n\r\n### The layout it picks\r\n\r\n`CoalescedLayout` is defined as the layout the coalesce pass would have chosen, and `buildCoalescedEncoding` is shared with `Coalesce.cpp`.\r\n\r\nI compiled the same access pattern twice, once as a Triton kernel and once as a Gluon one. The encoding came out the same in all four cases I tried (1-D and 2-D, `cuda:90` and `hip:gfx942`). On gfx942 that is `sizePerThread = [1, 4], threadsPerWarp = [1, 64], warpsPerCTA = [4, 1], order = [1, 0]`.\r\n\r\n### Tests\r\n\r\nI ran the 239 distinct Gluon modules that `test_frontend.py` produces through the AMD `gluon_to_ttgir`, with and without this line.\r\n\r\nThe generated IR is unchanged if the code is not related to `CoalescedLayout`. Only 5 modules are changed. However they are also changed in NVIDIA pipeline without `gluon-infer-coalesced-encodings`. So this is behaviour AMD was missing.\r\n\r\nWhat I am worried is that compile time does go up. The pass builds `ModuleAxisInfoAnalysis`, so it runs even when there is no coalesced encoding to resolve. That cost is already being paid on NVIDIA. An early return before the analysis would remove it, but that also changes the NVIDIA path, so I left it out of this PR.\r\n\r\nBoth tests that use `CoalescedLayout` are gated on `is_ampere_or_newer()`, which is false on AMD, so both were skipped there. That is why this never showed up. They now run on HIP as well. I have no AMD hardware, so I only checked that the two kernels compile for `gfx942`; the numerics are for CI to confirm.\r\n\r\nrepro:\r\n\r\n```python\r\nimport triton\r\nimport triton.language as tl\r\nfrom triton.backends.compiler import GPUTarget\r\nfrom triton.compiler import make_backend\r\nfrom triton.experimental import gluon\r\nfrom triton.experimental.gluon import language as ttgl\r\nfrom triton.experimental.gluon._runtime import GluonASTSource\r\nfrom triton.runtime.jit import create_function_from_signature, MockTensor\r\n\r\nTARGET = GPUTarget(\"hip\", \"gfx942\", 64)\r\n\r\n\r\n@gluon.jit\r\ndef kernel(in_ptr, out_ptr, XBLOCK: ttgl.constexpr):\r\n    idx = ttgl.arange(0, XBLOCK, ttgl.AutoLayout())\r\n    in_ptrs = ttgl.set_auto_layout(in_ptr + idx, ttgl.CoalescedLayout())\r\n    out_ptrs = ttgl.set_auto_layout(out_ptr + idx, ttgl.CoalescedLayout())\r\n    ttgl.store(out_ptrs, ttgl.load(in_ptrs))\r\n\r\n\r\nargs = (MockTensor(tl.float32), MockTensor(tl.float32), 128)\r\nkwargs = dict(num_warps=4, sanitize_overflow=False)\r\n\r\nbackend = make_backend(TARGET)\r\nbinder = create_function_from_signature(kernel.signature, kernel.params, backend)\r\nbound, spec, opts = binder(*args, **kwargs)\r\nopts, sig, constexprs, attrs = kernel._pack_args(backend, kwargs, bound, spec, opts)\r\n\r\ntriton.compile(GluonASTSource(kernel, sig, constexprs, attrs), target=TARGET)  # boom\r\n```\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [x] This PR does not need a test because `the two existing tests for CoalescedLayout now run on AMD, which covers this path`.\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section.\r\n\r\n",
   "body_excerpt": "`ttgl.CoalescedLayout()` crashes the compiler on the AMD backend:\r\n\r\n```\r\npython: lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp:\r\n  TritonGPUDialect::toLinearLayout(...): Assertion `0 && \"unknown layout\"' failed.\r\n```\r\n\r\n#8604 added the layout along with `gluon-infer-coalesced-encodings`, the pass that resolves `#gluon.coalesced_encoding`, but registered it only in the NVIDIA `gluon_to_ttgir`. On AMD the encoding survives into `gluon-resolve-auto-encodings` and reaches TritonGPU code that can't handle it.\r\n\r\n### The layout it picks\r\n\r\n`CoalescedLayout` is defined as the layout the coalesce pass would have chosen, and `buildCoalescedEncoding` is shared with `Coalesce.cpp`.\r\n\r\nI compiled the same access pattern twice, once as a Triton kernel and once as a Gluon one. The encoding came out the same in all four cases I tried (1-D and 2-D, `cuda:90` and `hip:gfx942`). On gfx942 that is `sizePerThread = [1, 4], threadsPerWarp = [1, 64], warpsPerCTA = [4, 1], order = [1, 0]`.\r\n\r\n### Tests\r\n\r\nI ran the 239 distinct Gluon modules that `test_frontend.py` produces through the AMD `gluon_to_ttgir`, with and without this line.\r\n\r\nThe generated IR is unchanged if the code is not related to `CoalescedLayout`. Only 5 modules are changed. However they are also changed in NVIDIA pipeline without `gluon-infer-coalesced-encodings`. So this is behaviour AMD was missing.\r\n\r\nWhat I am worried is that compile time does go up. The pass builds `ModuleAxisInfoAnalysis`, so it runs even when there",
   "linked_issues": [
    8604
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Register the gluon-infer-coalesced-encodings pass in the AMD pipeline so ttgl.CoalescedLayout no longer crashes.",
-  "category": "hardware_specific",
+  "intent": "Fix AMD compiler crash on ttgl.CoalescedLayout by registering the gluon-infer-coalesced-encodings pass in the AMD gluon pipeline.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd/backend"
+   "third_party/amd"
   ],
   "touched_interfaces": [
-   "AMD backend compile pipeline"
+   "gluon-infer-coalesced-encodings"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0036",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:44Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 AMD 后端 gluon_to_ttgir 流水线中注册 gluon-infer-coalesced-encodings pass，修复 ttgl.CoalescedLayout 在 AMD 上导致编译器断言崩溃的问题。",
+  "changes": [
+   "在 third_party/amd/backend/compiler.py 中调用 passes.gluon.add_infer_coalesced_encodings(pm)，使 #gluon.coalesced_encoding 在 AMD 上被解析",
+   "调整 test_core.py 中依赖 CoalescedLayout 的测试，使其在 HIP 上也运行"
+  ],
+  "layers": [
+   "amd",
+   "gluon"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

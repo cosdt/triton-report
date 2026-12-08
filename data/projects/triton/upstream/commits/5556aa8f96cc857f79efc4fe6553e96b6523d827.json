@@ -43,24 +43,46 @@
  "body_excerpt": "FpSan computes cosine and sine as the real and imaginary parts of $z^x$\nfor $z=(-3+4i)/5$ and integer payload $x$. The square-and-multiply loop\ntracks both parts for one round per payload bit, even when the kernel\nuses only one result. [Original\nlowering](https://github.com/triton-lang/triton/pull/10005)\n\nGenerate the coefficients on the compiler host and emit Horner\nevaluation of $P(x^2)$ for cosine or $x Q(x^2)$ for sine. For FP32, $P$\nhas degree 8 and $Q$ has degree 7. A kernel using both can share $x^2$\nand evaluate the two payloads with 15 integer multiply-adds and two\nmultiplies.\n\n### Why the polynomials are exact\n\nLet $t=z+z^{-1}-2=-16/5$. Both components of $z^x$ satisfy\n$f(x+1)-2f(x)+f(x-1)=t f(x)$. By Pascal's identity, the binomial sums in\n`getTrigCoefficients` satisfy that recurrence with the same values at 0\nand 1. The term indexed by $k$ is an integer multiple of $t^k/2$ for\ncosine and of $(4/5)t^k$ for sine. These terms vanish modulo $2^w$ once\n$4k-1\\ge w$ and $4k+2\\ge w$, respectively.\n\nFactoring the surviving binomials gives polynomials in the Newton basis\nat consecutive squares. The pass cancels the powers of two in each\nfactorial before taking the modular inverse",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FPSan] Replace the sin/cos loop with exact integer polynomials",
+  "base": "main",
+  "merge_commit_sha": "5556aa8f96cc857f79efc4fe6553e96b6523d827",
   "labels": [],
+  "body": "FpSan computes cosine and sine as the real and imaginary parts of $z^x$ for $z=(-3+4i)/5$ and integer payload $x$. The square-and-multiply loop tracks both parts for one round per payload bit, even when the kernel uses only one result. [Original lowering](https://github.com/triton-lang/triton/pull/10005)\n\nGenerate the coefficients on the compiler host and emit Horner evaluation of $P(x^2)$ for cosine or $x Q(x^2)$ for sine. For FP32, $P$ has degree 8 and $Q$ has degree 7. A kernel using both can share $x^2$ and evaluate the two payloads with 15 integer multiply-adds and two multiplies.\n\n### Why the polynomials are exact\n\nLet $t=z+z^{-1}-2=-16/5$. Both components of $z^x$ satisfy $f(x+1)-2f(x)+f(x-1)=t f(x)$. By Pascal's identity, the binomial sums in `getTrigCoefficients` satisfy that recurrence with the same values at 0 and 1. The term indexed by $k$ is an integer multiple of $t^k/2$ for cosine and of $(4/5)t^k$ for sine. These terms vanish modulo $2^w$ once $4k-1\\ge w$ and $4k+2\\ge w$, respectively.\n\nFactoring the surviving binomials gives polynomials in the Newton basis at consecutive squares. The pass cancels the powers of two in each factorial before taking the modular inverse of its odd part, then expands the basis into powers of $x^2$. This reproduces the existing fingerprints at every input.\n\n### GB300 measurements\n\nI compiled the following kernel at `4256cd01d3` and with the patch, using `instrumentation_mode=\"fpsan\"`, four warps, `sm_103a` and `ptxas` 13.5.37.\n\n```python\n@triton.jit\ndef pair(X, S, C):\n    offsets = tl.program_id(0) * 128 + tl.arange(0, 128)\n    x = tl.load(X + offsets)\n    tl.store(S + offsets, tl.sin(x))\n    tl.store(C + offsets, tl.cos(x))\n```\n\n| Input | Dynamic SASS instructions | Registers/thread | Median time per launch | Speedup |\n|---|---:|---:|---:|---:|\n| FP32 | 531 → 62 | 13 → 11 | 21.86 → 5.04 µs | 4.34× |\n| FP64 | 2,575 → 258 | 24 → 16 | 110.81 → 11.78 µs | 9.41× |\n\nI counted instructions through `EXIT`, accounting for all trips of the shared baseline loop. I timed 1,048,576 elements on one GB300 with CUDA events around 128-launch CUDA graphs. I used the same buffers after warmup and alternated replay order over 80 pairs.\n\n### Validation\n\n- The new lit check fails on the baseline at `scf.for`. The local lit suite passed all 308 supported tests, with two plugin tests marked unsupported.\n- The Gluon tests compare FP32 and FP64 outputs against the complex square-and-multiply reference. The full `python/test/gluon/test_fpsan.py` run on GB300 had 258 passes, 118 skips and one expected failure.\n- I compared baseline and patched cubins on GB300. The outputs agreed bit-for-bit on 1,048,576 random inputs per width for FP32 and FP64 with sine alone, cosine alone, and both together. For a separate pass-level check I supplied `math.sin` and `math.cos` in TTIR and checked every FP8 E4M3FN and FP16 bit pattern.\n\n### New contributor declaration\n\n- [x] This change improves the generated code for instrumented kernels.\n- [x] I have described the motivation and implementation. [PR description guidelines](https://cbea.ms/git-commit/#why-not-how)\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n- [x] I have added lit and end-to-end tests.\n- [x] The lit test follows the minimal test guidelines. [MLIR testing guide](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices)\n",
   "body_excerpt": "FpSan computes cosine and sine as the real and imaginary parts of $z^x$ for $z=(-3+4i)/5$ and integer payload $x$. The square-and-multiply loop tracks both parts for one round per payload bit, even when the kernel uses only one result. [Original lowering](https://github.com/triton-lang/triton/pull/10005)\n\nGenerate the coefficients on the compiler host and emit Horner evaluation of $P(x^2)$ for cosine or $x Q(x^2)$ for sine. For FP32, $P$ has degree 8 and $Q$ has degree 7. A kernel using both can share $x^2$ and evaluate the two payloads with 15 integer multiply-adds and two multiplies.\n\n### Why the polynomials are exact\n\nLet $t=z+z^{-1}-2=-16/5$. Both components of $z^x$ satisfy $f(x+1)-2f(x)+f(x-1)=t f(x)$. By Pascal's identity, the binomial sums in `getTrigCoefficients` satisfy that recurrence with the same values at 0 and 1. The term indexed by $k$ is an integer multiple of $t^k/2$ for cosine and of $(4/5)t^k$ for sine. These terms vanish modulo $2^w$ once $4k-1\\ge w$ and $4k+2\\ge w$, respectively.\n\nFactoring the surviving binomials gives polynomials in the Newton basis at consecutive squares. The pass cancels the powers of two in each factorial before taking the modular inverse of its odd part, then expands the basis into powers of $x^2$. This reproduces the existing fingerprints at every input.\n\n### GB300 measurements\n\nI compiled the following kernel at `4256cd01d3` and with the patch, using `instrumentation_mode=\"fpsan\"`, four warps, `sm_103a` and `ptxas` 13.5.37.\n\n```p",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Replace FPSan's square-and-multiply sin/cos loop with host-generated integer polynomial (Horner) evaluation.",
-  "category": "improvement",
+  "intent": "Replaces the FPSan sin/cos square-and-multiply loop with host-generated exact integer polynomials evaluated via Horner's scheme.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
    "lib/Dialect/TritonInstrument",
-   "python/test",
-   "test/TritonGPU"
+   "test"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "other-FPSan",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:14Z"
+ "phase1_at": "2026-12-06T10:52:19Z",
+ "card": {
+  "summary": "FpSan 中将 sin/cos 的 square-and-multiply 循环替换为编译期生成的精确整数多项式（Horner 求值），大幅减少插桩开销。",
+  "changes": [
+   "在 FpSanitizer.cpp 中删除 FpSanCosSin 结构，新增 getTrigCoefficients 等函数在编译主机上生成多项式系数，并发射 P(x²)（cosine）与 x·Q(x²)（sine）的 Horner 求值。",
+   "利用 Newton 基展开与模逆运算保证多项式结果与原指纹逐位一致。",
+   "更新 test/TritonGPU/fpsan.mlir 与 python/test/gluon/test_fpsan.py 测试。"
+  ],
+  "layers": [
+   "instrument"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

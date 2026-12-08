@@ -37,27 +37,50 @@
  "body_excerpt": "Fixes #11071.\n\n`tl.topk` previously computed `_log2(k)` before validating `k`. Because\n`_log2` floors non-powers of two and returns zero for values at or below\none,\nvalues such as `0`, `-1`, and `3` could enter valid-looking code paths\nand\nproduce the wrong output size. A power-of-two `k` larger than the\nselected\ndimension was also allowed to proceed.\n\nThis adds compile-time checks requiring `k` to be positive, a power of\ntwo, and\nno larger than the selected dimension. The checks run before `_log2`, so\ninvalid values fail with a direct diagnostic. The `k=None` full-sort\npath and\nvalid `k` values are unchanged.\n\nThe public `tl.topk` documentation now states the complete constraint.\nCompile-only regression tests cover `k=0`, `k=-1`, `k=3`, and an\noversized\n`k=16`, together with valid boundary values `k=1` and `k=8`.\n\n## Regression proof\n\nThe before-fix behavior was reproduced at revision `c8305cccde`, and the\nrelevant `sort_impl` path is unchanged at this branch's base\n`56f47b51df09`:\n\n| `k` | Base behavior | Behavior with this change |\n|---:|---|---|\n| `0` | Returns the top-1 result | Compile-time assertion |\n| `-1` | Returns the top-1 result | Compile-time assertion |\n| `3` | Retur",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Reject invalid k values in tl.topk",
+  "base": "main",
+  "merge_commit_sha": "0ec30b25eeec3f954e9efea2b1647fc07463c33c",
   "labels": [],
+  "body": "Fixes #11071.\n\n`tl.topk` previously computed `_log2(k)` before validating `k`. Because\n`_log2` floors non-powers of two and returns zero for values at or below one,\nvalues such as `0`, `-1`, and `3` could enter valid-looking code paths and\nproduce the wrong output size. A power-of-two `k` larger than the selected\ndimension was also allowed to proceed.\n\nThis adds compile-time checks requiring `k` to be positive, a power of two, and\nno larger than the selected dimension. The checks run before `_log2`, so\ninvalid values fail with a direct diagnostic. The `k=None` full-sort path and\nvalid `k` values are unchanged.\n\nThe public `tl.topk` documentation now states the complete constraint.\nCompile-only regression tests cover `k=0`, `k=-1`, `k=3`, and an oversized\n`k=16`, together with valid boundary values `k=1` and `k=8`.\n\n## Regression proof\n\nThe before-fix behavior was reproduced at revision `c8305cccde`, and the\nrelevant `sort_impl` path is unchanged at this branch's base\n`56f47b51df09`:\n\n| `k` | Base behavior | Behavior with this change |\n|---:|---|---|\n| `0` | Returns the top-1 result | Compile-time assertion |\n| `-1` | Returns the top-1 result | Compile-time assertion |\n| `3` | Returns two elements | Compile-time assertion |\n| `16` with an 8-element axis | Proceeds with an oversized result | Compile-time assertion |\n| `1`, `8` | Compiles successfully | Compiles successfully |\n\nThe invalid-case test is designed to fail on that unchanged base path because\nno `CompileTimeAssertionFailure` is raised. It passes after the checks are\nplaced before `_log2(k)`.\n\n## Test plan\n\n```text\npytest -s --tb=short \\\n  python/test/unit/language/test_compile_only.py::test_topk_invalid_k \\\n  python/test/unit/language/test_compile_only.py::test_topk_valid_k\n\n6 passed\n```\n\n# New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n",
   "body_excerpt": "Fixes #11071.\n\n`tl.topk` previously computed `_log2(k)` before validating `k`. Because\n`_log2` floors non-powers of two and returns zero for values at or below one,\nvalues such as `0`, `-1`, and `3` could enter valid-looking code paths and\nproduce the wrong output size. A power-of-two `k` larger than the selected\ndimension was also allowed to proceed.\n\nThis adds compile-time checks requiring `k` to be positive, a power of two, and\nno larger than the selected dimension. The checks run before `_log2`, so\ninvalid values fail with a direct diagnostic. The `k=None` full-sort path and\nvalid `k` values are unchanged.\n\nThe public `tl.topk` documentation now states the complete constraint.\nCompile-only regression tests cover `k=0`, `k=-1`, `k=3`, and an oversized\n`k=16`, together with valid boundary values `k=1` and `k=8`.\n\n## Regression proof\n\nThe before-fix behavior was reproduced at revision `c8305cccde`, and the\nrelevant `sort_impl` path is unchanged at this branch's base\n`56f47b51df09`:\n\n| `k` | Base behavior | Behavior with this change |\n|---:|---|---|\n| `0` | Returns the top-1 result | Compile-time assertion |\n| `-1` | Returns the top-1 result | Compile-time assertion |\n| `3` | Returns two elements | Compile-time assertion |\n| `16` with an 8-element axis | Proceeds with an oversized result | Compile-time assertion |\n| `1`, `8` | Compiles successfully | Compiles successfully |\n\nThe invalid-case test is designed to fail on that unchanged base path because\nno `CompileTimeAssertion",
   "linked_issues": [
    11071
-  ]
+  ],
+  "closing_issues": [
+   11071
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Validate tl.topk k at compile time, rejecting non-power-of-two, non-positive, and oversized values.",
-  "category": "improvement",
+  "intent": "Rejects invalid k values (non-power-of-two, <=1, or exceeding the dimension) in tl.topk at compile time.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/language",
-   "python/test/unit/language"
+   "python/triton"
   ],
   "touched_interfaces": [
    "tl.topk"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0012",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:15Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 tl.topk 中 k 参数校验缺失的问题：此前在检查前先计算 _log2(k)，导致 0、-1、3 等非法值走有效路径产生错误输出。现在在 _log2 之前加入编译期断言。",
+  "changes": [
+   "在 python/triton/language/standard.py 的 tl.topk 中新增 core.static_assert 检查，要求 k 为正数、2 的幂且不超过所选维度大小。",
+   "更新 tl.topk 的 docstring 以说明完整的 k 约束，并新增覆盖 k=0、-1、3、16 及有效边界值 1、8 的仅编译回归测试。"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

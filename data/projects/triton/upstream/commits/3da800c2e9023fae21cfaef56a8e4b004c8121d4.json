@@ -37,14 +37,23 @@
  "body_excerpt": "When lowering a warp-pipeline stage (`ConvertWarpPipeline`), emit a\nscheduling barrier (`sched.barrier`) after every top-level memory op in\nthe stage, so the backend scheduler keeps the stage's memory ops in\nprogram order.\n\n## Motivation\n\nIn a warp-pipelined GEMM, a stage's `local_load`s (`ds_read`) feed an\nimminent MFMA, while the same stage also issues the next tile's\nglobal→LDS prefetch. The backend scheduler is free to reorder that\nmemory traffic — e.g. hoist the global→LDS copies ahead of the LDS reads\nthe MFMA depends on — which delays those reads. On gfx950 MXFP4 GEMMs\nthis shows up as `ds_read` stalls in the ATT trace.\n\n## Change\n\nIn `InlineWarpPipelineExecuteRegionPattern`, after each op in a stage\nthat reads or writes memory (detected via `MemoryEffectOpInterface`),\ninsert a `sched.barrier` with `SchedGroupMask::non_mem_non_sideeffect`.\nThat mask blocks memory ops from being scheduled across the barrier — so\nthe prefetch can't hoist ahead of the `ds_read` a following MFMA depends\non — while still letting compute (MFMA/ALU) schedule freely. It is a\nscheduling constraint only, not a memory fence, and applies to every\nstage unconditionally.\n\n## Test\n\n`test/TritonGPU/amd/amd-",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Warp-pipeline: keep each stage's memory ops in program order",
+  "base": "main",
+  "merge_commit_sha": "3da800c2e9023fae21cfaef56a8e4b004c8121d4",
   "labels": [],
+  "body": "When lowering a warp-pipeline stage (`ConvertWarpPipeline`), emit a scheduling barrier (`sched.barrier`) after every top-level memory op in the stage, so the backend scheduler keeps the stage's memory ops in program order. \r\n\r\n## Motivation\r\n\r\nIn a warp-pipelined GEMM, a stage's `local_load`s (`ds_read`) feed an imminent MFMA, while the same stage also issues the next tile's global→LDS prefetch. The backend scheduler is free to reorder that memory traffic — e.g. hoist the global→LDS copies ahead of the LDS reads the MFMA depends on — which delays those reads. On gfx950 MXFP4 GEMMs this shows up as `ds_read` stalls in the ATT trace.\r\n\r\n## Change\r\n\r\nIn `InlineWarpPipelineExecuteRegionPattern`, after each op in a stage that reads or writes memory (detected via `MemoryEffectOpInterface`), insert a `sched.barrier` with `SchedGroupMask::non_mem_non_sideeffect`. That mask blocks memory ops from being scheduled across the barrier — so the prefetch can't hoist ahead of the `ds_read` a following MFMA depends on — while still letting compute (MFMA/ALU) schedule freely. It is a scheduling constraint only, not a memory fence, and applies to every stage unconditionally.\r\n\r\n## Test\r\n\r\n`test/TritonGPU/amd/amd-convert-warp-pipeline.mlir` checks that a `sched.barrier` with the expected mask (`non_mem_non_sideeffect` for the per-mem-op barriers, `none` for the cluster barriers) follows each stage's top-level memory ops.\r\n",
   "body_excerpt": "When lowering a warp-pipeline stage (`ConvertWarpPipeline`), emit a scheduling barrier (`sched.barrier`) after every top-level memory op in the stage, so the backend scheduler keeps the stage's memory ops in program order. \r\n\r\n## Motivation\r\n\r\nIn a warp-pipelined GEMM, a stage's `local_load`s (`ds_read`) feed an imminent MFMA, while the same stage also issues the next tile's global→LDS prefetch. The backend scheduler is free to reorder that memory traffic — e.g. hoist the global→LDS copies ahead of the LDS reads the MFMA depends on — which delays those reads. On gfx950 MXFP4 GEMMs this shows up as `ds_read` stalls in the ATT trace.\r\n\r\n## Change\r\n\r\nIn `InlineWarpPipelineExecuteRegionPattern`, after each op in a stage that reads or writes memory (detected via `MemoryEffectOpInterface`), insert a `sched.barrier` with `SchedGroupMask::non_mem_non_sideeffect`. That mask blocks memory ops from being scheduled across the barrier — so the prefetch can't hoist ahead of the `ds_read` a following MFMA depends on — while still letting compute (MFMA/ALU) schedule freely. It is a scheduling constraint only, not a memory fence, and applies to every stage unconditionally.\r\n\r\n## Test\r\n\r\n`test/TritonGPU/amd/amd-convert-warp-pipeline.mlir` checks that a `sched.barrier` with the expected mask (`non_mem_non_sideeffect` for the per-mem-op barriers, `none` for the cluster barriers) follows each stage's top-level memory ops.\r\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Emits a scheduling barrier after each top-level memory op in a warp-pipeline stage so the AMD scheduler keeps the stage's memory ops in program order.",
-  "category": "hardware_specific",
+  "intent": "Emit sched.barrier after each top-level memory op in AMD warp-pipeline stage lowering to preserve program order.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
@@ -52,9 +61,23 @@
    "ConvertWarpPipeline"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0018",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:17Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "在 ConvertWarpPipeline lowering 中，于 warp-pipeline 每个阶段的顶层内存 op 之后插入 sched.barrier，防止后端调度器打乱阶段内内存操作的程序顺序。",
+  "changes": [
+   "在 ConvertWarpPipeline.cpp 的 InlineWarpPipelineExecuteRegionPattern 中新增 readsOrWritesMemory（基于 MemoryEffectOpInterface）检测。",
+   "对每个读写内存的 op 之后创建带 SchedGroupMask::non_mem_non_sideeffect 的 ROCDL::SchedBarrier，阻止全局→LDS 预取被提升到 ds_read 之前。",
+   "在 amd-convert-warp-pipeline.mlir 中添加检查每个阶段内存 op 后 sched.barrier 及其 mask 的 lit 测试。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

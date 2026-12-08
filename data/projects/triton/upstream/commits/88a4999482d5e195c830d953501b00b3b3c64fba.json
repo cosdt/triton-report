@@ -37,24 +37,45 @@
  "body_excerpt": "<!---\nThe core Triton is a small number of people, and we receive many PRs\n(thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the\nfollowing\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]`\nwith\n`[x]` to indicate you have done them.\n-->\n\nFix shared-memory address generation when a register basis classified as\nadditive overlaps another register basis retained in the outer XOR\noffset.\n\nThis issue was exposed by the following RDNA3 and RDNA3.5 Gluon\nfailures:\n\n\ntest_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout4-float16-32-32]\n\ntest_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout4-float16-64-64]\n\ntest_lowerings.py::test_convert_warp_local_layouts[dst_layout12-src_layout7-float16-32-32]\n\ntest_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout7-float16-64-64]\n\ntest_lowerings.py::test_convert_warp_local_layouts[dst_layout12-src_layout7-float16-64-64]\n\nactionAdditiveStrides previously checked register bases only against\naddress bits contributed by la",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Fix additive strides for overlapping register bases",
+  "base": "main",
+  "merge_commit_sha": "88a4999482d5e195c830d953501b00b3b3c64fba",
   "labels": [],
+  "body": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n Fix shared-memory address generation when a register basis classified as additive overlaps another register basis retained in the outer XOR offset.\r\n\r\n  This issue was exposed by the following RDNA3 and RDNA3.5 Gluon failures:\r\n\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout4-float16-32-32]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout4-float16-64-64]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout12-src_layout7-float16-32-32]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout7-float16-64-64]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout12-src_layout7-float16-64-64]\r\n\r\n  actionAdditiveStrides previously checked register bases only against address bits contributed by lanes, warps, blocks, and affine offsets.\r\n\r\n  A register basis could initially appear safe for addition but overlap another basis subsequently classified as part of the outer XOR offset. For the failing RDNA3 layout, the relevant register bases were 0x510 and 0x100:\r\n\r\n  0x510 & 0x100 = 0x100\r\n\r\n  The old classification could therefore transform:\r\n\r\n  (base XOR 0x510) XOR 0x100\r\n\r\n  into:\r\n\r\n  (base XOR 0x510) + 0x100\r\n\r\n  These expressions are not equivalent because the operands overlap:\r\n  \r\n  0x510 XOR 0x100 = 0x410\r\n  0x510 +   0x100 = 0x610\r\n\r\n  This produced incorrect LDS addresses.\r\n\r\nIn this fix I compute the transitive closure of non-additive register bases before partitioning them, starting with bits contributed by lanes, warps, blocks, and affine offsets and mark any overlapping register basis as non-additive then add all bits from that basis to the outer-address masks and repeat until no additional bases become non-additive.\r\n\r\n  This keeps overlapping register contributions in the outer XOR calculation while preserving the additive optimization for disjoint bases.\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
   "body_excerpt": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n Fix shared-memory address generation when a register basis classified as additive overlaps another register basis retained in the outer XOR offset.\r\n\r\n  This issue was exposed by the following RDNA3 and RDNA3.5 Gluon failures:\r\n\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout4-float16-32-32]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout4-float16-64-64]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout12-src_layout7-float16-32-32]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout11-src_layout7-float16-64-64]\r\n  test_lowerings.py::test_convert_warp_local_layouts[dst_layout12-src_layout7-float16-64-64]\r\n\r\n  actionAdditiveStrides previously checked register bases only against address bits contributed by lanes, warps, blocks, and affine offsets.\r\n\r\n  A register basis could initially appear safe for addition but overlap another basis subsequently classified as part of the outer XOR offset. For the failing RDNA3 layout, the relevant register bases were 0x510 and 0x100:\r\n\r\n ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fix additive-stride computation for layouts with overlapping register bases.",
-  "category": "improvement",
+  "intent": "Fixes AMD handling of additive strides when register bases overlap in layout utilities.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Tools"
   ],
-  "touched_interfaces": [
-   "LayoutUtils"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0009",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:52Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 AMD 后端共享内存地址生成中 additive stride 分类的问题：当某个 register basis 与另一个被归入外层 XOR offset 的 basis 重叠时，不能按加法处理。改动在 LayoutUtils.cpp 中通过计算非加性 basis 的传递闭包来修复。",
+  "changes": [
+   "修改 lib/Tools/LayoutUtils.cpp 的 actionAdditiveStrides：迭代计算非加性 register bases 的传递闭包，将与之重叠的 basis 也标记为非加性并把其位加入外层地址掩码",
+   "在 unittest/Dialect/TritonGPU/SwizzleTest.cpp 中为该重叠场景补充单元测试"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

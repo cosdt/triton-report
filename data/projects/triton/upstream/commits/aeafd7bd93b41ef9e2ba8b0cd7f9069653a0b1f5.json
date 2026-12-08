@@ -79,29 +79,49 @@
  "body_excerpt": "Lower a tl.const kernel pointer argument to the AMDGPU constant address\nspace (4) on the HIP backend, so uniform, read-only loads through it\nselect scalar s_load and remove the in-loop v_readfirstlane churn.\n\nThe motivating case is the gfx1250 MoE gather-index load: it's\nwave-uniform and read-only, but because other pointer args are written\nin the kernel, ISel can't prove the gather buffer is un-clobbered and\nfalls back to vector loads + v_readfirstlane. Marking the pointer\ntl.const lets the compiler treat it as invariant and issue s_load.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Map tl.const pointer args to constant address space",
+  "base": "main",
+  "merge_commit_sha": "aeafd7bd93b41ef9e2ba8b0cd7f9069653a0b1f5",
   "labels": [],
+  "body": "## Summary\r\n\r\n  Lower a tl.const kernel pointer argument to the AMDGPU constant address space (4) on the HIP backend, so uniform, read-only loads through it select scalar s_load and remove the in-loop v_readfirstlane churn.\r\n\r\n## Motivation\r\n\r\nThe motivating case is the gfx1250 MoE gather-index load: it's wave-uniform and read-only, but because other pointer args are written in the kernel, ISel can't prove the gather buffer is un-clobbered and falls back to vector loads + v_readfirstlane. Marking the pointer tl.const lets the compiler treat it as invariant and issue s_load.\r\n\r\n## Implementation\r\n\r\n  - Named pointer address space triton::PtrAddrSpace { Global, Constant } (dialect), mirrored by PointerAddressSpace in the frontend.\r\n  - ast_to_ttir (all targets): tag tl.const pointer args with Constant; addptr/splat/broadcast propagate it down the load chain.\r\n  - TypeConverter: common maps Constant → target global; AMD overrides it to `AMDGPUAS::CONSTANT_ADDRESS` so uniform loads select scalar s_load.\r\n  - ConvertToBufferOps: only convert Global-base accesses.\r\n\r\n\r\n\r\n##  Results\r\n\r\nByte identical with https://github.com/triton-lang/triton/pull/11092, in loop readfirstlane replaced with out-of-loop s_load.\r\n\r\n----\r\n\r\n ## Alternatives considered\r\n\r\n1. noalias param attribute (prior attempt): https://github.com/triton-lang/triton/pull/11092\r\n2. !invariant.load on the loads: mark loads through a tl.const pointer invariant. This keeps the pointer in addrspace 1 (no ABI/allocation issue), both reading the actual global buffer, and least exposure to LLVM internals (standard IR metadata, not alias-analysis inference)\r\n   - lowers to `s_load … nv` on AMD\r\n   - lowers to `ld.global.nc` on NVIDIA\r\n",
   "body_excerpt": "## Summary\r\n\r\n  Lower a tl.const kernel pointer argument to the AMDGPU constant address space (4) on the HIP backend, so uniform, read-only loads through it select scalar s_load and remove the in-loop v_readfirstlane churn.\r\n\r\n## Motivation\r\n\r\nThe motivating case is the gfx1250 MoE gather-index load: it's wave-uniform and read-only, but because other pointer args are written in the kernel, ISel can't prove the gather buffer is un-clobbered and falls back to vector loads + v_readfirstlane. Marking the pointer tl.const lets the compiler treat it as invariant and issue s_load.\r\n\r\n## Implementation\r\n\r\n  - Named pointer address space triton::PtrAddrSpace { Global, Constant } (dialect), mirrored by PointerAddressSpace in the frontend.\r\n  - ast_to_ttir (all targets): tag tl.const pointer args with Constant; addptr/splat/broadcast propagate it down the load chain.\r\n  - TypeConverter: common maps Constant → target global; AMD overrides it to `AMDGPUAS::CONSTANT_ADDRESS` so uniform loads select scalar s_load.\r\n  - ConvertToBufferOps: only convert Global-base accesses.\r\n\r\n\r\n\r\n##  Results\r\n\r\nByte identical with https://github.com/triton-lang/triton/pull/11092, in loop readfirstlane replaced with out-of-loop s_load.\r\n\r\n----\r\n\r\n ## Alternatives considered\r\n\r\n1. noalias param attribute (prior attempt): https://github.com/triton-lang/triton/pull/11092\r\n2. !invariant.load on the loads: mark loads through a tl.const pointer invariant. This keeps the pointer in addrspace 1 (no ABI/allocation is",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Lowers tl.const kernel pointer args to the AMDGPU constant address space on HIP so uniform read-only loads use scalar loads.",
-  "category": "hardware_specific",
+  "intent": "Lowers tl.const kernel pointer arguments to the AMDGPU constant address space so uniform read-only loads use s_load and avoid v_readfirstlane churn.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
+   "lib/Conversion",
    "third_party/amd",
-   "lib/Conversion/TritonGPUToLLVM",
-   "python/triton/language",
-   "third_party/proton"
+   "python/triton"
   ],
-  "touched_interfaces": [
-   "TypeConverter",
-   "TritonTypeEnums",
-   "core.py const pointer mapping"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0002",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0049",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 HIP 后端把 tl.const 指针参数 lower 到 AMDGPU 常量地址空间(4)，使 uniform 只读 load 可选用标量 s_load。",
+  "changes": [
+   "在 PtrAddrSpace 枚举中新增 Constant(4) 命名地址空间，前端 tl.const 指针参数在 ast_to_ttir 中被标记为 Constant 并沿 addptr/splat/broadcast 传播",
+   "AMD TypeConverter 将 Constant 映射到 AMDGPUAS::CONSTANT_ADDRESS，通用 converter 映射到 target global；Proton TargetInfo 同步更新",
+   "python/triton/_filecheck.py 的 run_filecheck_test 支持 args/kwargs，并新增 const_addrspace.mlir 与前端测试"
+  ],
+  "layers": [
+   "amd",
+   "ir",
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

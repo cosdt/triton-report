@@ -73,28 +73,50 @@
  "body_excerpt": "## Summary\n\nExtend the membar analysis so it can skip barriers between accesses to\ndifferent slots of a multi-buffered shared-memory allocation when the\ndynamic slot indices are provably different within one iteration of the\nenclosing region. Today the analysis conservatively assumes any two\naccesses to the same `ttg.local_alloc` alias, which inserts unnecessary\n`ttg.barrier local` ops between, e.g., a pipelined write at `(phase + 1)\n% N` and a read at `phase % N`.\n\n## What the analysis does\n\n- `AllocationSlice` now carries the `Value` produced as the operand of\n`ttg.memdesc_index`, plus an `isLoopCarried` bit.\n- `intersects()` short-circuits to \"disjoint\" when both slices have a\nbuffer-index value and those values are provably different under the\nSSA-identity invariant.\n- A new translation unit `lib/Analysis/BufferIndexAnalysis.cpp`\nimplements the decomposition. Its single public entry point is `bool\nareIndicesProvablyDifferent(Value, Value)`; `Membar.h` exposes only that\nsignature.\n- Decomposition recognizes:\n  - compile-time constants,\n  - `arith.addi` with a constant on either side,\n  - `arith.remsi x, N` with a positive constant modulus,\n- the pipeliner's `select(cmpi sge/slt ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Membar] Buffer-index disjointness analysis for multi-buffered shared memory",
+  "base": "main",
+  "merge_commit_sha": "b580312a0f9b8a1b972f7dca69634e4b8b372583",
   "labels": [],
+  "body": "## Summary\r\n\r\nExtend the membar analysis so it can skip barriers between accesses to different slots of a multi-buffered shared-memory allocation when the dynamic slot indices are provably different within one iteration of the enclosing region. Today the analysis conservatively assumes any two accesses to the same `ttg.local_alloc` alias, which inserts unnecessary `ttg.barrier local` ops between, e.g., a pipelined write at `(phase + 1) % N` and a read at `phase % N`.\r\n\r\n## What the analysis does\r\n\r\n- `AllocationSlice` now carries the `Value` produced as the operand of `ttg.memdesc_index`, plus an `isLoopCarried` bit.\r\n- `intersects()` short-circuits to \"disjoint\" when both slices have a buffer-index value and those values are provably different under the SSA-identity invariant.\r\n- A new translation unit `lib/Analysis/BufferIndexAnalysis.cpp` implements the decomposition. Its single public entry point is `bool areIndicesProvablyDifferent(Value, Value)`; `Membar.h` exposes only that signature.\r\n- Decomposition recognizes:\r\n  - compile-time constants,\r\n  - `arith.addi` with a constant on either side,\r\n  - `arith.remsi x, N` with a positive constant modulus,\r\n  - the pipeliner's `select(cmpi sge/slt (addi(base, 1), N), 0, addi(base, 1))` idiom, only when `C == 1` and `base` is provably in `[-1, N)` (constant-in-range, `remsi`-wrapped, or an `scf.for` iter_arg whose init is in range and whose yield-back is the same select). Other forms are left opaque.\r\n- Loop backedges are detected by a region-number rule in `visitTerminator` (successor region number ≤ terminator region number). Slices reaching a block via a backedge are tagged loop-carried via a new `BlockInfo::joinLoopCarried`, which disables the SSA-identity shortcut on them (so `scf.for`/`scf.while` iter_args don't incorrectly claim disjointness across iterations).\r\n\r\n## Soundness notes\r\n\r\n- The SSA-identity invariant (same `Value` ⇒ same runtime integer) only holds within one execution of the enclosing region, hence the loop-carried guard.\r\n- The `select/cmpi` pattern is the trickiest case: the wrap arm returns `0` rather than `(base + C) - N`, so matching it as `(base + C) % N` is only sound when `C == 1` and `base ∈ [-1, N)`. `isBaseProvablyBounded` verifies that.\r\n- Nested moduli `((x mod M) + 1) mod N` and `remsi` with non-positive / non-constant moduli are left opaque.\r\n\r\n## Test plan\r\n\r\nRegression coverage lives in `test/Analysis/test-membar.mlir` and `test/Conversion/amd/amdgpu_membar.mlir`:\r\n\r\n- Positive: `remsi`, constant indices, and the pipeliner `select/cmpi` idiom rooted at a well-formed `scf.for` iter_arg.\r\n- Negative: unbounded base, `C ≥ 2`, non-zero wrap arm, non-positive / dynamic / nested moduli, and the loop-carried cross-iteration hazard (disjoint within an iteration, barrier across the backedge).\r\n- AMD TDM-copy path: both a positive `remsi` case and a negative `select/cmpi` case post-`scf-to-cf`.",
   "body_excerpt": "## Summary\r\n\r\nExtend the membar analysis so it can skip barriers between accesses to different slots of a multi-buffered shared-memory allocation when the dynamic slot indices are provably different within one iteration of the enclosing region. Today the analysis conservatively assumes any two accesses to the same `ttg.local_alloc` alias, which inserts unnecessary `ttg.barrier local` ops between, e.g., a pipelined write at `(phase + 1) % N` and a read at `phase % N`.\r\n\r\n## What the analysis does\r\n\r\n- `AllocationSlice` now carries the `Value` produced as the operand of `ttg.memdesc_index`, plus an `isLoopCarried` bit.\r\n- `intersects()` short-circuits to \"disjoint\" when both slices have a buffer-index value and those values are provably different under the SSA-identity invariant.\r\n- A new translation unit `lib/Analysis/BufferIndexAnalysis.cpp` implements the decomposition. Its single public entry point is `bool areIndicesProvablyDifferent(Value, Value)`; `Membar.h` exposes only that signature.\r\n- Decomposition recognizes:\r\n  - compile-time constants,\r\n  - `arith.addi` with a constant on either side,\r\n  - `arith.remsi x, N` with a positive constant modulus,\r\n  - the pipeliner's `select(cmpi sge/slt (addi(base, 1), N), 0, addi(base, 1))` idiom, only when `C == 1` and `base` is provably in `[-1, N)` (constant-in-range, `remsi`-wrapped, or an `scf.for` iter_arg whose init is in range and whose yield-back is the same select). Other forms are left opaque.\r\n- Loop backedges are detect",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Extend membar analysis with a buffer-index analysis so barriers between provably disjoint slots of multi-buffered shared-memory allocations can be elided.",
-  "category": "perf",
+  "intent": "Extends membar analysis to skip redundant barriers between accesses to distinct slots of multi-buffered shared-memory allocations when slot indices are provably disjoint.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "lib/Analysis",
    "include/triton/Analysis",
-   "test/Analysis",
-   "test/Conversion"
+   "lib/Analysis"
   ],
   "touched_interfaces": [
    "BufferIndexAnalysis",
-   "Membar"
+   "MembarAnalysis"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0018",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0005",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:32Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "增强 membar 分析，使其能在可证明动态 slot 索引不同的情况下省略多缓冲共享内存分配之间不必要的 ttg.barrier local。",
+  "changes": [
+   "新增 BufferIndexAnalysis（lib/Analysis/BufferIndexAnalysis.cpp 与头文件），提供 areIndicesProvablyDifferent，可分解常量、常量偏移的 arith.addi、正常数模的 arith.remsi 以及 pipeliner 的 select/cmpi 回绕惯用法。",
+   "扩展 AllocationSlice 携带 ttg.memdesc_index 的缓冲索引表达式和 isLoopCarried 标记，MembarAnalysis 的 intersects() 在索引可证明不同时直接判为不相交。",
+   "在 Function 数据流框架中加入 updateSuccessor/updateExitState 钩子，通过回边检测和 BlockInfo::joinLoopCarried 禁止跨迭代的 SSA 相等性捷径，并补充 membar 与 AMD TDM-copy 的回归测试。"
+  ],
+  "layers": [
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -79,26 +79,49 @@
  "body_excerpt": "Replaces the old `dump_sched_dag` path with a scheduling DAG emitted\ndirectly from the MIR that `translate_to_mir` already dumps. The old\npath ran a second, independently-scheduled compilation and printed\n`-misched-print-dags` text that keyed instructions by register name,\nwhich is fragile across virtual-register\nrenumbering. The new path appends a per-region edge list after the\n`SCHEDULING DAG` marker in the MIR dump:\n\n```\n  region <bb>\n  node <pos> <def-reg|-> <opcode>\n  edge <src-pos> <dst-pos> <Type> <latency> [<reg>]\n```\n\nInstruction identity is `(bb, position)`, so the MIR dump and the DAG\nstay correlatable regardless of how vregs are numbered.\nData/Anti/Output/Memory/Barrier edges are kept; Artificial/Cluster are\ndropped.\n\n`DAGBuilder` is a thin wrapper over LLVM's `ScheduleDAGInstrs`. It runs\nas a `MachineFunctionPass` so `LiveIntervals` is available; that lets\n`buildSchedGraph` track lane masks and produce **subregister-precise**\ndependencies that match LLVM's own scheduler (without LI, subregister\ndefs/uses are over-approximated and the DAG gains spurious WAW/WAR\nedges).\n\nThe DAG is currently built by re-parsing the dumped MIR text. A\nsubsequent commit will build it from ",
  "pr_meta": {
   "is_pr": true,
+  "title": "Emit scheduling DAG as a (bb, position) edge list from translate_to_mir",
+  "base": "main",
+  "merge_commit_sha": "43f6091b348e3314b50fd0b47f2e5a9fb9b24d5e",
   "labels": [],
+  "body": "Replaces the old `dump_sched_dag` path with a scheduling DAG emitted directly from the MIR that `translate_to_mir` already dumps. The old path ran a second, independently-scheduled compilation and printed `-misched-print-dags` text that keyed instructions by register name, which is fragile across virtual-register\r\n  renumbering. The new path appends a per-region edge list after the `SCHEDULING DAG` marker in the MIR dump:\r\n\r\n```\r\n  region <bb>\r\n  node <pos> <def-reg|-> <opcode>\r\n  edge <src-pos> <dst-pos> <Type> <latency> [<reg>]\r\n```\r\n\r\nInstruction identity is `(bb, position)`, so the MIR dump and the DAG stay correlatable regardless of how vregs are numbered. Data/Anti/Output/Memory/Barrier edges are kept; Artificial/Cluster are dropped.\r\n\r\n`DAGBuilder` is a thin wrapper over LLVM's `ScheduleDAGInstrs`. It runs as a `MachineFunctionPass` so `LiveIntervals` is available; that lets `buildSchedGraph` track lane masks and produce **subregister-precise** dependencies that match LLVM's own scheduler (without LI, subregister defs/uses are over-approximated and the DAG gains spurious WAW/WAR edges).\r\n\r\nThe DAG is currently built by re-parsing the dumped MIR text. A subsequent commit will build it from the live pipeline `MachineFunction` instead, avoiding the re-parse round-trip and reusing the pipeline's `LiveIntervals`.",
   "body_excerpt": "Replaces the old `dump_sched_dag` path with a scheduling DAG emitted directly from the MIR that `translate_to_mir` already dumps. The old path ran a second, independently-scheduled compilation and printed `-misched-print-dags` text that keyed instructions by register name, which is fragile across virtual-register\r\n  renumbering. The new path appends a per-region edge list after the `SCHEDULING DAG` marker in the MIR dump:\r\n\r\n```\r\n  region <bb>\r\n  node <pos> <def-reg|-> <opcode>\r\n  edge <src-pos> <dst-pos> <Type> <latency> [<reg>]\r\n```\r\n\r\nInstruction identity is `(bb, position)`, so the MIR dump and the DAG stay correlatable regardless of how vregs are numbered. Data/Anti/Output/Memory/Barrier edges are kept; Artificial/Cluster are dropped.\r\n\r\n`DAGBuilder` is a thin wrapper over LLVM's `ScheduleDAGInstrs`. It runs as a `MachineFunctionPass` so `LiveIntervals` is available; that lets `buildSchedGraph` track lane masks and produce **subregister-precise** dependencies that match LLVM's own scheduler (without LI, subregister defs/uses are over-approximated and the DAG gains spurious WAW/WAR edges).\r\n\r\nThe DAG is currently built by re-parsing the dumped MIR text. A subsequent commit will build it from the live pipeline `MachineFunction` instead, avoiding the re-parse round-trip and reusing the pipeline's `LiveIntervals`.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Replaces the AMD dump_sched_dag path with a scheduling DAG emitted from the MIR that translate_to_mir already dumps, keyed per region rather than by register name.",
-  "category": "improvement",
+  "intent": "Replaces the dump_sched_dag debugging path with a scheduling DAG built directly from translate_to_mir output.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd",
-   "python/src",
-   "python/test"
+   "python/src"
   ],
   "touched_interfaces": [
    "translate_to_mir"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "other-amd",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0021",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:49Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "改进 AMD 后端 translate_to_mir 的编译流程，用从已 dump 的 MIR 直接生成的调度 DAG 取代旧的 dump_sched_dag 二次编译路径。",
+  "changes": [
+   "新增 third_party/amd/lib/Target/MIRDAG 下的 DAGBuilder（含 DAGBuilder.h/DAGBuilder.cpp 及 CMakeLists），基于 LLVM ScheduleDAGInstrs 以 MachineFunctionPass 方式构建子寄存器精确的调度 DAG，并输出按 (bb, position) 标识指令的边列表。",
+   "在 python/src/llvm.cc 中删除旧的 dumpSchedulingDAG 接口，改为调用 llvm::mir_dag::buildSchedulingDAGText 将 DAG 文本追加到 MIR dump。",
+   "移除 third_party/amd/backend/compiler.py 中对 dump_sched_dag 的调用，并新增 test_mir_stage.py 测试。"
+  ],
+  "layers": [
+   "amd",
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

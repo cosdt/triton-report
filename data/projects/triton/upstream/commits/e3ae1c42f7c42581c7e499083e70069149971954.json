@@ -91,14 +91,23 @@
  "body_excerpt": "LLVM command-line options are process-global and were mutated without\nsynchronization during concurrent codegen. LLD could also reset the\nregistry while another compilation was using it.\n\nMove AMD expert scheduling to a per-function attribute.\n\nGuard what remains with a registry lock (ScopedLLVMOptions and\nExclusiveLLVMOptionAccess in TritonTools). The registry holds one\noverride set at a time: pipeline runs requesting identical sets share\nit and run in parallel, a run requesting a different set (including th\ndefaults) waits for the previous users, and LLD takes exclusive access\nso it can no longer reset options during a compilation. Every LLVM\npipeline run now happensn inside a scope, overrides are restored\nexactly when the last user leaves, and a forked child starts from a\nclean registry.\n\nUse consistent option sets across optimization and codegen, handle\nforked children, and add concurrent AMD and NVIDIA tests.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[BACKEND] Make LLVM command-line option usage thread-safe",
+  "base": "main",
+  "merge_commit_sha": "e3ae1c42f7c42581c7e499083e70069149971954",
   "labels": [],
+  "body": "LLVM command-line options are process-global and were mutated without\r\nsynchronization during concurrent codegen. LLD could also reset the\r\nregistry while another compilation was using it.\r\n\r\nMove AMD expert scheduling to a per-function attribute.\r\n\r\nGuard what remains with a registry lock (ScopedLLVMOptions and\r\nExclusiveLLVMOptionAccess in TritonTools). The registry holds one override\r\nset at a time: pipeline runs requesting identical sets share it and run in\r\nparallel, a run requesting a different set (including the defaults) waits\r\nfor the previous users, and LLD takes exclusive access so it can no longer\r\nreset options during a compilation. Every LLVM pipeline run now happens\r\ninside a scope, overrides are restored exactly when the last user leaves,\r\nand a forked child starts from a clean registry.\r\n\r\nUse consistent option sets across optimization and codegen, handle\r\nforked children, and add concurrent AMD and NVIDIA tests.\r\n",
   "body_excerpt": "LLVM command-line options are process-global and were mutated without\r\nsynchronization during concurrent codegen. LLD could also reset the\r\nregistry while another compilation was using it.\r\n\r\nMove AMD expert scheduling to a per-function attribute.\r\n\r\nGuard what remains with a registry lock (ScopedLLVMOptions and\r\nExclusiveLLVMOptionAccess in TritonTools). The registry holds one override\r\nset at a time: pipeline runs requesting identical sets share it and run in\r\nparallel, a run requesting a different set (including the defaults) waits\r\nfor the previous users, and LLD takes exclusive access so it can no longer\r\nreset options during a compilation. Every LLVM pipeline run now happens\r\ninside a scope, overrides are restored exactly when the last user leaves,\r\nand a forked child starts from a clean registry.\r\n\r\nUse consistent option sets across optimization and codegen, handle\r\nforked children, and add concurrent AMD and NVIDIA tests.\r\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Make LLVM command-line option mutation thread-safe via a registry lock and move AMD expert scheduling to a per-function attribute.",
-  "category": "refactor",
+  "intent": "Make LLVM command-line option usage thread-safe with ScopedLLVMOptions/ExclusiveLLVMOptionAccess guards and move AMD expert scheduling to a per-function attribute.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": true,
   "touched_modules": [
    "include/triton/Tools",
    "lib/Tools",
@@ -108,13 +117,28 @@
   ],
   "touched_interfaces": [
    "ScopedLLVMOptions",
-   "ExclusiveLLVMOptionAccess",
-   "backend compiler options"
+   "ExclusiveLLVMOptionAccess"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
- "feature_id": "other-backend",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0047",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:44Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "使 LLVM 命令行选项的使用线程安全：新增带注册表锁的 ScopedLLVMOptions 与 ExclusiveLLVMOptionAccess，LLD 链接获取独占访问，并把剩余的全局选项改动收敛到一次 pipeline 运行的 scope 内。涉及 TritonTools、NVIDIA/AMD 后端 compiler 与绑定。",
+  "changes": [
+   "新增 include/triton/Tools/LLVMOptions.h 与 lib/Tools/LLVMOptions.cpp，实现 ScopedLLVMOptions/ExclusiveLLVMOptionAccess 及带互斥锁、条件变量、用户计数的全局 Registry。",
+   "NVIDIA 侧移除 triton_nvidia.cc 的 set_short_ptr，改由 compiler.py 的 get_llvm_flags 返回 nvptx-mad-wide-opt/nvptx-short-ptr 并传入 attach_datalayout 等调用。",
+   "AMD 侧新增 get_llvm_flags（gfx942/gfx950 用 amdgpu-use-amdgpu-trackers），expert scheduling 改为 per-function attribute，link_hsaco 内部持有 ExclusiveLLVMOptionAccess。"
+  ],
+  "layers": [
+   "build",
+   "nvidia",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

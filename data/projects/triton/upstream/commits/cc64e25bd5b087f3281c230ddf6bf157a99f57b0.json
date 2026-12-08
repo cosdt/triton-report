@@ -67,30 +67,58 @@
  "body_excerpt": "ConSan-instrumented NVIDIA kernels can contain hundreds of identical\nterminal `__assertfail` blocks after LLVM optimization. Share terminal\nblocks only when the complete assertion calls, ABI, debug locations, and\nterminal behavior match. Preserve every original check and distinct\ndiagnostic. Enable the pass only for CUDA ConSan compilation.\n\nGB300, eight representative numerical cases, two fresh-cache runs per\ncompiler against main (alternating order after first-use\ninitialization):\n- Mean cold test time: 4.969 → 4.612 s (7.17% faster).\n- ConSan compilation, total over 11 instrumented kernels: 26.718 →\n23.930 s (10.43% faster).\n- All compilation, 47 kernels: 34.039 → 31.225 s (8.27% faster).\n- All 32 numerical cases passed; each run compiled the same 47 kernels,\nincluding 11 with ConSan. Two runs per arm are an estimate, not a\nstatistical confidence bound.\n\nHistorical isolated GPU replay on an older base: 37.329 → 37.390 ms for\n17 ConSan launches (effectively flat, +0.16%; two measured replays after\none warmup). Fresh paired measurements above cover cold tests and\ncompilation, not GPU events.\n\nValidation: native `make`; `lit -v test/LLVMIR/break-phi-struct.ll`\n(passed). The regress",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Share identical terminal ConSan assertion reports",
+  "base": "main",
+  "merge_commit_sha": "cc64e25bd5b087f3281c230ddf6bf157a99f57b0",
   "labels": [],
+  "body": "ConSan-instrumented NVIDIA kernels can contain hundreds of identical terminal `__assertfail` blocks after LLVM optimization. Share terminal blocks only when the complete assertion calls, ABI, debug locations, and terminal behavior match. Preserve every original check and distinct diagnostic. Enable the pass only for CUDA ConSan compilation.\n\nGB300, eight representative numerical cases, two fresh-cache runs per compiler against main (alternating order after first-use initialization):\n- Mean cold test time: 4.969 → 4.612 s (7.17% faster).\n- ConSan compilation, total over 11 instrumented kernels: 26.718 → 23.930 s (10.43% faster).\n- All compilation, 47 kernels: 34.039 → 31.225 s (8.27% faster).\n- All 32 numerical cases passed; each run compiled the same 47 kernels, including 11 with ConSan. Two runs per arm are an estimate, not a statistical confidence bound.\n\nHistorical isolated GPU replay on an older base: 37.329 → 37.390 ms for 17 ConSan launches (effectively flat, +0.16%; two measured replays after one warmup). Fresh paired measurements above cover cold tests and compilation, not GPU events.\n\nValidation: native `make`; `lit -v test/LLVMIR/break-phi-struct.ll` (passed). The regression checks sharing, distinct diagnostics, observable effects, and distinct debug locations. Full stacked ConSan diagnostic suite on GB300: 504 passed, 75 skipped.\n\nActive review and landing order: this PR → #12795 (concurrent file-cache builds) → #12796 (single-CTA shadow locks). #12795 and #12796 are independent siblings based directly on this PR.\n\n#12793 (liveness analysis) and #12794 (masked tracking stores) are on hold and are not part of the active landing stack.",
   "body_excerpt": "ConSan-instrumented NVIDIA kernels can contain hundreds of identical terminal `__assertfail` blocks after LLVM optimization. Share terminal blocks only when the complete assertion calls, ABI, debug locations, and terminal behavior match. Preserve every original check and distinct diagnostic. Enable the pass only for CUDA ConSan compilation.\n\nGB300, eight representative numerical cases, two fresh-cache runs per compiler against main (alternating order after first-use initialization):\n- Mean cold test time: 4.969 → 4.612 s (7.17% faster).\n- ConSan compilation, total over 11 instrumented kernels: 26.718 → 23.930 s (10.43% faster).\n- All compilation, 47 kernels: 34.039 → 31.225 s (8.27% faster).\n- All 32 numerical cases passed; each run compiled the same 47 kernels, including 11 with ConSan. Two runs per arm are an estimate, not a statistical confidence bound.\n\nHistorical isolated GPU replay on an older base: 37.329 → 37.390 ms for 17 ConSan launches (effectively flat, +0.16%; two measured replays after one warmup). Fresh paired measurements above cover cold tests and compilation, not GPU events.\n\nValidation: native `make`; `lit -v test/LLVMIR/break-phi-struct.ll` (passed). The regression checks sharing, distinct diagnostics, observable effects, and distinct debug locations. Full stacked ConSan diagnostic suite on GB300: 504 passed, 75 skipped.\n\nActive review and landing order: this PR → #12795 (concurrent file-cache builds) → #12796 (single-CTA shadow locks). #12795 and #12796 a",
   "linked_issues": [
    12793,
    12794,
    12795,
    12796
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds an LLVM pass that merges identical terminal ConSan assertion blocks in NVIDIA kernels and enables it only for CUDA ConSan compilation.",
-  "category": "improvement",
+  "intent": "Adds an LLVM pass that merges identical terminal NVPTX assertion blocks in ConSan-instrumented kernels, shrinking code size while preserving diagnostics.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
    "lib/Target/LLVMIR",
-   "third_party/nvidia/backend",
+   "bin",
    "python/src",
-   "bin"
+   "third_party/nvidia"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "LLVMPasses.h",
+   "LLVMIRMergeNVPTXAssertBlocks pass",
+   "triton-llvm-opt tool"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0004",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:05Z"
+ "phase1_at": "2026-12-06T10:51:59Z",
+ "card": {
+  "summary": "新增 MergeNVPTXAssertBlocksPass，在 CUDA ConSan 编译中合并完全相同的终端 __assertfail 块，减少 ConSan 插桩后大量重复断言块，编译时间约降低 10%。",
+  "changes": [
+   "在 lib/Target/LLVMIR 新增 LLVMIRMergeNVPTXAssertBlocks.cpp 实现 MergeNVPTXAssertBlocksPass，仅在函数存在不返回的 __assertfail 声明时，对断言调用、ABI、debug location 与终端行为完全一致的块进行共享，并加入 LLVMPasses.h 与 CMakeLists。",
+   "在 python/src/llvm.cc 的 pipeline 构建接口与 bin/triton-llvm-opt.cpp 中新增 merge_nvptx_assert_blocks 选项以接入该 pass。",
+   "third_party/nvidia/backend/compiler.py 在 consan 启用时设置 merge_nvptx_assert_blocks=True，并新增 test/LLVMIR/break-phi-struct.ll 回归测试。"
+  ],
+  "layers": [
+   "instrument",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

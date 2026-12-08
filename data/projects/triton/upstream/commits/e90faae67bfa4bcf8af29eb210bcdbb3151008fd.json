@@ -31,24 +31,51 @@
  "body_excerpt": "### Description\n\nThe `LayoutRematerialization` class in `RemoveLayoutConversions.cpp` had\nthree hoist driver methods — `hoistConvertOnTopOfExtOrBroadcast`,\n`hoistConvertIntoConditionals`, and `hoistConvertDotOperand` — whose\nbodies were byte-for-byte identical except for which per-op hoist\nroutine they called. This duplication was flagged by a long standing\nin-code TODO and made the drivers error-prone to keep in sync.\n\nThis PR extracts the shared \"walk every `ConvertLayoutOp`, try to hoist\nit, and record it for reuse on failure\" loop into a single\n`runHoistConvertPass` helper that takes the varying per-op step as a\ncallback, reducing each driver to a thin wrapper. The now-unused\n`convertOps` local in `hoistConvert` is removed.\n\nEach hoist pass keeps its own `LayoutRematerialization` instance. The\nissue's third bullet suggested sharing one instance across the three\npasses so `rematMapping` carries between them; that was tried and\nreverted, because it is not a safe cleanup. `runHoistConvertPass`\nrecords each convert it fails to hoist as `src -> convert result`, a\nlater pass is free to erase that convert, and `updateRematMapping` only\nfixes up entries whose *key* is in the replacemen",
  "pr_meta": {
   "is_pr": true,
+  "title": "[tritongpu] Deduplicate the three hoistConvert*() driver functions in RemoveLayoutConversions",
+  "base": "main",
+  "merge_commit_sha": "e90faae67bfa4bcf8af29eb210bcdbb3151008fd",
   "labels": [],
+  "body": "### Description\n\nThe `LayoutRematerialization` class in `RemoveLayoutConversions.cpp` had three hoist driver methods — `hoistConvertOnTopOfExtOrBroadcast`, `hoistConvertIntoConditionals`, and `hoistConvertDotOperand` — whose bodies were byte-for-byte identical except for which per-op hoist routine they called. This duplication was flagged by a long standing in-code TODO and made the drivers error-prone to keep in sync.\n\nThis PR extracts the shared \"walk every `ConvertLayoutOp`, try to hoist it, and record it for reuse on failure\" loop into a single `runHoistConvertPass` helper that takes the varying per-op step as a callback, reducing each driver to a thin wrapper. The now-unused `convertOps` local in `hoistConvert` is removed.\n\nEach hoist pass keeps its own `LayoutRematerialization` instance. The issue's third bullet suggested sharing one instance across the three passes so `rematMapping` carries between them; that was tried and reverted, because it is not a safe cleanup. `runHoistConvertPass` records each convert it fails to hoist as `src -> convert result`, a later pass is free to erase that convert, and `updateRematMapping` only fixes up entries whose *key* is in the replacement batch — so a mapped value pointing at erased IR survives and trips the `live.contains(remat)` assertion in `~LayoutRematerialization`. This is exactly the hazard the comment on `rematMapping` warns about: a value is only safe to store if it outlives the map, which held while each pass owned its own map. Making the state shareable needs erase-time bookkeeping (an op-erase listener, or reverse indexing in `updateRematMapping`) and would change pass output, so it belongs in its own PR.\n\nThe change is behavior-preserving: with an assertions-enabled build, `tritongpu-remove-layout-conversions` produces byte-for-byte identical output to `main` on every `test/TritonGPU` lit input the pass accepts standalone (128/128), and the lit suite passes (290 passed, 2 unsupported).\n\nResolves #11290.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n  - [x] This PR does not need a test because it is a behavior-preserving\n    refactor; the existing `test/TritonGPU/remove-layout-conversions-*.mlir` and\n    `combine.mlir` lit tests already exercise all three hoist drivers, and the\n    pass output was verified byte-for-byte identical to `main`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these best practices.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
   "body_excerpt": "### Description\n\nThe `LayoutRematerialization` class in `RemoveLayoutConversions.cpp` had three hoist driver methods — `hoistConvertOnTopOfExtOrBroadcast`, `hoistConvertIntoConditionals`, and `hoistConvertDotOperand` — whose bodies were byte-for-byte identical except for which per-op hoist routine they called. This duplication was flagged by a long standing in-code TODO and made the drivers error-prone to keep in sync.\n\nThis PR extracts the shared \"walk every `ConvertLayoutOp`, try to hoist it, and record it for reuse on failure\" loop into a single `runHoistConvertPass` helper that takes the varying per-op step as a callback, reducing each driver to a thin wrapper. The now-unused `convertOps` local in `hoistConvert` is removed.\n\nEach hoist pass keeps its own `LayoutRematerialization` instance. The issue's third bullet suggested sharing one instance across the three passes so `rematMapping` carries between them; that was tried and reverted, because it is not a safe cleanup. `runHoistConvertPass` records each convert it fails to hoist as `src -> convert result`, a later pass is free to erase that convert, and `updateRematMapping` only fixes up entries whose *key* is in the replacement batch — so a mapped value pointing at erased IR survives and trips the `live.contains(remat)` assertion in `~LayoutRematerialization`. This is exactly the hazard the comment on `rematMapping` warns about: a value is only safe to store if it outlives the map, which held while each pass owned its ow",
   "linked_issues": [
    11290
-  ]
+  ],
+  "closing_issues": [
+   11290
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Merges the three identical hoistConvert* driver functions in RemoveLayoutConversions into a single parameterized driver.",
-  "category": "refactor",
+  "intent": "Deduplicate three identical hoistConvert* driver functions in RemoveLayoutConversions into a single driver parameterized by the per-op hoist routine.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonGPU/Transforms"
+   "lib/Dialect/TritonGPU"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "LayoutRematerialization"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.8.0..v3.9.0-0007",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:49Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "重构 RemoveLayoutConversions.cpp 中 LayoutRematerialization 的三个 hoist 驱动函数，消除重复代码，行为保持不变。",
+  "changes": [
+   "新增 runHoistConvertPass 辅助函数，接收每步 hoist 回调，封装遍历 ConvertLayoutOp 并尝试提升的公共循环",
+   "将 hoistConvertOnTopOfExtOrBroadcast、hoistConvertIntoConditionals、hoistConvertDotOperand 改为调用该辅助函数的薄封装",
+   "删除 hoistConvert 中不再使用的 convertOps 局部变量"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

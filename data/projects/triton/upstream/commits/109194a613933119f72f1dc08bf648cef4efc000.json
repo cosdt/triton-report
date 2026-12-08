@@ -73,27 +73,49 @@
  "body_excerpt": "Strided-to-device FP4 layout conversion currently allocates canonical\nstorage before producing the final encoding. This adds a full-sized\nbuffer and extra copies.\n\nAdd destination dispatch for direct conversion from strided FP4 storage.\nHopper combines repacking, padding, permutation and bit encoding in one\nkernel. Blackwell writes the final allocation through the existing\nrepacking/shuffle code. Other conversions keep their existing paths;\nCPU/meta tensors and unsupported forward packing use the reference\nimplementation.\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and\nlogical shape `(16, 4096, 4096)`; the output is 128 MiB. Packing is the\n`StridedLayout` major dimension; Hopper uses `mma_version=3`, and\nshuffled Blackwell uses `block_k=128, block_n=256`. Build the source on\nCPU, then copy only that storage to CUDA.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup |\nPeak MiB, base → PR |\n|---|---:|---:|---:|---:|---:|---:|\n| H100 / Hopper | -1 | -1 | 0.830 | 0.132 | 6.29× | 256.0 → 128.0 |\n| H100 / Hopper | -1 | -2 | 3.350 | 0.164 | 20.45× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -1 | 2.338 | 0.166 | 14.06× | 256.0 → 128.0 |\n|",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] Fuse forward FP4 layout conversion",
+  "base": "main",
+  "merge_commit_sha": "109194a613933119f72f1dc08bf648cef4efc000",
   "labels": [],
+  "body": "Strided-to-device FP4 layout conversion currently allocates canonical storage before producing the final encoding. This adds a full-sized buffer and extra copies.\n\nAdd destination dispatch for direct conversion from strided FP4 storage. Hopper combines repacking, padding, permutation and bit encoding in one kernel. Blackwell writes the final allocation through the existing repacking/shuffle code. Other conversions keep their existing paths; CPU/meta tensors and unsupported forward packing use the reference implementation.\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and logical shape `(16, 4096, 4096)`; the output is 128 MiB. Packing is the `StridedLayout` major dimension; Hopper uses `mma_version=3`, and shuffled Blackwell uses `block_k=128, block_n=256`. Build the source on CPU, then copy only that storage to CUDA.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup | Peak MiB, base → PR |\n|---|---:|---:|---:|---:|---:|---:|\n| H100 / Hopper | -1 | -1 | 0.830 | 0.132 | 6.29× | 256.0 → 128.0 |\n| H100 / Hopper | -1 | -2 | 3.350 | 0.164 | 20.45× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -1 | 2.338 | 0.166 | 14.06× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -2 | 4.862 | 0.135 | 36.07× | 256.0 → 128.0 |\n| GB300 / Blackwell | — | -1 | 1.564 | 1.545 | 1.01× | 256.0 → 128.0 |\n| GB300 / Blackwell | — | -2 | 3.006 | 0.073 | 41.37× | 256.0 → 128.0 |\n| GB300 / Blackwell shuffled | — | -1 | 0.132 | 0.102 | 1.30× | 256.0 → 128.0 |\n| GB300 / Blackwell shuffled | — | -2 | 1.600 | 0.080 | 19.93× | 256.0 → 128.0 |\n\nThe default Blackwell row-packed case is essentially unchanged in latency; it still halves peak allocation. Smaller controls at `(4, 1024, 1024)` and `(2, 130, 66)` change latency by -85.5% to -12.6% (two balanced rounds each).\n\nWith the CUDA allocator capped at 192 MiB above the resident input, all eight baseline cases OOM and all eight PR cases succeed. After warmup and `empty_cache()`, set `set_per_process_memory_fraction((resident_allocated + 192 * 2**20) / total_memory)`; restore the limit after each probe.\n\nTimes measure the warm public `convert_layout(source, destination)` call, including allocation and synchronization but excluding output destruction. Each main-table value is the median of four fresh-process medians: 25 calls after five warmups, alternating baseline/PR order. For peak allocation, release prior outputs, synchronize, empty the cache, record `memory_allocated()` and reset peak stats; report `max_memory_allocated() - resident_allocated`. This includes the output and intermediates, not the input. Byte equality against CPU references and output metadata are checked outside timing; unspecified Blackwell padding is excluded. These are conversion measurements, not matmul or cold-compilation results.\n\nMeasured against [[AMD][LAYOUTS] Refine segment computation to support DS_READ_B128](https://github.com/triton-lang/triton/commit/0699c93421aaa077667280f69c5dfef68ac629bd), using Python 3.12, a build based on PyTorch 2.11, and CUDA 13.0. Both revisions use the same compiler from [[NVIDIA] Snapshot synthetic cluster-barrier counters before rendezvous](https://github.com/triton-lang/triton/commit/b3762cc612ff2925d9a81308513b91ff89bac636). Measured PR head: [[KERNELS] Preserve FP4 conversion compile warmup](https://github.com/triton-lang/triton/commit/4bd15e987e393e6e589a6b627c011734e03c13b3).\n\nValidation on H100 and GB300: 1,097 tests passed per GPU setup, plus 180 cases under Compute Sanitizer memcheck with no errors. Coverage includes both packing axes, Hopper MMA versions, batches, tails, stepped inputs, nonzero storage offsets, empty shapes, CPU/meta tensors and a non-current CUDA device. Separate large-address checks cover source offsets above 4 GiB and outputs above 2 GiB. All 18 forward allocation checks fail on the baseline and pass with this change. Compile warmup captures and executes all 100 conversion cases with zero misses on both GPU families.\n\n| LoC | Added | Removed | Net |\n|---|---:|---:|---:|\n| Tests | +96 | -26 | +70 |\n| Non-tests | +95 | -1 | +94 |\n| All | +191 | -27 | +164 |\n\n## Reviewer's guide\n\n- `python/triton_kernels/triton_kernels/tensor_details/layout_details/`: destination dispatch, strided eligibility checks and direct Hopper/Blackwell conversion paths.\n- `python/triton_kernels/tests/`: extend the existing conversion matrices and peak-allocation checks, including reference/meta fallbacks.\n",
   "body_excerpt": "Strided-to-device FP4 layout conversion currently allocates canonical storage before producing the final encoding. This adds a full-sized buffer and extra copies.\n\nAdd destination dispatch for direct conversion from strided FP4 storage. Hopper combines repacking, padding, permutation and bit encoding in one kernel. Blackwell writes the final allocation through the existing repacking/shuffle code. Other conversions keep their existing paths; CPU/meta tensors and unsupported forward packing use the reference implementation.\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and logical shape `(16, 4096, 4096)`; the output is 128 MiB. Packing is the `StridedLayout` major dimension; Hopper uses `mma_version=3`, and shuffled Blackwell uses `block_k=128, block_n=256`. Build the source on CPU, then copy only that storage to CUDA.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup | Peak MiB, base → PR |\n|---|---:|---:|---:|---:|---:|---:|\n| H100 / Hopper | -1 | -1 | 0.830 | 0.132 | 6.29× | 256.0 → 128.0 |\n| H100 / Hopper | -1 | -2 | 3.350 | 0.164 | 20.45× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -1 | 2.338 | 0.166 | 14.06× | 256.0 → 128.0 |\n| H100 / Hopper | -2 | -2 | 4.862 | 0.135 | 36.07× | 256.0 → 128.0 |\n| GB300 / Blackwell | — | -1 | 1.564 | 1.545 | 1.01× | 256.0 → 128.0 |\n| GB300 / Blackwell | — | -2 | 3.006 | 0.073 | 41.37× | 256.0 → 128.0 |\n| GB300 / Blackwell shuffled | — | -1 | 0.132 | 0.102 | 1.30× | 256.0 → 128.0 |\n| GB300 /",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds destination dispatch so strided FP4 tensors convert directly into Hopper/Blackwell layout encodings, avoiding intermediate canonical buffers and copies.",
-  "category": "improvement",
+  "intent": "Fuses FP4 layout conversion in triton_kernels so strided-to-device conversions write directly into the final encoding, avoiding full-sized intermediate buffers and extra copies on Hopper and Blackwell.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
   "touched_interfaces": [
-   "strided",
-   "hopper_value",
-   "blackwell_value",
-   "LayoutDetails"
+   "layout_details.strided",
+   "layout_details.hopper_value",
+   "layout_details.blackwell_value"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:15Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 triton_kernels 中融合正向 FP4 布局转换，使 strided FP4 存储可直接转换到 Hopper/Blackwell 目标布局，避免中间 canonical 缓冲。",
+  "changes": [
+   "在 LayoutTransformation 基类中新增 _convert_data_from() 分发入口，改由 destination 处理转换。",
+   "为 hopper_value、blackwell_value、blackwell_value_shuffled 新增直接的 strided-to-device FP4 转换路径（Hopper 新增融合 kernel _swizzle_from_strided_kernel）。",
+   "在 strided.py 中新增 _can_convert_fp4() 判定直接转换是否可行，并扩展 test_tensor 等测试与峰值分配检查。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

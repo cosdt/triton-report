@@ -37,27 +37,52 @@
  "body_excerpt": "This patch tries to address several issues identified in recent PRs\n(#11232, #11305, #11330) by rewriting the pattern matching conditions.\nExcluding lit-tests this is a net reduction in code size.\n\nThe main structural change (in addition to the `getReductionOp` and\nmulti-operand cleanup in #11330) is to factor the partern matching part\ninto a pure function that traces the accumulator first (vs reduce first\nin upstream), and iterate over (loop, argIdx) to match & rewrite. Most\nchanges lives in the pattern matcher, with the rewrite machinery mostly\nuntouched beyond some cleanups & mechanical changes. In addition to\nmaking bug fixes easier to write - the loop arg first approach makes it\nexplicit from the code that multiple independent accumulators in the\nsame loop can be transformed correctly - which is pre-existing behaviour\nbut untested.\n\nAddressing the bugs in the matcher allows us to safely relax the gate\nthat requires the `reduce` source to be defined in a `load` (headline\noptimisation for #11305): the only correctness condition needed here is\nthat the reduce cannot depend on anything being transformed in the pass:\nthis is guaranteed by requiring the reduce and the accumulator(as",
  "pr_meta": {
   "is_pr": true,
+  "title": "[OptimizeThreadLocality] Rewrite the pattern matcher on the reduce path",
+  "base": "main",
+  "merge_commit_sha": "e3674d2b8a86c9e4dd859e1710abedcb8d8d54fd",
   "labels": [],
+  "body": "This patch tries to address several issues identified in recent PRs (#11232, #11305, #11330) by rewriting the pattern matching conditions. Excluding lit-tests this is a net reduction in code size. \r\n\r\nThe main structural change (in addition to the `getReductionOp` and multi-operand cleanup in #11330) is to factor the partern matching part into a pure function that traces the accumulator first (vs reduce first in upstream), and iterate over (loop, argIdx) to match & rewrite. Most changes lives in the pattern matcher, with the rewrite machinery mostly untouched beyond some cleanups & mechanical changes. In addition to making bug fixes easier to write - the loop arg first approach makes it explicit from the code that multiple independent accumulators in the same loop can be transformed correctly - which is pre-existing behaviour but untested.\r\n\r\nAddressing the bugs in the matcher allows us to safely relax the gate that requires the `reduce` source to be defined in a `load` (headline optimisation for #11305): the only correctness condition needed here is that the reduce cannot depend on anything being transformed in the pass: this is guaranteed by requiring the reduce and the accumulator(as both the iter arg & the update result) to have one use only. \r\n\r\nOn profitability - I think this relaxation is likely very impactful as reduce of element-wise shaped kernels are quite common. \r\n\r\nA minor point - #11305 correctly identified that loop invariant reductions does not profit from this optimisation because licm can hoist it - but its also not meaningfully worse, and accumulating a loop invariant reduce is just silly and not worth optimising for.\r\n\r\n~~Also, adding another round of licm before this pass would dissolves this problem entirely. this already happens in the AMD pipeline - maybe we can do that for nvidia as well?~~ (according to #5726 this was intentional for register pressure concerns.)\r\n\r\nAnother issue I identified & fixed, independent of previous PRs, is that the original `elementPerThread == 1` profitability gate is unnecessary and most likely a mistake. I suspect it meant to say \"the reduce axis is already fully in the registers of one thread, so there's no inter-thread/warp/cta communication that can be deferred after the loop\" - but `elementPerThread == 1` is opposite of that and the correct way to express this condition is to check that the source layout does not distribute over threads/warps/ctas along the reduce axis.\r\n\r\nadded 12 new lit-tests: \r\n7 for pre-existing bugs fixes (2 from #11330, 3 from #11305, 1 from #11232, and 1 newly found), \r\n1 add missing test showing multiple independent reductions in the same loop already works, \r\n4 for the thread locality profitability gate change\r\n\r\nmodified 3 existing tests:\r\n1 flipped after relaxing the load guard (reduce of elementwise)\r\n2 layouts changes, as the new thread locality gate would makes them redundant otherwise\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
   "body_excerpt": "This patch tries to address several issues identified in recent PRs (#11232, #11305, #11330) by rewriting the pattern matching conditions. Excluding lit-tests this is a net reduction in code size. \r\n\r\nThe main structural change (in addition to the `getReductionOp` and multi-operand cleanup in #11330) is to factor the partern matching part into a pure function that traces the accumulator first (vs reduce first in upstream), and iterate over (loop, argIdx) to match & rewrite. Most changes lives in the pattern matcher, with the rewrite machinery mostly untouched beyond some cleanups & mechanical changes. In addition to making bug fixes easier to write - the loop arg first approach makes it explicit from the code that multiple independent accumulators in the same loop can be transformed correctly - which is pre-existing behaviour but untested.\r\n\r\nAddressing the bugs in the matcher allows us to safely relax the gate that requires the `reduce` source to be defined in a `load` (headline optimisation for #11305): the only correctness condition needed here is that the reduce cannot depend on anything being transformed in the pass: this is guaranteed by requiring the reduce and the accumulator(as both the iter arg & the update result) to have one use only. \r\n\r\nOn profitability - I think this relaxation is likely very impactful as reduce of element-wise shaped kernels are quite common. \r\n\r\nA minor point - #11305 correctly identified that loop invariant reductions does not profit from th",
   "linked_issues": [
    5726,
    11232,
    11305,
    11330
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Rewrite OptimizeThreadLocality reduce-path pattern matching to trace the accumulator first and reduce code size.",
-  "category": "refactor",
+  "intent": "Rewrites the pattern matcher on the reduce path of OptimizeThreadLocality to fix issues in accumulator tracing and reduce code size.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Dialect/TritonGPU/Transforms"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "OptimizeThreadLocality"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0026",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:05Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "重写 OptimizeThreadLocality pass 中 reduce 路径的模式匹配，先追踪 accumulator 并按（loop, argIdx）迭代匹配与改写，修复近期多个 PR 引入的 bug。",
+  "changes": [
+   "将模式匹配重构为纯函数，引入 AccumulatedReduce 结构，并创建 createAccum/createReduce/createUpdate/createPostLoopReduce 等辅助函数，改写逻辑基本保持不变。",
+   "放宽要求 reduce 源必须定义于 load 的限制，改为要求 reduce 与 accumulator 均只有一个 use；并将 elementPerThread == 1 的盈利性门槛改为检查源 layout 在 reduce 轴上不跨线程/warp/CTA 分布。",
+   "新增 12 个、修改 3 个 test/TritonGPU/optimize-locality.mlir 中的 lit 测试，覆盖 bug 修复与盈利性门槛变化。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -49,7 +49,11 @@
  "body_excerpt": "Fixes #11406.\n\n`tl.softmax` forwarded the caller's `keep_dims` into its own `max` and\n`sum` reductions. With `keep_dims=False` (the default) those reductions\ndrop the reduced axis, and a rank-reduced result left-pads to a *row* —\nso both the max subtraction and the sum division were applied along the\nwrong axis. `tl.softmax(x, dim=1)` on a 2x2 tile returned rows summing\nto `[0.398, 5.449]`; non-square tiles raised a shape error instead.\n\n`keep_dims` is meaningless on softmax: softmax is not a reduction, its\noutput always has the input's shape, so there is no output shape for the\nflag to select. Its only effect was to corrupt an internal invariant.\n\n### How the parameter got here\n\n| PR | |\n|---|---|\n| pre-#6538 | `softmax(x, ieee_rounding=False)`, axis hard-coded to 0,\nno `keep_dims`. Reductions omit the flag (`False`) — correct, because\naxis 0 is the one axis where a rank-reduced result left-pads onto the\nright dimension. |\n| #6538 | Adds `dim` and `keep_dims=True` to both reductions, so any\naxis works. Motivated by one call site, `_topk_forward`'s `dim=1`,\nreplacing a helper that restored the rank by hand with `[:, None]`. Also\ndefaults `dim` to `x.shape[-1]` — a *size* used as an",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Fix tl.softmax normalizing along the wrong axis (#11406)",
+  "base": "main",
+  "merge_commit_sha": "31b1bf9aed2714af9a816d023b405499e8b27883",
   "labels": [],
+  "body": "Fixes #11406.\r\n\r\n`tl.softmax` forwarded the caller's `keep_dims` into its own `max` and `sum` reductions. With `keep_dims=False` (the default) those reductions drop the reduced axis, and a rank-reduced result left-pads to a *row* — so both the max subtraction and the sum division were applied along the wrong axis. `tl.softmax(x, dim=1)` on a 2x2 tile returned rows summing to `[0.398, 5.449]`; non-square tiles raised a shape error instead.\r\n\r\n`keep_dims` is meaningless on softmax: softmax is not a reduction, its output always has the input's shape, so there is no output shape for the flag to select. Its only effect was to corrupt an internal invariant.\r\n\r\n### How the parameter got here\r\n\r\n| PR | |\r\n|---|---|\r\n| pre-#6538 | `softmax(x, ieee_rounding=False)`, axis hard-coded to 0, no `keep_dims`. Reductions omit the flag (`False`) — correct, because axis 0 is the one axis where a rank-reduced result left-pads onto the right dimension. |\r\n| #6538 | Adds `dim` and `keep_dims=True` to both reductions, so any axis works. Motivated by one call site, `_topk_forward`'s `dim=1`, replacing a helper that restored the rank by hand with `[:, None]`. Also defaults `dim` to `x.shape[-1]` — a *size* used as an axis, which broke `tl.softmax(x)` outright. |\r\n| #6555 | Introduces `_dim` to fix the `constexpr` reassignment. Keeps `keep_dims=True`. |\r\n| #6563 | Fixes #6538's BC break by restoring the default axis to 0 — and, reverting faithfully, also restores `keep_dims=False`, exposed as a user-facing parameter forwarded into the reductions. This is the bug: `keep_dims=False` was only ever safe *because* the axis was pinned to 0, and decoupling the two silently un-fixed every axis except the default. |\r\n| #7040 | Adds `keep_dims=True` at `_topk_forward`'s `dim=1` call site — working around the fallout rather than fixing softmax. That workaround is why this survived another 14 months. |\r\n\r\n### Fix\r\n\r\nHard-code `keep_dims=True` in both reductions and drop the parameter from the signature.\r\n\r\nThis is a small BC break for anyone passing `keep_dims` explicitly. Passing `True` was a no-op, and passing `False` was the bug, so no correct caller loses behavior — but a caller that passes either now gets a `TypeError` instead. A code search over public repositories turns up three call sites that pass it, all of them copies of the same `_topk_forward` workaround; this PR removes the in-tree one. Every other caller found uses `dim=0` or the default, which is also why the bug went unnoticed for 16 months. Deprecating instead of removing is an option if maintainers prefer, but it would mean keeping a parameter whose only valid value is the one the implementation now hard-codes.\r\n\r\nOne residual sharp edge: `ieee_rounding` moves up to become the third positional parameter, so an existing `softmax(x, 1, True)` that meant `keep_dims=True` would now silently mean `ieee_rounding=True` rather than failing. Making `ieee_rounding` keyword-only would close that hole, but `@jit` does not currently support keyword-only parameters, on either path: `visit_arguments` in `compiler/code_generator.py` walks `node.args`, `node.vararg` and `node.kwarg`\r\nbut not `node.kwonlyargs`, and since `visit_FunctionDef` `zip`s those names against the argument values, the parameter is silently dropped and the body dies with a bare `NameError`; the interpreter separately filters launch kwargs against\r\n`argspec.args`, which also omits them. (The `*` in `tl.load`/`tl.store` works only because those are `@builtin`, run under ordinary Python call semantics instead of being traced.) Both are small, self-contained fixes, but they belong in a frontend PR of their own rather than here. No public caller passes three positional arguments, so this is left as-is for now.\r\n\r\nAlso replaces the `_add_math_1arg_docstr` decorator — an element-wise-unary template that documented only `x`, leaving `dim` and `ieee_rounding` undocumented despite `tl.softmax` being in the published API reference — with a real docstring noting that the default axis is 0, *not* the last axis as in `torch.softmax`. The `dim` default is unchanged; changing it would silently alter results for existing callers.\r\n\r\n### Tests\r\n\r\n`tl.softmax` had no direct coverage before this. `test_softmax` in `test_standard.py` takes one case per distinct failure mode: the reported square tile `(2,2)/dim=1` (silently wrong values), `(8,64)/dim=-1` (a negative axis, which goes through `_wrap_axis`, and a non-square shape, which raised a shape error rather than returning wrong numbers), and `(128,)/dim=0` (rank 1, where the reduction yields a rank-0 result that `keep_dims=True` splats — the path that keeps `_topk_backward` working, and the one case that checks the fix is *safe* rather than that it is *necessary*). It also static-asserts that the result keeps the input's shape.\r\n\r\nTwo of the three cases fail before this change: one returns wrong values, one raises a shape error. `test_standard.py` is already in the interpreter suite, so these run on both the compiled and interpreted paths — the two paths reported in the issue. Mutating the fix confirms the cases pull their weight: reverting either reduction on its own, or pointing either at the wrong axis, is caught.\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n\r\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\r\n",
   "body_excerpt": "Fixes #11406.\r\n\r\n`tl.softmax` forwarded the caller's `keep_dims` into its own `max` and `sum` reductions. With `keep_dims=False` (the default) those reductions drop the reduced axis, and a rank-reduced result left-pads to a *row* — so both the max subtraction and the sum division were applied along the wrong axis. `tl.softmax(x, dim=1)` on a 2x2 tile returned rows summing to `[0.398, 5.449]`; non-square tiles raised a shape error instead.\r\n\r\n`keep_dims` is meaningless on softmax: softmax is not a reduction, its output always has the input's shape, so there is no output shape for the flag to select. Its only effect was to corrupt an internal invariant.\r\n\r\n### How the parameter got here\r\n\r\n| PR | |\r\n|---|---|\r\n| pre-#6538 | `softmax(x, ieee_rounding=False)`, axis hard-coded to 0, no `keep_dims`. Reductions omit the flag (`False`) — correct, because axis 0 is the one axis where a rank-reduced result left-pads onto the right dimension. |\r\n| #6538 | Adds `dim` and `keep_dims=True` to both reductions, so any axis works. Motivated by one call site, `_topk_forward`'s `dim=1`, replacing a helper that restored the rank by hand with `[:, None]`. Also defaults `dim` to `x.shape[-1]` — a *size* used as an axis, which broke `tl.softmax(x)` outright. |\r\n| #6555 | Introduces `_dim` to fix the `constexpr` reassignment. Keeps `keep_dims=True`. |\r\n| #6563 | Fixes #6538's BC break by restoring the default axis to 0 — and, reverting faithfully, also restores `keep_dims=False`, exposed as a user-f",
   "linked_issues": [
    6538,
@@ -57,23 +61,44 @@
    6563,
    7040,
    11406
-  ]
+  ],
+  "closing_issues": [
+   11406
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fix tl.softmax so reductions keep the dim and normalization happens along the requested axis.",
-  "category": "improvement",
+  "intent": "Fixes tl.softmax normalizing along the wrong axis when keep_dims=False by no longer forwarding the caller's keep_dims into internal reductions.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/language",
-   "python/triton_kernels"
+   "python/triton/language"
   ],
   "touched_interfaces": [
    "tl.softmax"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0012",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0026",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:05Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 tl.softmax 将调用者的 keep_dims 透传给内部 max/sum 归约导致沿错误轴归一化的问题。",
+  "changes": [
+   "在 tl.softmax（core.py 与 standard.py）中硬编码内部归约的 keep_dims=True，并从签名中移除 keep_dims 参数。",
+   "用真实 docstring 替换 _add_math_1arg_docstr 装饰器，说明默认轴为 0 而非最后一个轴。",
+   "删除 _topk_forward.py 中的 keep_dims=True 变通写法，并在 test_standard.py 中新增 test_softmax 覆盖多种形状与轴。"
+  ],
+  "layers": [
+   "language",
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

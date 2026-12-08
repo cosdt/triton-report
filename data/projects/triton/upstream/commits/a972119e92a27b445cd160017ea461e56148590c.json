@@ -55,29 +55,52 @@
  "body_excerpt": "Fixes #12566.\n\nGeneric linear encodings (`#ttg.generic_linear`) were added for AMD.\nGluon creates one whenever a `DistributedLinearLayout` is not a\npermutation layout, such as the warp basis 17 = 16 ^ 1 from the issue.\nOn NVIDIA these layouts pass verification but are not fully supported by\nthe backend, and the reported case trips an assertion while lowering\n`convert_layout` with ldmatrix.\n\nFollowing the review discussion, this rejects generic linear encodings\nin the tensor layout verifier when the module targets anything other\nthan AMD. Gluon sets the target before building the module, so the error\npoints at the kernel instead of failing in the backend. AMD targets and\nmodules without a target are unchanged.\n\n### Tests\n\n- `test/TritonGPU/invalid.mlir`: a generic encoding in a `cuda:90`\nmodule is rejected, both directly and wrapped in a slice layout.\n- `python/test/gluon/test_frontend.py`: the layout from the issue is\nrejected on non-AMD targets and still accepted on AMD.\n- `python/test/gluon/test_lowerings.py`: the generic-linear tests now\nrun on AMD only. `test_convert_layout_overlapping_identity_dims` moves\nfrom NVIDIA to AMD, with the lane bases padded by broadcast lanes so it\n",
  "pr_meta": {
   "is_pr": true,
+  "title": "[GPU] Reject generic linear encodings on non-AMD targets",
+  "base": "main",
+  "merge_commit_sha": "a972119e92a27b445cd160017ea461e56148590c",
   "labels": [],
+  "body": "Fixes #12566.\n\nGeneric linear encodings (`#ttg.generic_linear`) were added for AMD. Gluon creates one whenever a `DistributedLinearLayout` is not a permutation layout, such as the warp basis 17 = 16 ^ 1 from the issue. On NVIDIA these layouts pass verification but are not fully supported by the backend, and the reported case trips an assertion while lowering `convert_layout` with ldmatrix.\n\nFollowing the review discussion, this rejects generic linear encodings in the tensor layout verifier when the module targets anything other than AMD. Gluon sets the target before building the module, so the error points at the kernel instead of failing in the backend. AMD targets and modules without a target are unchanged.\n\n### Tests\n\n- `test/TritonGPU/invalid.mlir`: a generic encoding in a `cuda:90` module is rejected, both directly and wrapped in a slice layout.\n- `python/test/gluon/test_frontend.py`: the layout from the issue is rejected on non-AMD targets and still accepted on AMD.\n- `python/test/gluon/test_lowerings.py`: the generic-linear tests now run on AMD only. `test_convert_layout_overlapping_identity_dims` moves from NVIDIA to AMD, with the lane bases padded by broadcast lanes so it also runs with 64-thread wavefronts.\n- `test/TritonNvidiaGPU/assign_cga_layouts.mlir`: removed the generic-encoding case, since that IR is no longer valid on NVIDIA.\n\n**Validation performed:**\n\n- lit: 306 passed, 2 unsupported.\n- `LinearLayoutTest` and `TestSwizzling` pass.\n- On sm_120: Gluon `test_frontend.py` 608 passed, `test_lowerings.py` 5,909 passed.\n- The issue reproducer now reports that distributed layouts on non-AMD targets should be permutation matrices, instead of hitting the assertion.\n- No AMD GPU was available locally. The updated `test_convert_layout_overlapping_identity_dims` kernel compiles to hsaco for gfx90a, gfx942, gfx950, gfx1200 and gfx1250; runtime results on AMD are left to CI.\n\n### New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n- [x] I have added tests.\n  - `/test` for `lit` tests\n  - `/python/test` for end-to-end tests\n- [ ] This PR does not need a test because `FILL THIS IN`.\n- [ ] I have not added any `lit` tests.\n- [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices), including the \"tests should be minimal\" section.\n",
   "body_excerpt": "Fixes #12566.\n\nGeneric linear encodings (`#ttg.generic_linear`) were added for AMD. Gluon creates one whenever a `DistributedLinearLayout` is not a permutation layout, such as the warp basis 17 = 16 ^ 1 from the issue. On NVIDIA these layouts pass verification but are not fully supported by the backend, and the reported case trips an assertion while lowering `convert_layout` with ldmatrix.\n\nFollowing the review discussion, this rejects generic linear encodings in the tensor layout verifier when the module targets anything other than AMD. Gluon sets the target before building the module, so the error points at the kernel instead of failing in the backend. AMD targets and modules without a target are unchanged.\n\n### Tests\n\n- `test/TritonGPU/invalid.mlir`: a generic encoding in a `cuda:90` module is rejected, both directly and wrapped in a slice layout.\n- `python/test/gluon/test_frontend.py`: the layout from the issue is rejected on non-AMD targets and still accepted on AMD.\n- `python/test/gluon/test_lowerings.py`: the generic-linear tests now run on AMD only. `test_convert_layout_overlapping_identity_dims` moves from NVIDIA to AMD, with the lane bases padded by broadcast lanes so it also runs with 64-thread wavefronts.\n- `test/TritonNvidiaGPU/assign_cga_layouts.mlir`: removed the generic-encoding case, since that IR is no longer valid on NVIDIA.\n\n**Validation performed:**\n\n- lit: 306 passed, 2 unsupported.\n- `LinearLayoutTest` and `TestSwizzling` pass.\n- On sm_120: Gluon `test_",
   "linked_issues": [
    12566
-  ]
+  ],
+  "closing_issues": [
+   12566
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Reject generic linear encodings on non-AMD targets so unsupported layouts fail verification instead of asserting during conversion.",
-  "category": "breaking_change",
+  "intent": "Rejects generic linear encodings on non-AMD targets to prevent unsupported lowerings and assertions on NVIDIA.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": true,
   "touched_modules": [
-   "lib/Dialect/TritonGPU",
-   "python/test/gluon",
-   "test"
+   "lib/Dialect/TritonGPU"
   ],
   "touched_interfaces": [
-   "ttg.generic_linear",
-   "Gluon DistributedLinearLayout"
+   "generic_linear"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "other-GPU",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:40Z"
+ "phase1_at": "2026-12-06T10:51:28Z",
+ "card": {
+  "summary": "在 tensor layout verifier 中拒绝非 AMD 目标上的 generic linear encoding（#ttg.generic_linear），避免在 NVIDIA 后端 lowering convert_layout 时触发断言。",
+  "changes": [
+   "修改 lib/Dialect/TritonGPU/IR/Dialect.cpp，当模块 target 不以 hip: 开头且使用 generic linear encoding 时在 verifier 中报错。",
+   "调整 Gluon 与 lit 测试，将 generic-linear 相关用例改为仅在 AMD 上运行，并删除 NVIDIA 侧的 generic encoding 用例。"
+  ],
+  "layers": [
+   "ir",
+   "gluon",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

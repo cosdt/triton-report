@@ -37,24 +37,51 @@
  "body_excerpt": "fixes #12729.\n\nthe compiled builder's `get_int*` / `get_uint*` take the value as an\nint64 or uint64 and `arith.constant` keeps the low bits, so\n`tl.full(shape, 0xFFFFFFFF, tl.int32)` is `-1` and `tl.full(shape, 0xFF,\ntl.int8)` is `-1`. the interpreter built the same constants with\n`np.array([value], dtype=np.int32)`, which numpy 2 rejects with\n`OverflowError`, so kernels that compile fine could not run under\n`TRITON_INTERPRET=1`.\n\nthe interpreter now builds the constant as an int64 (signed types) or\nuint64 (unsigned types) array and narrows it with `astype`, the same\napproach `ReduceScanOpInterface.to_tensor` already uses. values that do\nnot fit the 64-bit argument (`2**63` for a signed type, a negative value\nfor an unsigned one) still raise, as they do in the compiled builder.\nin-range values are unchanged.\n\n`test_full_int_constant_out_of_range` in `test_core.py` covers int8,\nint16, int32 and uint8; it is marked `interpreter`, so it runs on both\npaths. the expected values match the ttir constants from compiling the\nsame kernel for a cuda target.\n\ntests (cpu only, main python sources on the 3.9.0 native extension,\nnumpy 2.5.4, `TRITON_INTERPRET=1 --device cpu`):\n- new test: 4 passe",
  "pr_meta": {
   "is_pr": true,
+  "title": "[INTERPRETER] wrap out-of-range integer constants like the compiled path",
+  "base": "main",
+  "merge_commit_sha": "68a16da2563fbd30fffb480712f02e6e09a83d0b",
   "labels": [],
+  "body": "fixes #12729.\n\nthe compiled builder's `get_int*` / `get_uint*` take the value as an int64 or uint64 and `arith.constant` keeps the low bits, so `tl.full(shape, 0xFFFFFFFF, tl.int32)` is `-1` and `tl.full(shape, 0xFF, tl.int8)` is `-1`. the interpreter built the same constants with `np.array([value], dtype=np.int32)`, which numpy 2 rejects with `OverflowError`, so kernels that compile fine could not run under `TRITON_INTERPRET=1`.\n\nthe interpreter now builds the constant as an int64 (signed types) or uint64 (unsigned types) array and narrows it with `astype`, the same approach `ReduceScanOpInterface.to_tensor` already uses. values that do not fit the 64-bit argument (`2**63` for a signed type, a negative value for an unsigned one) still raise, as they do in the compiled builder. in-range values are unchanged.\n\n`test_full_int_constant_out_of_range` in `test_core.py` covers int8, int16, int32 and uint8; it is marked `interpreter`, so it runs on both paths. the expected values match the ttir constants from compiling the same kernel for a cuda target.\n\ntests (cpu only, main python sources on the 3.9.0 native extension, numpy 2.5.4, `TRITON_INTERPRET=1 --device cpu`):\n- new test: 4 passed with the fix, 4 failed without it\n- `test_core.py -k \"full or cast or scalar or constant or where or bitwise or shift or bin_op or unary or reduce\"`: 1873 passed, 314 skipped; the 2 `test_cat_shape_mismatch` failures are the same without this change and come from the mixed main/3.9.0 setup\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n",
   "body_excerpt": "fixes #12729.\n\nthe compiled builder's `get_int*` / `get_uint*` take the value as an int64 or uint64 and `arith.constant` keeps the low bits, so `tl.full(shape, 0xFFFFFFFF, tl.int32)` is `-1` and `tl.full(shape, 0xFF, tl.int8)` is `-1`. the interpreter built the same constants with `np.array([value], dtype=np.int32)`, which numpy 2 rejects with `OverflowError`, so kernels that compile fine could not run under `TRITON_INTERPRET=1`.\n\nthe interpreter now builds the constant as an int64 (signed types) or uint64 (unsigned types) array and narrows it with `astype`, the same approach `ReduceScanOpInterface.to_tensor` already uses. values that do not fit the 64-bit argument (`2**63` for a signed type, a negative value for an unsigned one) still raise, as they do in the compiled builder. in-range values are unchanged.\n\n`test_full_int_constant_out_of_range` in `test_core.py` covers int8, int16, int32 and uint8; it is marked `interpreter`, so it runs on both paths. the expected values match the ttir constants from compiling the same kernel for a cuda target.\n\ntests (cpu only, main python sources on the 3.9.0 native extension, numpy 2.5.4, `TRITON_INTERPRET=1 --device cpu`):\n- new test: 4 passed with the fix, 4 failed without it\n- `test_core.py -k \"full or cast or scalar or constant or where or bitwise or shift or bin_op or unary or reduce\"`: 1873 passed, 314 skipped; the 2 `test_cat_shape_mismatch` failures are the same without this change and come from the mixed main/3.9.0 setup\n\n# New ",
   "linked_issues": [
    12729
-  ]
+  ],
+  "closing_issues": [
+   12729
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Makes the interpreter wrap out-of-range integer constants the same way the compiled path does, avoiding numpy OverflowError for values like 0xFFFFFFFF in int32.",
-  "category": "improvement",
+  "intent": "Interpreter wraps out-of-range integer constants like the compiled path, so kernels that compile fine no longer fail with numpy OverflowError.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton/runtime"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "triton.runtime.interpreter"
+  ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "other-INTERPRETER",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:19:07Z"
+ "phase1_at": "2026-12-06T10:51:59Z",
+ "card": {
+  "summary": "让解释器对越界整型常量的处理与编译路径一致，修复 TRITON_INTERPRET=1 下 numpy 2 抛 OverflowError 的问题。",
+  "changes": [
+   "在 interpreter.py 新增 _int_constant 函数，先以 int64/uint64 构造常量再用 astype 截断",
+   "将各 get_int*/get_uint* 从直接 np.array 构造改为调用 _int_constant",
+   "在 test_core.py 新增 test_full_int_constant_out_of_range，覆盖 int8、int16、int32、uint8"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

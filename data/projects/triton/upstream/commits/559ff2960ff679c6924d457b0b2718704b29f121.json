@@ -37,24 +37,44 @@
  "body_excerpt": "<!-- PR title: [TRITON_KERNELS] Prevent padded top-k experts under FPSan\n-->\n\n## Description\n\nPrevent `triton_kernels.topk` from selecting padded expert lanes when\nFPSan payload carriers do not follow IEEE floating-point ordering.\n\n`streaming_topk` pads the final 32-lane expert block by loading `-inf`,\nconverts each float bit pattern into a sortable unsigned key, and packs\nthe expert-index tie-breaker into the low 16 bits. This assumes the\n`-inf` key is below every valid input key. FPSan can produce arbitrary\nfloat carrier bit patterns, so that assumption does not hold.\n\nFor example, for fp32, carrier bits `0xffffffff` map to key\n`0x00000000`, while the `-inf` bits `0xff800000` map to key\n`0x007fffff`. The padded lane can therefore rank above a valid expert\nand produce an index greater than or equal to `n_experts`.\n\nMask padded lanes to integer zero after constructing the packed key.\nEvery valid packed key is strictly positive because its expert-index\nkey, `N_EXPTS_PAD - index`, is nonzero. Zero is therefore a safe bottom\nsentinel independent of the FPSan carrier bit pattern.\n\nThe regression covers:\n\n- `apply_softmax=False` and `apply_softmax=True`\n- fp16, bf16, and fp32 carriers\n-",
  "pr_meta": {
   "is_pr": true,
+  "title": "[TRITON_KERNELS] Prevent padded top-k experts under FPSan",
+  "base": "main",
+  "merge_commit_sha": "559ff2960ff679c6924d457b0b2718704b29f121",
   "labels": [],
+  "body": "<!-- PR title: [TRITON_KERNELS] Prevent padded top-k experts under FPSan -->\n\n## Description\n\nPrevent `triton_kernels.topk` from selecting padded expert lanes when FPSan payload carriers do not follow IEEE floating-point ordering.\n\n`streaming_topk` pads the final 32-lane expert block by loading `-inf`, converts each float bit pattern into a sortable unsigned key, and packs the expert-index tie-breaker into the low 16 bits. This assumes the `-inf` key is below every valid input key. FPSan can produce arbitrary float carrier bit patterns, so that assumption does not hold.\n\nFor example, for fp32, carrier bits `0xffffffff` map to key `0x00000000`, while the `-inf` bits `0xff800000` map to key `0x007fffff`. The padded lane can therefore rank above a valid expert and produce an index greater than or equal to `n_experts`.\n\nMask padded lanes to integer zero after constructing the packed key. Every valid packed key is strictly positive because its expert-index key, `N_EXPTS_PAD - index`, is nonzero. Zero is therefore a safe bottom sentinel independent of the FPSan carrier bit pattern.\n\nThe regression covers:\n\n- `apply_softmax=False` and `apply_softmax=True`\n- fp16, bf16, and fp32 carriers\n- a single partial block with 13 experts\n- a multi-block case with 33 experts, where the partial block has fewer than `k` valid lanes\n\n## Validation\n\n- `python/triton_kernels/tests/test_topk.py::test_topk_fpsan_masks_padded_experts`: 12 passed\n- Existing `python/triton_kernels/tests/test_topk.py::test_topk`: 96 passed\n- Additional adversarial matrix across 78 dtype, expert-count, and softmax cases: passed\n- `pre-commit run --from-ref origin/main --to-ref HEAD`: passed\n\nThis change only touches Python and `python/triton_kernels`, so no native rebuild was required.\n",
   "body_excerpt": "<!-- PR title: [TRITON_KERNELS] Prevent padded top-k experts under FPSan -->\n\n## Description\n\nPrevent `triton_kernels.topk` from selecting padded expert lanes when FPSan payload carriers do not follow IEEE floating-point ordering.\n\n`streaming_topk` pads the final 32-lane expert block by loading `-inf`, converts each float bit pattern into a sortable unsigned key, and packs the expert-index tie-breaker into the low 16 bits. This assumes the `-inf` key is below every valid input key. FPSan can produce arbitrary float carrier bit patterns, so that assumption does not hold.\n\nFor example, for fp32, carrier bits `0xffffffff` map to key `0x00000000`, while the `-inf` bits `0xff800000` map to key `0x007fffff`. The padded lane can therefore rank above a valid expert and produce an index greater than or equal to `n_experts`.\n\nMask padded lanes to integer zero after constructing the packed key. Every valid packed key is strictly positive because its expert-index key, `N_EXPTS_PAD - index`, is nonzero. Zero is therefore a safe bottom sentinel independent of the FPSan carrier bit pattern.\n\nThe regression covers:\n\n- `apply_softmax=False` and `apply_softmax=True`\n- fp16, bf16, and fp32 carriers\n- a single partial block with 13 experts\n- a multi-block case with 33 experts, where the partial block has fewer than `k` valid lanes\n\n## Validation\n\n- `python/triton_kernels/tests/test_topk.py::test_topk_fpsan_masks_padded_experts`: 12 passed\n- Existing `python/triton_kernels/tests/test_topk.py::tes",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Prevents triton_kernels.topk from selecting padded expert lanes when FPSan payloads break IEEE ordering assumptions.",
-  "category": "improvement",
+  "intent": "Prevent streaming_topk from selecting padded expert lanes under FPSan by handling non-IEEE-ordered payload bit patterns.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
-  "touched_interfaces": [
-   "triton_kernels.topk"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0020",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:25:34Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "修复 triton_kernels 的 streaming_topk 在 FPSan 下可能选到 padding expert lane 的问题。",
+  "changes": [
+   "在 _topk_forward.py 构造 packed key 后用 tl.where(mask_n, x, 0) 将 padding lane 掩码为整数 0，作为与 FPSan 载荷位模式无关的底部哨兵。",
+   "在 test_topk.py 中新增 test_topk_fpsan_masks_padded_experts 回归测试，覆盖 fp16/bf16/fp32 与单块/多块场景。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -43,27 +43,50 @@
  "body_excerpt": "The current shared-memory reservation can reduce occupancy below\n`max_occupancy` because CUDA also charges a per-CTA driver reservation\nand rounds allocations up. For example, on GB300 a low-register kernel\nwith `max_occupancy=15` is limited to 14 resident CTAs.\n\nExpose `reserved_shared_mem_per_block` in the CUDA device properties and\ncalculate the launch reservation as:\n\n```python\nshared_per_cta = max_shared_mem_per_multiprocessor // max_occupancy\nmin_shared = shared_per_cta // 128 * 128 - reserved_shared_mem_per_block\n```\n\nRounding the total budget down to the 128-byte allocation granularity\nbefore subtracting the driver reservation lets the requested number of\nCTAs fit. Required kernel shared memory still takes precedence, and the\ncalculation remains at launch time so compilation stays independent of\nthe active device. This reserves the largest aligned per-CTA budget that\nfits the requested occupancy, so low occupancy caps can reserve more\nshared memory than before.\n\nExtend the existing launch test to check exact CUDA-reported occupancy\nfor targets 1–32, subject to the kernel's other resource limits, using\none- and four-warp CTAs. Also cover a target above the hardware limit,\ncl",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Runtime] Account for CUDA reservations in max_occupancy",
+  "base": "main",
+  "merge_commit_sha": "4a18983590bf26cf1f79e81d9b1ed471986ce9ef",
   "labels": [],
+  "body": "The current shared-memory reservation can reduce occupancy below `max_occupancy` because CUDA also charges a per-CTA driver reservation and rounds allocations up. For example, on GB300 a low-register kernel with `max_occupancy=15` is limited to 14 resident CTAs.\n\nExpose `reserved_shared_mem_per_block` in the CUDA device properties and calculate the launch reservation as:\n\n```python\nshared_per_cta = max_shared_mem_per_multiprocessor // max_occupancy\nmin_shared = shared_per_cta // 128 * 128 - reserved_shared_mem_per_block\n```\n\nRounding the total budget down to the 128-byte allocation granularity before subtracting the driver reservation lets the requested number of CTAs fit. Required kernel shared memory still takes precedence, and the calculation remains at launch time so compilation stays independent of the active device. This reserves the largest aligned per-CTA budget that fits the requested occupancy, so low occupancy caps can reserve more shared memory than before.\n\nExtend the existing launch test to check exact CUDA-reported occupancy for targets 1–32, subject to the kernel's other resource limits, using one- and four-warp CTAs. Also cover a target above the hardware limit, clustered launches, and graph capture/replay.\n\nValidation on GB300:\n- Built Triton and ran `make`.\n- 153 targeted pytest cases passed: occupancy launches, preserving required shared memory, compile-only/invalid options, and GSan occupancy/graph replay.\n- The eight compile-only/invalid-option cases also passed in a fresh process without the mixed-suite mock-driver cleanup warning.\n- Repository pre-commit checks passed.\n\nRelated to #12306.",
   "body_excerpt": "The current shared-memory reservation can reduce occupancy below `max_occupancy` because CUDA also charges a per-CTA driver reservation and rounds allocations up. For example, on GB300 a low-register kernel with `max_occupancy=15` is limited to 14 resident CTAs.\n\nExpose `reserved_shared_mem_per_block` in the CUDA device properties and calculate the launch reservation as:\n\n```python\nshared_per_cta = max_shared_mem_per_multiprocessor // max_occupancy\nmin_shared = shared_per_cta // 128 * 128 - reserved_shared_mem_per_block\n```\n\nRounding the total budget down to the 128-byte allocation granularity before subtracting the driver reservation lets the requested number of CTAs fit. Required kernel shared memory still takes precedence, and the calculation remains at launch time so compilation stays independent of the active device. This reserves the largest aligned per-CTA budget that fits the requested occupancy, so low occupancy caps can reserve more shared memory than before.\n\nExtend the existing launch test to check exact CUDA-reported occupancy for targets 1–32, subject to the kernel's other resource limits, using one- and four-warp CTAs. Also cover a target above the hardware limit, clustered launches, and graph capture/replay.\n\nValidation on GB300:\n- Built Triton and ran `make`.\n- 153 targeted pytest cases passed: occupancy launches, preserving required shared memory, compile-only/invalid options, and GSan occupancy/graph replay.\n- The eight compile-only/invalid-option cases als",
   "linked_issues": [
    12306
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Exposes reserved_shared_mem_per_block in CUDA device properties and accounts for the per-CTA driver reservation and rounding when computing max_occupancy.",
-  "category": "improvement",
+  "intent": "Include the CUDA per-CTA shared-memory driver reservation in max_occupancy computation so the reported occupancy matches actual achievable occupancy.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/nvidia"
   ],
   "touched_interfaces": [
-   "max_occupancy",
    "reserved_shared_mem_per_block"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "other-Runtime",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-12-04T07:52:51Z"
+ "phase1_at": "2026-12-06T10:50:20Z",
+ "card": {
+  "summary": "修复 max_occupancy 下 CUDA 驱动每 CTA 保留内存导致实际占用率低一的问题，在 CUDA 设备属性中暴露 reserved_shared_mem_per_block 并修正启动时的 shared memory 预留计算。",
+  "changes": [
+   "driver.c 新增查询 CU_DEVICE_ATTRIBUTE_RESERVED_SHARED_MEMORY_PER_BLOCK 并通过设备属性输出 reserved_shared_mem_per_block。",
+   "driver.py 将 min_shared 计算改为 max_shared_mem // max_occupancy 向下对齐 128 字节后减去 reserved_shared_mem_per_block。",
+   "扩展 test_launch.py，验证 1–32 各目标占用率下 CUDA 报告的精确占用数，包括 cluster launch 与 graph capture/replay。"
+  ],
+  "layers": [
+   "runtime",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

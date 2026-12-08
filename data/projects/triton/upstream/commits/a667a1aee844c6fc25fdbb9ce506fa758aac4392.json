@@ -80,26 +80,46 @@
  "body_excerpt": "## Problem\n\nOn CDNA, `ttg.async_copy_global_to_local` and\n`amdg.buffer_load_to_local` lower\nto a direct-to-LDS copy only when `canLoadDirectToLDS` succeeds. When it\ndoesn't,\nthe failure was surfaced in two unhelpful ways:\n\n- `amdg.buffer_load_to_local` is not marked illegal in the AMD\nConvertToLLVM\n  target, so a failed lowering silently survived the pass and surfaced\n  much later, during LLVM-IR translation, as a bare\n`error: LLVM Translation failed for operation:\nbuiltin.unrealized_conversion_cast`\n  with no hint at the real cause.\n- `ttg.async_copy_global_to_local` failed at legalization but only with\nthe\ngeneric `failed to legalize operation ... marked illegal`, again with no\n  explanation.\n\n\n## What changes\n\nFailures are now reported at legalization where the decision happens,\nwith\na message that states the achievable vector width and distinguishes the\ntwo\ncauses, as well as concrete guidance (raise provable alignment with\n`tl.multiple_of`,\nalign the mask to the vector width, or peel the ragged remainder into a\nseparate\nload). `amdg.buffer_load_to_local` is made illegal in the AMD\nConvertToLLVM\ntarget so an unlowerable one fails here instead of continuing IR\ntranslation.\nThe m",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][BACKEND] Improve emitted errors when a direct-to-LDS copy cannot be lowered",
+  "base": "main",
+  "merge_commit_sha": "a667a1aee844c6fc25fdbb9ce506fa758aac4392",
   "labels": [],
+  "body": "## Problem\r\n\r\nOn CDNA, `ttg.async_copy_global_to_local` and `amdg.buffer_load_to_local` lower\r\nto a direct-to-LDS copy only when `canLoadDirectToLDS` succeeds. When it doesn't,\r\nthe failure was surfaced in two unhelpful ways:\r\n\r\n- `amdg.buffer_load_to_local` is not marked illegal in the AMD ConvertToLLVM\r\n  target, so a failed lowering silently survived the pass and surfaced\r\n  much later, during LLVM-IR translation, as a bare\r\n  `error: LLVM Translation failed for operation: builtin.unrealized_conversion_cast`\r\n  with no hint at the real cause.\r\n- `ttg.async_copy_global_to_local` failed at legalization but only with the\r\n  generic `failed to legalize operation ... marked illegal`, again with no\r\n  explanation.\r\n\r\nIn both cases the underlying reason is almost always one of two things, neither\r\nof which the diagnostics named:\r\n\r\n1. the source pointer/offsets can't be proven aligned to a supported vector\r\n   width, or\r\n2. a predication mask isn't aligned to the vector boundary. Since a direct-to-LDS\r\n   copy transfers each lane's whole vector in one transaction, every\r\n   vector-width group of mask values must be identical.\r\n\r\nThis is painful to debug, especially the buffer path, where the error appears\r\nfar from where the decision was made.\r\n\r\n## What changes\r\n\r\nFailures are now reported at legalization where the decision happens, with\r\na message that states the achievable vector width and distinguishes the two\r\ncauses, as well as concrete guidance (raise provable alignment with `tl.multiple_of`,\r\nalign the mask to the vector width, or peel the ragged remainder into a separate\r\nload). `amdg.buffer_load_to_local` is made illegal in the AMD ConvertToLLVM\r\ntarget so an unlowerable one fails here instead of continuing IR translation.\r\nThe mask vector-alignment requirement is also documented in the Gluon\r\n`buffer_load_to_shared` / `global_load_to_shared` docstrings.\r\n\r\n### Notes\r\n\r\nMarking `amdg.buffer_load_to_local` illegal means an unlowerable one is now a\r\nhard error at legalization rather than passing through conversion. Three\r\nexisting test cases in `buffer_load_to_local_to_llvm.mlir` previously asserted\r\nthat behavior (the op surviving on gfx942, where 128-bit direct-to-LDS is\r\nunsupported). They now assert the early, actionable error instead.\r\n\r\n## Tests\r\n\r\n- Updated `async_ops_to_llvm_errors.mlir`, `async_ops_to_llvm_invalid.mlir`,\r\n  `invalid_async_ops_to_lllvm.mlir`, and `buffer_load_to_local_to_llvm.mlir`.\r\n- Added `direct_to_lds_mask_errors.mlir` covering the mask-alignment cause for\r\n  both ops.\r\n- `test/Conversion/amd` and `test/TritonGPU/amd` pass.\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)",
   "body_excerpt": "## Problem\r\n\r\nOn CDNA, `ttg.async_copy_global_to_local` and `amdg.buffer_load_to_local` lower\r\nto a direct-to-LDS copy only when `canLoadDirectToLDS` succeeds. When it doesn't,\r\nthe failure was surfaced in two unhelpful ways:\r\n\r\n- `amdg.buffer_load_to_local` is not marked illegal in the AMD ConvertToLLVM\r\n  target, so a failed lowering silently survived the pass and surfaced\r\n  much later, during LLVM-IR translation, as a bare\r\n  `error: LLVM Translation failed for operation: builtin.unrealized_conversion_cast`\r\n  with no hint at the real cause.\r\n- `ttg.async_copy_global_to_local` failed at legalization but only with the\r\n  generic `failed to legalize operation ... marked illegal`, again with no\r\n  explanation.\r\n\r\nIn both cases the underlying reason is almost always one of two things, neither\r\nof which the diagnostics named:\r\n\r\n1. the source pointer/offsets can't be proven aligned to a supported vector\r\n   width, or\r\n2. a predication mask isn't aligned to the vector boundary. Since a direct-to-LDS\r\n   copy transfers each lane's whole vector in one transaction, every\r\n   vector-width group of mask values must be identical.\r\n\r\nThis is painful to debug, especially the buffer path, where the error appears\r\nfar from where the decision was made.\r\n\r\n## What changes\r\n\r\nFailures are now reported at legalization where the decision happens, with\r\na message that states the achievable vector width and distinguishes the two\r\ncauses, as well as concrete guidance (raise provable alignment wi",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Improves diagnostics when AMD direct-to-LDS copies cannot be lowered by marking the op illegal and emitting clearer errors.",
-  "category": "hardware_specific",
+  "intent": "Improve diagnostics for direct-to-LDS copies that cannot be lowered by marking ops illegal early and emitting clear errors.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd",
-   "python/triton/experimental/gluon"
+   "third_party/amd"
   ],
-  "touched_interfaces": [
-   "amdg.buffer_load_to_local lowering",
-   "async_copy_global_to_local lowering"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0002",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "改进 AMD CDNA 上 direct-to-LDS copy 无法 lower 时的错误信息，在 legalization 阶段给出可操作的诊断。",
+  "changes": [
+   "在 Utility.h/cpp 中新增 DirectToLdsVecInfo 结构，checkCanLoadDirectToLDS 支持传入 failureReason 输出失败原因与指导（如 tl.multiple_of 提升对齐、mask 按向量宽度对齐）。",
+   "在 TritonGPUToLLVM.cpp 中通过 addIllegalOp 将 amdgpu::BufferLoadToLocalOp 标为 illegal，使失败的 lowering 在此处报错而非延续到 LLVM IR 翻译阶段。",
+   "在 LoadStoreOpToLLVM.cpp 中新增 getMaskElemsAndDirectToLdsVec，区分指针对齐与 mask 对齐两种失败原因，并在 Gluon buffer_load_to_shared/global_load_to_shared docstring 中记录 mask 向量对齐要求。"
+  ],
+  "layers": [
+   "amd",
+   "gluon"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

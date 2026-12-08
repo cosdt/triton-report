@@ -55,28 +55,51 @@
  "body_excerpt": "Use `llvm.fptrunc.round` for NVIDIA `tt.fp_to_fp` narrowing between f16,\nbf16, f32, and f64. This exposes rounding to LLVM and lets NVPTX fold\nf16/bf16 conversions through an f32 intermediate into direct SM90+\ninstructions. It also covers scalar FP16 intermediates in the existing\nFP8 conversion paths.\n\nIncludes the forward fix in #12407, which should merge first. The LLVM\npin update in #12236 has merged.\n\n- Keep `arith::TruncFOp` on ordinary `llvm.fptrunc`.\n- Accept `triton::RoundingMode` in `convertFpTrunc` and stringify it\ninternally.\n- Preserve specialized packed FP8 conversions and migrate\nconversion-instruction checks to `tritongpu_to_ptx.mlir`.\n- Cover RTNE/RTZ narrowing, f16/bf16 conversions, and FP8 intermediates\nin PTX tests for SM80, SM90, and SM100.\n\nValidation on Brix GB300 at `c851915382` with the published LLVM\n`18f9e623` build 2 SDK (archive checksum and configured SDK path\nverified; LibLZMA discovery disabled):\n- Native rebuild and full lit suite: 305 passed, 2 unsupported.\n- Conversion suite: 83 passed, 12 skipped, including 10\nrounding-boundary cases and exhaustive f16↔bf16 inputs in both\ndirections.\n- Cast/multiply-high tests: 196 passed, 2 skipped.\n- FP4 packing",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Lower rounded float conversions with llvm.fptrunc.round",
+  "base": "main",
+  "merge_commit_sha": "cbac1296d79137d0fc95a110ab3565190acd5425",
   "labels": [],
+  "body": "Use `llvm.fptrunc.round` for NVIDIA `tt.fp_to_fp` narrowing between f16, bf16, f32, and f64. This exposes rounding to LLVM and lets NVPTX fold f16/bf16 conversions through an f32 intermediate into direct SM90+ instructions. It also covers scalar FP16 intermediates in the existing FP8 conversion paths.\n\nIncludes the forward fix in #12407, which should merge first. The LLVM pin update in #12236 has merged.\n\n- Keep `arith::TruncFOp` on ordinary `llvm.fptrunc`.\n- Accept `triton::RoundingMode` in `convertFpTrunc` and stringify it internally.\n- Preserve specialized packed FP8 conversions and migrate conversion-instruction checks to `tritongpu_to_ptx.mlir`.\n- Cover RTNE/RTZ narrowing, f16/bf16 conversions, and FP8 intermediates in PTX tests for SM80, SM90, and SM100.\n\nValidation on Brix GB300 at `c851915382` with the published LLVM `18f9e623` build 2 SDK (archive checksum and configured SDK path verified; LibLZMA discovery disabled):\n- Native rebuild and full lit suite: 305 passed, 2 unsupported.\n- Conversion suite: 83 passed, 12 skipped, including 10 rounding-boundary cases and exhaustive f16↔bf16 inputs in both directions.\n- Cast/multiply-high tests: 196 passed, 2 skipped.\n- FP4 packing regression: 1 passed.\n- Pre-commit checks passed.\n\nSM80/SM90 coverage above is compilation through PTX; GPU execution was on GB300.\n\nTriton CI: all 11 checks passed at `c851915382` ([run](https://github.com/triton-lang/triton/actions/runs/38991161111)), including A100/H100/GB200, the AMD GPU matrix, gfx1250 emulation, and macOS.\n\n",
   "body_excerpt": "Use `llvm.fptrunc.round` for NVIDIA `tt.fp_to_fp` narrowing between f16, bf16, f32, and f64. This exposes rounding to LLVM and lets NVPTX fold f16/bf16 conversions through an f32 intermediate into direct SM90+ instructions. It also covers scalar FP16 intermediates in the existing FP8 conversion paths.\n\nIncludes the forward fix in #12407, which should merge first. The LLVM pin update in #12236 has merged.\n\n- Keep `arith::TruncFOp` on ordinary `llvm.fptrunc`.\n- Accept `triton::RoundingMode` in `convertFpTrunc` and stringify it internally.\n- Preserve specialized packed FP8 conversions and migrate conversion-instruction checks to `tritongpu_to_ptx.mlir`.\n- Cover RTNE/RTZ narrowing, f16/bf16 conversions, and FP8 intermediates in PTX tests for SM80, SM90, and SM100.\n\nValidation on Brix GB300 at `c851915382` with the published LLVM `18f9e623` build 2 SDK (archive checksum and configured SDK path verified; LibLZMA discovery disabled):\n- Native rebuild and full lit suite: 305 passed, 2 unsupported.\n- Conversion suite: 83 passed, 12 skipped, including 10 rounding-boundary cases and exhaustive f16↔bf16 inputs in both directions.\n- Cast/multiply-high tests: 196 passed, 2 skipped.\n- FP4 packing regression: 1 passed.\n- Pre-commit checks passed.\n\nSM80/SM90 coverage above is compilation through PTX; GPU execution was on GB300.\n\nTriton CI: all 11 checks passed at `c851915382` ([run](https://github.com/triton-lang/triton/actions/runs/38991161111)), including A100/H100/GB200, the AMD GPU matrix",
   "linked_issues": [
    12236,
    12407
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Lowers NVIDIA tt.fp_to_fp narrowing conversions with llvm.fptrunc.round to expose rounding and enable folding to direct SM90+ instructions.",
-  "category": "improvement",
+  "intent": "Lowers NVIDIA tt.fp_to_fp narrowing conversions via llvm.fptrunc.round so NVPTX can fold them into direct SM90+ instructions.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "third_party/nvidia"
   ],
   "touched_interfaces": [
-   "tt.fp_to_fp",
-   "ElementwiseOpToLLVM"
+   "tt.fp_to_fp"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0003",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-12-04T07:52:51Z"
+ "phase1_at": "2026-12-06T10:50:44Z",
+ "card": {
+  "summary": "NVIDIA 后端在 f16/bf16/f32/f64 之间做带舍入的 tt.fp_to_fp 收窄转换时，改用 llvm.fptrunc.round，让 LLVM 能把经 f32 中间量的 f16/bf16 转换折叠为 SM90+ 的直接指令。",
+  "changes": [
+   "新增 stringifyLLVMRoundingMode 将 triton::RoundingMode（RTNE/RTZ）映射为 LLVM 字符串，并在 convertFpTrunc 中通过 createLLVMIntrinsicCallOp 发出 llvm.fptrunc.round。",
+   "删除旧的 convertFp32To16BitFloat 路径，转换指令检查迁移到 tritongpu_to_ptx.mlir，同时保留专用打包的 FP8 转换路径并覆盖标量 FP16 中间量。",
+   "为 SM80/SM90/SM100 补充 RTNE/RTZ 收窄、f16/bf16 转换和 FP8 中间量的 PTX 测试及 Python 转换测试。"
+  ],
+  "layers": [
+   "nvidia",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

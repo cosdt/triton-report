@@ -55,27 +55,49 @@
  "body_excerpt": "A `tl.cumsum` or `tl.associative_scan` inside a `warp_specialize=True`\nloop crashes compilation for `cuda:100` / `cuda:103`:\n\nCasting.h:650: decltype(auto) llvm::dyn_cast(From &) [To =\nmlir::DenseArrayAttr, From = mlir::Attribute]: Assertion\n`detail::isPresent(Val) && \"dyn_cast on a non-existent value\"' failed.\n\nShape of the reproducer: a persistent tcgen05 matmul whose tile loop is\n`tl.range(..., warp_specialize=True)` and whose epilogue scans the\naccumulator before storing it.\n\n```python\nfor tile in tl.range(tl.program_id(0), num_tiles, tl.num_programs(0), warp_specialize=True):\n    ...\n    for kk in range(0, K, BK):\n        acc = tl.dot(a_d.load([om, kk]), b_d.load([on, kk]).T, acc)\n    c_d.store([om, on], tl.cumsum(acc, 1).to(tl.float16))\n\nThe same kernel with a tl.max reduction in the epilogue instead compiles.\n\nCause\n\nbuildGraph in PartitionScheduling.cpp has a dedicated branch for tt.reduce that visits its combine region, and a later step propagates the reduce's partitions into that region. tt.scan falls into the generic branch, so the ops of its combine region never get a ttg.partition attribute, and cloneMultiPartitionDataOps asserts in getPartitionIds when it walks them.\n",
  "pr_meta": {
   "is_pr": true,
+  "title": "[WS] Partition tt.scan like tt.reduce in automatic warp specialization",
+  "base": "main",
+  "merge_commit_sha": "ddfbfbe1ad647ec21e4299764cb1f971eb2664f2",
   "labels": [],
+  "body": "A `tl.cumsum` or `tl.associative_scan` inside a `warp_specialize=True` loop crashes compilation for `cuda:100` / `cuda:103`:\r\n\r\nCasting.h:650: decltype(auto) llvm::dyn_cast(From &) [To = mlir::DenseArrayAttr, From = mlir::Attribute]: Assertion `detail::isPresent(Val) && \"dyn_cast on a non-existent value\"' failed.\r\n\r\nShape of the reproducer: a persistent tcgen05 matmul whose tile loop is `tl.range(..., warp_specialize=True)` and whose epilogue scans the accumulator before storing it.\r\n\r\n```python\r\nfor tile in tl.range(tl.program_id(0), num_tiles, tl.num_programs(0), warp_specialize=True):\r\n    ...\r\n    for kk in range(0, K, BK):\r\n        acc = tl.dot(a_d.load([om, kk]), b_d.load([on, kk]).T, acc)\r\n    c_d.store([om, on], tl.cumsum(acc, 1).to(tl.float16))\r\n\r\nThe same kernel with a tl.max reduction in the epilogue instead compiles.\r\n\r\nCause\r\n\r\nbuildGraph in PartitionScheduling.cpp has a dedicated branch for tt.reduce that visits its combine region, and a later step propagates the reduce's partitions into that region. tt.scan falls into the generic branch, so the ops of its combine region never get a ttg.partition attribute, and cloneMultiPartitionDataOps asserts in getPartitionIds when it walks them.\r\n\r\nFix\r\n\r\n- PartitionScheduling.cpp: give tt.scan its own branch in buildGraph, with a port for every operand and result (a scan can carry several, e.g. tl.associative_scan over a tuple), propagate its partitions into the combine region, and record a partition output for each result.\r\n- Partition.cpp: allow ttg.partition.outputs on tt.scan in the partition verifier.\r\n- PartitionLoops.cpp: add cloneScanOp, which clones a scan into each of its partitions, keeping axis, reverse, all operands and results, and the combine region. Without it, cloneOp rejects any op with a region.\r\n\r\nThe change adds no synchronization of its own. In the kernels I tried, the scan was scheduled into the default (epilogue) partition.\r\n\r\nTests\r\n- partition-scheduling.mlir: a tuple scan in a partitioned loop; checks that the combine ops and tt.scan.return get the scan's partition and that both results get a partition output. Fails without the fix.\r\n- partition-loops.mlir: a tuple scan with reverse = true assigned to two partitions; checks it is cloned into both with axis/reverse and the combine region intact. Fails without the fix.\r\n\r\nValidation\r\n\r\nOn base 3b0d4f8022:\r\n- full lit suite: 305 passed, 2 unsupported, 0 failed;\r\n- compile-only for cuda:100: tl.cumsum, tl.associative_scan with a custom combine, and a tuple tl.associative_scan in the epilogue all compile, keep ttg.warp_specialize, and emit tcgen05.mma; tl.cumsum also on cuda:103; the no-scan and tl.max variants still compile.\r\n\r\nValidated on a B200 (exact comparison against a reference, also under ConSan, plus test_warp_specialization.py and the scan tests in test_core.py); details in the comment below.\r\n\r\nNew contributor declaration\r\n\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these\r\n  rules.\r\n- [x] I have run pre-commit run --from-ref upstream/main --to-ref HEAD.\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - /test for lit tests\r\n    - /unittest for C++ tests\r\n    - /python/test for end-to-end tests\r\n  - [ ] This PR does not need a test because FILL THIS IN.\r\n- Select one of the following.\r\n  - [ ] I have not added any lit tests.\r\n  - [x] The lit tests I have added follow these best practices,\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)",
   "body_excerpt": "A `tl.cumsum` or `tl.associative_scan` inside a `warp_specialize=True` loop crashes compilation for `cuda:100` / `cuda:103`:\r\n\r\nCasting.h:650: decltype(auto) llvm::dyn_cast(From &) [To = mlir::DenseArrayAttr, From = mlir::Attribute]: Assertion `detail::isPresent(Val) && \"dyn_cast on a non-existent value\"' failed.\r\n\r\nShape of the reproducer: a persistent tcgen05 matmul whose tile loop is `tl.range(..., warp_specialize=True)` and whose epilogue scans the accumulator before storing it.\r\n\r\n```python\r\nfor tile in tl.range(tl.program_id(0), num_tiles, tl.num_programs(0), warp_specialize=True):\r\n    ...\r\n    for kk in range(0, K, BK):\r\n        acc = tl.dot(a_d.load([om, kk]), b_d.load([on, kk]).T, acc)\r\n    c_d.store([om, on], tl.cumsum(acc, 1).to(tl.float16))\r\n\r\nThe same kernel with a tl.max reduction in the epilogue instead compiles.\r\n\r\nCause\r\n\r\nbuildGraph in PartitionScheduling.cpp has a dedicated branch for tt.reduce that visits its combine region, and a later step propagates the reduce's partitions into that region. tt.scan falls into the generic branch, so the ops of its combine region never get a ttg.partition attribute, and cloneMultiPartitionDataOps asserts in getPartitionIds when it walks them.\r\n\r\nFix\r\n\r\n- PartitionScheduling.cpp: give tt.scan its own branch in buildGraph, with a port for every operand and result (a scan can carry several, e.g. tl.associative_scan over a tuple), propagate its partitions into the combine region, and record a partition output for each result",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Handle tt.scan in automatic warp specialization by partitioning it the same way as tt.reduce, fixing compile crashes for cumsum/associative_scan in warp-specialized loops.",
-  "category": "improvement",
+  "intent": "Fixes a compilation crash for associative_scan/cumsum inside warp-specialized loops by partitioning tt.scan like tt.reduce.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonGPU/Transforms/WarpSpecialization",
-   "test/TritonGPU"
+   "lib/Dialect/TritonGPU"
   ],
   "touched_interfaces": [
-   "WarpSpecialization Partition",
+   "Partition",
    "PartitionLoops",
    "PartitionScheduling"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "other-WS",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:13Z"
+ "phase1_at": "2026-12-06T10:50:50Z",
+ "card": {
+  "summary": "修复 warp specialization 下 tl.cumsum / tl.associative_scan 导致编译崩溃的问题，让自动 warp specialization 像处理 tt.reduce 一样为 tt.scan 做分区。",
+  "changes": [
+   "在 PartitionScheduling.cpp 的 buildGraph 中为 tt::ScanOp 增加专门分支，为每个操作数和结果建端口，并把分区信息传播到 combine region。",
+   "在 Partition.cpp 的分区 verifier 中允许 ttg.partition.outputs 出现在 tt.scan 上。",
+   "在 PartitionLoops.cpp 新增 cloneScanOp，将带 combine region 的 scan 克隆到其所属的各个分区。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

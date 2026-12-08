@@ -37,26 +37,49 @@
  "body_excerpt": "## Summary\n\nThe FNUZ fp8 formats (`e4m3fnuz`, `e5m2fnuz`) encode their single NaN as the byte\n`0x80` — the slot IEEE-style formats use for `-0`, which FNUZ repurposes (these\nformats have no `-0` and no `Inf`). On AMD targets without native FNUZ fp8\nconversion (everything except CDNA3), the upcast is done in software, and the\nsoftware decoders turn `0x80` into a finite signed value instead of NaN—\nsilently corrupting any downstream NaN propagation/masking.\n\n## Root cause (three software decoders)\n\n- `Fp8E4M3fnuzToFp16OneValue`: a NaN guard mapping `0x80 → 0x7E00` is\npresent, but\nthe denorm/zero LUT (`vAbs == 0 → 0x0000`) and the trailing `a =\nb.or_(a, sign)`\nrun *after* it, so for `0x80` the LUT overwrites the NaN and the sign\nre-apply\n  yields `0x8000` (fp16 `-0.0`).\n- `Fp8E5M2fnuzToFp16OneValue`: no `0x80` case at all — `exp == 0` takes\nthe\n  `e_is_zero` branch and produces `sign | (m >> 1) = 0x8000`.\n- `Fp8E4M3fnuzToBf16SW`: its own bit-trick decoder turns `0x80` into\nbf16 `-0.0`;\n  there is no NaN guard.\n\n## Fix\n\n- `e4m3fnuz → f16`: move the `0x80 → 0x7E00` NaN guard to be the\n**last** write,\nafter the sign re-apply, so neither the LUT nor the sign-or can clobber\nit.\n- `e5m2fnuz",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Fix fp8 e4m3fnuz/e5m2fnuz NaN (0x80) silently decoding to a finite value",
+  "base": "main",
+  "merge_commit_sha": "8d749c1660d399b71d8a115bd0aacfa7f955d65b",
   "labels": [],
+  "body": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/python/test/unit` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n\r\n\r\n---\r\n\r\n## Summary\r\n\r\nThe FNUZ fp8 formats (`e4m3fnuz`, `e5m2fnuz`) encode their single NaN as the byte\r\n`0x80` — the slot IEEE-style formats use for `-0`, which FNUZ repurposes (these\r\nformats have no `-0` and no `Inf`). On AMD targets without native FNUZ fp8\r\nconversion (everything except CDNA3), the upcast is done in software, and the\r\nsoftware decoders turn `0x80` into a finite signed value instead of NaN —\r\nsilently corrupting any downstream NaN propagation/masking.\r\n\r\n## Root cause (three software decoders)\r\n\r\n- `Fp8E4M3fnuzToFp16OneValue`: a NaN guard mapping `0x80 → 0x7E00` is present, but\r\n  the denorm/zero LUT (`vAbs == 0 → 0x0000`) and the trailing `a = b.or_(a, sign)`\r\n  run *after* it, so for `0x80` the LUT overwrites the NaN and the sign re-apply\r\n  yields `0x8000` (fp16 `-0.0`).\r\n- `Fp8E5M2fnuzToFp16OneValue`: no `0x80` case at all — `exp == 0` takes the\r\n  `e_is_zero` branch and produces `sign | (m >> 1) = 0x8000`.\r\n- `Fp8E4M3fnuzToBf16SW`: its own bit-trick decoder turns `0x80` into bf16 `-0.0`;\r\n  there is no NaN guard.\r\n\r\n## Fix\r\n\r\n- `e4m3fnuz → f16`: move the `0x80 → 0x7E00` NaN guard to be the **last** write,\r\n  after the sign re-apply, so neither the LUT nor the sign-or can clobber it.\r\n- `e5m2fnuz → f16`: add the same `0x80 → 0x7E00` guard before the final bitcast.\r\n- `e4m3fnuz → bf16`: add a per-lane `0x80 → 0x7FC0` (bf16 NaN) guard on the two\r\n  unpacked output lanes.\r\n\r\nThe two remaining fnuz upcasts route through the above and are fixed transitively:\r\n`e5m2fnuz → bf16` calls `Fp8E5M2fnuzToFp16SW`, and both `→ f32` go\r\nfp8 → fp16 → fp32. So all six `{e4m3fnuz, e5m2fnuz} × {f16, bf16, f32}` upcasts\r\nnow preserve NaN.\r\n\r\nThe OCP (non-fnuz) `e4m3fn` / `e5m2` decoders are intentionally unchanged:\r\n`e4m3fn` has a signed zero, so its `0x80 → -0.0` is correct.\r\n\r\n## Test\r\n\r\n`test_typeconvert_upcast_fnuz_nan` in `python/test/unit/language/test_conversions.py`\r\nconverts a buffer of the NaN byte `0x80` for `float8e4b8`/`float8e5b16` →\r\n`float16`/`bfloat16`/`float32` and asserts the result is NaN. This is the one\r\ninput the exhaustive upcast test masks out (it replaces `0x80` with `0` before\r\nconverting), so it was previously untested. It skips on non-HIP, RDNA3 and CDNA2\r\n(where fnuz upcast is unsupported) and runs on the non-CDNA3 software-decode path\r\nwhere the bug lives.\r\n\r\nFixes #10745",
   "body_excerpt": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/python/test/unit` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n\r\n\r\n---\r\n\r\n## Summary\r\n\r\nThe FNUZ fp8 formats (`e4m3fnuz`, `e5m2fnuz`) encode their single NaN as the byte\r\n`0x80` — the slot IEEE-style formats use for `-0`, which FNUZ repurposes (these\r\nformats have no `-0` and no `Inf`). On AMD targets without native FNUZ fp8\r\nconversion (everything except CDNA3), the upcast is done in software, and the\r\nsoftware decoders turn `0x80` into a finite signed value instead of NaN —\r\nsilently corrupting any downstream NaN propagation/masking.\r\n\r\n## Root cause (three software decoders)\r\n\r\n- `Fp8E4M3fnuzToFp16OneValue`: a NaN guard mapping `0x80 → 0x7E00` is present, but\r\n  the denorm/zero LUT (`vAbs == 0 → 0x0000`) and the trailing `a = b.or_(a, sign)`\r\n  run *after* it, so for `0x80` the LUT overwrites the NaN and the sign re-apply\r\n  yields `0x8000` (fp16 `-0.0`).\r\n- `Fp8E5M2fnuzToFp16OneValue`: no `0x80` case at all — `exp == 0` takes the\r\n  `e_is_zero` branch and produces `sign | (m >> 1) = 0x8000`.\r\n- `Fp8E4M3fnuzToBf16SW`: its own bit-trick decoder turns `0x80` into b",
   "linked_issues": [
    10745
-  ]
+  ],
+  "closing_issues": [
+   10745
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes AMD fp8 e4m3fnuz/e5m2fnuz conversion so that the NaN encoding (0x80) decodes to NaN rather than a finite value.",
-  "category": "hardware_specific",
+  "intent": "Fix AMD fp8 fnuz NaN (0x80) being silently decoded to a finite value in conversion lowering.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
-  "touched_interfaces": [
-   "ConvertFpCastOpToLLVM"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0024",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:17Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "修复 AMD 后端三个软件 fp8 FNUZ 解码器把 NaN 字节 0x80 静默解码为有限值的问题，使 e4m3fnuz/e5m2fnuz 到 f16/bf16/f32 的 upcast 全部保留 NaN。",
+  "changes": [
+   "修改 Fp8E4M3fnuzToFp16OneValue：把 0x80→0x7E00 的 NaN 保护移到 sign 或运算之后作为最后写入。",
+   "为 Fp8E5M2fnuzToFp16OneValue 添加 0x80→0x7E00 的 NaN select，在最终 bitcast 前生效。",
+   "为 Fp8E4M3fnuzToBf16SW 的两个输出 lane 添加 0x80→bf16 NaN(0x7FC0) 的保护，并在 test_conversions.py 新增 test_typeconvert_upcast_fnuz_nan 测试。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

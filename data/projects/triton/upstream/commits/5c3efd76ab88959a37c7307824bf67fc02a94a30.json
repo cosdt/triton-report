@@ -37,23 +37,44 @@
  "body_excerpt": "Triton currently lowers `ttg.warp_id` in 3 different ways, depending on\nISAFamily\n\n1. With `rocdl.wave.id` instruction when supportsWaveId()\n(RDNA4/GFX1250) only\n2. With `v_readfirstlane` wrapped around the udiv for CDNA3/CDNA4\n3. With a plain `udiv` otherwise\n\nThe 2nd lowering allows LLVM's uniformity analysis to understand better\nwhen data is warp uniform, therefore generating more efficient code.\nHowever it's currently gated to CDNA3/CDNA4 for the wrong reason,\nmissing performance optimization opportunities.\n\nThe `readfirstlane` instruction is supported in all archs since gfx6.\nAlso note that `ROCDL::ReadfirstlaneOp` has no arch target predicate, so\nremoving this gate is safe.\n\nBy removing this gate, we have seen solid performance improvements\n(~10%) in our end on archs that fall outside this ISAFamily gate",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Remove ISA family gate on `readfirstlane` in `warp_id` lowering",
+  "base": "main",
+  "merge_commit_sha": "5c3efd76ab88959a37c7307824bf67fc02a94a30",
   "labels": [],
+  "body": "Triton currently lowers `ttg.warp_id` in 3 different ways, depending on ISAFamily\r\n\r\n1. With `rocdl.wave.id` instruction when supportsWaveId() (RDNA4/GFX1250) only\r\n2. With `v_readfirstlane` wrapped around the udiv for CDNA3/CDNA4\r\n3. With a plain `udiv` otherwise\r\n\r\nThe 2nd lowering allows LLVM's uniformity analysis to understand better when data is warp uniform, therefore generating more efficient code. However it's currently gated to CDNA3/CDNA4 for the wrong reason, missing performance optimization opportunities.\r\n\r\nThis ISAFamily gate was introduced in https://github.com/triton-lang/triton/pull/8601 where the `readfirstlane` was added inside `DirectToLdsLoadConversionBase::lowerDirectToLDSLoad`, and the original comment justified it as \"initializing $m0\" (a direct-to-LDS concern) with CDNA3/CDNA4 being exactly the direct-to-LDS-capable families at the time. Later, this check was moved in https://github.com/triton-lang/triton/pull/8659 from direct-to-LDS related code to WarpIdOpToLLVM.cpp, which is unrelated and where direct-to-LDS restriction does not apply, yet the gate was kept. This PR simply deletes this gate.\r\n\r\nThe `readfirstlane` instruction is supported in all archs since gfx6. Also note that `ROCDL::ReadfirstlaneOp` has no arch target predicate, so removing this gate is safe.\r\n\r\nBy removing this gate, we have seen solid performance improvements (~10%) in our end on archs that fall outside this ISAFamily gate\r\n\r\n",
   "body_excerpt": "Triton currently lowers `ttg.warp_id` in 3 different ways, depending on ISAFamily\r\n\r\n1. With `rocdl.wave.id` instruction when supportsWaveId() (RDNA4/GFX1250) only\r\n2. With `v_readfirstlane` wrapped around the udiv for CDNA3/CDNA4\r\n3. With a plain `udiv` otherwise\r\n\r\nThe 2nd lowering allows LLVM's uniformity analysis to understand better when data is warp uniform, therefore generating more efficient code. However it's currently gated to CDNA3/CDNA4 for the wrong reason, missing performance optimization opportunities.\r\n\r\nThis ISAFamily gate was introduced in https://github.com/triton-lang/triton/pull/8601 where the `readfirstlane` was added inside `DirectToLdsLoadConversionBase::lowerDirectToLDSLoad`, and the original comment justified it as \"initializing $m0\" (a direct-to-LDS concern) with CDNA3/CDNA4 being exactly the direct-to-LDS-capable families at the time. Later, this check was moved in https://github.com/triton-lang/triton/pull/8659 from direct-to-LDS related code to WarpIdOpToLLVM.cpp, which is unrelated and where direct-to-LDS restriction does not apply, yet the gate was kept. This PR simply deletes this gate.\r\n\r\nThe `readfirstlane` instruction is supported in all archs since gfx6. Also note that `ROCDL::ReadfirstlaneOp` has no arch target predicate, so removing this gate is safe.\r\n\r\nBy removing this gate, we have seen solid performance improvements (~10%) in our end on archs that fall outside this ISAFamily gate\r\n\r\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Always uses readfirstlane around warp_id udiv in non-direct lowering for AMD, improving uniformity analysis and codegen.",
-  "category": "hardware_specific",
+  "intent": "Always wraps non-direct warp_id lowering with readfirstlane on AMD to help LLVM uniformity analysis.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd",
-   "test"
+   "third_party/amd"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "other-amd",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:35Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "简化 AMD 后端 ttg.warp_id 的 lowering，删除仅对 CDNA3/CDNA4 启用 v_readfirstlane 的 ISAFamily 门控，使所有 AMD 架构的非直接 lowering 都经过 readfirstlane 以改善 LLVM uniformity 分析。",
+  "changes": [
+   "在 WarpIdOpToLLVM.cpp 中移除 ISAFamily 判断，无条件用 ROCDL::ReadfirstlaneOp 包裹 warp_id 计算结果。",
+   "更新 test/Conversion/amd/warp_id_to_llvm.mlir 以反映新的 lowering 结果。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

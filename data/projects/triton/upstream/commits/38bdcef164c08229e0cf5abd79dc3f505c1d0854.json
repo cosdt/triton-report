@@ -43,25 +43,46 @@
  "body_excerpt": "Currently an atomic release is modelled as over-writing the vector clock\nin the shadow memory, however this is not correct. You can actually\naccumulate multiple releases into the same memory location without the\nmodifying thread doing an acquire in between. e.g.\n\n```python\nprev = tl.atomic_add(global_counter_ptr, 1, sem=\"release\")\nif prev = tl.num_programs(0) - 1:\n    # Acquires all releases on the global counter\n    tl.atomic_add(global_counter_ptr, 0, sem=\"acquire\")\n```\n\nWe model this by checking compatibility of the previous writer, and\npublishing the elementwise maximum of their vector clock and ours. But\nnot updating our own clock.\n\nThere is an edge case here, that I'm punting on. What should happen if\nyou have two writers on the same gpu, one writer uses `scope=\"gpu\"` and\nthe other uses `scope=\"sys\"`? Perhaps the scope of the write should be\nthe common denominator? I just ban this for now.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[GSan] Support chaining releases with atomic rmw",
+  "base": "main",
+  "merge_commit_sha": "38bdcef164c08229e0cf5abd79dc3f505c1d0854",
   "labels": [],
+  "body": "Currently an atomic release is modelled as over-writing the vector clock in the shadow memory, however this is not correct. You can actually accumulate multiple releases into the same memory location without the modifying thread doing an acquire in between. e.g.\r\n\r\n```python\r\nprev = tl.atomic_add(global_counter_ptr, 1, sem=\"release\")\r\nif prev = tl.num_programs(0) - 1:\r\n    # Acquires all releases on the global counter\r\n    tl.atomic_add(global_counter_ptr, 0, sem=\"acquire\")\r\n```\r\n\r\nWe model this by checking compatibility of the previous writer, and publishing the elementwise maximum of their vector clock and ours. But not updating our own clock.\r\n\r\nThere is an edge case here, that I'm punting on. What should happen if you have two writers on the same gpu, one writer uses `scope=\"gpu\"` and the other uses `scope=\"sys\"`? Perhaps the scope of the write should be the common denominator? I just ban this for now.",
   "body_excerpt": "Currently an atomic release is modelled as over-writing the vector clock in the shadow memory, however this is not correct. You can actually accumulate multiple releases into the same memory location without the modifying thread doing an acquire in between. e.g.\r\n\r\n```python\r\nprev = tl.atomic_add(global_counter_ptr, 1, sem=\"release\")\r\nif prev = tl.num_programs(0) - 1:\r\n    # Acquires all releases on the global counter\r\n    tl.atomic_add(global_counter_ptr, 0, sem=\"acquire\")\r\n```\r\n\r\nWe model this by checking compatibility of the previous writer, and publishing the elementwise maximum of their vector clock and ours. But not updating our own clock.\r\n\r\nThere is an edge case here, that I'm punting on. What should happen if you have two writers on the same gpu, one writer uses `scope=\"gpu\"` and the other uses `scope=\"sys\"`? Perhaps the scope of the write should be the common denominator? I just ban this for now.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Models atomic release operations in GSan as accumulating vector clocks chained across releases rather than overwriting.",
-  "category": "improvement",
+  "intent": "Corrects GSan modelling of atomic releases so releases chained via atomic rmw accumulate in shadow vector clocks instead of overwriting them.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/experimental/gsan",
-   "python/test/gsan"
+   "python/triton/experimental/gsan"
   ],
-  "touched_interfaces": [
-   "GSanLibrary"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0006",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0002",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:25:27Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "改进 GSan 对 atomic release 的建模：release 不再直接覆盖 shadow memory 中的 vector clock，而是支持向同一内存位置累积多个 release（链式 release），并禁止同一 GPU 上 scope 不一致的混合写。",
+  "changes": [
+   "在 GSanLibrary.cu 中新增 canAccumulateReleaseRmw，检查前一个写者的兼容性（release 语义与 scope 一致）。",
+   "新增 publishCurrentVectorClockWithPriorRelease，将先前写者快照与当前线程 vector clock 逐元素取最大值后发布，且不更新自身时钟。",
+   "在 test_gsan.py 与 test_gsan_failures.py 中增加相应测试。"
+  ],
+  "layers": [
+   "instrument",
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

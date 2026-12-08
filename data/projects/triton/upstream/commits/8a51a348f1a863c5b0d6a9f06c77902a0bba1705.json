@@ -37,27 +37,48 @@
  "body_excerpt": "## Summary\n\n`create_atomic_load` and `create_atomic_store` each pass one extra\npositional argument to `create_masked_load`/`create_masked_store`,\nso every interpreter-mode call to `tl.atomic_load`/`tl.atomic_store`\nraises a `TypeError` before running. Likely a leftover from a prior\nsignature change (e.g. a `cache_policy` consolidation) where these two\ncall sites weren't updated to match.\n\nFixes #11675.\n\n## Fix\n\nDrop the extra `None` from each call so the argument count matches the\ncurrent 5-parameter `create_masked_load` and 4-parameter\n`create_masked_store` signatures.\n\nAlso add `@pytest.mark.interpreter` to the existing\n`test_atomic_load_store`, which already covers this exact path but was\nnever selected by `make test-interpret` (`pytest -m interpreter`) —\nexplaining why this argument-count bug survived undetected. The test's\nonly compiled-only assertions are already gated behind `is_cuda()`, so\nno further changes are needed for it to pass under\n`TRITON_INTERPRET=1`.\n\n## Testing\n\n- Repro kernel (`tl.atomic_load` + `tl.atomic_store`, int32) under\n  `TRITON_INTERPRET=1`: `TypeError` before the fix, correct output\n  (`[0..N-1]`) after.\n- Same kernel in compiled (non-interpreter) mod",
  "pr_meta": {
   "is_pr": true,
+  "title": "[interpreter] fix argument count mismatch in create_atomic_load/create_atomic_store",
+  "base": "main",
+  "merge_commit_sha": "8a51a348f1a863c5b0d6a9f06c77902a0bba1705",
   "labels": [],
+  "body": "## Summary\n\n`create_atomic_load` and `create_atomic_store` each pass one extra\npositional argument to `create_masked_load`/`create_masked_store`,\nso every interpreter-mode call to `tl.atomic_load`/`tl.atomic_store`\nraises a `TypeError` before running. Likely a leftover from a prior\nsignature change (e.g. a `cache_policy` consolidation) where these two\ncall sites weren't updated to match.\n\nFixes #11675.\n\n## Fix\n\nDrop the extra `None` from each call so the argument count matches the\ncurrent 5-parameter `create_masked_load` and 4-parameter\n`create_masked_store` signatures.\n\nAlso add `@pytest.mark.interpreter` to the existing\n`test_atomic_load_store`, which already covers this exact path but was\nnever selected by `make test-interpret` (`pytest -m interpreter`) —\nexplaining why this argument-count bug survived undetected. The test's\nonly compiled-only assertions are already gated behind `is_cuda()`, so\nno further changes are needed for it to pass under\n`TRITON_INTERPRET=1`.\n\n## Testing\n\n- Repro kernel (`tl.atomic_load` + `tl.atomic_store`, int32) under\n  `TRITON_INTERPRET=1`: `TypeError` before the fix, correct output\n  (`[0..N-1]`) after.\n- Same kernel in compiled (non-interpreter) mode: unaffected before\n  and after — confirms this bug and fix are interpreter-only, and the\n  fix introduces no regression on the compiled path.\n- `test_atomic_load_store` (36 parametrizations, newly marked\n  `@pytest.mark.interpreter`): unfixed → all 36 fail with the\n  `TypeError`; fixed → all 36 pass under `TRITON_INTERPRET=1\n  --device=cpu`; compiled mode (default GPU device) → all 36 pass\n  before and after, confirming no regression.\n- Verified on upstream/main build (A100, commit `4a15f415d8`).\n- Local formatting checks against the pinned versions in\n  `.pre-commit-config.yaml` (`yapf==0.43.0`, `ruff==0.9.1`): clean.\n\n## Note\n\nCompiled mode never hits this code — it goes through the nanobind C++\nextension directly. Only `TRITON_INTERPRET=1` execution is affected.\n\n## New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n- [x] I have run the pinned formatters (`yapf==0.43.0`, `ruff==0.9.1`)\n  against the changed files (pre-commit itself was not installed\n  locally, so I ran the pinned tool versions directly in a scratch\n  venv; both reported clean).\n- [x] I have added tests.\n  - `/python/test` for end-to-end tests\n- [x] I have not added any `lit` tests.\n",
   "body_excerpt": "## Summary\n\n`create_atomic_load` and `create_atomic_store` each pass one extra\npositional argument to `create_masked_load`/`create_masked_store`,\nso every interpreter-mode call to `tl.atomic_load`/`tl.atomic_store`\nraises a `TypeError` before running. Likely a leftover from a prior\nsignature change (e.g. a `cache_policy` consolidation) where these two\ncall sites weren't updated to match.\n\nFixes #11675.\n\n## Fix\n\nDrop the extra `None` from each call so the argument count matches the\ncurrent 5-parameter `create_masked_load` and 4-parameter\n`create_masked_store` signatures.\n\nAlso add `@pytest.mark.interpreter` to the existing\n`test_atomic_load_store`, which already covers this exact path but was\nnever selected by `make test-interpret` (`pytest -m interpreter`) —\nexplaining why this argument-count bug survived undetected. The test's\nonly compiled-only assertions are already gated behind `is_cuda()`, so\nno further changes are needed for it to pass under\n`TRITON_INTERPRET=1`.\n\n## Testing\n\n- Repro kernel (`tl.atomic_load` + `tl.atomic_store`, int32) under\n  `TRITON_INTERPRET=1`: `TypeError` before the fix, correct output\n  (`[0..N-1]`) after.\n- Same kernel in compiled (non-interpreter) mode: unaffected before\n  and after — confirms this bug and fix are interpreter-only, and the\n  fix introduces no regression on the compiled path.\n- `test_atomic_load_store` (36 parametrizations, newly marked\n  `@pytest.mark.interpreter`): unfixed → all 36 fail with the\n  `TypeError`; fixed → all 36 pa",
   "linked_issues": [
    11675
-  ]
+  ],
+  "closing_issues": [
+   11675
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes an extra positional argument passed to masked load/store helpers so tl.atomic_load and tl.atomic_store work in interpreter mode.",
-  "category": "improvement",
+  "intent": "Fixes interpreter-mode atomic load/store by correcting the number of arguments passed to masked load/store helpers.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton/runtime"
   ],
-  "touched_interfaces": [
-   "create_atomic_load",
-   "create_atomic_store"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0032",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0043",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:01Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复解释器模式下 create_atomic_load/create_atomic_store 传给 create_masked_load/store 的参数数量不匹配，导致 tl.atomic_load/atomic_store 抛 TypeError 的问题。",
+  "changes": [
+   "interpreter.py 中 create_atomic_load 与 create_atomic_store 各去掉一个多余的 None 参数，匹配当前 masked load/store 的签名。",
+   "给 test_core.py 中已有的 test_atomic_load_store 加上 @pytest.mark.interpreter 标记，使其被 make test-interpret 覆盖。"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,17 +37,26 @@
  "body_excerpt": "If a warp specialization partition is assigned only 1 warp, the relative\nwarp id must be zero. Folding this to zero allow LLVM to remove a\nconditional branch on the warp id in the MMAv5 lowering that guarantees\nonly (one thread elected from) one warp issues a `tcgen05.mma`.\n\nThe `nvgpu_to_llvm` pass has supported this fold since #6823, but after\nthe warp specialization conversion pass was moved before `nvgpu_to_llvm`\nin #9535, the fold no longer covers the common scenario, as the\npartition is already lowered so the `lookupNumWarps` helper sees the\nnumber of warps of the module instead of the partition.\n\nFix: folds `ttg.warp_id` to zero during warp specialization conversion,\nwhile the partition's warp count is still available.\n\nThis can be reproduced from\n[08-warp-specialization.py](https://github.com/triton-lang/triton/blob/main/python/tutorials/gluon/08-warp-specialization.py),\ncompiled for sm100:\n\n```python\n# 08-warp-specialization.py:451\n@gluon.jit\ndef matmul_mma_partition(p, SchedulerImpl: gl.constexpr):\n    ...\n    for _ in range(scheduler.get_num_tiles()):\n        # Acquire the accumulator for the entire inner loop.\n        ...\n        for k in range(0, K, BLOCK_K):\n         ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Fold warpid to 0 for single-warp partitions in warp specialize to llvm conversion",
+  "base": "main",
+  "merge_commit_sha": "1b4a2041b0e3eda43ad398636098ef9147e4663c",
   "labels": [],
+  "body": "If a warp specialization partition is assigned only 1 warp, the relative warp id must be zero. Folding this to zero allow LLVM to remove a conditional branch on the warp id in the MMAv5 lowering that guarantees only (one thread elected from) one warp issues a `tcgen05.mma`.\n\nThe `nvgpu_to_llvm` pass has supported this fold since #6823, but after the warp specialization conversion pass was moved before `nvgpu_to_llvm` in #9535, the fold no longer covers the common scenario, as the partition is already lowered so the `lookupNumWarps` helper sees the number of warps of the module instead of the partition.\n\nFix: folds `ttg.warp_id` to zero during warp specialization conversion, while the partition's warp count is still available.\n\nThis can be reproduced from [08-warp-specialization.py](https://github.com/triton-lang/triton/blob/main/python/tutorials/gluon/08-warp-specialization.py), compiled for sm100:\n\n```python\n# 08-warp-specialization.py:451\n@gluon.jit\ndef matmul_mma_partition(p, SchedulerImpl: gl.constexpr):\n    ...\n    for _ in range(scheduler.get_num_tiles()):\n        # Acquire the accumulator for the entire inner loop.\n        ...\n        for k in range(0, K, BLOCK_K):\n            # Acquire operands, issue MMA, and complete asynchronously.\n            mbarrier.wait(load_ready_bars.index(load_state.index), load_state.phase)\n            tcgen05_mma(p.a_bufs.index(load_state.index), p.b_bufs.index(load_state.index), acc_buf, use_acc=use_acc)\n            tcgen05_commit(load_empty_bars.index(load_state.index))\n            load_state = load_state.next()\n            use_acc = True\n     ...\n# 08-warp-specialization.py:540\n@gluon.jit\ndef matmul_warp_specialized_kernel(a_desc, b_desc, c_desc, SchedulerImpl: gl.constexpr, num_buffers: gl.constexpr,\n                                   SUBTILE_FACTOR: gl.constexpr, num_warps: gl.constexpr):\n    ...\n    gl.warp_specialize([                                    \n        (matmul_epilogue_partition, (p, SchedulerImpl)),\n        (matmul_load_partition, (p, SchedulerImpl)),\n        (matmul_mma_partition, (p, SchedulerImpl)),\n    ], [1, 1], [24, 24])\n    ...\n```\n\nptx for the k-loop, upstream:\n\n```\n$L__BB0_23:\n\t...\n\t@!%p17 bra \t$L__BB0_24;\n$L__BB0_21:\n\t...\n\twaitLoop:\n\tmbarrier.try_wait.parity.shared::cta.b64 complete, [%r83], %r885;\n\t@!complete bra.uni waitLoop;\n\tbar.warp.sync \t-1;\n\tshfl.sync.idx.b32 \t%r85, %r3, 0, 31, -1;\n\tsetp.ne.b32 \t%p12, %r85, 7;\n\t@%p12 bra \t$L__BB0_23;\n// %bb.22:\n\t...\n\telect.sync \t%r92|%p14, -1;\n\t@%p14 tcgen05.mma.cta_group::1.kind::f16 [ %r59 + 0 ], %rd13, %rd14, %r86, %p13;\n\t...\n\tbra.uni \t$L__BB0_23\n```\n\nptx for the k-loop, after fix applied:\n\n```\n$L__BB0_19:\n\t...\n\twaitLoop:\n\tmbarrier.try_wait.parity.shared::cta.b64 complete, [%r80], %r881;\n\t@!complete bra.uni waitLoop;\n\t...\n\tbar.warp.sync \t-1;\n\telect.sync \t%r89|%p12, -1;\n\t@%p12 tcgen05.mma.cta_group::1.kind::f16 [ %r55 + 0 ], %rd13, %rd14, %r81, %p11;\n\t...\n\t...\n\t...\n\t@%p15 bra \t$L__BB0_19;\n```",
   "body_excerpt": "If a warp specialization partition is assigned only 1 warp, the relative warp id must be zero. Folding this to zero allow LLVM to remove a conditional branch on the warp id in the MMAv5 lowering that guarantees only (one thread elected from) one warp issues a `tcgen05.mma`.\n\nThe `nvgpu_to_llvm` pass has supported this fold since #6823, but after the warp specialization conversion pass was moved before `nvgpu_to_llvm` in #9535, the fold no longer covers the common scenario, as the partition is already lowered so the `lookupNumWarps` helper sees the number of warps of the module instead of the partition.\n\nFix: folds `ttg.warp_id` to zero during warp specialization conversion, while the partition's warp count is still available.\n\nThis can be reproduced from [08-warp-specialization.py](https://github.com/triton-lang/triton/blob/main/python/tutorials/gluon/08-warp-specialization.py), compiled for sm100:\n\n```python\n# 08-warp-specialization.py:451\n@gluon.jit\ndef matmul_mma_partition(p, SchedulerImpl: gl.constexpr):\n    ...\n    for _ in range(scheduler.get_num_tiles()):\n        # Acquire the accumulator for the entire inner loop.\n        ...\n        for k in range(0, K, BLOCK_K):\n            # Acquire operands, issue MMA, and complete asynchronously.\n            mbarrier.wait(load_ready_bars.index(load_state.index), load_state.phase)\n            tcgen05_mma(p.a_bufs.index(load_state.index), p.b_bufs.index(load_state.index), acc_buf, use_acc=use_acc)\n            tcgen05_commit(load_em",
   "linked_issues": [
    6823,
    9535
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Folds the warp id to zero for single-warp warp-specialization partitions so LLVM can eliminate conditional guards in MMAv5 lowering.",
-  "category": "perf",
+  "intent": "Folds relative warp id to zero in warp-specialize-to-LLVM conversion for single-warp partitions so LLVM can remove guarded branches.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "third_party/nvidia"
   ],
@@ -55,9 +64,21 @@
    "ConvertWarpSpecializeToLLVM"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "other-NVIDIA",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-12-04T07:52:51Z"
+ "phase1_at": "2026-12-06T10:51:06Z",
+ "card": {
+  "summary": "在 NVIDIA 的 warp specialize 到 LLVM 转换中，把只有 1 个 warp 的 partition 内的 ttg.warp_id 折叠为 0，从而消除 MMAv5 lowering 中的条件分支。",
+  "changes": [
+   "在 ConvertWarpSpecializeToLLVM.cpp 中，当 lookupNumWarps(op) == 1 时将 ttg.warp_id 替换为常量 0。"
+  ],
+  "layers": [
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

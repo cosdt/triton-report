@@ -55,22 +55,45 @@
  "body_excerpt": "## Summary\n\nFuse Hopper MXFP4 bit packing/unpacking and optional shuffled Blackwell\nvalue conversion to remove large intermediates. For the measured 128 MiB\ninputs, direct conversion uses **50–91% less peak allocated memory** and\nis **4.24–21.26× faster when warmed**. This improves weight preparation,\nnot the matmul itself.\n\nLaunches follow the input device and stream. CPU/meta/non-`uint8` inputs\nretain Torch paths; valid empty tensors and odd-packing checks are\npreserved. Standalone fake-CUDA execution is unsupported. Default\nBlackwell values and scale layouts are unchanged.\n\n## Performance\n\n[Upstream versus this\nchange](https://github.com/triton-lang/triton/compare/5f1539790306a978b8612e268da38facb471fff1...29b130bafe726009befc3111426de01b6aab098b),\nlogical shape `[16,4096,4096]` (128 MiB packed data), H100 RHS MMA v3\nand GB300 shuffled tiles `128×256`. Matched Torch 2.10.0+cu130 /\n[official\nTriton](https://github.com/triton-lang/triton/actions/runs/32115738800)\nruntimes; four balanced process pairs, 25 synchronized warm calls each.\nPeak allocation includes output and excludes existing input; it is not\nreserved VRAM.\n\n### Direct conversion\n\n| GPU / conversion | Peak before → afte",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] Reduce MXFP4 layout conversion allocations",
+  "base": "main",
+  "merge_commit_sha": "2ddf835cf63ab52507ddd513489915b5b039fd60",
   "labels": [],
+  "body": "## Summary\n\nFuse Hopper MXFP4 bit packing/unpacking and optional shuffled Blackwell value conversion to remove large intermediates. For the measured 128 MiB inputs, direct conversion uses **50–91% less peak allocated memory** and is **4.24–21.26× faster when warmed**. This improves weight preparation, not the matmul itself.\n\nLaunches follow the input device and stream. CPU/meta/non-`uint8` inputs retain Torch paths; valid empty tensors and odd-packing checks are preserved. Standalone fake-CUDA execution is unsupported. Default Blackwell values and scale layouts are unchanged.\n\n## Performance\n\n[Upstream versus this change](https://github.com/triton-lang/triton/compare/5f1539790306a978b8612e268da38facb471fff1...29b130bafe726009befc3111426de01b6aab098b), logical shape `[16,4096,4096]` (128 MiB packed data), H100 RHS MMA v3 and GB300 shuffled tiles `128×256`. Matched Torch 2.10.0+cu130 / [official Triton](https://github.com/triton-lang/triton/actions/runs/32115738800) runtimes; four balanced process pairs, 25 synchronized warm calls each. Peak allocation includes output and excludes existing input; it is not reserved VRAM.\n\n### Direct conversion\n\n| GPU / conversion | Peak before → after | Memory reduction | Wall time before → after | Speedup |\n| --- | ---: | ---: | ---: | ---: |\n| H100 Hopper swizzle | 896 → 256 MiB | **71.4%** | 9.459 → 2.159 ms | **4.38× (+338%)** |\n| H100 Hopper unswizzle | 2,944 → 256 MiB | **91.3%** | 13.424 → 3.170 ms | **4.24× (+324%)** |\n| GB300 Blackwell swizzle | 256 → 128 MiB | **50.0%** | 1.887 → 0.0887 ms | **21.26× (+2,026%)** |\n| GB300 Blackwell unswizzle | 256 → 128 MiB | **50.0%** | 1.882 → 0.0891 ms | **21.11× (+2,011%)** |\n\n### Public `convert_layout`\n\nThe public API also materializes canonical storage. **Blackwell unswizzle is faster but has no peak-memory reduction.**\n\n| GPU / conversion | Peak before → after | Memory reduction | Wall time before → after | Speedup |\n| --- | ---: | ---: | ---: | ---: |\n| H100 Hopper swizzle | 1,024 → 384 MiB | **62.5%** | 9.565 → 2.247 ms | **4.26× (+326%)** |\n| H100 Hopper unswizzle | 2,944 → 256 MiB | **91.3%** | 13.499 → 3.263 ms | **4.14× (+314%)** |\n| GB300 Blackwell swizzle | 384 → 256 MiB | **33.3%** | 1.925 → 0.1223 ms | **15.74× (+1,474%)** |\n| GB300 Blackwell unswizzle | 256 → 256 MiB | **0%** | 1.928 → 0.1412 ms | **13.65× (+1,265%)** |\n\nSpeedup percentages measure conversion-rate increase. Outputs match upstream bytes, storage sizes, and meaningful strides.\n\n### First-call tradeoff\n\nThe new kernels JIT-compile. The table gives **direct** first-call medians in ms, **swizzle / unswizzle**; upstream stays around 43–45 ms on H100 and 65–67 ms on GB300. Four fresh-process samples per state; CUDA/input setup, the unrelated launch, and cache seeding are excluded. Hits/misses are verified; disk-hit files are just-seeded.\n\n| Initial Triton state | H100 | GB300 |\n| --- | ---: | ---: |\n| Fresh process, empty cache | 880.9 / 900.5 | 1,079.7 / 1,082.2 |\n| Prior Triton call; converter uncached | 124.0 / 141.4 | 250.8 / 253.1 |\n| Fresh process; converter cached | 397.2 / 399.0 | 421.9 / 420.1 |\n| Runtime initialized; converter cached | **35.8 / 36.0** | **4.68 / 4.64** |\n\nPrior Triton work cuts cold latency by **77–86%**. With both runtime and converter cache warm, the first call takes **18–19% less time on H100** and **92.9% less on GB300**. The one-off uncached 128 MiB conversion is still slower; prewarming pays that cost earlier. Existing [quantize-then-pack callers](https://github.com/triton-lang/triton/blob/29b130bafe726009befc3111426de01b6aab098b/python/triton_kernels/bench/bench_mlp.py#L36-L55) already run Triton before packing, but already-quantized checkpoints may not. Memory savings hold in every state; no end-to-end loading speedup is claimed.\n\n## Validation\n\n**434 passed, 8 existing skips**, including exact-byte/padding/retiling checks, **204 valid-empty cases**, and a two-GPU/nondefault-stream regression that fails before the device fix. The four-state audit passed **128 measurements and 64 cache seeds**. [All 10 integration jobs pass](https://github.com/triton-lang/triton/actions/runs/32220761507), including H100/GB200 compile-warmup completeness.\n\n## Diff size\n\n| Files | Added | Removed | Net |\n| --- | ---: | ---: | ---: |\n| Tests | +228 | -27 | +201 |\n| Non-tests | +176 | -36 | +140 |\n| All | +404 | -63 | +341 |\n\n## Reviewer's guide\n\n- [Layout implementations](https://github.com/triton-lang/triton/tree/29b130bafe726009befc3111426de01b6aab098b/python/triton_kernels/triton_kernels/tensor_details/layout_details): fused converters, input-device guards, and Torch fallback paths.\n- [Kernel tests](https://github.com/triton-lang/triton/tree/29b130bafe726009befc3111426de01b6aab098b/python/triton_kernels/tests): exact bytes, padding/retiling, empty and odd-packing cases, allocation bounds, and multi-GPU/stream coverage.\n",
   "body_excerpt": "## Summary\n\nFuse Hopper MXFP4 bit packing/unpacking and optional shuffled Blackwell value conversion to remove large intermediates. For the measured 128 MiB inputs, direct conversion uses **50–91% less peak allocated memory** and is **4.24–21.26× faster when warmed**. This improves weight preparation, not the matmul itself.\n\nLaunches follow the input device and stream. CPU/meta/non-`uint8` inputs retain Torch paths; valid empty tensors and odd-packing checks are preserved. Standalone fake-CUDA execution is unsupported. Default Blackwell values and scale layouts are unchanged.\n\n## Performance\n\n[Upstream versus this change](https://github.com/triton-lang/triton/compare/5f1539790306a978b8612e268da38facb471fff1...29b130bafe726009befc3111426de01b6aab098b), logical shape `[16,4096,4096]` (128 MiB packed data), H100 RHS MMA v3 and GB300 shuffled tiles `128×256`. Matched Torch 2.10.0+cu130 / [official Triton](https://github.com/triton-lang/triton/actions/runs/32115738800) runtimes; four balanced process pairs, 25 synchronized warm calls each. Peak allocation includes output and excludes existing input; it is not reserved VRAM.\n\n### Direct conversion\n\n| GPU / conversion | Peak before → after | Memory reduction | Wall time before → after | Speedup |\n| --- | ---: | ---: | ---: | ---: |\n| H100 Hopper swizzle | 896 → 256 MiB | **71.4%** | 9.459 → 2.159 ms | **4.38× (+338%)** |\n| H100 Hopper unswizzle | 2,944 → 256 MiB | **91.3%** | 13.424 → 3.170 ms | **4.24× (+324%)** |\n| GB300 Blackwell",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fuses MXFP4 packing/unpacking and Blackwell value shuffling in triton_kernels to cut memory allocation and speed up weight preparation.",
-  "category": "perf",
+  "intent": "Fuses MXFP4 bit packing/unpacking and Blackwell value conversion in triton_kernels to reduce peak memory and speed up weight preparation.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 triton_kernels 中融合 Hopper 的 MXFP4 位打包/解包与 Blackwell shuffled 布局转换，消除大中间张量，显著降低峰值显存并加速权重准备。",
+  "changes": [
+   "hopper_value.py 用 Triton kernel _convert_bits 取代 Torch 路径的 _pack_bits/_unpack_bits。",
+   "blackwell_value_shuffled.py 新增 _convert_shuffled_mxfp4 Triton kernel 及 _compute_params，并保留 _swizzle_data_torch 等 Torch 回退路径。",
+   "新增/扩展 Hopper 与 Blackwell 布局转换测试，覆盖精确字节、padding/空张量和多 GPU/stream 场景。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

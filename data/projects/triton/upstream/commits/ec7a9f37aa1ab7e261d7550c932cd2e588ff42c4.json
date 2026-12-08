@@ -43,24 +43,47 @@
  "body_excerpt": "FpSan's FP32 `exp2` computes $257^x$ modulo $2^{32}$ for input payload\n$x$. Every result is 1 modulo 256. In an attention kernel that uses\n`tl.fpsan.homomorphic_cast(tl.exp2(score), fp8)`, the cast therefore\ngives every live key the same weight. Moving scores between keys can go\nundetected in the weighted sum.\n\nUse $E_w(x)=3^x \\bmod 2^w$ at each width. This raises the FP32 period\nfrom $2^{24}$ to $2^{30}$ and the number of distinct weights after a\nhomomorphic FP32→FP8 cast from **1 to 64**. Using the same generator at\nevery width makes taking the low $v$ bits of $E_w(x)$ equivalent to\ncomputing $E_v$ on the low $v$ bits of $x$. [Previous generator and\nperiod\ndiscussion](https://github.com/triton-lang/triton/pull/10561#pullrequestreview-4515175084)\n\nThis intentionally changes FpSan fingerprints for `exp2` and for `exp`,\nwhich scales the input before calling the same lowering. The exponential\naddition and reciprocal identities still hold. The choice of base also\ndetermines which expressions collide. For example, $E_w(x+1)$ now has\nthe same payload as three copies of $E_w(x)$ added together.\n\n### Lowering\n\nSplit the exponent into $u+r$, where $r$ contains the low $s$ bits and\n$u$ is a",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FPSan] Use a maximal-period base for exp2 across payload widths",
+  "base": "main",
+  "merge_commit_sha": "ec7a9f37aa1ab7e261d7550c932cd2e588ff42c4",
   "labels": [],
+  "body": "FpSan's FP32 `exp2` computes $257^x$ modulo $2^{32}$ for input payload $x$. Every result is 1 modulo 256. In an attention kernel that uses `tl.fpsan.homomorphic_cast(tl.exp2(score), fp8)`, the cast therefore gives every live key the same weight. Moving scores between keys can go undetected in the weighted sum.\n\nUse $E_w(x)=3^x \\bmod 2^w$ at each width. This raises the FP32 period from $2^{24}$ to $2^{30}$ and the number of distinct weights after a homomorphic FP32→FP8 cast from **1 to 64**. Using the same generator at every width makes taking the low $v$ bits of $E_w(x)$ equivalent to computing $E_v$ on the low $v$ bits of $x$. [Previous generator and period discussion](https://github.com/triton-lang/triton/pull/10561#pullrequestreview-4515175084)\n\nThis intentionally changes FpSan fingerprints for `exp2` and for `exp`, which scales the input before calling the same lowering. The exponential addition and reciprocal identities still hold. The choice of base also determines which expressions collide. For example, $E_w(x+1)$ now has the same payload as three copies of $E_w(x)$ added together.\n\n### Lowering\n\nSplit the exponent into $u+r$, where $r$ contains the low $s$ bits and $u$ is a multiple of $m=2^s$. For $s\\ge 1$, $3^m-1$ has exactly $s+2$ trailing zero bits. This follows from $3^2-1=8$ and the fact that each subsequent squaring adds one trailing zero. It gives the maximal period $2^{w-2}$ and makes term $k$ of the binomial expansion of $(3^m)^{u/m}$ vanish once $k(s+2)\\ge w$.\n\nTake $s=2$ up to FP32 and $s=6$ for FP64. The resulting polynomial has degree 1, 3, 7 or 7 at 8, 16, 32 or 64 bits respectively. The compiler derives the coefficients on the host and emits Horner evaluation directly in $u$. For each set bit $i$ of $r$, multiply by $3^{2^i}$. This uses portable integer IR. On `sm_103a` the two FP32 selects lower to predicated integer multiplies by 3 and 9.\n\n### An FP32 softmax collision\n\nI also tested a max-subtracted, 512-key `exp2` softmax entirely in FP32 on GB300. There are 127 scores of +1 and 385 scores of −1. Moving the single nonzero value (1) from a positive-score key to a negative-score key changes the mathematical output from $4/893$ to $1/893$. Both outputs have payload `0xff800000` on the baseline. With this patch the payloads are `0x6943ca08` and `0xef406bc8`, respectively.\n\n### GB300 measurements\n\nI compared `64f8337438` with the patch using `instrumentation_mode=\"fpsan\"`, four warps, `sm_103a` and `ptxas` 13.5.37. The elementwise kernels load one value per thread and store one result, with 128 elements per CTA. The softmax kernel reduces one row of 512 scores and values per CTA.\n\n| Kernel | SASS instructions through `EXIT` | Registers/thread | Median time per launch |\n|---|---:|---:|---:|\n| FP32 `exp2` | 43 → 41 | 9 → 10 | 4.98 → 4.98 µs |\n| FP64 `exp2` | 78 → 120 | 13 → 12 | 5.13 → 5.81 µs |\n| FP32 `exp2` with homomorphic cast to FP8 E4M3 | 13 → 47 | 7 → 10 | 4.75 → 4.94 µs |\n| FP32 weighted softmax | 731 → 722 | 23 → 23 | 8.59 → 8.39 µs |\n\nThe FP64 kernel takes 13% longer at this size. In the FP8 cast kernel the baseline compiles to a constant store. I timed 1,048,576 input elements on one GB300 with CUDA events around 128-launch CUDA graphs, reusing the buffers after warmup and alternating replay order over 80 pairs.\n\n### Validation\n\n- Updated the FP32 and FP64 references to use unsigned modular powers. Added a Gluon regression that checks all 256 exponent residues through FP32 `exp2` and a homomorphic FP8 E5M2 cast. It fails on the baseline with payload 1 at every index.\n- Checked the GPU results against independent integer powers for 1,048,576 inputs per width for FP32 and FP64, including boundary cases. For a pass-level check I supplied `math.exp2` in TTIR and verified every FP8 E4M3FN and FP16 input. Truncating the wide outputs agreed with the corresponding byte powers.\n- Ran `python/test/gluon/test_fpsan.py` on GB300 with 257 passes, 118 skips and one expected failure. All 48 FpSan top-k cases passed. All 308 supported lit tests passed, with two plugin tests marked unsupported.\n- Checked reciprocals of `exp` and `exp2` against modular powers in 144 Gluon configurations per assembler version on GB300 with `ptxas` 13.0.88, 13.4.59 and 13.5.37. Also compiled the elementwise kernels offline for AMD `gfx942`, `gfx950` and `gfx1250`.\n\n### New contributor declaration\n\n- [x] This change addresses a collision in instrumented kernels.\n- [x] I have described the motivation and implementation. [PR description guidelines](https://cbea.ms/git-commit/#why-not-how)\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n- [x] I have added an end-to-end regression in the Gluon suite.\n",
   "body_excerpt": "FpSan's FP32 `exp2` computes $257^x$ modulo $2^{32}$ for input payload $x$. Every result is 1 modulo 256. In an attention kernel that uses `tl.fpsan.homomorphic_cast(tl.exp2(score), fp8)`, the cast therefore gives every live key the same weight. Moving scores between keys can go undetected in the weighted sum.\n\nUse $E_w(x)=3^x \\bmod 2^w$ at each width. This raises the FP32 period from $2^{24}$ to $2^{30}$ and the number of distinct weights after a homomorphic FP32→FP8 cast from **1 to 64**. Using the same generator at every width makes taking the low $v$ bits of $E_w(x)$ equivalent to computing $E_v$ on the low $v$ bits of $x$. [Previous generator and period discussion](https://github.com/triton-lang/triton/pull/10561#pullrequestreview-4515175084)\n\nThis intentionally changes FpSan fingerprints for `exp2` and for `exp`, which scales the input before calling the same lowering. The exponential addition and reciprocal identities still hold. The choice of base also determines which expressions collide. For example, $E_w(x+1)$ now has the same payload as three copies of $E_w(x)$ added together.\n\n### Lowering\n\nSplit the exponent into $u+r$, where $r$ contains the low $s$ bits and $u$ is a multiple of $m=2^s$. For $s\\ge 1$, $3^m-1$ has exactly $s+2$ trailing zero bits. This follows from $3^2-1=8$ and the fact that each subsequent squaring adds one trailing zero. It gives the maximal period $2^{w-2}$ and makes term $k$ of the binomial expansion of $(3^m)^{u/m}$ vanish once $k(s+2)\\ge ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Changes FpSan's exp2 fingerprint hash base to a maximal-period generator so FP32 exp2 results are distinguishable rather than all equal mod 256.",
-  "category": "improvement",
+  "intent": "Changes FPSan's exp2 to use a maximal-period base per payload width, avoiding degenerate results where all FP32 exp2 outputs were equal modulo 256.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonInstrument",
-   "python/test/gluon",
-   "docs"
+   "lib/Dialect/TritonInstrument"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "FpSanitizer"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "other-FPSan",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:25Z"
+ "phase1_at": "2026-12-06T10:52:38Z",
+ "card": {
+  "summary": "将 FpSan 中 exp2（及共用同一 lowering 的 exp）的指纹生成元从 257 改为 3，在各 payload 位宽下使用 E_w(x)=3^x mod 2^w，把 FP32 周期从 2^24 提升到 2^30，并使 FP32→FP8 同态 cast 后可区分的权重数从 1 提高到 64。",
+  "changes": [
+   "在 FpSanitizer.cpp 中新增 getExp2Coefficients，在 host 端推导二项式展开系数并直接以 Horner 形式对 u 求值，指数按低位 r 与 2^s 倍数 u 拆分（FP32 取 s=2，FP64 取 s=6）。",
+   "对 r 的每个置位乘以 3^(2^i)，全部使用可移植整数 IR，替代原先以 257 为底的实现。",
+   "更新 docs 中的 fpsan 文档，并在 python/test/gluon/test_fpsan.py 增加覆盖全部 256 个指数余数及 FP8 E5M2 同态 cast 的回归测试。"
+  ],
+  "layers": [
+   "instrument"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

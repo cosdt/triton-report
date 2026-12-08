@@ -43,28 +43,51 @@
  "body_excerpt": "Fixes #11217.\n\nOn RDNA, `arith.mulf` on bf16 is lowered to\n`llvm.amdgcn.fdot2.bf16.bf16` with the second lane of each vector\nzeroed, which emits `v_dot2_bf16_bf16`. #8444 introduced this on the\nassumption that the instruction rounds its bf16 result to nearest even\nand is bit for bit identical to the fp32 sequence it replaced. It is\nnot: the instruction truncates.\n\nMeasured on gfx1200 over 2^20 random bf16 pairs, driving the instruction\ndirectly from inline asm so nothing else is in the way:\n\n```\nv_dot2_bf16_bf16 <a,0>,<b,0>,0    RNE  52.54%   RTZ 100.00%\nfp32 multiply + RTNE              RNE 100.00%   RTZ  52.54%\n__bf16 a * b via hipcc            RNE 100.00%   RTZ  52.54%\n```\n\nThe error is at most 1 ulp per multiply, but it is a rounding mode\ndifference rather than noise, so it accumulates and makes AMD results\ndiverge from the CUDA backend and from torch for the same kernel. This\nsurfaced downstream while porting kernels to HIP in\n[Comfy-Org/comfy-kitchen#74](https://github.com/Comfy-Org/comfy-kitchen/pull/74):\na RoPE kernel that computes in the dtype of its frequency tensor puts\nabout 41% of its outputs outside `rtol=1e-3` of an fp32 reference when\nthe frequencies are bf16 on AMD",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Stop lowering bf16 multiply to v_dot2_bf16_bf16",
+  "base": "main",
+  "merge_commit_sha": "6b4b6332cf129905721a627b6babb0e45d0255ff",
   "labels": [],
+  "body": "Fixes #11217.\r\n\r\nOn RDNA, `arith.mulf` on bf16 is lowered to `llvm.amdgcn.fdot2.bf16.bf16` with the second lane of each vector zeroed, which emits `v_dot2_bf16_bf16`. #8444 introduced this on the assumption that the instruction rounds its bf16 result to nearest even and is bit for bit identical to the fp32 sequence it replaced. It is not: the instruction truncates.\r\n\r\nMeasured on gfx1200 over 2^20 random bf16 pairs, driving the instruction directly from inline asm so nothing else is in the way:\r\n\r\n```\r\nv_dot2_bf16_bf16 <a,0>,<b,0>,0    RNE  52.54%   RTZ 100.00%\r\nfp32 multiply + RTNE              RNE 100.00%   RTZ  52.54%\r\n__bf16 a * b via hipcc            RNE 100.00%   RTZ  52.54%\r\n```\r\n\r\nThe error is at most 1 ulp per multiply, but it is a rounding mode difference rather than noise, so it accumulates and makes AMD results diverge from the CUDA backend and from torch for the same kernel. This surfaced downstream while porting kernels to HIP in [Comfy-Org/comfy-kitchen#74](https://github.com/Comfy-Org/comfy-kitchen/pull/74): a RoPE kernel that computes in the dtype of its frequency tensor puts about 41% of its outputs outside `rtol=1e-3` of an fp32 reference when the frequencies are bf16 on AMD, against about 14% for the same formula in eager torch.\r\n\r\nThis drops the special case, so RDNA uses the same fp32 multiply plus explicit round to nearest even that the other AMD targets already use. After the change the lowering for gfx1200 is `llvm.fmul` on f32 followed by the RTNE sequence, and running that through `opt -O3` and `llc -mcpu=gfx1200` gives `v_dual_mul_f32` plus `v_add3_u32 ..., 0x7fff` with no `v_dot2`, so the backend does not re-form the truncating instruction. gfx1250 is unaffected: it is not in `isRDNA` and never took this path.\r\n\r\nThe removal also fixes gfx10. `isRDNA` covers RDNA1 and RDNA2, but `llvm.amdgcn.fdot2.bf16.bf16` only exists on gfx11 and later, so a bf16 multiply on gfx1030 emitted an intrinsic that LLVM rejects with \"Cannot select\". [Comfy-Org/comfy-kitchen#74](https://github.com/Comfy-Org/comfy-kitchen/pull/74) targets gfx1030 onwards, so this is a live target rather than a hypothetical one.\r\n\r\nOnly gfx1200 was available to test on. `v_dot2_bf16_bf16` exists on gfx11 too and the lowering was shared, so the special case is removed for all of RDNA rather than for gfx12 alone. If the instruction turns out to round correctly on gfx11, re-enabling it there is easy.\r\n\r\nThe existing bf16 coverage in `test_bin_op` compares at `rtol=0.01`, which is wider than a bf16 ulp, so it cannot see a rounding mode change. `test_bfloat16_mul_rounds_to_nearest_even` compares bit exactly against the correctly rounded fp32 product; it fails on the current compiler and passes with this change.\r\n\r\n---\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
   "body_excerpt": "Fixes #11217.\r\n\r\nOn RDNA, `arith.mulf` on bf16 is lowered to `llvm.amdgcn.fdot2.bf16.bf16` with the second lane of each vector zeroed, which emits `v_dot2_bf16_bf16`. #8444 introduced this on the assumption that the instruction rounds its bf16 result to nearest even and is bit for bit identical to the fp32 sequence it replaced. It is not: the instruction truncates.\r\n\r\nMeasured on gfx1200 over 2^20 random bf16 pairs, driving the instruction directly from inline asm so nothing else is in the way:\r\n\r\n```\r\nv_dot2_bf16_bf16 <a,0>,<b,0>,0    RNE  52.54%   RTZ 100.00%\r\nfp32 multiply + RTNE              RNE 100.00%   RTZ  52.54%\r\n__bf16 a * b via hipcc            RNE 100.00%   RTZ  52.54%\r\n```\r\n\r\nThe error is at most 1 ulp per multiply, but it is a rounding mode difference rather than noise, so it accumulates and makes AMD results diverge from the CUDA backend and from torch for the same kernel. This surfaced downstream while porting kernels to HIP in [Comfy-Org/comfy-kitchen#74](https://github.com/Comfy-Org/comfy-kitchen/pull/74): a RoPE kernel that computes in the dtype of its frequency tensor puts about 41% of its outputs outside `rtol=1e-3` of an fp32 reference when the frequencies are bf16 on AMD, against about 14% for the same formula in eager torch.\r\n\r\nThis drops the special case, so RDNA uses the same fp32 multiply plus explicit round to nearest even that the other AMD targets already use. After the change the lowering for gfx1200 is `llvm.fmul` on f32 followed by the RTNE se",
   "linked_issues": [
    74,
    8444,
    11217
-  ]
+  ],
+  "closing_issues": [
+   11217
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Stops lowering bf16 multiply to v_dot2_bf16_bf16 on AMD RDNA because the instruction truncates instead of rounding, changing numerics.",
-  "category": "hardware_specific",
+  "intent": "Stops lowering RDNA bf16 multiply to v_dot2_bf16_bf16, which truncates instead of rounding to nearest even and produced wrong results.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
-  "touched_interfaces": [
-   "ElementwiseOpToLLVM bf16 mul lowering"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0024",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:40Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "AMD 后端不再把 RDNA 上的 bf16 arith.mulf 降低为 v_dot2_bf16_bf16 intrinsic，改用与其他目标一致的 fp32 乘加 RTNE，修复舍入截断和 gfx10 上 intrinsic 无法选择的问题。",
+  "changes": [
+   "删除 ElementwiseOpToLLVM.cpp 中 FMulOpConversion 里针对 isRDNA 的 llvm.amdgcn.fdot2.bf16.bf16 特殊路径，改用 EmitDualBF16ElementwiseOp<LLVM::FMulOp>。",
+   "移除 FMulOpConversion 构造中的 ISAFamily 参数。",
+   "新增 test_bfloat16_mul_rounds_to_nearest_even 测试并更新 tritongpu_to_llvm_rdna.mlir 测试。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

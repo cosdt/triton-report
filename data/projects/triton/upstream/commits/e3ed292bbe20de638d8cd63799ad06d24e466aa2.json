@@ -79,25 +79,47 @@
  "body_excerpt": "Add `convert_layout(..., out=destination)` to write conversions into\nexisting storage, avoiding a converted-result allocation and final copy.\nStrided reorders reuse the copy/repacking helper directly, also removing\nthe canonical intermediate; CUDA Hopper/Blackwell FP4 value kernels\nwrite into the supplied buffer, including shuffled Blackwell layouts.\nDestination identity, dtype, and strides are preserved, with\nmetadata/overlap checks guarding unsafe writes.\n\nTimings and peak extra GPU allocation when filling an existing 128 MiB\ndestination on GB300:\n\n| Conversion and logical shape | Allocate + copy: ms / extra MiB |\n`out`: ms / extra MiB |\n|---|---:|---:|\n| Hopper FP4, 8192×32768 | 0.192 / 128 | 0.157 / 0 |\n| Strided FP4, 16384×16384 | 1.595 / 128 | 1.563 / 0 |\n| Strided BF16, 8192×8192 | 0.332 / 128 | 0.296 / 0 |\n\nFor these strided cases, the previous route needed 256 MiB extra; direct\ndispatch needs only the returned result (128 MiB), or zero with `out`.\nMedian paired timings show **33–35 µs saved when filling a\ndestination**, but **8–11 µs overhead for conversion alone**.\n\nMeasurements use warm, resident buffers and GPU-local CPU/memory\nplacement, with three processes × 31 rando",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] Allow layout conversion into existing storage",
+  "base": "main",
+  "merge_commit_sha": "e3ed292bbe20de638d8cd63799ad06d24e466aa2",
   "labels": [],
+  "body": "Add `convert_layout(..., out=destination)` to write conversions into existing storage, avoiding a converted-result allocation and final copy. Strided reorders reuse the copy/repacking helper directly, also removing the canonical intermediate; CUDA Hopper/Blackwell FP4 value kernels write into the supplied buffer, including shuffled Blackwell layouts. Destination identity, dtype, and strides are preserved, with metadata/overlap checks guarding unsafe writes.\n\nTimings and peak extra GPU allocation when filling an existing 128 MiB destination on GB300:\n\n| Conversion and logical shape | Allocate + copy: ms / extra MiB | `out`: ms / extra MiB |\n|---|---:|---:|\n| Hopper FP4, 8192×32768 | 0.192 / 128 | 0.157 / 0 |\n| Strided FP4, 16384×16384 | 1.595 / 128 | 1.563 / 0 |\n| Strided BF16, 8192×8192 | 0.332 / 128 | 0.296 / 0 |\n\nFor these strided cases, the previous route needed 256 MiB extra; direct dispatch needs only the returned result (128 MiB), or zero with `out`. Median paired timings show **33–35 µs saved when filling a destination**, but **8–11 µs overhead for conversion alone**.\n\nMeasurements use warm, resident buffers and GPU-local CPU/memory placement, with three processes × 31 randomized ABBA blocks. Timings include host dispatch and completion, excluding transfers/loader work; no H100 timings. Hopper uses C-order bytes packed on axis −2; strided cases reorder column-major to row-major.\n\nDirect strided conversion covers FP4, FP8, FP16/BF16, and integers. FP4 `out` requires uint8 storage; other routes, including scale conversions, may still allocate intermediates.\n\n**1,619 CPU/CUDA/meta/fake tests passed.** All 16 new strided allocation checks fail on the previous route and pass with direct dispatch.\n\n| Files | Added | Removed | Net |\n|---|---:|---:|---:|\n| Test | +302 | -23 | +279 |\n| Non-test | +140 | -53 | +87 |\n| All | +442 | -76 | +366 |\n\n## Reviewer's guide\n\n- `python/triton_kernels/triton_kernels`: output validation and direct dispatch/kernels; CPU Hopper decoding also avoids copying aligned row gaps.\n- `python/triton_kernels/tests`: byte-preservation and allocation tests, including NaN payloads, aliases, empty/scalar tensors, singleton dimensions, and device/stream coverage.\n",
   "body_excerpt": "Add `convert_layout(..., out=destination)` to write conversions into existing storage, avoiding a converted-result allocation and final copy. Strided reorders reuse the copy/repacking helper directly, also removing the canonical intermediate; CUDA Hopper/Blackwell FP4 value kernels write into the supplied buffer, including shuffled Blackwell layouts. Destination identity, dtype, and strides are preserved, with metadata/overlap checks guarding unsafe writes.\n\nTimings and peak extra GPU allocation when filling an existing 128 MiB destination on GB300:\n\n| Conversion and logical shape | Allocate + copy: ms / extra MiB | `out`: ms / extra MiB |\n|---|---:|---:|\n| Hopper FP4, 8192×32768 | 0.192 / 128 | 0.157 / 0 |\n| Strided FP4, 16384×16384 | 1.595 / 128 | 1.563 / 0 |\n| Strided BF16, 8192×8192 | 0.332 / 128 | 0.296 / 0 |\n\nFor these strided cases, the previous route needed 256 MiB extra; direct dispatch needs only the returned result (128 MiB), or zero with `out`. Median paired timings show **33–35 µs saved when filling a destination**, but **8–11 µs overhead for conversion alone**.\n\nMeasurements use warm, resident buffers and GPU-local CPU/memory placement, with three processes × 31 randomized ABBA blocks. Timings include host dispatch and completion, excluding transfers/loader work; no H100 timings. Hopper uses C-order bytes packed on axis −2; strided cases reorder column-major to row-major.\n\nDirect strided conversion covers FP4, FP8, FP16/BF16, and integers. FP4 `out` requires uin",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Add an out= argument to convert_layout so layout conversions can write into existing destination storage, with supporting kernel layout implementations.",
-  "category": "new_feature",
+  "intent": "Adds an out=destination option to convert_layout so FP4/value layout conversions write into existing storage instead of allocating a converted copy.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "python"
+   "python/triton_kernels"
   ],
   "touched_interfaces": [
-   "triton_kernels tensor convert_layout",
-   "layout_details value/strided layout classes"
+   "convert_layout"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:23Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 triton_kernels 中为 convert_layout 增加 out 参数，允许将布局转换结果直接写入已存在的存储，避免额外分配和最终拷贝。",
+  "changes": [
+   "convert_layout 新增 out 关键字参数，并新增 _validate_conversion_out 校验目标 shape、layout、dtype、device 等。",
+   "LayoutTransformation 的 convert_data/_convert_data_from 及 Hopper、Blackwell（含 shuffled）、Strided 等 layout_details 实现增加 out 参数，直接写入目标缓冲。",
+   "strided 路径直接调用 repack 复制/重排 helper，并放宽对非连续 stride 的直接内核读取限制。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

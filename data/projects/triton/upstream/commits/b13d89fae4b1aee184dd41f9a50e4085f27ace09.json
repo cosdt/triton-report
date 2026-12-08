@@ -199,29 +199,52 @@
  "body_excerpt": "Replace the function-summary pass for `ttng.fence_async_shared` with the\nCFG builder and cut solver used for SMEM barriers and TMEM waits. Fence\nplacement runs once per kernel across warp-specialized roles and\nreachable noinline callees. This lets one fence cover multiple\nconsumers. For example, when two workers read a tile written before\n`warp_specialize`, a single fence before the launch can cover both\nreads.\n\nThe fence model checks physical shared-memory overlap and tracks where\n`cp.async` and `st.async` writes may complete. A fence issued before a\ncopy completes cannot satisfy a later TMA read of its destination.\n\nFence placement, cluster barrier insertion, and TMA verification now\nshare the cross-CTA routing rules for subviews. For a peer write\nfollowed by a local TMA read, the solver can choose a cluster fence on\nthe writer side or a CTA fence after the owner’s cluster acquire.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[ANALYSIS] Place async proxy fences with the Membar cut solver",
+  "base": "codex/membar-noinline-calls",
+  "merge_commit_sha": "b13d89fae4b1aee184dd41f9a50e4085f27ace09",
   "labels": [],
+  "body": "Replace the function-summary pass for `ttng.fence_async_shared` with the CFG builder and cut solver used for SMEM barriers and TMEM waits. Fence placement runs once per kernel across warp-specialized roles and reachable noinline callees. This lets one fence cover multiple consumers. For example, when two workers read a tile written before `warp_specialize`, a single fence before the launch can cover both reads.\n\nThe fence model checks physical shared-memory overlap and tracks where `cp.async` and `st.async` writes may complete. A fence issued before a copy completes cannot satisfy a later TMA read of its destination.\n\nFence placement, cluster barrier insertion, and TMA verification now share the cross-CTA routing rules for subviews. For a peer write followed by a local TMA read, the solver can choose a cluster fence on the writer side or a CTA fence after the owner’s cluster acquire.",
   "body_excerpt": "Replace the function-summary pass for `ttng.fence_async_shared` with the CFG builder and cut solver used for SMEM barriers and TMEM waits. Fence placement runs once per kernel across warp-specialized roles and reachable noinline callees. This lets one fence cover multiple consumers. For example, when two workers read a tile written before `warp_specialize`, a single fence before the launch can cover both reads.\n\nThe fence model checks physical shared-memory overlap and tracks where `cp.async` and `st.async` writes may complete. A fence issued before a copy completes cannot satisfy a later TMA read of its destination.\n\nFence placement, cluster barrier insertion, and TMA verification now share the cross-CTA routing rules for subviews. For a peer write followed by a local TMA read, the solver can choose a cluster fence on the writer side or a CTA fence after the owner’s cluster acquire.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Replace the function-summary async proxy fence insertion with the Membar CFG and cut solver so a single fence can cover multiple consumers.",
-  "category": "refactor",
+  "intent": "Places ttng.fence_async_shared proxy fences using the CFG-based cut solver instead of the previous function-summary pass.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
    "include/triton/Analysis",
-   "include/triton/Dialect/TritonNvidiaGPU",
    "lib/Analysis",
    "lib/Dialect/TritonNvidiaGPU"
   ],
   "touched_interfaces": [
-   "Passes",
    "AsyncFenceModel",
-   "MemoryFrontier"
+   "CFGBuilder",
+   "Solver"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:14Z"
+ "phase1_at": "2026-12-06T10:52:19Z",
+ "card": {
+  "summary": "用 Membar 的 CFG builder 与 cut solver 替换 ttng.fence_async_shared 原有的基于函数摘要的放置 pass，对每个 kernel 跨 warp-specialized 角色和可达 noinline 被调函数一次性求解，使一个 fence 可覆盖多个消费者。",
+  "changes": [
+   "新增 AsyncFenceModel（ProxyAccess、AsyncFenceFacts，跟踪 cp.async/st.async 写入完成位置及 crossCTA）和 placeProxyFences 接口，重写 ProxyFenceInsertion pass；删除 ScopedMemoryFrontier。",
+   "将 MembarCFG、MembarCFGBuilder、solveMembarCut 等泛化为基于 Facts 的模板，Path 新增 ClusterThenProxy，使求解器可为 peer 写入后的本地 TMA 读选择写方 cluster fence 或 owner 侧 CTA fence。",
+   "TritonNvidiaGPU IR 新增 hasCrossCTAAsyncSharedAccess 与 getTMASubviewCTAMask，proxy fence、cluster barrier 插入与 TMA 校验共用跨 CTA 子视图路由规则。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

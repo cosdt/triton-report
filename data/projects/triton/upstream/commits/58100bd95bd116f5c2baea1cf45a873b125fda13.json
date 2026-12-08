@@ -49,28 +49,49 @@
  "body_excerpt": "### Problem\n\n`TritonGPUDialect::toLinearLayout` lowers a shared layout by enumerating\nthe concrete encodings it knows about:\n`dyn_cast<Swizzled/SharedLinear/NVMMA/AMDRotating/PartitionedShared>`,\notherwise `assert(0 && \"unknown layout\")`, where\n`PaddedSharedEncodingAttr` already lands.\n\nYet every one of them already implements `SharedEncodingTrait`, whose\ndistributed counterpart has required `toLinearLayout` for a long time.\nAdding a shared layout therefore means editing that switch instead of\nimplementing the interface.\n\n### Change\n\nDispatch through that existing abstraction:\n\n- shared-layout lowering asks the encoding through `SharedEncodingTrait`\n\nThis is the path `DistributedEncodingTrait` and\n`SharedLinearEncodingAttr` already take - it just stops the call site\nfrom naming concrete types.\nA layout core doesn't enumerate (a future in-tree encoding, or an\nout-of-tree one) then lowers without touching the switch.\n\n### Compatibility & tests\n\nNo behavior change: the conversion bodies are unchanged and a\ndifferential over every in-tree shared encoding is identical before and\nafter. `OutOfTreeSharedEncodingExtensionPoint` drives the seam with a\nstand-in layout, which without this cha",
  "pr_meta": {
   "is_pr": true,
+  "title": "[LAYOUTS] Dispatch shared-layout lowering through `SharedEncodingTrait`",
+  "base": "main",
+  "merge_commit_sha": "58100bd95bd116f5c2baea1cf45a873b125fda13",
   "labels": [],
+  "body": "### Problem\r\n\r\n`TritonGPUDialect::toLinearLayout` lowers a shared layout by enumerating the concrete encodings it knows about: `dyn_cast<Swizzled/SharedLinear/NVMMA/AMDRotating/PartitionedShared>`, otherwise `assert(0 && \"unknown layout\")`, where `PaddedSharedEncodingAttr` already lands.\r\n\r\nYet every one of them already implements `SharedEncodingTrait`, whose distributed counterpart has required `toLinearLayout` for a long time.\r\nAdding a shared layout therefore means editing that switch instead of implementing the interface.\r\n\r\n### Change\r\n\r\nDispatch through that existing abstraction:\r\n\r\n- shared-layout lowering asks the encoding through `SharedEncodingTrait`\r\n\r\nThis is the path `DistributedEncodingTrait` and `SharedLinearEncodingAttr` already take - it just stops the call site from naming concrete types.\r\nA layout core doesn't enumerate (a future in-tree encoding, or an out-of-tree one) then lowers without touching the switch.\r\n\r\n### Compatibility & tests\r\n\r\nNo behavior change: the conversion bodies are unchanged and a differential over every in-tree shared encoding is identical before and after. `OutOfTreeSharedEncodingExtensionPoint` drives the seam with a stand-in layout, which without this change reaches the unknown-layout assert.\r\n\r\n-------\r\n\r\nSame concept as in https://github.com/triton-lang/triton/pull/11025\r\n@lezcano @peterbell10 @ThomasRaoux ",
   "body_excerpt": "### Problem\r\n\r\n`TritonGPUDialect::toLinearLayout` lowers a shared layout by enumerating the concrete encodings it knows about: `dyn_cast<Swizzled/SharedLinear/NVMMA/AMDRotating/PartitionedShared>`, otherwise `assert(0 && \"unknown layout\")`, where `PaddedSharedEncodingAttr` already lands.\r\n\r\nYet every one of them already implements `SharedEncodingTrait`, whose distributed counterpart has required `toLinearLayout` for a long time.\r\nAdding a shared layout therefore means editing that switch instead of implementing the interface.\r\n\r\n### Change\r\n\r\nDispatch through that existing abstraction:\r\n\r\n- shared-layout lowering asks the encoding through `SharedEncodingTrait`\r\n\r\nThis is the path `DistributedEncodingTrait` and `SharedLinearEncodingAttr` already take - it just stops the call site from naming concrete types.\r\nA layout core doesn't enumerate (a future in-tree encoding, or an out-of-tree one) then lowers without touching the switch.\r\n\r\n### Compatibility & tests\r\n\r\nNo behavior change: the conversion bodies are unchanged and a differential over every in-tree shared encoding is identical before and after. `OutOfTreeSharedEncodingExtensionPoint` drives the seam with a stand-in layout, which without this change reaches the unknown-layout assert.\r\n\r\n-------\r\n\r\nSame concept as in https://github.com/triton-lang/triton/pull/11025\r\n@lezcano @peterbell10 @ThomasRaoux ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Route shared-memory layout lowering through the SharedEncodingTrait interface instead of enumerating concrete encodings, so PaddedSharedEncodingAttr no longer hits the unknown-layout assert.",
-  "category": "refactor",
+  "intent": "Dispatches shared-layout to-linear-layout conversion through SharedEncodingTrait instead of enumerating concrete encodings.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/TritonGPU",
-   "lib/Dialect/TritonGPU",
-   "unittest"
+   "include/triton",
+   "lib/Dialect/TritonGPU"
   ],
   "touched_interfaces": [
-   "TritonGPUDialect::toLinearLayout",
    "SharedEncodingTrait",
-   "LinearEncodingTrait"
+   "TritonGPUDialect::toLinearLayout"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0028",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0050",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "将 shared layout 到 LinearLayout 的降级改为通过 SharedEncodingTrait 接口分派，去掉 toLinearLayout 中对具体编码类型的枚举 switch。",
+  "changes": [
+   "在 TritonGPUAttrInterfaces.td 的 SharedEncodingTrait 中新增 toLinearLayout 接口方法",
+   "为 Swizzled/SharedLinear/NVMMA/AMDRotating/PartitionedShared 等 shared encoding 各自实现 toLinearLayout 成员函数",
+   "LinearLayoutConversions.cpp 中 toLinearLayout 改为 dyn_cast<SharedEncodingTrait> 分派，并在单测中用 OutOfTreeSharedEncodingExtensionPoint 验证"
+  ],
+  "layers": [
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -43,28 +43,50 @@
  "body_excerpt": "`HIPBackend.get_tensor_specialization` runs once per tensor argument of\nevery launch and reads `knobs.amd.use_buffer_ops`. Since the knob is\nnever assigned explicitly, `env_base.__get__` falls through to\n`getenv_bool` each time, so a kernel with N tensor arguments performs N\nenvironment lookups per launch for a value that cannot change between\nthem.\n\nThis gives `use_buffer_ops` the same treatment `TRITON_DEBUG` got in\n#7767: resolve it at import time, re-read it in `refresh_knobs()`.\n\n---------\n\nCo-authored-by: irreg <irreg@users.noreply.github.com>",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][IMP][Launch Latency] read use_buffer_ops once at import time",
+  "base": "main",
+  "merge_commit_sha": "89b84d9b56d31a288984d671730e87ebb6af1f70",
   "labels": [],
+  "body": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n\r\n---\r\n\r\nContinuing the `[IMP][Launch Latency]` work (#7767, #7841).\r\n\r\n`HIPBackend.get_tensor_specialization` runs once per tensor argument of every launch and reads `knobs.amd.use_buffer_ops`. Since the knob is never assigned explicitly, `env_base.__get__` falls through to `getenv_bool` each time, so a kernel with N tensor arguments performs N environment lookups per launch for a value that cannot change between them.\r\n\r\nThis gives `use_buffer_ops` the same treatment `TRITON_DEBUG` got in #7767: resolve it at import time, re-read it in `refresh_knobs()`.\r\n\r\n`get_tensor_specialization` drops from 2.98us to 1.24us per tensor argument. Empty-kernel launch, gfx1100 (RX 7900 XTX):\r\n\r\n| kernel args | before | after | speedup |\r\n|---|---|---|---|\r\n| 1 tensor | 14.63us | 12.58us | 1.16x |\r\n| 2 tensors | 18.86us | 15.25us | 1.24x |\r\n| 4 tensors | 26.96us | 19.32us | 1.40x |\r\n| 8 tensors | 43.79us | 26.89us | 1.63x |\r\n\r\nInteger arguments are unaffected (+0.26us each), which is the tell: they go through `BaseBackend.get_int_specialization`, which never touches `knobs`.\r\n\r\nMeasured on Windows, where `getenv` is comparatively expensive (~1.8us vs ~0.8us for Python's cached `os.environ`). The absolute win on Linux will be smaller, but the lookup is redundant on every platform.\r\n\r\n## Tests\r\n\r\n`test_knobs_scope` and `test_env_updated` used `use_buffer_ops` as their example of an env-driven knob, so they now use `buffer_ops_analyze_small_tensor_range` and `use_buffer_atomics`, which stay dynamic. `test_within_2gb` toggles the env var at runtime and now calls `refresh_knobs()` after doing so.\r\n\r\nNew `test_use_buffer_ops_is_read_once` covers the three behaviours: the env is read at import time, `refresh_knobs()` re-reads it, and explicit assignment still wins.\r\n\r\n",
   "body_excerpt": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n\r\n---\r\n\r\nContinuing the `[IMP][Launch Latency]` work (#7767, #7841).\r\n\r\n`HIPBackend.get_tensor_specialization` runs once per tensor argument of every launch and reads `knobs.amd.use_buffer_ops`. Since the knob is never assigned explicitly, `env_base.__get__` falls through to `getenv_bool` each time, so a kernel with N tensor arguments performs N environment lookups per launch for a value that cannot change between them.\r\n\r\nThis gives `use_buffer_ops` the same treatment `TRITON_DEBUG` got in #7767: resolve it at import time, re-read it in `refresh_knobs()`.\r\n\r\n`get_tensor_specialization` drops from 2",
   "linked_issues": [
    7767,
    7841
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Read the use_buffer_ops knob once at import time rather than repeatedly, and adjust knob handling accordingly.",
-  "category": "refactor",
+  "intent": "Reads the use_buffer_ops knob once at import time instead of repeatedly, simplifying knob handling.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/knobs.py",
-   "python/test"
+   "python/triton/knobs.py"
   ],
   "touched_interfaces": [
-   "knobs"
+   "knobs.use_buffer_ops"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
  "feature_id": "other-AMD",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:40Z"
+ "phase1_at": "2026-12-06T10:51:28Z",
+ "card": {
+  "summary": "将 use_buffer_ops knob 改为在导入时一次性读取环境变量，避免 HIPBackend.get_tensor_specialization 每次启动对每个 tensor 参数重复查环境变量，降低启动延迟。",
+  "changes": [
+   "在 knobs.py 中把 use_buffer_ops 改为导入时通过 env_bool(...).get() 求值，并在 refresh_knobs() 中重新读取。",
+   "调整 test_knobs 与 test_cache 中依赖动态 knob 的测试改用 buffer_ops_analyze_small_tensor_range、use_buffer_atomics，并新增 test_use_buffer_ops_is_read_once。"
+  ],
+  "layers": [
+   "runtime",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

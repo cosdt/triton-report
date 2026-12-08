@@ -37,23 +37,46 @@
  "body_excerpt": "`composePaddedLayoutForAsyncCopyCDNA4` aborts the compiler for any dot\noperand whose contiguous row spans more than a warp. This clamps `contigLanes` to `[1, warpSize]`, so\na warp counts as covering one row when a row is wider than a warp, and a\nrow narrower than a vector can no longer make it zero.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Do not stagger CDNA4 padded layouts over rows that do not exist",
+  "base": "main",
+  "merge_commit_sha": "1725224a65ebc2dc7ca2ee1d84458344d93ee797",
   "labels": [],
+  "body": "`composePaddedLayoutForAsyncCopyCDNA4` aborts the compiler for any dot operand whose contiguous row spans more than a warp of vectors. Downstream in [ROCm/rocmlirTriton](https://github.com/ROCm/rocmlirTriton) this took down a whole CI tuning stage on gfx950: a generated GEMM kernel with a 1x2048 f16 A tile died on `PaddedSharedEncodingAttr::verify` with \"Broadcasting in offset dimension is not supported\".\r\n\r\nThe function divides `warpSize` by `contigLanes` in two places. Once `contigLanes > warpSize` that quotient truncates to zero and both guards that depend on it stop working. `requiredRows` collapses to zero, so `xWayConflicts` always reports one and the \"too few rows to stagger\" path never triggers. The `useBestWrap` condition degenerates to `nonContigDim >= 0`, which is always true.\r\n\r\n`wrap` is then forced to 16 even for a tile with a single row. Bases are added for rows 1, 2, 4 and 8 that the tile does not have, the resulting linear layout broadcasts in the offset dimension, and the verifier rejects it. In an assertions build that aborts rather than falling back to a layout that would have worked.\r\n\r\nAs suggested in review, this clamps `contigLanes` to `[1, warpSize]`, so a warp counts as covering one row when a row is wider than a warp, and a row narrower than a vector can no longer make it zero.\r\n\r\nThe added lit test is a single dot whose A operand has 4 rows of 1024 f16 elements, 128 vectors of 8 against a warp size of 64. It aborts `triton-opt` without this change and passes with it. The failing call chain is `PipelinePass` -> `expandLoops` -> `lowerLoops` -> `lowerLoop` -> `getSharedEncIfAllUsersAreDotEnc` -> `composePaddedLayout` -> `composePaddedLayoutForAsyncCopyCDNA4`.\r\n\r\nIn the downstream sweep that found this, across 70 shape and dtype combinations, this takes aborts from 8 to 0, and every combination that compiled before produces bit identical code.\r\n\r\nReviewed internally at AMD as part of the downstream fix in https://github.com/ROCm/rocmlirTriton/pull/508.\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)",
   "body_excerpt": "`composePaddedLayoutForAsyncCopyCDNA4` aborts the compiler for any dot operand whose contiguous row spans more than a warp of vectors. Downstream in [ROCm/rocmlirTriton](https://github.com/ROCm/rocmlirTriton) this took down a whole CI tuning stage on gfx950: a generated GEMM kernel with a 1x2048 f16 A tile died on `PaddedSharedEncodingAttr::verify` with \"Broadcasting in offset dimension is not supported\".\r\n\r\nThe function divides `warpSize` by `contigLanes` in two places. Once `contigLanes > warpSize` that quotient truncates to zero and both guards that depend on it stop working. `requiredRows` collapses to zero, so `xWayConflicts` always reports one and the \"too few rows to stagger\" path never triggers. The `useBestWrap` condition degenerates to `nonContigDim >= 0`, which is always true.\r\n\r\n`wrap` is then forced to 16 even for a tile with a single row. Bases are added for rows 1, 2, 4 and 8 that the tile does not have, the resulting linear layout broadcasts in the offset dimension, and the verifier rejects it. In an assertions build that aborts rather than falling back to a layout that would have worked.\r\n\r\nAs suggested in review, this clamps `contigLanes` to `[1, warpSize]`, so a warp counts as covering one row when a row is wider than a warp, and a row narrower than a vector can no longer make it zero.\r\n\r\nThe added lit test is a single dot whose A operand has 4 rows of 1024 f16 elements, 128 vectors of 8 against a warp size of 64. It aborts `triton-opt` without this change ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Prevents the CDNA4 padded-layout composer from staggering over nonexistent rows when a contiguous row spans more than a warp of vectors, avoiding verifier aborts.",
-  "category": "hardware_specific",
+  "intent": "Prevents a compiler abort for CDNA4 padded layouts whose contiguous row spans more than a warp of vectors.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd",
-   "test/TritonGPU"
+   "third_party/amd"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "composePaddedLayoutForAsyncCopyCDNA4"
+  ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "other-amd",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:49Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 AMD CDNA4 上 composePaddedLayoutForAsyncCopyCDNA4 在连续行宽超过一个 warp 时计算 contigLanes 截断为零、导致生成非法 PaddedShared 布局并触发编译器 abort 的问题。",
+  "changes": [
+   "在 third_party/amd/lib/TritonAMDGPUTransforms/Utility.cpp 中将 contigLanes 的计算改为 std::clamp(contigDim / vecSize, 1u, warpSize)。",
+   "新增 gfx950 上的 lit 回归测试，覆盖 A operand 为 4 行 1024 个 f16 元素的 dot。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

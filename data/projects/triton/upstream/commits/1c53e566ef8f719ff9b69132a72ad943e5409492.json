@@ -91,29 +91,51 @@
  "body_excerpt": "A scalar or warp-redundant atomic is issued by one thread after a CTA\nbarrier, and its release fence lowers to waits on the issuing wave's own\ncounters. On AMD, `s_barrier` waits on no memory counter, and the\nworkgroup fences around it don't wait for global writes either, since\nwaves of a workgroup see them through a shared L1 (or L0 in CU mode). So\nwrites another wave issued before the barrier can still be in flight\nwhen the atomic goes out. On gfx942/gfx950 the release's L2 writeback\n(`buffer_wbl2`) can then miss them, and a consumer on another XCD that\nacquires the atomic reads stale data:\n\n```\nwave 1:  store ─(in flight)────────────────────────────► reaches L2 late\nwave 0:  store  s_barrier  buffer_wbl2  s_waitcnt vmcnt(0)  atomic\n```\n\ngfx1250 has the same shape with `global_wb`. This breaks the common\n\"every warp writes partials, one thread bumps a counter\" pattern, for\nexample split-KV attention that merges in the last split, which today\nneeds an inline-asm `s_waitcnt` to be correct.\n\nHave every thread release its own writes before the leading barrier, so\nthe barrier orders all of them before the atomic:\n\n- `insertAtomicOrderingBarriers` takes the atomic's scope and, for a\n`r",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Make release atomics cover writes from every warp",
+  "base": "main",
+  "merge_commit_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
   "labels": [],
+  "body": "A scalar or warp-redundant atomic is issued by one thread after a CTA barrier, and its release fence lowers to waits on the issuing wave's own counters. On AMD, `s_barrier` waits on no memory counter, and the workgroup fences around it don't wait for global writes either, since waves of a workgroup see them through a shared L1 (or L0 in CU mode). So writes another wave issued before the barrier can still be in flight when the atomic goes out. On gfx942/gfx950 the release's L2 writeback (`buffer_wbl2`) can then miss them, and a consumer on another XCD that acquires the atomic reads stale data:\n\n```\nwave 1:  store ─(in flight)────────────────────────────► reaches L2 late\nwave 0:  store  s_barrier  buffer_wbl2  s_waitcnt vmcnt(0)  atomic\n```\n\ngfx1250 has the same shape with `global_wb`. This breaks the common \"every warp writes partials, one thread bumps a counter\" pattern, for example split-KV attention that merges in the last split, which today needs an inline-asm `s_waitcnt` to be correct.\n\nHave every thread release its own writes before the leading barrier, so the barrier orders all of them before the atomic:\n\n- `insertAtomicOrderingBarriers` takes the atomic's scope and, for a `release` or `acq_rel` atomic with more than one warp or CTA, calls the new `TargetInfoBase::releaseBeforeAtomicBarrier` hook before the barrier. The hook is a no-op by default; NVIDIA needs nothing since `bar.sync` plus a scoped fence is cumulative.\n- AMD skips `cta` scope, which the barrier already covers. Each wave only waits for its own stores: `s_waitcnt vmcnt(0)` on CDNA2/3/4 and `s_wait_storecnt 0` on gfx1250. The atomic's own release after the barrier then writes back L2 once for all waves. Other targets emit a global-only release `llvm.fence` at the atomic's scope and let LLVM choose the waits; on RDNA4 it folds into the store wait the barrier already has.",
   "body_excerpt": "A scalar or warp-redundant atomic is issued by one thread after a CTA barrier, and its release fence lowers to waits on the issuing wave's own counters. On AMD, `s_barrier` waits on no memory counter, and the workgroup fences around it don't wait for global writes either, since waves of a workgroup see them through a shared L1 (or L0 in CU mode). So writes another wave issued before the barrier can still be in flight when the atomic goes out. On gfx942/gfx950 the release's L2 writeback (`buffer_wbl2`) can then miss them, and a consumer on another XCD that acquires the atomic reads stale data:\n\n```\nwave 1:  store ─(in flight)────────────────────────────► reaches L2 late\nwave 0:  store  s_barrier  buffer_wbl2  s_waitcnt vmcnt(0)  atomic\n```\n\ngfx1250 has the same shape with `global_wb`. This breaks the common \"every warp writes partials, one thread bumps a counter\" pattern, for example split-KV attention that merges in the last split, which today needs an inline-asm `s_waitcnt` to be correct.\n\nHave every thread release its own writes before the leading barrier, so the barrier orders all of them before the atomic:\n\n- `insertAtomicOrderingBarriers` takes the atomic's scope and, for a `release` or `acq_rel` atomic with more than one warp or CTA, calls the new `TargetInfoBase::releaseBeforeAtomicBarrier` hook before the barrier. The hook is a no-op by default; NVIDIA needs nothing since `bar.sync` plus a scoped fence is cumulative.\n- AMD skips `cta` scope, which the barrier already ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Ensures AMD release-atomic fences cover global writes from all warps in a workgroup by making the fence wait on workgroup-wide counters, adding a TargetInfo hook for other backends.",
-  "category": "breaking_change",
+  "intent": "Makes AMD release atomics wait on writes from every warp of the workgroup, fixing a memory-ordering bug where peer-wave writes could escape the fence.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Conversion/TritonGPUToLLVM",
-   "lib/Conversion/TritonGPUToLLVM",
-   "lib/Conversion/TritonInstrumentToLLVM",
+   "include/triton/Conversion",
+   "lib/Conversion",
    "third_party/amd",
    "third_party/nvidia"
   ],
   "touched_interfaces": [
-   "TargetInfoBase",
-   "Utility.h fence helpers"
+   "TargetInfoBase"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "other-AMD",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:19:07Z"
+ "phase1_at": "2026-12-06T10:52:14Z",
+ "card": {
+  "summary": "修复 AMD 上 release 原子操作无法覆盖其他 warp 写入的正确性问题，让每个线程在原子操作前的 barrier 之前先释放自己的写操作。在公共 TritonGPUToLLVM 中新增 hook，并在 AMD 后端实现。",
+  "changes": [
+   "为 insertAtomicOrderingBarriers 增加 MemSyncScope 参数，当多 warp/多 CTA 下遇到 release 或 acq_rel 原子操作时调用新增的 TargetInfoBase::releaseBeforeAtomicBarrier hook。",
+   "AMD TargetInfo 实现 releaseBeforeAtomicBarrier：CDNA2/3/4 发出 s_waitcnt vmcnt(0)，CDNA5/RDNA4 发出 s_wait_storecnt 0，CTA scope 跳过。",
+   "更新 MemoryOpToLLVM、GSanToLLVM 以及 AMD/NVIDIA 的 LoadStoreOpToLLVM 中所有 insertAtomicOrderingBarriers 的调用点传入 scope。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

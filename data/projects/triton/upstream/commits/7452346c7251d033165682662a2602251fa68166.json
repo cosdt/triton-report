@@ -127,38 +127,59 @@
  "body_excerpt": "Regular Triton kernels can convert floating-point values to FP6 and\nstore them with TMA on SM100 and SM103. **The TMA box is 128 values wide\non both targets**, so each row writes 96 packed bytes to global memory.\n\n`triton.language.extra.cuda.to_fp6` accepts FP32, FP16, or BF16 and\nrounds to E2M3 or E3M2 using round-to-nearest-even with finite\nsaturation. It returns a `uint8` tile with one FP6 code in the low six\nbits of each byte. The store stages those bytes in the `b6p2x16`\nshared-memory layout from #12548, and TMA packs them on the way to\nglobal memory.\n\nUse block shape `[BLOCK_M, 128]` to store `BLOCK_M` rows per program.\nThis example builds a host descriptor for a one-row store into a\ncontiguous `uint8` destination with 96 bytes per row.\n\n```python\nfrom triton.tools.tensor_descriptor import TensorDescriptor\n\ndesc = TensorDescriptor.from_tensor(packed, [1, 128], fp6_format=\"e2m3\")\n```\n\nOne program can then convert and store one contiguous input row.\n\n```python\nimport triton\nimport triton.language as tl\nfrom triton.language.extra.cuda import to_fp6\n\n@triton.jit\ndef store_fp6_row(src, desc):\n    row = tl.program_id(0)\n    x = tl.load(src + row * 128 + tl.arange(0, 128))\n    desc.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Add padded FP6 conversion and compacting TMA stores to Triton",
+  "base": "main",
+  "merge_commit_sha": "7452346c7251d033165682662a2602251fa68166",
   "labels": [],
+  "body": "Regular Triton kernels can convert floating-point values to FP6 and store them with TMA on SM100 and SM103. **The TMA box is 128 values wide on both targets**, so each row writes 96 packed bytes to global memory.\n\n`triton.language.extra.cuda.to_fp6` accepts FP32, FP16, or BF16 and rounds to E2M3 or E3M2 using round-to-nearest-even with finite saturation. It returns a `uint8` tile with one FP6 code in the low six bits of each byte. The store stages those bytes in the `b6p2x16` shared-memory layout from #12548, and TMA packs them on the way to global memory.\n\nUse block shape `[BLOCK_M, 128]` to store `BLOCK_M` rows per program. This example builds a host descriptor for a one-row store into a contiguous `uint8` destination with 96 bytes per row.\n\n```python\nfrom triton.tools.tensor_descriptor import TensorDescriptor\n\ndesc = TensorDescriptor.from_tensor(packed, [1, 128], fp6_format=\"e2m3\")\n```\n\nOne program can then convert and store one contiguous input row.\n\n```python\nimport triton\nimport triton.language as tl\nfrom triton.language.extra.cuda import to_fp6\n\n@triton.jit\ndef store_fp6_row(src, desc):\n    row = tl.program_id(0)\n    x = tl.load(src + row * 128 + tl.arange(0, 128))\n    desc.store([row, 0], to_fp6(x, \"e2m3\")[None, :])\n```\n\nKernels can also build the descriptor with `tl.make_tensor_descriptor(..., fp6_format=\"e2m3\")`. The inner extent and column offset count FP6 values. Outer strides count bytes.\n\nGB300 tests compare the converted codes and the packed destination byte for byte for `BLOCK_M = 1, 2, 16, 128, 256`, both FP6 formats, all three input dtypes, and host- and device-built descriptors. They also check rounding at a tie and a store at column 128. Both descriptor paths cross-compile for SM100.\n\nThe separate follow-up #12614 adds 64-value host stores on GB300.\n",
   "body_excerpt": "Regular Triton kernels can convert floating-point values to FP6 and store them with TMA on SM100 and SM103. **The TMA box is 128 values wide on both targets**, so each row writes 96 packed bytes to global memory.\n\n`triton.language.extra.cuda.to_fp6` accepts FP32, FP16, or BF16 and rounds to E2M3 or E3M2 using round-to-nearest-even with finite saturation. It returns a `uint8` tile with one FP6 code in the low six bits of each byte. The store stages those bytes in the `b6p2x16` shared-memory layout from #12548, and TMA packs them on the way to global memory.\n\nUse block shape `[BLOCK_M, 128]` to store `BLOCK_M` rows per program. This example builds a host descriptor for a one-row store into a contiguous `uint8` destination with 96 bytes per row.\n\n```python\nfrom triton.tools.tensor_descriptor import TensorDescriptor\n\ndesc = TensorDescriptor.from_tensor(packed, [1, 128], fp6_format=\"e2m3\")\n```\n\nOne program can then convert and store one contiguous input row.\n\n```python\nimport triton\nimport triton.language as tl\nfrom triton.language.extra.cuda import to_fp6\n\n@triton.jit\ndef store_fp6_row(src, desc):\n    row = tl.program_id(0)\n    x = tl.load(src + row * 128 + tl.arange(0, 128))\n    desc.store([row, 0], to_fp6(x, \"e2m3\")[None, :])\n```\n\nKernels can also build the descriptor with `tl.make_tensor_descriptor(..., fp6_format=\"e2m3\")`. The inner extent and column offset count FP6 values. Outer strides count bytes.\n\nGB300 tests compare the converted codes and the packed destination byte fo",
   "linked_issues": [
    12548,
    12614
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds FP6 conversion (to_fp6) and padded/compacting TMA store support with matching descriptor encodings for SM100/SM103.",
-  "category": "new_feature",
+  "intent": "Adds FP6 conversion support and compacting (padded-box) TMA stores to Triton on SM100/SM103 via to_fp6 and descriptor layout changes.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/Triton/IR",
-   "lib/Dialect/TritonGPU/Transforms",
-   "lib/Dialect/TritonNvidiaGPU/Transforms",
-   "python/src",
+   "include/triton",
+   "lib/Dialect/Triton",
+   "lib/Dialect/TritonGPU",
+   "lib/Dialect/TritonNvidiaGPU",
    "python/triton/language",
-   "python/triton/tools",
-   "third_party/nvidia/backend"
+   "python/src"
   ],
   "touched_interfaces": [
-   "triton.language.extra.cuda.to_fp6",
-   "triton.language.core",
-   "triton.language.semantic",
-   "tensor_descriptor",
+   "to_fp6",
    "DescriptorMemoryLayouts",
    "OptimizeDescriptorEncoding"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0007",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:47Z"
+ "phase1_at": "2026-12-06T10:51:28Z",
+ "card": {
+  "summary": "为 SM100/SM103 新增 FP6 转换和紧凑 TMA store 支持：新增 triton.language.extra.cuda.to_fp6，descriptor 可指定 fp6_format，经 b6p2x16 shared 布局由 TMA 打包写入 global memory。",
+  "changes": [
+   "新增 tl 接口 to_fp6 与 fp6_format 参数（make_tensor_descriptor、tensor_descriptor_type、TensorDescriptor.from_tensor），并在 semantic.py、interpreter.py、specialize.cc 中加入校验与支持。",
+   "修改 Ops.cpp 与 DescriptorMemoryLayouts.cpp，允许 FP6 descriptor 以 uint8 code store，并在 OptimizeDescriptorEncoding.cpp 中为 FP6 选择 NVMmaPadding::B6P2x16 的 NVMMASharedEncodingAttr。",
+   "修改 python/src/ir.cc 与 gluon_ir.cc 的 builder 绑定，create_tensor_descriptor_type 接受 fp6Format 并映射到 Float6E2M3FNType/Float6E3M2FNType。"
+  ],
+  "layers": [
+   "language",
+   "nvidia",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

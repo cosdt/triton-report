@@ -49,22 +49,48 @@
  "body_excerpt": "Read-only acquires currently hold the shadow-cell lock while importing\nthe publishing SM's entire vector clock. When many CTAs acquire the same\nflag, that serializes imports across SMs and peer GPUs.\n\nFinish each atomic read and its race bookkeeping under the shadow locks,\ncapture the release metadata, then release those locks before merging.\nKeep the importing SM's state lock until the merge finishes. A separate\nsystem-scope reader/writer lock pins the publisher's clock buffer\nagainst reuse; validate the captured token after acquiring the pin.\nPublishers close reader admission before draining existing readers.\nExpired tokens still report an error, and RMWs retain their shadow locks\nthrough import and publication. Keep the buffer head separate from\nunrelated bitfield updates. Snapshot entries use ordinary loads and\nstores under the lifetime protection.\n\nAdds load/poll regressions for repeated ring wraparound, expired\nsnapshots, concurrent reuse that must not hide a data race, and\nstill-valid snapshots with unrelated publications.\n\n### GB300 performance\n\nFresh matched runs against baseline\n`fbd70d9e44ca05f6253c84fc5553981dd79b44b0`, using the same compiler and\nlaunch parameters. Fiv",
  "pr_meta": {
   "is_pr": true,
+  "title": "[GSan] Release shadow locks before read-only acquire imports",
+  "base": "main",
+  "merge_commit_sha": "ac50465c2971fd9e98a021eeb35c13cd3e263566",
   "labels": [],
+  "body": "Read-only acquires currently hold the shadow-cell lock while importing the publishing SM's entire vector clock. When many CTAs acquire the same flag, that serializes imports across SMs and peer GPUs.\n\nFinish each atomic read and its race bookkeeping under the shadow locks, capture the release metadata, then release those locks before merging. Keep the importing SM's state lock until the merge finishes. A separate system-scope reader/writer lock pins the publisher's clock buffer against reuse; validate the captured token after acquiring the pin. Publishers close reader admission before draining existing readers. Expired tokens still report an error, and RMWs retain their shadow locks through import and publication. Keep the buffer head separate from unrelated bitfield updates. Snapshot entries use ordinary loads and stores under the lifetime protection.\n\nAdds load/poll regressions for repeated ring wraparound, expired snapshots, concurrent reuse that must not hide a data race, and still-valid snapshots with unrelated publications.\n\n### GB300 performance\n\nFresh matched runs against baseline `fbd70d9e44ca05f6253c84fc5553981dd79b44b0`, using the same compiler and launch parameters. Five timed launches per rank, two runs per variant in reversed order; values are medians of per-rank/run medians. Four warps, system-scope acquires, a 1,024-snapshot ring. Every CTA acquires the same 64 flags and checks their payload. Four-GPU runs distribute flags over four publishers (608-entry clocks); one-GPU runs import local snapshots (152-entry clocks).\n\n| GPUs | CTAs | Operation (64 flags) | Baseline | Reader/writer lock | Change |\n|---:|---:|---|---:|---:|---:|\n| 4 | 152 | poll | 35.154 ms | 13.288 ms | 2.65× faster |\n| 4 | 152 | load | 35.867 ms | 13.545 ms | 2.65× faster |\n| 4 | 1,824 | poll | 255.663 ms | 125.752 ms | 2.03× faster |\n| 4 | 1,824 | load | 258.802 ms | 126.415 ms | 2.05× faster |\n| 1 | 1,824 | poll | 41.650 ms | 29.753 ms | 1.40× faster |\n| 1 | 1,824 | load | 41.713 ms | 29.794 ms | 1.40× faster |\n| 4 | 1 | publish | 2.775 ms | 2.824 ms | +1.8% time |\n| 1 | 1 | publish | 0.887 ms | 1.590 ms | +79.2% time |\n\n**Tradeoff:** publication time increases 1.8% on four GPUs and 79.2% on one GPU in the 64-flag release-only kernel. This is a material regression for publication-heavy workloads. Acquire register counts are unchanged; per-thread local storage increases from 144 to 176 bytes for captured release metadata. These are isolated kernel measurements, not application speedups; the full 64-GPU application was not rerun.\n\nCUDA-event timing excludes the queued host-submission delay and includes GSan device bookkeeping. All measured acquire cases passed exact output checks.\n\n### Validation\n\nRerun after restoring reader/writer locking:\n\n- GB300 `python/test/gsan/test_gsan.py`: 362 passed, 2 existing expected failures.\n- Selected atomic, cross-SM, transitive and read/write race tests: 64 passed.\n- Allocator reset checks: 3 passed; two-GPU symmetric-memory atomic synchronization: 2 passed.\n- All 24 new reuse/wraparound/live-token cases passed, included above.\n- `make test-lit`: 308 passed, 2 unsupported.\n- Native rebuild and pre-commit formatting/lint checks passed.\n- Baseline existing atomic suite previously passed: 245 passed, 2 expected failures; baseline source is unchanged.\n\n",
   "body_excerpt": "Read-only acquires currently hold the shadow-cell lock while importing the publishing SM's entire vector clock. When many CTAs acquire the same flag, that serializes imports across SMs and peer GPUs.\n\nFinish each atomic read and its race bookkeeping under the shadow locks, capture the release metadata, then release those locks before merging. Keep the importing SM's state lock until the merge finishes. A separate system-scope reader/writer lock pins the publisher's clock buffer against reuse; validate the captured token after acquiring the pin. Publishers close reader admission before draining existing readers. Expired tokens still report an error, and RMWs retain their shadow locks through import and publication. Keep the buffer head separate from unrelated bitfield updates. Snapshot entries use ordinary loads and stores under the lifetime protection.\n\nAdds load/poll regressions for repeated ring wraparound, expired snapshots, concurrent reuse that must not hide a data race, and still-valid snapshots with unrelated publications.\n\n### GB300 performance\n\nFresh matched runs against baseline `fbd70d9e44ca05f6253c84fc5553981dd79b44b0`, using the same compiler and launch parameters. Five timed launches per rank, two runs per variant in reversed order; values are medians of per-rank/run medians. Four warps, system-scope acquires, a 1,024-snapshot ring. Every CTA acquires the same 64 flags and checks their payload. Four-GPU runs distribute flags over four publishers (608-entry clock",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Releases GSan shadow-cell locks before importing a publisher's vector clock so concurrent read-only acquires do not serialize imports across SMs.",
-  "category": "improvement",
+  "intent": "GSan releases shadow locks before merging imported vector clocks so read-only acquires no longer serialize across SMs and peer GPUs.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton/experimental/gsan"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "GSan runtime (GSan.h, GSanLibrary.cu)"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:19:07Z"
+ "phase1_at": "2026-12-06T10:51:59Z",
+ "card": {
+  "summary": "GSan 中只读 acquire 在导入 publisher 的 vector clock 前先释放 shadow-cell 锁，避免多 CTA 同时获取同一 flag 时导入被串行化，代价是发布时间增加。",
+  "changes": [
+   "新增 ClockBufferLockGuard 系统作用域读写锁，用于在合并前固定 publisher 的 clock buffer 防止被复用，并在获取固定后校验捕获的 token",
+   "把 clockBufferHead 从位域拆成独立字段，与无关的位域更新分离；快照条目在生命周期保护下使用普通 load/store",
+   "新增 load/poll 回归测试，覆盖环形缓冲区回绕、过期快照、并发复用等场景"
+  ],
+  "layers": [
+   "instrument",
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

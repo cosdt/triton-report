@@ -229,27 +229,53 @@
  "body_excerpt": "## Summary\n\nConSan previously tracked only shared-memory regions represented by SSA\nmemdescs. Compiler-owned scratch uses the same shared-memory arena but\nhas no memdesc, so its reuse could race with outstanding asynchronous\naccesses without being diagnosed.\n\nThis change publishes the offset and size of compiler-owned scratch\nallocations, materializes those regions in ConSan's runtime address\nspace, and models scratch-using operations as accesses to them. For\nasync-proxy writes that complete an mbarrier, ConSan also attaches the\nproducer's post-fence proxy state only to tracked regions fully\ncontained in the write destination. A completion wait therefore\ntransports the ordering justified by that write without publishing\nunrelated or partially overlapping regions.\n\n## Reviewer notes\n\n- `allocation.size` is the contract that an operation actually uses\nscratch. `tt.reduce` is modeled at the parent operation because its\nscratch-backed conversions are created after ConSan runs.\n- Destination containment for async-proxy completion is deliberate:\nfully contained aliases inherit the post-fence state, while partial\noverlaps remain conservative.\n- `always_use_warp_shuffle` is a hard no-scrat",
  "pr_meta": {
   "is_pr": true,
+  "title": "[CONSAN] Track compiler-owned shared scratch",
+  "base": "main",
+  "merge_commit_sha": "506382bfd1da7bde8b0bb23321dc4aa2d53e2729",
   "labels": [],
+  "body": "## Summary\n\nConSan previously tracked only shared-memory regions represented by SSA memdescs. Compiler-owned scratch uses the same shared-memory arena but has no memdesc, so its reuse could race with outstanding asynchronous accesses without being diagnosed.\n\nThis change publishes the offset and size of compiler-owned scratch allocations, materializes those regions in ConSan's runtime address space, and models scratch-using operations as accesses to them. For async-proxy writes that complete an mbarrier, ConSan also attaches the producer's post-fence proxy state only to tracked regions fully contained in the write destination. A completion wait therefore transports the ordering justified by that write without publishing unrelated or partially overlapping regions.\n\n## Reviewer notes\n\n- `allocation.size` is the contract that an operation actually uses scratch. `tt.reduce` is modeled at the parent operation because its scratch-backed conversions are created after ConSan runs.\n- Destination containment for async-proxy completion is deliberate: fully contained aliases inherit the post-fence state, while partial overlaps remain conservative.\n- `always_use_warp_shuffle` is a hard no-scratch contract: feasible conversions allocate no scratch, while infeasible forced conversions produce a diagnostic instead of falling back after allocation.\n- Scratch discovery is generic, but cross-CTA routing remains operation-specific for conversions, reductions, and tensor-atomic broadcasts; other scratch effects are CTA-local.",
   "body_excerpt": "## Summary\n\nConSan previously tracked only shared-memory regions represented by SSA memdescs. Compiler-owned scratch uses the same shared-memory arena but has no memdesc, so its reuse could race with outstanding asynchronous accesses without being diagnosed.\n\nThis change publishes the offset and size of compiler-owned scratch allocations, materializes those regions in ConSan's runtime address space, and models scratch-using operations as accesses to them. For async-proxy writes that complete an mbarrier, ConSan also attaches the producer's post-fence proxy state only to tracked regions fully contained in the write destination. A completion wait therefore transports the ordering justified by that write without publishing unrelated or partially overlapping regions.\n\n## Reviewer notes\n\n- `allocation.size` is the contract that an operation actually uses scratch. `tt.reduce` is modeled at the parent operation because its scratch-backed conversions are created after ConSan runs.\n- Destination containment for async-proxy completion is deliberate: fully contained aliases inherit the post-fence state, while partial overlaps remain conservative.\n- `always_use_warp_shuffle` is a hard no-scratch contract: feasible conversions allocate no scratch, while infeasible forced conversions produce a diagnostic instead of falling back after allocation.\n- Scratch discovery is generic, but cross-CTA routing remains operation-specific for conversions, reductions, and tensor-atomic broadcasts; other ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Extends ConSan to track compiler-owned shared-memory scratch allocations so their reuse can be race-diagnosed.",
-  "category": "improvement",
+  "intent": "Extend ConSan to track compiler-owned shared scratch allocations so races with async accesses can be diagnosed.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
    "include/triton",
-   "lib"
+   "lib/Analysis",
+   "lib/Conversion",
+   "lib/Dialect/TritonInstrument"
   ],
   "touched_interfaces": [
-   "Allocation",
-   "ConSanTargetHooks",
-   "TritonInstrument ops"
+   "ConSan",
+   "Allocation"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0001",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:32Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "让 ConSan 追踪编译器自有的 shared memory scratch 区域，发布其偏移与大小并在运行时地址空间中建模，从而诊断 scratch 复用与异步访问之间的竞争。",
+  "changes": [
+   "Allocation 分析中新增 isScratchBuffer 及 BufferKind::Scratch，并在 AllocateSharedMemoryUtility.cpp 中为使用 scratch 的操作写入 allocation.size 属性。",
+   "在 TritonInstrument dialect 中新增 TTI_ExperimentalSharedMemoryOffsetToI32Op 及其 lowering，并在 ConSan 中用 StaticSharedBuffer、Buffer variant 等建模无 memdesc 的 scratch 区域。",
+   "将 cvtAlwaysUseWarpShuffle 改为 FailureOr 并新增 cvtCanUseWarpShuffle、cvtIsWarpShuffleForced、cvtUsesForcedWarpShuffle，使强制 warp shuffle 且不可行时报错而非回退分配 scratch；同时调整 AMD/NVIDIA 的 allocation 与 ConSan 后端。"
+  ],
+  "layers": [
+   "instrument",
+   "passes",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

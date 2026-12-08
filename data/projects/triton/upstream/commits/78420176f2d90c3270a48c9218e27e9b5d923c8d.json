@@ -37,22 +37,45 @@
  "body_excerpt": "Currently, a reversed scan is implemented as `flip(scan(flip))`.\nFlipping is implemented as `log2(warpSize)` rounds of shuffles at\nwarp-level. where thread `i` shuffle with thread `i ^ warpSize/2`, …, `i\n^1`.\n\nHowever given the algebraic identity `x ^ 0b11…1 + x = 0b11..1`, the\nsame warp reversal operation can be done in just one `shuffleXor` with\n`warpSize - 1`(`=0b11..1 `for power of 2 `warpSize`). e.g. for warpSize\n= 32, thread 0 shuffle with 31, thread 1 shuffle with 30, etc.\n\nCounting both flip and unflip this saves 8 shuffles for NVIDIA 32 thread\nwarps and 10 for AMD wave64 per reversed scan.\n\n```python\n  @triton.jit\n  def reverse_scan_kernel(x_ptr, out_ptr):\n      offsets = tl.arange(0, 32)\n      x = tl.load(x_ptr + offsets)\n\n      # Lowers to tt.scan with reverse=true.\n      y = tl.cumsum(x, axis=0, reverse=True)\n\n      tl.store(out_ptr + offsets, y)\n\n  # ptx: before\n  # // flip: reverse all 32 lanes\n  #   shfl.sync.bfly.b32 %r5,  %r1,  16, 31, -1;\n  #   shfl.sync.bfly.b32 %r6,  %r5,   8, 31, -1;\n  #   shfl.sync.bfly.b32 %r7,  %r6,   4, 31, -1;\n  #   shfl.sync.bfly.b32 %r8,  %r7,   2, 31, -1;\n  #   shfl.sync.bfly.b32 %r9,  %r8,   1, 31, -1;\n  # //  scan: \n  #   ...\n  # // u",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Backend] Use single shuffle for warp-flip in reversed scan",
+  "base": "main",
+  "merge_commit_sha": "78420176f2d90c3270a48c9218e27e9b5d923c8d",
   "labels": [],
+  "body": "Currently, a reversed scan is implemented as `flip(scan(flip))`.  Flipping is implemented as `log2(warpSize)` rounds of shuffles at warp-level. where thread `i` shuffle with thread `i ^ warpSize/2`, …, `i ^1`.\r\n\r\nHowever given the algebraic identity `x ^ 0b11…1 + x = 0b11..1`, the same warp reversal operation can be done in just one `shuffleXor` with `warpSize - 1`(`=0b11..1 `for power of 2 `warpSize`). e.g. for warpSize = 32, thread 0 shuffle with 31, thread 1 shuffle with 30, etc.\r\n\r\nCounting both flip and unflip this saves 8 shuffles for NVIDIA 32 thread warps and 10 for AMD wave64 per reversed scan.\r\n\r\n```python\r\n  @triton.jit\r\n  def reverse_scan_kernel(x_ptr, out_ptr):\r\n      offsets = tl.arange(0, 32)\r\n      x = tl.load(x_ptr + offsets)\r\n\r\n      # Lowers to tt.scan with reverse=true.\r\n      y = tl.cumsum(x, axis=0, reverse=True)\r\n\r\n      tl.store(out_ptr + offsets, y)\r\n\r\n  # ptx: before\r\n  # // flip: reverse all 32 lanes\r\n  #   shfl.sync.bfly.b32 %r5,  %r1,  16, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r6,  %r5,   8, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r7,  %r6,   4, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r8,  %r7,   2, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r9,  %r8,   1, 31, -1;\r\n  # //  scan: \r\n  #   ...\r\n  # // unflip: restore lane order\r\n  #   shfl.sync.bfly.b32 %r25, %r24, 16, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r26, %r25,  8, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r27, %r26,  4, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r28, %r27,  2, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r2,  %r28,  1, 31, -1;\r\n  \r\n  # ptx: after\r\n  # // flip: reverse all 32 lanes with lane_id ^ 31\r\n  #   shfl.sync.bfly.b32 %r5,  %r1,  31, 31, -1;\r\n  # // inclusive scan:\r\n  #   ...\r\n  # // unflip: restore lane order with lane_id ^ 31\r\n  #   shfl.sync.bfly.b32 %r2,  %r20, 31, 31, -1;\r\n```\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
   "body_excerpt": "Currently, a reversed scan is implemented as `flip(scan(flip))`.  Flipping is implemented as `log2(warpSize)` rounds of shuffles at warp-level. where thread `i` shuffle with thread `i ^ warpSize/2`, …, `i ^1`.\r\n\r\nHowever given the algebraic identity `x ^ 0b11…1 + x = 0b11..1`, the same warp reversal operation can be done in just one `shuffleXor` with `warpSize - 1`(`=0b11..1 `for power of 2 `warpSize`). e.g. for warpSize = 32, thread 0 shuffle with 31, thread 1 shuffle with 30, etc.\r\n\r\nCounting both flip and unflip this saves 8 shuffles for NVIDIA 32 thread warps and 10 for AMD wave64 per reversed scan.\r\n\r\n```python\r\n  @triton.jit\r\n  def reverse_scan_kernel(x_ptr, out_ptr):\r\n      offsets = tl.arange(0, 32)\r\n      x = tl.load(x_ptr + offsets)\r\n\r\n      # Lowers to tt.scan with reverse=true.\r\n      y = tl.cumsum(x, axis=0, reverse=True)\r\n\r\n      tl.store(out_ptr + offsets, y)\r\n\r\n  # ptx: before\r\n  # // flip: reverse all 32 lanes\r\n  #   shfl.sync.bfly.b32 %r5,  %r1,  16, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r6,  %r5,   8, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r7,  %r6,   4, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r8,  %r7,   2, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r9,  %r8,   1, 31, -1;\r\n  # //  scan: \r\n  #   ...\r\n  # // unflip: restore lane order\r\n  #   shfl.sync.bfly.b32 %r25, %r24, 16, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r26, %r25,  8, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r27, %r26,  4, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r28, %r27,  2, 31, -1;\r\n  #   shfl.sync.bfly.b32 %r2,  %r28,  1, 31, -",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Implement warp-flip in reversed scan with a single shuffleXor instead of log2(warpSize) shuffle rounds.",
-  "category": "perf",
+  "intent": "Replaces multi-round warp flips in reversed scans with a single shuffleXor using warpSize-1.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "lib/Conversion/TritonGPUToLLVM"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "ScanOpToLLVM"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0019",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0034",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "优化 reversed scan 的 warp 级翻转实现，将多轮 shuffle 改为单次 `shuffleXor(warpSize - 1)`。",
+  "changes": [
+   "修改 `ScanOpToLLVM.cpp`，把 flip/unflip 的 log2(warpSize) 轮 `shuffleXor` 循环替换为一次掩码为 `iWarpSize - 1` 的 shuffle。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

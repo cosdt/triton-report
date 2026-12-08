@@ -115,30 +115,55 @@
  "body_excerpt": "PR description written by Codex\n\nConSan tracks mbarrier protocol state, but it does not protect the\nshared-memory bytes occupied by a live barrier. Ordinary accesses can\ntherefore reuse initialized barrier storage, and invalidation can race a\nwaiter or deferred TMA/tensor-core completion.\n\nTreat initialization and invalidation as generic writes, reject ordinary\naccesses while overlapping barrier storage is initialized, and represent\ndeferred completion use as reader visibility transferred by the existing\nmbarrier frontier. Allocate ordinary buffer-state lanes only for barrier\nstorage that can overlap payload or receive a deferred completion.\n\nValidation includes a native `make -j32` build,\nNVIDIA/AMD/capture-reservation ConSan compiler tests, pre-commit, and\nfocused GPU coverage with 28 passed and 6 skipped. The full GPU suite's\nindependent `tc-commit` reader-visibility failure reproduces on the\nparent branch; the barrier-lifecycle cases pass independently.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[ConSan] Track barrier storage lifetimes",
+  "base": "main",
+  "merge_commit_sha": "9f95cc7fabb183d818dbd0320b1ace9b179e3f28",
   "labels": [],
+  "body": "PR description written by Codex\n\nConSan tracks mbarrier protocol state, but it does not protect the shared-memory bytes occupied by a live barrier. Ordinary accesses can therefore reuse initialized barrier storage, and invalidation can race a waiter or deferred TMA/tensor-core completion.\n\nTreat initialization and invalidation as generic writes, reject ordinary accesses while overlapping barrier storage is initialized, and represent deferred completion use as reader visibility transferred by the existing mbarrier frontier. Allocate ordinary buffer-state lanes only for barrier storage that can overlap payload or receive a deferred completion.\n\nValidation includes a native `make -j32` build, NVIDIA/AMD/capture-reservation ConSan compiler tests, pre-commit, and focused GPU coverage with 28 passed and 6 skipped. The full GPU suite's independent `tc-commit` reader-visibility failure reproduces on the parent branch; the barrier-lifecycle cases pass independently.\n",
   "body_excerpt": "PR description written by Codex\n\nConSan tracks mbarrier protocol state, but it does not protect the shared-memory bytes occupied by a live barrier. Ordinary accesses can therefore reuse initialized barrier storage, and invalidation can race a waiter or deferred TMA/tensor-core completion.\n\nTreat initialization and invalidation as generic writes, reject ordinary accesses while overlapping barrier storage is initialized, and represent deferred completion use as reader visibility transferred by the existing mbarrier frontier. Allocate ordinary buffer-state lanes only for barrier storage that can overlap payload or receive a deferred completion.\n\nValidation includes a native `make -j32` build, NVIDIA/AMD/capture-reservation ConSan compiler tests, pre-commit, and focused GPU coverage with 28 passed and 6 skipped. The full GPU suite's independent `tc-commit` reader-visibility failure reproduces on the parent branch; the barrier-lifecycle cases pass independently.\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Makes ConSan track shared-memory storage lifetimes of mbarriers, rejecting overlapping ordinary accesses and racing invalidations.",
-  "category": "new_feature",
+  "intent": "Teaches ConSan to track mbarrier storage lifetimes so ordinary accesses overlapping live barrier storage and racy invalidations are rejected.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
+   "include/triton",
    "lib/Dialect/TritonInstrument",
    "lib/Analysis",
    "third_party/amd",
    "third_party/nvidia"
   ],
   "touched_interfaces": [
-   "ConcurrencySanitizer",
    "ConSanTargetHooks",
-   "FunctionBuilder",
-   "BufferRegion analysis"
+   "ConcurrencySanitizer",
+   "BufferRegionAnalysis"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0001",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:40Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "让 ConSan 追踪 mbarrier 存储的生命周期：把 barrier 的初始化与失效视为普通写操作，拒绝在 barrier 存储仍活跃时的重叠访问，并将延迟完成表示为通过 mbarrier frontier 转移的读者可见性。",
+  "changes": [
+   "在 FunctionBuilder 中新增 createVerifyBarrierMemoryAvailableCall、createInvalidateBarrierStorageCall、createPublishCTAVisibilityCall 等接口，替换原先的 createClearBarrierWriteTrackingCall 等清除接口，并重构 ConcurrencySanitizer.cpp 中相关插桩逻辑。",
+   "在 BufferRegion.cpp 中新增 BARRIER 类型的 buffer region，用于检测普通访问与 barrier 存储的重叠；Utility.h 中新增 barrierBufferMasks。",
+   "新增 ConSanTargetHooks::barrierWritesInvalidate 钩子（AMD 侧 ConSanAMD 返回 true），并调整 LowerAref.cpp 中插入点的计算方式。"
+  ],
+  "layers": [
+   "instrument",
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

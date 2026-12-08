@@ -55,28 +55,53 @@
  "body_excerpt": "Canonicalize FP32 `arith.divf(a, b)` with constant denominator\nmagnitudes in `[2^-126, 2^126]` to `a * tt.approx_divf(1.0, b)` on\nNVIDIA. Scalar and splat denominators use one scalar reciprocal; dense\nconstants are checked elementwise. Use `TargetInfoBase` to restrict the\nrewrite to CUDA and register it in both the standard and Gluon\ncanonicalizers.\n\nThe randomized regression compares raw result bits against\n`div.full.f32` with the same constant denominator. This checks\npreservation of the original constant-division behavior; PTXAS can use\ndifferent reciprocal approximations when the denominator is a runtime\nvalue.\n\n## Stack\n\nDepends on #11900. This PR targets `codex/approx-fdiv-op` so its diff\ncontains only the constant-division rewrite and its regression coverage.\n\n## Validation\n\nValidated on a Brix GB300 devbox after a native rebuild and source-hash\nverification:\n\n- All repository pre-commit checks passed.\n- 9 focused lit files passed, covering standard and Gluon\ncanonicalization, AMD exclusions, NVIDIA and AMD lowering, and FPSan.\n- 22 division GPU cases passed.\n- The randomized regression passed all 2,359,296 raw-bit comparisons:\n65,536 numerator encodings across 36 signed in-",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Canonicalize constant fdiv through an approximate reciprocal",
+  "base": "main",
+  "merge_commit_sha": "cf542796f329f9c315039562ce7c7abac78c6a5d",
   "labels": [],
+  "body": "Canonicalize FP32 `arith.divf(a, b)` with constant denominator magnitudes in `[2^-126, 2^126]` to `a * tt.approx_divf(1.0, b)` on NVIDIA. Scalar and splat denominators use one scalar reciprocal; dense constants are checked elementwise. Use `TargetInfoBase` to restrict the rewrite to CUDA and register it in both the standard and Gluon canonicalizers.\n\nThe randomized regression compares raw result bits against `div.full.f32` with the same constant denominator. This checks preservation of the original constant-division behavior; PTXAS can use different reciprocal approximations when the denominator is a runtime value.\n\n## Stack\n\nDepends on #11900. This PR targets `codex/approx-fdiv-op` so its diff contains only the constant-division rewrite and its regression coverage.\n\n## Validation\n\nValidated on a Brix GB300 devbox after a native rebuild and source-hash verification:\n\n- All repository pre-commit checks passed.\n- 9 focused lit files passed, covering standard and Gluon canonicalization, AMD exclusions, NVIDIA and AMD lowering, and FPSan.\n- 22 division GPU cases passed.\n- The randomized regression passed all 2,359,296 raw-bit comparisons: 65,536 numerator encodings across 36 signed in-range constant denominators, including both range endpoints.\n\nAMD was validated through IR tests; no AMD GPU runtime was used.\n",
   "body_excerpt": "Canonicalize FP32 `arith.divf(a, b)` with constant denominator magnitudes in `[2^-126, 2^126]` to `a * tt.approx_divf(1.0, b)` on NVIDIA. Scalar and splat denominators use one scalar reciprocal; dense constants are checked elementwise. Use `TargetInfoBase` to restrict the rewrite to CUDA and register it in both the standard and Gluon canonicalizers.\n\nThe randomized regression compares raw result bits against `div.full.f32` with the same constant denominator. This checks preservation of the original constant-division behavior; PTXAS can use different reciprocal approximations when the denominator is a runtime value.\n\n## Stack\n\nDepends on #11900. This PR targets `codex/approx-fdiv-op` so its diff contains only the constant-division rewrite and its regression coverage.\n\n## Validation\n\nValidated on a Brix GB300 devbox after a native rebuild and source-hash verification:\n\n- All repository pre-commit checks passed.\n- 9 focused lit files passed, covering standard and Gluon canonicalization, AMD exclusions, NVIDIA and AMD lowering, and FPSan.\n- 22 division GPU cases passed.\n- The randomized regression passed all 2,359,296 raw-bit comparisons: 65,536 numerator encodings across 36 signed in-range constant denominators, including both range endpoints.\n\nAMD was validated through IR tests; no AMD GPU runtime was used.\n",
   "linked_issues": [
    11900
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds an NVIDIA canonicalization that rewrites constant-denominator FP32 divf into multiplication by an approximate reciprocal.",
-  "category": "hardware_specific",
+  "intent": "Canonicalizes FP32 division by a constant into multiplication by an approximate reciprocal on NVIDIA, changing generated code for constant fdiv.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "lib/Dialect/TritonNvidiaGPU",
    "lib/Dialect/Gluon",
    "include/triton/Dialect/TritonNvidiaGPU"
   ],
   "touched_interfaces": [
-   "ApproxDivFOp"
+   "TargetInfoBase",
+   "tt.approx_divf"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0011",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0012",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:41Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 NVIDIA 目标上，将常量分母的 FP32 arith.divf 规范化为乘以 tt.approx_divf 倒数的近似除法。",
+  "changes": [
+   "为 TT_ApproxDivFOp 相关的 DivFByConstant OpRewritePattern 添加规范化逻辑，仅限 FP32 标量/张量且通过 TargetInfoBase::isCuda 限制在 CUDA 目标，并逐元素检查稠密常量分母是否在 [2^-126, 2^126] 范围内",
+   "在 TritonNvidiaGPUDialect.td 中启用 hasCanonicalizer，并在标准与 Gluon 的 Canonicalize.cpp 中注册该规范化 pattern",
+   "新增 test/TritonNvidiaGPU/canonicalize.mlir 与 python/test/unit/language/test_core.py 中的回归测试"
+  ],
+  "layers": [
+   "nvidia",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

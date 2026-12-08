@@ -133,33 +133,55 @@
  "body_excerpt": "Add `tl.fpsan.barrier(x)` and `tl.fpsan.homomorphic_cast(x, dtype)`,\nalso available in Gluon, to control which expression boundaries matter\nto FPSan.\n\n- `fpsan.barrier` applies a deterministic, non-homomorphic payload\ntransformation. This lets callers distinguish reassociated\nmultiplication or unfused multiply-add from FMA at explicitly marked\nintermediates.\n- `fpsan.homomorphic_cast` retains the low payload bits when converting\nto a same-width or narrower floating-point type, preserving addition and\nmultiplication across the cast.\n\nThe barrier mixes high bits into low bits, so moving a narrowing cast\nacross it generally changes the signature—even if the narrowed value is\nwidened again before the barrier. This allows local use of homomorphic\ncasts while retaining sensitivity to narrowing too early:\n\n```python\nresult = tl.fpsan.homomorphic_cast(tl.fpsan.barrier(a * b), tl.float16)\n```\n\nWithout FPSan, the barrier emits no operation and the cast performs the\nordinary floating-point conversion, including the requested rounding\nmode. Existing unannotated arithmetic and default FPSan cast semantics\nremain unchanged.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FPSan] Add opt-in expression barriers",
+  "base": "main",
+  "merge_commit_sha": "69524224dedaae0f8b9ae67b6b0fcc3d975de428",
   "labels": [],
+  "body": "Add `tl.fpsan.barrier(x)` and `tl.fpsan.homomorphic_cast(x, dtype)`, also available in Gluon, to control which expression boundaries matter to FPSan.\r\n\r\n- `fpsan.barrier` applies a deterministic, non-homomorphic payload transformation. This lets callers distinguish reassociated multiplication or unfused multiply-add from FMA at explicitly marked intermediates.\r\n- `fpsan.homomorphic_cast` retains the low payload bits when converting to a same-width or narrower floating-point type, preserving addition and multiplication across the cast.\r\n\r\nThe barrier mixes high bits into low bits, so moving a narrowing cast across it generally changes the signature—even if the narrowed value is widened again before the barrier. This allows local use of homomorphic casts while retaining sensitivity to narrowing too early:\r\n\r\n```python\r\nresult = tl.fpsan.homomorphic_cast(tl.fpsan.barrier(a * b), tl.float16)\r\n```\r\n\r\nWithout FPSan, the barrier emits no operation and the cast performs the ordinary floating-point conversion, including the requested rounding mode. Existing unannotated arithmetic and default FPSan cast semantics remain unchanged.",
   "body_excerpt": "Add `tl.fpsan.barrier(x)` and `tl.fpsan.homomorphic_cast(x, dtype)`, also available in Gluon, to control which expression boundaries matter to FPSan.\r\n\r\n- `fpsan.barrier` applies a deterministic, non-homomorphic payload transformation. This lets callers distinguish reassociated multiplication or unfused multiply-add from FMA at explicitly marked intermediates.\r\n- `fpsan.homomorphic_cast` retains the low payload bits when converting to a same-width or narrower floating-point type, preserving addition and multiplication across the cast.\r\n\r\nThe barrier mixes high bits into low bits, so moving a narrowing cast across it generally changes the signature—even if the narrowed value is widened again before the barrier. This allows local use of homomorphic casts while retaining sensitivity to narrowing too early:\r\n\r\n```python\r\nresult = tl.fpsan.homomorphic_cast(tl.fpsan.barrier(a * b), tl.float16)\r\n```\r\n\r\nWithout FPSan, the barrier emits no operation and the cast performs the ordinary floating-point conversion, including the requested rounding mode. Existing unannotated arithmetic and default FPSan cast semantics remain unchanged.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds tl.fpsan.barrier and tl.fpsan.homomorphic_cast ops (also in Gluon) to mark expression boundaries for the floating-point sanitizer, including IR, frontend, interpreter and docs support.",
-  "category": "new_feature",
+  "intent": "Add opt-in tl.fpsan.barrier and tl.fpsan.homomorphic_cast ops (also in Gluon) to control FPSan expression boundaries.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/Triton/IR",
-   "lib/Dialect/Triton",
+   "python/triton",
    "lib/Dialect/TritonInstrument",
-   "lib/Conversion/TritonToTritonGPU",
-   "python/triton/language",
-   "python/src",
-   "docs"
+   "lib/Dialect/Triton",
+   "include/triton",
+   "python/src"
   ],
   "touched_interfaces": [
    "tl.fpsan.barrier",
    "tl.fpsan.homomorphic_cast",
-   "FpSanitizer pass",
-   "TritonOps.td ops"
+   "FpSanitizer"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P016",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:19:07Z"
+ "phase1_at": "2026-12-06T10:51:34Z",
+ "card": {
+  "summary": "为 FPSan 增加可选的表达式边界控制 API：`tl.fpsan.barrier` 和 `tl.fpsan.homomorphic_cast`，并支持 Gluon。",
+  "changes": [
+   "在 TritonOps.td 新增 `TT_FpSanBarrierOp` 和 `TT_FpSanHomomorphicCastOp` op 定义，并在 Ops.cpp 中为 `FpSanHomomorphicCastOp` 添加目标宽度不大于源宽度的校验。",
+   "在 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 中实现 barrier 的 payload 混合变换与 homomorphic cast 保留低位 payload 的重写模式，并在 TritonToTritonGPUPass.cpp 中添加对应 lowering pattern。",
+   "在 python/triton/language/fpsan.py、semantic.py、Gluon 的 fpsan.py、interpreter.py 及 ir.cc 中新增前端 API、语义检查、解释器支持和 builder 绑定，并补充文档与测试。"
+  ],
+  "layers": [
+   "instrument",
+   "language",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,27 +37,48 @@
  "body_excerpt": "`tl.multiple_of(stride, 8)` was silently ignored when `stride` was a\nfunction argument: `value.set_attr` skipped `FuncOp` block arguments.\nEmit `tt.annotate` at the start of the argument's block and redirect its\nuses, preserving the existing value-wide hint semantics. Repeated hints\nreuse the annotation. This also preserves `max_contiguous` and\n`max_constancy` hints on helper-function arguments.\n\nAdd frontend regressions for scalar, pointer, and tensor arguments,\nincluding uses emitted before the hint and repeated hints. Existing\nnon-function region-argument handling is unchanged.\n\nFound while investigating #12698. With this fix, adding only\n`tl.multiple_of(stride_x_m, 8)` and `tl.multiple_of(stride_w_n, 8)` to\nthe baseline matmul recovers the alignment-driven speedup and eliminates\nspills:\n\n| K | ptxas | Baseline | Direct stride hints | #12698 |\n|---|---|---:|---:|---:|\n| 40 | -O1 | 12.40 µs | 6.19 µs | 6.05 µs |\n| 56 | -O1 | 12.43 µs | 6.65 µs | 6.50 µs |\n| 40 | -O3 | 8.18 µs | 5.81 µs | 5.86 µs |\n| 56 | -O3 | 8.18 µs | 6.35 µs | 6.35 µs |\n\nMeasurements used GB300, BF16 inputs/output, M=1024, N=2048, blocks of\n128×256×64, eight warps, four stages, and split-K=1. Each row used\nide",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Frontend] Preserve hints on function arguments with tt.annotate",
+  "base": "main",
+  "merge_commit_sha": "ea8ea5de1a8376b56009428169bc59ad53828850",
   "labels": [],
+  "body": "`tl.multiple_of(stride, 8)` was silently ignored when `stride` was a function argument: `value.set_attr` skipped `FuncOp` block arguments. Emit `tt.annotate` at the start of the argument's block and redirect its uses, preserving the existing value-wide hint semantics. Repeated hints reuse the annotation. This also preserves `max_contiguous` and `max_constancy` hints on helper-function arguments.\n\nAdd frontend regressions for scalar, pointer, and tensor arguments, including uses emitted before the hint and repeated hints. Existing non-function region-argument handling is unchanged.\n\nFound while investigating #12698. With this fix, adding only `tl.multiple_of(stride_x_m, 8)` and `tl.multiple_of(stride_w_n, 8)` to the baseline matmul recovers the alignment-driven speedup and eliminates spills:\n\n| K | ptxas | Baseline | Direct stride hints | #12698 |\n|---|---|---:|---:|---:|\n| 40 | -O1 | 12.40 µs | 6.19 µs | 6.05 µs |\n| 56 | -O1 | 12.43 µs | 6.65 µs | 6.50 µs |\n| 40 | -O3 | 8.18 µs | 5.81 µs | 5.86 µs |\n| 56 | -O3 | 8.18 µs | 6.35 µs | 6.35 µs |\n\nMeasurements used GB300, BF16 inputs/output, M=1024, N=2048, blocks of 128×256×64, eight warps, four stages, and split-K=1. Each row used identical inputs and launch settings across variants, with 31 interleaved samples of 128 warmed CUDA-graph launches. Every variant matched an independent FP32 reference cast to BF16 exactly. Compiler sources were based on dddf5617b6; all variants used the same PR-base assembler method to account for the later removal of `--regAllocOptLevel=2`.\n\nValidation:\n\n- The new scalar/pointer regression fails with the original compiler because it emits no annotations.\n- 951 frontend tests and both existing GPU vectorization-hint cases pass with the rebuilt compiler (953 total).\n- `test/Triton/inline-hints.mlir` passes, covering inlining and axis analysis.\n- The compiler was built and tested on the Brix GB300.\n- All commit hooks passed, including Ruff, YAPF, clang-format, and mypy.\n",
   "body_excerpt": "`tl.multiple_of(stride, 8)` was silently ignored when `stride` was a function argument: `value.set_attr` skipped `FuncOp` block arguments. Emit `tt.annotate` at the start of the argument's block and redirect its uses, preserving the existing value-wide hint semantics. Repeated hints reuse the annotation. This also preserves `max_contiguous` and `max_constancy` hints on helper-function arguments.\n\nAdd frontend regressions for scalar, pointer, and tensor arguments, including uses emitted before the hint and repeated hints. Existing non-function region-argument handling is unchanged.\n\nFound while investigating #12698. With this fix, adding only `tl.multiple_of(stride_x_m, 8)` and `tl.multiple_of(stride_w_n, 8)` to the baseline matmul recovers the alignment-driven speedup and eliminates spills:\n\n| K | ptxas | Baseline | Direct stride hints | #12698 |\n|---|---|---:|---:|---:|\n| 40 | -O1 | 12.40 µs | 6.19 µs | 6.05 µs |\n| 56 | -O1 | 12.43 µs | 6.65 µs | 6.50 µs |\n| 40 | -O3 | 8.18 µs | 5.81 µs | 5.86 µs |\n| 56 | -O3 | 8.18 µs | 6.35 µs | 6.35 µs |\n\nMeasurements used GB300, BF16 inputs/output, M=1024, N=2048, blocks of 128×256×64, eight warps, four stages, and split-K=1. Each row used identical inputs and launch settings across variants, with 31 interleaved samples of 128 warmed CUDA-graph launches. Every variant matched an independent FP32 reference cast to BF16 exactly. Compiler sources were based on dddf5617b6; all variants used the same PR-base assembler method to account for th",
   "linked_issues": [
    12698
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Preserve multiple_of and related hints on function arguments by emitting tt.annotate at the argument's block start.",
-  "category": "improvement",
+  "intent": "Preserve value hints like tl.multiple_of on function arguments by emitting tt.annotate on the argument's block instead of silently dropping them.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/src"
   ],
   "touched_interfaces": [
-   "tl.multiple_of",
    "tt.annotate"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
  "feature_id": "other-Frontend",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:17:44Z"
+ "phase1_at": "2026-12-06T10:51:34Z",
+ "card": {
+  "summary": "修复 tl.multiple_of / tl.max_contiguous 等提示作用在函数参数上时被静默丢弃的问题，在参数所在 block 开头发出 tt.annotate 并重定向其使用。",
+  "changes": [
+   "修改 python/src/ir.cc 中的 set_attr：当 value 是 FuncOp 的 block argument 时，在 block 开头创建 AnnotateOp、用 annotate 的结果替换所有使用并把属性挂到 annotate 上。",
+   "重复提示复用已有的 annotate，非函数的 entry block argument 处理逻辑保持不变。"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -109,27 +109,51 @@
  "body_excerpt": "`amdgpu.scaled_upcast` requires a layout which has `groupSize` (min 4)\nelements along `axis` held by a thread. When doing software emulation\nfor scaled_dot we currently emit a blocked layout invalidating this\nrequirement and rely on RemoveLayoutConversation to fix this for us.\nWith https://github.com/triton-lang/triton/pull/11760 this no longer\nreliably works and this PR emits an legal packed initial layout. We also\ntreat it as a layout anchor to avoid invalidating the layouts with\nRemoveLayoutConversions.\n\nThis also allows us to have a proper verifier to ensure the layouts are\ncompatible and we no longer trigger late asserts when lowering to llvm.\nThe other option would be to implement a software path were we lower via\nunpacked instructions, but it would silently regress performance if we\nmess up the layouts, especially in Gluon.\n\n## Known issues\nThis will break if the axis dimension is too small so we do not have\nenough unique elements along `axis`. This is a latent bug and would\ntrigger an assert in the lowering before this PR (it's now a verifier\nfail). This will be fixed in a follow up PR.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][BACKEND] Emit packed scaled_upcast layout for dot decomposition",
+  "base": "main",
+  "merge_commit_sha": "23b7630da4bee9c0326b9c27721ad6c26bab0433",
   "labels": [],
+  "body": "`amdgpu.scaled_upcast` requires a layout which has `groupSize` (min 4) elements along `axis` held by a thread. When doing software emulation for scaled_dot we currently emit a blocked layout invalidating this requirement and rely on RemoveLayoutConversation to fix this for us. \r\nWith https://github.com/triton-lang/triton/pull/11760 this no longer reliably works and this PR emits an legal packed initial layout. We also treat it as a layout anchor to avoid invalidating the layouts with RemoveLayoutConversions.\r\n\r\nThis also allows us to have a proper verifier to ensure the layouts are compatible and we no longer trigger late asserts when lowering to llvm. The other option would be to implement a software path were we lower via unpacked instructions, but it would silently regress performance if we mess up the layouts, especially in Gluon.\r\n\r\n## Known issues\r\nThis will break if the axis dimension is too small so we do not have enough unique elements along `axis`. This is a latent bug and would trigger an assert in the lowering before this PR (it's now a verifier fail). This will be fixed in a follow up PR.",
   "body_excerpt": "`amdgpu.scaled_upcast` requires a layout which has `groupSize` (min 4) elements along `axis` held by a thread. When doing software emulation for scaled_dot we currently emit a blocked layout invalidating this requirement and rely on RemoveLayoutConversation to fix this for us. \r\nWith https://github.com/triton-lang/triton/pull/11760 this no longer reliably works and this PR emits an legal packed initial layout. We also treat it as a layout anchor to avoid invalidating the layouts with RemoveLayoutConversions.\r\n\r\nThis also allows us to have a proper verifier to ensure the layouts are compatible and we no longer trigger late asserts when lowering to llvm. The other option would be to implement a software path were we lower via unpacked instructions, but it would silently regress performance if we mess up the layouts, especially in Gluon.\r\n\r\n## Known issues\r\nThis will break if the axis dimension is too small so we do not have enough unique elements along `axis`. This is a latent bug and would trigger an assert in the lowering before this PR (it's now a verifier fail). This will be fixed in a follow up PR.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Emits a legal packed scaled_upcast layout during scaled dot software emulation so AMD scaled dot decompositions get valid layouts.",
-  "category": "hardware_specific",
+  "intent": "Emit a packed legal layout for amdgpu.scaled_upcast in scaled-dot decomposition instead of relying on layout-removal cleanup.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd",
-   "include/triton/Dialect/Triton",
-   "lib/Dialect/TritonGPU"
+   "include/triton",
+   "lib/Dialect/TritonGPU",
+   "third_party/amd"
   ],
   "touched_interfaces": [
-   "amdgpu.scaled_upcast layout requirements",
-   "TritonGPU reduction/utility helpers"
+   "scaled_upcast"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0036",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0017",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "为 AMD scaled_dot 软件模拟路径在 dot 分解时直接生成合法的 packed scaled_upcast 布局，避免依赖 RemoveLayoutConversions 修复非法布局，并通过新增的 EfficientLayoutOpInterface 将该 op 作为布局锚点。",
+  "changes": [
+   "新增 EfficientLayoutOpInterface 接口，并把 GatherOp、ReshapeOp 的 getEfficientLayout 收敛到该接口，在 Utility.h 新增 hasEfficientLayout 辅助函数。",
+   "在 AccelerateAMDMatmul.cpp 新增 getPackedScaledUpcastEncoding，使 kDim 方向 sizePerThread 至少为 groupSize 并调整 order。",
+   "为 ScaledUpcastFp4Op/ScaledUpcastFp8Op 实现 getEfficientLayout 返回 true 并新增 verifier，在 ScaledUpcastToLLVM.cpp 中移除 checkPk8ScaleType 等晚期断言。"
+  ],
+  "layers": [
+   "amd",
+   "passes",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,22 +37,49 @@
  "body_excerpt": "Shared-body foreach kernels select input/output pointers through an\n`if`/`elif` chain, then execute a common load/store body. The selected\npointers merge through nested `scf.if` operations before reaching the\nshared body. AMD pointer canonicalization repeatedly traverses these\nmerged paths without tracking visited uses, causing compilation time to\ngrow exponentially.\n\nFor example, adding one to each of 32 tensors produces this structure,\nthis pattern times out after 30 seconds:\n \n```python\n  pid = program_id(0)\n  blocks_per_tensor = ceil_div(n_elements, BLOCK)\n \n  if pid < blocks_per_tensor:\n      in_ptr, out_ptr = inputs[0], outputs[0]\n      local_pid = pid\n  elif pid < 2 * blocks_per_tensor:\n      in_ptr, out_ptr = inputs[1], outputs[1]\n      local_pid = pid - blocks_per_tensor\n  # ... branches selecting tensors 2 through 30 ...\n  else:\n      in_ptr, out_ptr = inputs[31], outputs[31]\n      local_pid = pid - 31 * blocks_per_tensor\n \n  # Shared body: the computation appears only once.\n  offsets = local_pid * BLOCK + arange(0, BLOCK)\n  mask = offsets < n_elements\n  value = load(in_ptr + offsets, mask)\n  store(out_ptr + offsets, value + 1, mask)\n```\n\nThis change adding a visited set ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Fix exponential traversal in pointer canonicalization",
+  "base": "main",
+  "merge_commit_sha": "a94dac3739e83f1a4a0c70146e5ed4906447decc",
   "labels": [],
+  "body": "Shared-body foreach kernels select input/output pointers through an `if`/`elif` chain, then execute a common load/store body. The selected pointers merge through nested `scf.if` operations before reaching the shared body. AMD pointer canonicalization repeatedly traverses these merged paths without tracking visited uses, causing compilation time to grow exponentially.\n\nFor example, adding one to each of 32 tensors produces this structure, this pattern times out after 30 seconds:\n \n```python\n  pid = program_id(0)\n  blocks_per_tensor = ceil_div(n_elements, BLOCK)\n \n  if pid < blocks_per_tensor:\n      in_ptr, out_ptr = inputs[0], outputs[0]\n      local_pid = pid\n  elif pid < 2 * blocks_per_tensor:\n      in_ptr, out_ptr = inputs[1], outputs[1]\n      local_pid = pid - blocks_per_tensor\n  # ... branches selecting tensors 2 through 30 ...\n  else:\n      in_ptr, out_ptr = inputs[31], outputs[31]\n      local_pid = pid - 31 * blocks_per_tensor\n \n  # Shared body: the computation appears only once.\n  offsets = local_pid * BLOCK + arange(0, BLOCK)\n  mask = offsets < n_elements\n  value = load(in_ptr + offsets, mask)\n  store(out_ptr + offsets, value + 1, mask)\n```\n\nThis change adding a visited set to `getForwardSliceImpl` in AMD CanonicalizePointers, shared across all pointer arguments, and mark each use before recursing. This ensures each pointer use is expanded once.\n\ncc: @zhanglx13 @Dewei-Wang-sh ",
   "body_excerpt": "Shared-body foreach kernels select input/output pointers through an `if`/`elif` chain, then execute a common load/store body. The selected pointers merge through nested `scf.if` operations before reaching the shared body. AMD pointer canonicalization repeatedly traverses these merged paths without tracking visited uses, causing compilation time to grow exponentially.\n\nFor example, adding one to each of 32 tensors produces this structure, this pattern times out after 30 seconds:\n \n```python\n  pid = program_id(0)\n  blocks_per_tensor = ceil_div(n_elements, BLOCK)\n \n  if pid < blocks_per_tensor:\n      in_ptr, out_ptr = inputs[0], outputs[0]\n      local_pid = pid\n  elif pid < 2 * blocks_per_tensor:\n      in_ptr, out_ptr = inputs[1], outputs[1]\n      local_pid = pid - blocks_per_tensor\n  # ... branches selecting tensors 2 through 30 ...\n  else:\n      in_ptr, out_ptr = inputs[31], outputs[31]\n      local_pid = pid - 31 * blocks_per_tensor\n \n  # Shared body: the computation appears only once.\n  offsets = local_pid * BLOCK + arange(0, BLOCK)\n  mask = offsets < n_elements\n  value = load(in_ptr + offsets, mask)\n  store(out_ptr + offsets, value + 1, mask)\n```\n\nThis change adding a visited set to `getForwardSliceImpl` in AMD CanonicalizePointers, shared across all pointer arguments, and mark each use before recursing. This ensures each pointer use is expanded once.\n\ncc: @zhanglx13 @Dewei-Wang-sh ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [
+   "ROCm/triton#975"
+  ],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fix exponential compile-time growth in AMD pointer canonicalization by tracking visited uses while walking merged scf.if pointer paths.",
-  "category": "perf",
+  "intent": "Tracks visited uses in AMD pointer canonicalization to avoid exponential compile-time blowup on merged if/elif pointer selections.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "CanonicalizePointers"
+  ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0002",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:40Z"
+ "phase1_at": "2026-12-06T10:51:28Z",
+ "card": {
+  "summary": "修复 AMD 指针规范化 pass 在处理经 scf.if 合并的指针路径时的指数级遍历问题，避免 shared-body foreach kernel 编译超时。",
+  "changes": [
+   "为 CanonicalizePointers.cpp 中 getForwardSliceImpl 增加 visitedUses 集合，在递归前记录每个 OpOperand use，保证每个指针 use 只展开一次。",
+   "在 python/test/unit/language/test_core.py 添加覆盖该模式的测试。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

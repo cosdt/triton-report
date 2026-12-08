@@ -73,28 +73,52 @@
  "body_excerpt": "Implement `warp_specialize` via the obvious `if/else` when the lowered\nkernel has one `ttg.warp_specialize` outside any CFG cycle and its block\ndominates every return.\nThe generic case uses the existing dispatcher.\n\nPartition sizes determine the warp-ID ranges. On NVIDIA, the **effective\nregister cap** determines which partitions share an entry and restore\npath.\n\nFor example, assume four default warps and three capture-free worker\npartitions. A uses warps 4–7 at 80 registers. B uses warps 8–9 and C\nuses warps 10–11, both at 48 registers.\n\n**Before**, the default group publishes one command byte per worker.\nEach switch case emits its own register adjustment.\n\n```text\ndispatch:\n    setmaxnreg.dec(24)\n    cta_barrier()\n    switch ld.shared.u8(state[warp_id - 4]):\n        case A:    run_case(A, 80)\n        case B:    run_case(B, 48)\n        case C:    run_case(C, 48)\n        case EXIT: return\n\nrun_case(body, cap):          # expanded separately in each case\n    setmaxnreg.inc(cap)\n    cta_barrier()\n    body()\n    cta_barrier()\n    setmaxnreg.dec(24)\n    goto dispatch\n```\n\n**After** Worker partitions avoid the `ld.shared` command and the exit\n`cta_barrier()`\n\n```text\nsetmaxnreg.dec(24)\n",
  "pr_meta": {
   "is_pr": true,
+  "title": "[GPU] Directly dispatch a single unconditional warp specialization",
+  "base": "codex/ws-workerless",
+  "merge_commit_sha": "52e8a001c6bad9e3017102e1202e047e9cf15875",
   "labels": [],
+  "body": "Implement `warp_specialize` via the obvious `if/else` when the lowered kernel has one `ttg.warp_specialize` outside any CFG cycle and its block dominates every return.\nThe generic case uses the existing dispatcher.\n\nPartition sizes determine the warp-ID ranges. On NVIDIA, the **effective register cap** determines which partitions share an entry and restore path.\n\nFor example, assume four default warps and three capture-free worker partitions. A uses warps 4–7 at 80 registers. B uses warps 8–9 and C uses warps 10–11, both at 48 registers.\n\n**Before**, the default group publishes one command byte per worker. Each switch case emits its own register adjustment.\n\n```text\ndispatch:\n    setmaxnreg.dec(24)\n    cta_barrier()\n    switch ld.shared.u8(state[warp_id - 4]):\n        case A:    run_case(A, 80)\n        case B:    run_case(B, 48)\n        case C:    run_case(C, 48)\n        case EXIT: return\n\nrun_case(body, cap):          # expanded separately in each case\n    setmaxnreg.inc(cap)\n    cta_barrier()\n    body()\n    cta_barrier()\n    setmaxnreg.dec(24)\n    goto dispatch\n```\n\n**After** Worker partitions avoid the `ld.shared` command and the exit `cta_barrier()`\n\n```text\nsetmaxnreg.dec(24)\ncta_barrier()\nif warp_id < 8:\n    setmaxnreg.inc(80)\n    A()\n    cta_barrier()\n    setmaxnreg.dec(24)\nelse:\n    setmaxnreg.inc(48)        # shared by B and C\n    if warp_id < 10: B()\n    else:            C()\n    cta_barrier()\n    setmaxnreg.dec(24)\nreturn\n```\n\nThis saves 2-3% in some kernels.\n",
   "body_excerpt": "Implement `warp_specialize` via the obvious `if/else` when the lowered kernel has one `ttg.warp_specialize` outside any CFG cycle and its block dominates every return.\nThe generic case uses the existing dispatcher.\n\nPartition sizes determine the warp-ID ranges. On NVIDIA, the **effective register cap** determines which partitions share an entry and restore path.\n\nFor example, assume four default warps and three capture-free worker partitions. A uses warps 4–7 at 80 registers. B uses warps 8–9 and C uses warps 10–11, both at 48 registers.\n\n**Before**, the default group publishes one command byte per worker. Each switch case emits its own register adjustment.\n\n```text\ndispatch:\n    setmaxnreg.dec(24)\n    cta_barrier()\n    switch ld.shared.u8(state[warp_id - 4]):\n        case A:    run_case(A, 80)\n        case B:    run_case(B, 48)\n        case C:    run_case(C, 48)\n        case EXIT: return\n\nrun_case(body, cap):          # expanded separately in each case\n    setmaxnreg.inc(cap)\n    cta_barrier()\n    body()\n    cta_barrier()\n    setmaxnreg.dec(24)\n    goto dispatch\n```\n\n**After** Worker partitions avoid the `ld.shared` command and the exit `cta_barrier()`\n\n```text\nsetmaxnreg.dec(24)\ncta_barrier()\nif warp_id < 8:\n    setmaxnreg.inc(80)\n    A()\n    cta_barrier()\n    setmaxnreg.dec(24)\nelse:\n    setmaxnreg.inc(48)        # shared by B and C\n    if warp_id < 10: B()\n    else:            C()\n    cta_barrier()\n    setmaxnreg.dec(24)\nreturn\n```\n\nThis saves 2-3% in some kernels.\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Lower a single unconditional ttg.warp_specialize directly to if/else dispatch instead of the generic dispatcher.",
-  "category": "improvement",
+  "intent": "Dispatch a single unconditional warp specialization directly as an if/else instead of the generic dispatcher, simplifying lowering on NVIDIA and AMD.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Conversion",
-   "lib/Conversion",
+   "include",
+   "lib",
    "third_party/amd",
    "third_party/nvidia"
   ],
   "touched_interfaces": [
-   "WarpSpecializeUtility",
-   "warp_specialize lowering"
+   "WarpSpecializeUtility"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "other-GPU",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:17:44Z"
+ "phase1_at": "2026-12-06T10:51:50Z",
+ "card": {
+  "summary": "在 warp specialization lowering 中，当 kernel 只有一个不在 CFG 环内的 ttg.warp_specialize 且支配所有返回时，直接用 if/else 按 warp ID 分发，替代通用的 switch 调度循环，省去共享内存命令读取和出口 cta_barrier，在部分 kernel 上节省 2-3%。",
+  "changes": [
+   "在 WarpSpecializeUtility 中新增 canDirectDispatch、dispatchByWarpId、lowerDirectWarpSpecialize 及 rewritePartitionRegion/rewriteDefaultRegion 等函数，并重构 lowerWarpSpecializeCommon 签名以支持 direct 模式。",
+   "NVIDIA 侧在 ConvertWarpSpecializeToLLVM.cpp 中按有效寄存器上限对 worker 分区分组共享 setmaxnreg 调整路径，并在 Utility.h 中新增 kWarpSpecializeCTABarrierId 常量。",
+   "AMD 侧 ConvertWarpSpecializeToLLVM.cpp 与 NVGPUToLLVMPass.cpp 适配新的公共 lowering 接口，后者在 reqntid 超过 warp 数时使用指定的 CTA barrier ID。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

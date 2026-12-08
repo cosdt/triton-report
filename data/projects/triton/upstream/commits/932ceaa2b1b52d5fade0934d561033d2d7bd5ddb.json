@@ -37,29 +37,51 @@
  "body_excerpt": "Hit this while running fla's `attnres_fwd_kernel` on ROCm nightly\n(43422b04). the asymmetric-fatPtr branch of ConvertArithSelectOp was\nbuilding a `tt.addptr` directly with `selectOp.getType()`, which, for a\ntensor-of-pointers result with a scalar base on the (base, offset) side,\nviolates TT_AddPtrOp's TypesMatchWith verifier:\n\n```\nerror: 'tt.addptr' op failed to verify that result type matches ptr type\n    p = tl.where(o_l == 2, base2, p)\n```\n\nhappens when arms come from different rewrites, e.g. a chained\n`arith.select` where one arm was already materialized by a previous\ntensor-condition select (size 1) and the other is still a (base, offset)\npair from a fresh splat (size 2). PR #10535 fixed the symmetric\nsize-2/size-2 case with `createTensorPointer`; this routes the\nasymmetric branch through the same helper so a scalar base gets splatted\nbefore combining with a tensor offset. scalar cases lower identically.\n\nminimal repro (fails on current main + 10535):\n\n```python\nimport torch, triton, triton.language as tl\n\n@triton.jit\ndef chain(out, base0, base1, base2, base3, D: tl.constexpr, BL: tl.constexpr):\n    i = tl.program_id(0).to(tl.int64)\n    o_l = tl.arange(0, BL); o_d = tl.arange(",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] CanonicalizePointers: fix asymmetric select on tensor result",
+  "base": "main",
+  "merge_commit_sha": "932ceaa2b1b52d5fade0934d561033d2d7bd5ddb",
   "labels": [],
+  "body": "Hit this while running fla's `attnres_fwd_kernel` on ROCm nightly (43422b04). the asymmetric-fatPtr branch of ConvertArithSelectOp was building a `tt.addptr` directly with `selectOp.getType()`, which, for a tensor-of-pointers result with a scalar base on the (base, offset) side, violates TT_AddPtrOp's TypesMatchWith verifier:\r\n\r\n```\r\nerror: 'tt.addptr' op failed to verify that result type matches ptr type\r\n    p = tl.where(o_l == 2, base2, p)\r\n```\r\n\r\nhappens when arms come from different rewrites, e.g. a chained `arith.select` where one arm was already materialized by a previous tensor-condition select (size 1) and the other is still a (base, offset) pair from a fresh splat (size 2). PR #10535 fixed the symmetric size-2/size-2 case with `createTensorPointer`; this routes the asymmetric branch through the same helper so a scalar base gets splatted before combining with a tensor offset. scalar cases lower identically.\r\n\r\nminimal repro (fails on current main + 10535):\r\n\r\n```python\r\nimport torch, triton, triton.language as tl\r\n\r\n@triton.jit\r\ndef chain(out, base0, base1, base2, base3, D: tl.constexpr, BL: tl.constexpr):\r\n    i = tl.program_id(0).to(tl.int64)\r\n    o_l = tl.arange(0, BL); o_d = tl.arange(0, D)\r\n    p = base0\r\n    p = tl.where(o_l == 1, base1, p)\r\n    p = tl.where(o_l == 2, base2, p)   # crashes here\r\n    p = tl.where(o_l == 3, base3, p)\r\n    v = tl.load(p[:, None] + (i * D + o_d[None, :]))\r\n    tl.store(out + o_l[:, None] * D + o_d[None, :], v)\r\n\r\ndev = 'cuda'\r\na, b, c, d = [torch.randn(4, 64, device=dev, dtype=torch.bfloat16) for _ in range(4)]\r\nout = torch.empty(4, 64, device=dev, dtype=torch.bfloat16)\r\nchain[(1,)](out, a, b, c, d, D=64, BL=4)\r\n```\r\n\r\nadds two lit cases in `amd-canonicalize-pointers-different-bases.mlir`:\r\n- `chained_select_uniform_bases` covers the new tensor trigger.\r\n- `scf_select_mixed_promotable` covers the #9859 scalar pattern (the assertion at line 1369 was relaxed since #9859 was filed, so that case already works today; this pins it so it stays working after this change).\r\n\r\nverified locally on a source triton build: both new lit cases pass, existing `amd-canonicalize-pointers-different-bases.mlir` cases still pass, both python repros compile, and fla's `tests/models/test_modeling_abc.py::test_modeling[...bs1...]` no longer crashes in `PassManager::run` on gfx1150 / rocm7.2 / torch 2.14 nightly.\r\n\r\nrelated: #10381 (fla's underlying issue), #9859 (same code path, different trigger), #10535 (symmetric fix), #9891 (open PR taking a prevention-based approach for #9859; this fix is complementary and would also work for that PR's trigger).",
   "body_excerpt": "Hit this while running fla's `attnres_fwd_kernel` on ROCm nightly (43422b04). the asymmetric-fatPtr branch of ConvertArithSelectOp was building a `tt.addptr` directly with `selectOp.getType()`, which, for a tensor-of-pointers result with a scalar base on the (base, offset) side, violates TT_AddPtrOp's TypesMatchWith verifier:\r\n\r\n```\r\nerror: 'tt.addptr' op failed to verify that result type matches ptr type\r\n    p = tl.where(o_l == 2, base2, p)\r\n```\r\n\r\nhappens when arms come from different rewrites, e.g. a chained `arith.select` where one arm was already materialized by a previous tensor-condition select (size 1) and the other is still a (base, offset) pair from a fresh splat (size 2). PR #10535 fixed the symmetric size-2/size-2 case with `createTensorPointer`; this routes the asymmetric branch through the same helper so a scalar base gets splatted before combining with a tensor offset. scalar cases lower identically.\r\n\r\nminimal repro (fails on current main + 10535):\r\n\r\n```python\r\nimport torch, triton, triton.language as tl\r\n\r\n@triton.jit\r\ndef chain(out, base0, base1, base2, base3, D: tl.constexpr, BL: tl.constexpr):\r\n    i = tl.program_id(0).to(tl.int64)\r\n    o_l = tl.arange(0, BL); o_d = tl.arange(0, D)\r\n    p = base0\r\n    p = tl.where(o_l == 1, base1, p)\r\n    p = tl.where(o_l == 2, base2, p)   # crashes here\r\n    p = tl.where(o_l == 3, base3, p)\r\n    v = tl.load(p[:, None] + (i * D + o_d[None, :]))\r\n    tl.store(out + o_l[:, None] * D + o_d[None, :], v)\r\n\r\ndev = 'cuda'\r\na, b",
   "linked_issues": [
    9859,
    9891,
    10381,
    10535
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes CanonicalizePointers to build addptr with a type consistent with the select result when lowering asymmetric pointer selects.",
-  "category": "improvement",
+  "intent": "Fixes invalid tt.addptr construction (type mismatch) for asymmetric select on tensor-of-pointers results in AMD CanonicalizePointers.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
-  "touched_interfaces": [
-   "CanonicalizePointers ConvertArithSelectOp"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0014",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:25:34Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "修复 AMD CanonicalizePointers 中 ConvertArithSelectOp 的非对称 select 在 tensor 结果下生成非法 tt.addptr 的崩溃问题。",
+  "changes": [
+   "将非对称 fatPtr 分支改为通过 createTensorPointer 物化指针，使标量 base 先 splat 再与 tensor offset 组合。",
+   "新增 materialize lambda 统一处理 size-1 与 size-2 的 fatPtr。",
+   "在 amd-canonicalize-pointers-different-bases.mlir 中新增 chained_select_uniform_bases 与 scf_select_mixed_promotable 两个 lit 测试。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -163,14 +163,23 @@
  "body_excerpt": "The AMD buffer ops (`buffer_load, buffer_store`,\n`buffer_atomic_rmw/cas`) spelled only the result/value type and inferred\nthe scalar base pointer type via `getPointerTypeToElement()`, which\nfabricated a global address space. Two consequences:\n - the base's address space was invisible in the printed op\n- a non-global base could not round-trip (the parser re-inferred global\nand clashed with the declared base type).\n\nThis PR spells `type($ptr)` directly in the buffer-op assembly format,\nso the base pointer type is carried on the op itself. With inference\ngone:\n- getPointerTypeToElement is deleted (it was used only by these\nverifiers) and replaced by the address-space-agnostic\nelementTypeMatchesPointee.\n- the \"buffer writes require a global-memory base\" invariant —\npreviously enforced only as a side effect of the fabricated global type\nis re-expressed explicitly via verifyBufferWriteBase.\n\n  ```mlir\n// before: base address space invisible; global and non-global look\nidentical\n  %0 = amdg.buffer_load %arg0[%arg1] : tensor<256xf32, #blocked>\n  // after: base type (and its address space) spelled on the op\n%0 = amdg.buffer_load %arg0[%arg1] : !tt.ptr<f32> -> tensor<256xf32, #blocked>\n  ```",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Carry buffer-op base address space in the op format",
+  "base": "main",
+  "merge_commit_sha": "ecbf93456864efe0542faf58fcc00594df54e518",
   "labels": [],
+  "body": "### Context\r\n\r\nMotivated by https://github.com/triton-lang/triton/pull/11294#discussion_r3816009720\r\n\r\nThe AMD buffer ops (`buffer_load, buffer_store`, `buffer_atomic_rmw/cas`) spelled only the result/value type and inferred the scalar base pointer type via `getPointerTypeToElement()`, which fabricated a global address space. Two consequences: \r\n - the base's address space was invisible in the printed op\r\n - a non-global base could not round-trip (the parser re-inferred global and clashed with the declared base type).\r\n\r\n### Implementation\r\n\r\nThis PR spells `type($ptr)` directly in the buffer-op assembly format, so the base pointer type is carried on the op itself. With inference gone:\r\n  - getPointerTypeToElement is deleted (it was used only by these verifiers) and replaced by the address-space-agnostic elementTypeMatchesPointee.\r\n  - the \"buffer writes require a global-memory base\" invariant — previously enforced only as a side effect of the fabricated global type is re-expressed explicitly via verifyBufferWriteBase.\r\n\r\n  ```mlir\r\n  // before: base address space invisible; global and non-global look identical\r\n  %0 = amdg.buffer_load %arg0[%arg1] : tensor<256xf32, #blocked>\r\n  // after: base type (and its address space) spelled on the op\r\n  %0 = amdg.buffer_load %arg0[%arg1] : <f32> -> tensor<256xf32, #blocked>\r\n  ```\r\n\r\n### Review\r\n\r\nPlease review by commit:\r\n\r\n1. [AMD] Carry buffer-op base address space in the op format, this is the meat.\r\n2. [AMD] Migrate buffer-op lit tests to the spelled base type, mostly mechanical changes.\r\n\r\nCC: @ThomasRaoux @antiagainst ",
   "body_excerpt": "### Context\r\n\r\nMotivated by https://github.com/triton-lang/triton/pull/11294#discussion_r3816009720\r\n\r\nThe AMD buffer ops (`buffer_load, buffer_store`, `buffer_atomic_rmw/cas`) spelled only the result/value type and inferred the scalar base pointer type via `getPointerTypeToElement()`, which fabricated a global address space. Two consequences: \r\n - the base's address space was invisible in the printed op\r\n - a non-global base could not round-trip (the parser re-inferred global and clashed with the declared base type).\r\n\r\n### Implementation\r\n\r\nThis PR spells `type($ptr)` directly in the buffer-op assembly format, so the base pointer type is carried on the op itself. With inference gone:\r\n  - getPointerTypeToElement is deleted (it was used only by these verifiers) and replaced by the address-space-agnostic elementTypeMatchesPointee.\r\n  - the \"buffer writes require a global-memory base\" invariant — previously enforced only as a side effect of the fabricated global type is re-expressed explicitly via verifyBufferWriteBase.\r\n\r\n  ```mlir\r\n  // before: base address space invisible; global and non-global look identical\r\n  %0 = amdg.buffer_load %arg0[%arg1] : tensor<256xf32, #blocked>\r\n  // after: base type (and its address space) spelled on the op\r\n  %0 = amdg.buffer_load %arg0[%arg1] : <f32> -> tensor<256xf32, #blocked>\r\n  ```\r\n\r\n### Review\r\n\r\nPlease review by commit:\r\n\r\n1. [AMD] Carry buffer-op base address space in the op format, this is the meat.\r\n2. [AMD] Migrate buffer-op lit t",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Changes AMD buffer ops to carry the base address pointer type explicitly instead of inferring a fabricated global address space.",
-  "category": "breaking_change",
+  "intent": "Encodes AMD buffer ops' base pointer (including address space) directly in the op format instead of inferring it, exposing it in the printed IR.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": true,
   "touched_modules": [
    "include/triton/Dialect/Triton",
    "lib/Dialect/Triton",
@@ -180,13 +189,27 @@
    "buffer_load",
    "buffer_store",
    "buffer_atomic_rmw",
-   "buffer_atomic_cas",
-   "getPointerTypeToElement"
+   "buffer_atomic_cas"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0002",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0049",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "AMD buffer op（buffer_load/store/atomic_rmw/atomic_cas）的汇编格式直接携带基址指针类型，使其地址空间在 IR 中可见并可 round-trip。",
+  "changes": [
+   "修改 TritonAMDGPUOps.td 中 buffer op 的 assembly format 拼写 type($ptr)，并用 TypesMatchWith 校验元素类型与 pointee 一致",
+   "删除 getPointerTypeToElement，新增地址空间无关的 elementTypeMatchesPointee；新增 verifyBufferWriteBase 显式校验写操作的基址为 global 地址空间",
+   "迁移大量 AMD buffer-op lit 测试到新的打印格式"
+  ],
+  "layers": [
+   "amd",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

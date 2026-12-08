@@ -200,29 +200,53 @@
  "body_excerpt": "Gluon's AMD buffer ops always build a descriptor from a base pointer with a\nfixed 2^31 - 2 byte bound, so kernels needing real bounds, an SGPR offset or\nscope bits call LLVM buffer intrinsics directly. This adds those to Gluon for\nCDNA3/CDNA4.\n\n### API: `amd.cdna{3,4}.buffer`\n\n```python\ndesc = buf.make_buffer_descriptor(base, num_records)  # SGPR-resident, loop-carriable\nx = buf.load(desc, offsets, mask, other, *, soffset=None, scope=None, cache_policy=None)\nbuf.store(x, desc, offsets, mask, *, soffset=None, scope=None, cache_policy=None)\nbuf.load_to_shared(dest, desc, offsets, mask, other, *,\n                   soffset=None, scope=None, cache_policy=None)  # cdna4\n```\n\n- `num_records`: byte bound, unsigned 32-bit. An access is in bounds only if\n  `soffset + offset + size <= num_records` (checked per access, or per 4-byte\n  piece of wider ones; measured on gfx950). Out-of-bounds loads return zero,\n  stores are dropped.\n- `soffset`: scalar offset in elements, in the instruction's SGPR offset.\n- `scope` (`cta`/`gpu`/`sys`) sets SC0/SC1; `CachePolicy(nontemporal=...)`\n  sets NT, separately.\n\nExisting pointer-based `buffer_load` / `buffer_store` /\n`buffer_load_to_shared` are unchanged;",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][Gluon] Add buffer descriptors and descriptor-based buffer ops",
+  "base": "main",
+  "merge_commit_sha": "2c9fb87df0e656cefeb5d18d3ac1b06c1e0a25d1",
   "labels": [],
+  "body": "Gluon's AMD buffer ops always build a descriptor from a base pointer with a\r\nfixed 2^31 - 2 byte bound, so kernels needing real bounds, an SGPR offset or\r\nscope bits call LLVM buffer intrinsics directly. This adds those to Gluon for\r\nCDNA3/CDNA4.\r\n\r\n### API: `amd.cdna{3,4}.buffer`\r\n\r\n```python\r\ndesc = buf.make_buffer_descriptor(base, num_records)  # SGPR-resident, loop-carriable\r\nx = buf.load(desc, offsets, mask, other, *, soffset=None, scope=None, cache_policy=None)\r\nbuf.store(x, desc, offsets, mask, *, soffset=None, scope=None, cache_policy=None)\r\nbuf.load_to_shared(dest, desc, offsets, mask, other, *,\r\n                   soffset=None, scope=None, cache_policy=None)  # cdna4\r\n```\r\n\r\n- `num_records`: byte bound, unsigned 32-bit. An access is in bounds only if\r\n  `soffset + offset + size <= num_records` (checked per access, or per 4-byte\r\n  piece of wider ones; measured on gfx950). Out-of-bounds loads return zero,\r\n  stores are dropped.\r\n- `soffset`: scalar offset in elements, in the instruction's SGPR offset.\r\n- `scope` (`cta`/`gpu`/`sys`) sets SC0/SC1; `CachePolicy(nontemporal=...)`\r\n  sets NT, separately.\r\n\r\nExisting pointer-based `buffer_load` / `buffer_store` /\r\n`buffer_load_to_shared` are unchanged; they'll be deprecated later.\r\n\r\n### IR\r\n\r\n- `!amdg.buffer_desc<T>` and `amdg.make_buffer_desc %base, %num_records`,\r\n  lowered to `rocdl.make.buffer.rsrc`.\r\n- `amdg.buffer_load/store/load_to_local` accept a descriptor base and gain\r\n  `soffset` and `scope`; new `#amdg.cache_policy_gfx9<nontemporal>`.\r\n- AxisInfo gives the descriptor its base's alignment; `OptimizeBufferOpPtr`\r\n  skips descriptor-based ops.\r\n\r\n### Masking change (all buffer ops)\r\n\r\nMasked lanes used offset 0x80000000, which stops being out of bounds once\r\n`num_records > 2^31`. They now use 0xFFFFFFFF (the range check doesn't wrap at\r\n2^32), or for atomics, which fault on misaligned addresses, the size-aligned\r\noffset ending at 2^32.",
   "body_excerpt": "Gluon's AMD buffer ops always build a descriptor from a base pointer with a\r\nfixed 2^31 - 2 byte bound, so kernels needing real bounds, an SGPR offset or\r\nscope bits call LLVM buffer intrinsics directly. This adds those to Gluon for\r\nCDNA3/CDNA4.\r\n\r\n### API: `amd.cdna{3,4}.buffer`\r\n\r\n```python\r\ndesc = buf.make_buffer_descriptor(base, num_records)  # SGPR-resident, loop-carriable\r\nx = buf.load(desc, offsets, mask, other, *, soffset=None, scope=None, cache_policy=None)\r\nbuf.store(x, desc, offsets, mask, *, soffset=None, scope=None, cache_policy=None)\r\nbuf.load_to_shared(dest, desc, offsets, mask, other, *,\r\n                   soffset=None, scope=None, cache_policy=None)  # cdna4\r\n```\r\n\r\n- `num_records`: byte bound, unsigned 32-bit. An access is in bounds only if\r\n  `soffset + offset + size <= num_records` (checked per access, or per 4-byte\r\n  piece of wider ones; measured on gfx950). Out-of-bounds loads return zero,\r\n  stores are dropped.\r\n- `soffset`: scalar offset in elements, in the instruction's SGPR offset.\r\n- `scope` (`cta`/`gpu`/`sys`) sets SC0/SC1; `CachePolicy(nontemporal=...)`\r\n  sets NT, separately.\r\n\r\nExisting pointer-based `buffer_load` / `buffer_store` /\r\n`buffer_load_to_shared` are unchanged; they'll be deprecated later.\r\n\r\n### IR\r\n\r\n- `!amdg.buffer_desc<T>` and `amdg.make_buffer_desc %base, %num_records`,\r\n  lowered to `rocdl.make.buffer.rsrc`.\r\n- `amdg.buffer_load/store/load_to_local` accept a descriptor base and gain\r\n  `soffset` and `scope`; new `#amdg.cache_",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Add explicit AMD buffer descriptors and descriptor-based load/store ops to Gluon for CDNA3/CDNA4 with custom bounds, SGPR offsets and cache policy.",
-  "category": "new_feature",
+  "intent": "Adds descriptor-based buffer ops and buffer descriptors to Gluon's AMD CDNA3/CDNA4 language API.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/experimental/gluon/language/amd",
+   "python/triton/experimental/gluon",
    "third_party/amd",
-   "python/src",
-   "test/Conversion/amd"
+   "python/src"
   ],
   "touched_interfaces": [
-   "amdg.buffer descriptor ops",
-   "cdna3.buffer API",
-   "cdna4.buffer API"
+   "amd.cdna3.buffer",
+   "amd.cdna4.buffer",
+   "TritonAMDGPU dialect ops"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P011",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:13Z"
+ "phase1_at": "2026-12-06T10:50:50Z",
+ "card": {
+  "summary": "为 Gluon 的 AMD CDNA3/CDNA4 后端新增 buffer descriptor 及基于描述符的 buffer 操作，支持显式边界、SGPR 偏移和 scope 位。",
+  "changes": [
+   "新增 !amdg.buffer_desc 类型和 amdg.make_buffer_desc op，让 amdg.buffer_load/store/load_to_local 接受描述符并新增 soffset、scope 和 #amdg.cache_policy_gfx9 属性，相应修改 BufferOpsEmitter、LoadStoreOpToLLVM、AxisInfoExt 和 OptimizeBufferOpPtr。",
+   "新增 amd.cdna{3,4}.buffer Python API（make_buffer_descriptor、load、store，cdna4 额外有 load_to_shared）以及 buffer_descriptor 类型和 CachePolicy。",
+   "修改所有 buffer op 的掩码通道偏移从 0x80000000 改为 0xFFFFFFFF（atomics 用对齐到 2^32 结尾的偏移）。"
+  ],
+  "layers": [
+   "amd",
+   "gluon",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

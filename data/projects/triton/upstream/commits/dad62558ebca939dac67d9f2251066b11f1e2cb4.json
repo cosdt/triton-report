@@ -43,27 +43,45 @@
  "body_excerpt": "## Summary\n\n`computation_type_impl` already upcast `float16`/`bfloat16` to `float32`\nfor `/` and `%`, because those operations have no native form below\nfp32. But the fp8 rule and the scalar branch didn't apply the same\nlogic, so `fp8 / fp8`, `fp8 % fp8`, and `scalar / fp8_tensor` kept\nfp8/fp16 types for division and modulo.\n\nPer lezcano's review, this PR now unifies the rule instead of patching\nper-dtype: a single rule between rules 1 and 2 —\n\n```python\n# 2) if we have a div or a mod we upcast to `fp32` as div and mod are\n#    not supported for floats with bitwidth < 32\nif div_or_mod and (a_ty.is_floating() or b_ty.is_floating()):\n    return tl.float32\n```\n\n— and removes the per-dtype `div_or_mod` branches it subsumes. The\nscalar branch now checks `tensor_ty.is_floating()` so scalar-vs-fp8\ndivision is covered by the same rule. `triton-semantics.rst` documents\nthe fp32 upcast for div/mod.\n\n## Test plan\n\n- New `test_fp8_div_mod_promotion` covers the matrix: fp8 same/mixed,\nfp16, bf16, int (keeps integer promotion for `//` and `%`), and\nscalar-vs-tensor operands, for both `/`/`%` and non-division ops.\n- Verified on Linux with no GPU: the full 18-case type matrix through\n`computation_",
  "pr_meta": {
   "is_pr": true,
+  "title": "[BC Breaking] fix(language): promote fp8 division and modulo to float32",
+  "base": "main",
+  "merge_commit_sha": "dad62558ebca939dac67d9f2251066b11f1e2cb4",
   "labels": [],
+  "body": "## Summary\n\n`computation_type_impl` already upcast `float16`/`bfloat16` to `float32` for `/` and `%`, because those operations have no native form below fp32. But the fp8 rule and the scalar branch didn't apply the same logic, so `fp8 / fp8`, `fp8 % fp8`, and `scalar / fp8_tensor` kept fp8/fp16 types for division and modulo.\n\nPer lezcano's review, this PR now unifies the rule instead of patching per-dtype: a single rule between rules 1 and 2 —\n\n```python\n# 2) if we have a div or a mod we upcast to `fp32` as div and mod are\n#    not supported for floats with bitwidth < 32\nif div_or_mod and (a_ty.is_floating() or b_ty.is_floating()):\n    return tl.float32\n```\n\n— and removes the per-dtype `div_or_mod` branches it subsumes. The scalar branch now checks `tensor_ty.is_floating()` so scalar-vs-fp8 division is covered by the same rule. `triton-semantics.rst` documents the fp32 upcast for div/mod.\n\n## Test plan\n\n- New `test_fp8_div_mod_promotion` covers the matrix: fp8 same/mixed, fp16, bf16, int (keeps integer promotion for `//` and `%`), and scalar-vs-tensor operands, for both `/`/`%` and non-division ops.\n- Verified on Linux with no GPU: the full 18-case type matrix through `computation_type_impl` passes, and the parser-level `static_assert` kernel passes.\n",
   "body_excerpt": "## Summary\n\n`computation_type_impl` already upcast `float16`/`bfloat16` to `float32` for `/` and `%`, because those operations have no native form below fp32. But the fp8 rule and the scalar branch didn't apply the same logic, so `fp8 / fp8`, `fp8 % fp8`, and `scalar / fp8_tensor` kept fp8/fp16 types for division and modulo.\n\nPer lezcano's review, this PR now unifies the rule instead of patching per-dtype: a single rule between rules 1 and 2 —\n\n```python\n# 2) if we have a div or a mod we upcast to `fp32` as div and mod are\n#    not supported for floats with bitwidth < 32\nif div_or_mod and (a_ty.is_floating() or b_ty.is_floating()):\n    return tl.float32\n```\n\n— and removes the per-dtype `div_or_mod` branches it subsumes. The scalar branch now checks `tensor_ty.is_floating()` so scalar-vs-fp8 division is covered by the same rule. `triton-semantics.rst` documents the fp32 upcast for div/mod.\n\n## Test plan\n\n- New `test_fp8_div_mod_promotion` covers the matrix: fp8 same/mixed, fp16, bf16, int (keeps integer promotion for `//` and `%`), and scalar-vs-tensor operands, for both `/`/`%` and non-division ops.\n- Verified on Linux with no GPU: the full 18-case type matrix through `computation_type_impl` passes, and the parser-level `static_assert` kernel passes.\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Unify type promotion so fp8 div/mod and scalar/fp8 division and modulo upcast to float32 like fp16/bfloat16, changing resulting types.",
-  "category": "breaking_change",
+  "intent": "Unifies division and modulo semantics so fp8 operands are promoted to float32 like fp16/bfloat16, changing results for fp8 arithmetic.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": true,
   "touched_modules": [
-   "python/triton/language",
-   "docs"
+   "python/triton/language"
   ],
-  "touched_interfaces": [
-   "semantic.semantic.computation_type_impl",
-   "truediv",
-   "mod"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0012",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0025",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:49Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "统一 fp8 等低比特浮点在 / 和 % 下的类型提升规则：只要任一操作数是浮点且为除法或取模，就提升到 float32，修复 fp8/fp8 与 scalar/fp8_tensor 除法取模仍保留低精度类型的问题。改动在 semantic.py 的 computation_type_impl，并在文档中说明该规则。",
+  "changes": [
+   "在 semantic.py 中新增统一规则：div_or_mod 且任一侧为浮点时返回 tl.float32，删除原先按 dtype 分支的 div_or_mod 逻辑",
+   "scalar 分支改为检查 tensor_ty.is_floating()，使 scalar 与 fp8 张量的除法被同一规则覆盖",
+   "更新 docs/python-api/triton-semantics.rst 记录 div/mod 的 fp32 提升，并新增 test_fp8_div_mod_promotion 测试"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

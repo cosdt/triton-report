@@ -73,33 +73,56 @@
  "body_excerpt": "Last of the three changes started in #12123 and #12122. Calls the entry\npoints #12122 added and deletes what they replace: translateLLVMIRToMIR,\ntranslateMIRToASM and their m.def bindings in python/src/llvm.cc, plus\nthird_party/amd/lib/Target/MIRDAG/, which existed only to serve that\npath.\n\ncompiler.py gains translate_to_mir and translate_mir_to_asm next to\ncompile_amdgpu, sharing the serialization and options helpers. The\nwrapper assembles the dump file from the two returned buffers, so the\non-disk format is byte-for-byte unchanged and existing tooling keeps\nworking.\n\nTesting: test_mir_stage.py and test_knobs.py pass on gfx950 against the\ndownloaded artifact. Dump then swap the unmodified MIR back gives AMDGCN\nbyte-identical to compile_amdgpu; the same swap with the machine\nscheduler disabled differs, confirming the swap really drives the\nscheduler's slot.\n\nOn gfx1250 the whole dump -> reschedule -> swap -> run loop was\nexercised on a ~17k-instruction GEMM: a byte-identical re-emission still\nruns, a large legal reordering still computes the right answer, and an\norder respecting no dependence at all is rejected.\n\ntest_dag_matches_llvm now skips unless AMD_LLVM_BUILD_DIR points at a",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Switch the MIR dump/swap stage to the code generator's LLVM",
+  "base": "main",
+  "merge_commit_sha": "ff868dc6596ce2e4b476ec2754f27f3444e90c16",
   "labels": [],
+  "body": "Last of the three changes started in #12123 and #12122. Calls the entry points #12122 added and deletes what they replace: translateLLVMIRToMIR, translateMIRToASM and their m.def bindings in python/src/llvm.cc, plus third_party/amd/lib/Target/MIRDAG/, which existed only to serve that path.\n\ncompiler.py gains translate_to_mir and translate_mir_to_asm next to compile_amdgpu, sharing the serialization and options helpers. The wrapper assembles the dump file from the two returned buffers, so the on-disk format is byte-for-byte unchanged and existing tooling keeps working.\n\nTesting: test_mir_stage.py and test_knobs.py pass on gfx950 against the downloaded artifact. Dump then swap the unmodified MIR back gives AMDGCN byte-identical to compile_amdgpu; the same swap with the machine scheduler disabled differs, confirming the swap really drives the scheduler's slot.\n\nOn gfx1250 the whole dump -> reschedule -> swap -> run loop was exercised on a ~17k-instruction GEMM: a byte-identical re-emission still runs, a large legal reordering still computes the right answer, and an order respecting no dependence at all is rejected.\n\ntest_dag_matches_llvm now skips unless AMD_LLVM_BUILD_DIR points at an llc from the code generator's LLVM. It used to fall back to Triton's core llc or a system one; both are different revisions and reject the MIR, and the prebuilt package ships no llc. The cross-check therefore only runs in a source build.\n\nMIR files dumped before this change came out of a different LLVM and are not expected to parse under TRITON_SWAP_MIR. Regenerate them.",
   "body_excerpt": "Last of the three changes started in #12123 and #12122. Calls the entry points #12122 added and deletes what they replace: translateLLVMIRToMIR, translateMIRToASM and their m.def bindings in python/src/llvm.cc, plus third_party/amd/lib/Target/MIRDAG/, which existed only to serve that path.\n\ncompiler.py gains translate_to_mir and translate_mir_to_asm next to compile_amdgpu, sharing the serialization and options helpers. The wrapper assembles the dump file from the two returned buffers, so the on-disk format is byte-for-byte unchanged and existing tooling keeps working.\n\nTesting: test_mir_stage.py and test_knobs.py pass on gfx950 against the downloaded artifact. Dump then swap the unmodified MIR back gives AMDGCN byte-identical to compile_amdgpu; the same swap with the machine scheduler disabled differs, confirming the swap really drives the scheduler's slot.\n\nOn gfx1250 the whole dump -> reschedule -> swap -> run loop was exercised on a ~17k-instruction GEMM: a byte-identical re-emission still runs, a large legal reordering still computes the right answer, and an order respecting no dependence at all is rejected.\n\ntest_dag_matches_llvm now skips unless AMD_LLVM_BUILD_DIR points at an llc from the code generator's LLVM. It used to fall back to Triton's core llc or a system one; both are different revisions and reject the MIR, and the prebuilt package ships no llc. The cross-check therefore only runs in a source build.\n\nMIR files dumped before this change came out of a different",
   "linked_issues": [
    12122,
    12123
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Switches MIR dump/swap to the AMD codegen stage, adds compiler.py translate_to_mir/translate_mir_to_asm, and removes the old MIRDAG translation path.",
-  "category": "hardware_specific",
+  "intent": "Moves MIR dump/swap entry points into the AMD compiler backend stage, removing translateLLVMIRToMIR/translateMIRToASM and the MIRDAG library.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": true,
   "touched_modules": [
-   "third_party/amd",
    "python/src",
-   "python/test"
+   "third_party/amd"
   ],
   "touched_interfaces": [
-   "translate_to_mir",
-   "translate_mir_to_asm",
-   "compile_amdgpu",
    "translateLLVMIRToMIR",
-   "translateMIRToASM"
+   "translateMIRToASM",
+   "translate_to_mir",
+   "translate_mir_to_asm"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0006",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:22Z"
+ "phase1_at": "2026-12-06T10:50:50Z",
+ "card": {
+  "summary": "把 MIR dump/swap 的实现从 python/src/llvm.cc 的旧翻译路径迁移到 AMD CodeGen 阶段新增的入口，删除 MIRDAG 目录，compiler.py 新增 translate_to_mir 和 translate_mir_to_asm。",
+  "changes": [
+   "删除 translateLLVMIRToMIR、translateMIRToASM 及其在 llvm.cc 的 m.def 绑定，并移除 third_party/amd/lib/Target/MIRDAG/。",
+   "在 compiler.py 中新增 translate_to_mir、translate_mir_to_asm，与 compile_amdgpu 共用 _serialize_for_amd_codegen 和 _codegen_options 等辅助函数，磁盘输出格式保持逐字节不变。",
+   "调整测试：test_dag_matches_llvm 仅在设置了 AMD_LLVM_BUILD_DIR 时运行，不再回退到其他版本的 llc。"
+  ],
+  "layers": [
+   "amd",
+   "runtime",
+   "build"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

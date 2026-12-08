@@ -44,26 +44,48 @@
  "body_excerpt": "## Problem\n\nGFX1250/CDNA5 adds an asymmetric scaled WMMA instruction with physical\nshape `[32, 16, K]`. `make_partitioned_dot_layouts()` always created a\ntransposed WMMA result layout, but derived its CTA warp/register bases\nfrom the physical `32x16` dimensions.\n\nWith `isTransposed=true`, that physical instruction produces a logical\n`16x32` output tile. Treating it as `32x16` creates CTA bases in the\nwrong tensor coordinates. When composed with a `128x128` accumulator,\nthe oversized logical N extent is clipped, making the layout\nnon-injective and assigning duplicate accumulator values to each thread.\n\nThis doubles the accumulator representation and static WMMA repetitions\nin the MXFP4 GEMM kernel, causing excessive VGPR pressure and register\nspilling.\n\n## Fix\n\n- Add a `transposed` parameter to `make_partitioned_dot_layouts()`,\ndefaulting to `True` to preserve existing behavior and the common WMMA\nuse case.\n- Derive CTA bases from the logical instruction dimensions:\n- Keep `instr_shape` as the physical hardware instruction shape.\n- Clarify the physical-versus-logical distinction in the helper\ndocumentation and diagnostics.\n\nFor the transposed `[32, 16, 128]` case, the corrected CTA ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][Gluon] Fix transposed asymmetric WMMA CTA layout",
+  "base": "main",
+  "merge_commit_sha": "2dec0d1b482a8e2939554327340a10ae26999c2a",
   "labels": [],
+  "body": "## Problem\r\n\r\nGFX1250/CDNA5 adds an asymmetric scaled WMMA instruction with physical shape `[32, 16, K]`. `make_partitioned_dot_layouts()` always created a transposed WMMA result layout, but derived its CTA warp/register bases from the physical `32x16` dimensions.\r\n\r\nWith `isTransposed=true`, that physical instruction produces a logical `16x32` output tile. Treating it as `32x16` creates CTA bases in the wrong tensor coordinates. When composed with a `128x128` accumulator, the oversized logical N extent is clipped, making the layout non-injective and assigning duplicate accumulator values to each thread.\r\n\r\nThis doubles the accumulator representation and static WMMA repetitions in the MXFP4 GEMM kernel, causing excessive VGPR pressure and register spilling.\r\n\r\n## Fix\r\n\r\n- Add a `transposed` parameter to `make_partitioned_dot_layouts()`, defaulting to `True` to preserve existing behavior and the common WMMA use case.\r\n- Derive CTA bases from the logical instruction dimensions:\r\n- Keep `instr_shape` as the physical hardware instruction shape.\r\n- Clarify the physical-versus-logical distinction in the helper documentation and diagnostics.\r\n\r\nFor the transposed `[32, 16, 128]` case, the corrected CTA layout is injective and reduces the accumulator register input size from 128 to 64 values per thread.\r\n",
   "body_excerpt": "## Problem\r\n\r\nGFX1250/CDNA5 adds an asymmetric scaled WMMA instruction with physical shape `[32, 16, K]`. `make_partitioned_dot_layouts()` always created a transposed WMMA result layout, but derived its CTA warp/register bases from the physical `32x16` dimensions.\r\n\r\nWith `isTransposed=true`, that physical instruction produces a logical `16x32` output tile. Treating it as `32x16` creates CTA bases in the wrong tensor coordinates. When composed with a `128x128` accumulator, the oversized logical N extent is clipped, making the layout non-injective and assigning duplicate accumulator values to each thread.\r\n\r\nThis doubles the accumulator representation and static WMMA repetitions in the MXFP4 GEMM kernel, causing excessive VGPR pressure and register spilling.\r\n\r\n## Fix\r\n\r\n- Add a `transposed` parameter to `make_partitioned_dot_layouts()`, defaulting to `True` to preserve existing behavior and the common WMMA use case.\r\n- Derive CTA bases from the logical instruction dimensions:\r\n- Keep `instr_shape` as the physical hardware instruction shape.\r\n- Clarify the physical-versus-logical distinction in the helper documentation and diagnostics.\r\n\r\nFor the transposed `[32, 16, 128]` case, the corrected CTA layout is injective and reduces the accumulator register input size from 128 to 64 values per thread.\r\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes CTA warp/register base derivation for transposed asymmetric scaled WMMA layouts on gfx1250/CDNA5.",
-  "category": "hardware_specific",
+  "intent": "Fixes the transposed asymmetric scaled WMMA CTA layout for gfx1250/CDNA5, which derived CTA bases from physical 32x16 dimensions while producing a logical 16x32 tile.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/experimental/gluon",
-   "python/test/gluon",
-   "unittest/Dialect/TritonGPU"
+   "python/triton/experimental/gluon"
   ],
   "touched_interfaces": [
    "make_partitioned_dot_layouts"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0044",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 GFX1250/CDNA5 上转置非对称 WMMA 指令的 CTA layout 构造错误，`make_partitioned_dot_layouts()` 原先按物理 [32,16,K] 形状推导 CTA 基，导致 MXFP4 GEMM 累加器布局非单射、VGPR 压力翻倍。改动集中在 Gluon 的 AMD cdna5 layout 定义。",
+  "changes": [
+   "为 `make_partitioned_dot_layouts()` 新增 `transposed` 参数（默认 True），按逻辑指令维度推导 CTA warp/register 基。",
+   "保留 `instr_shape` 为物理 WMMA 形状，并在 helper 文档与诊断中区分物理与逻辑维度。",
+   "在 Gluon 前端测试和 LinearLayoutConversions 单测中补充覆盖，转置 [32,16,128] 情形下每线程累加器寄存器输入从 128 降到 64。"
+  ],
+  "layers": [
+   "gluon",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

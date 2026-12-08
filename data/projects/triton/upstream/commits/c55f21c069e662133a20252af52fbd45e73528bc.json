@@ -37,24 +37,46 @@
  "body_excerpt": "## Summary\n\n- Track shared-memory effects through memdesc aliases in cluster barrier\ninsertion.\n- Add a four-CTA multicast TMA reuse regression at the membar pass\nboundary.\n\n## Standalone reproducer\n\nThe reproducer fails 1000/1000 trials on main and passes 1000/1000\ntrials on this branch.\n\n<details>\n<summary>Four-CTA Gluon reproducer</summary>\n\n```python\n\"\"\"Reproduce synchronization between multicast TMA and a remote shared store.\"\"\"\n\nimport argparse\n\nimport torch\n\nfrom triton.experimental import gluon\nfrom triton.experimental.gluon import language as gl\nfrom triton.experimental.gluon.language.nvidia.hopper import mbarrier, tma\nfrom triton.experimental.gluon.nvidia.hopper import TensorDescriptor\n\nBLOCK_M = gl.constexpr(256)\nBLOCK_N = gl.constexpr(64)\n\n\n@gluon.jit\ndef tma_remote_store_reuse_kernel(input_desc, output):\n    gl.static_assert(gl.num_ctas() == 4)\n\n    # The input value is row-sharded across all four CTAs.\n    src_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_N // 2],\n        threads_per_warp=[16, 2],\n        warps_per_cta=[4, 1],\n        order=[0, 1],\n        cga_layout=((1, 0), (2, 0)),\n    )\n    dst_layout: gl.constexpr = gl.BlockedLayout(\n",
  "pr_meta": {
   "is_pr": true,
+  "title": "[MEMBAR] Track aliased shared memory effects",
+  "base": "main",
+  "merge_commit_sha": "c55f21c069e662133a20252af52fbd45e73528bc",
   "labels": [],
+  "body": "## Summary\n\n- Track shared-memory effects through memdesc aliases in cluster barrier insertion.\n- Add a four-CTA multicast TMA reuse regression at the membar pass boundary.\n\n## Standalone reproducer\n\nThe reproducer fails 1000/1000 trials on main and passes 1000/1000 trials on this branch.\n\n<details>\n<summary>Four-CTA Gluon reproducer</summary>\n\n```python\n\"\"\"Reproduce synchronization between multicast TMA and a remote shared store.\"\"\"\n\nimport argparse\n\nimport torch\n\nfrom triton.experimental import gluon\nfrom triton.experimental.gluon import language as gl\nfrom triton.experimental.gluon.language.nvidia.hopper import mbarrier, tma\nfrom triton.experimental.gluon.nvidia.hopper import TensorDescriptor\n\nBLOCK_M = gl.constexpr(256)\nBLOCK_N = gl.constexpr(64)\n\n\n@gluon.jit\ndef tma_remote_store_reuse_kernel(input_desc, output):\n    gl.static_assert(gl.num_ctas() == 4)\n\n    # The input value is row-sharded across all four CTAs.\n    src_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_N // 2],\n        threads_per_warp=[16, 2],\n        warps_per_cta=[4, 1],\n        order=[0, 1],\n        cga_layout=((1, 0), (2, 0)),\n    )\n    dst_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_M // 8],\n        threads_per_warp=[8, 4],\n        warps_per_cta=[4, 1],\n        order=[1, 0],\n        cga_layout=((0, 1), (0, 2)),\n    )\n    replacement_layout: gl.constexpr = gl.SwizzledSharedLayout(\n        vec=1,\n        per_phase=1,\n        max_phase=1,\n        order=[1, 0],\n        cga_layout=((1, 0), (2, 0)),\n    )\n\n    # The TMA destination is a view, so its write effect aliases buffers.\n    buffers = gl.allocate_shared_memory(\n        gl.float16,\n        [1, BLOCK_M // 2, BLOCK_N],\n        input_desc.layout,\n    )\n    tile = buffers.index(0)\n\n    bar = mbarrier.allocate_mbarrier()\n    mbarrier.init(bar, count=1)\n    mbarrier.expect(bar, input_desc.nbytes_per_cta)\n\n    # The TMA layout forms two multicast groups: CTAs 0/2 and CTAs 1/3.\n    # Delay the second group so that the first group can reach the reuse store\n    # while the second multicast TMA still targets the old allocation.\n    cta_rank = gl.inline_asm_elementwise(\n        \"mov.u32 $0, %cluster_ctarank;\",\n        \"=r\",\n        [],\n        dtype=gl.int32,\n        is_pure=True,\n        pack=1,\n    )\n    if (cta_rank & 1) != 0:\n        gl.inline_asm_elementwise(\n            \"nanosleep.u32 100000; mov.b32 $0, 0;\",\n            \"=r\",\n            [],\n            dtype=gl.int32,\n            is_pure=False,\n            pack=1,\n        )\n\n    tma.async_load(input_desc, [0, 0], bar, tile, multicast=True)\n    mbarrier.wait(bar, 0, deps=[tile])\n    buffers._keep_alive()\n\n    # This allocation has the same per-CTA size as buffers, so it can reuse the\n    # same shared-memory interval.\n    replacement = gl.allocate_shared_memory(\n        gl.float16,\n        [BLOCK_N, BLOCK_M],\n        replacement_layout,\n    )\n\n    value = gl.full([BLOCK_M, BLOCK_N], 7, gl.float16, src_layout)\n    # value is row-sharded. After transposing it is column-sharded, while the\n    # destination remains row-sharded. This local_store therefore targets\n    # peer-CTA distributed shared memory and lowers to st.shared::cluster.\n    replacement.store(value.trans())\n\n    # Stabilize the observation after the potentially racing store.\n    gl.barrier(cluster=True)\n    result = replacement.load(dst_layout)\n    dst_n = gl.arange(0, BLOCK_N)[:, None]\n    dst_m = gl.arange(0, BLOCK_M)[None, :]\n    dst_ptrs = output + dst_n * BLOCK_M + dst_m\n    gl.store(gl.set_auto_layout(dst_ptrs, dst_layout), result)\n    mbarrier.invalidate(bar)\n\n\ndef main():\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"--trials\", type=int, default=1000)\n    args = parser.parse_args()\n\n    block_m = BLOCK_M.value\n    block_n = BLOCK_N.value\n    source = torch.full((block_m, block_n), 2, device=\"cuda\", dtype=torch.float16)\n    output = torch.empty((block_n, block_m), device=\"cuda\", dtype=torch.float16)\n    input_layout = gl.NVMMASharedLayout.get_default_for(\n        [block_m // 2, block_n],\n        gl.float16,\n        cga_layout=((1, 0), (0, 0)),\n    )\n    input_desc = TensorDescriptor.from_tensor(source, [block_m // 2, block_n], input_layout)\n\n    failed_trials = 0\n    for trial in range(args.trials):\n        output.fill_(-1)\n        tma_remote_store_reuse_kernel[(1, )](\n            input_desc,\n            output,\n            num_warps=4,\n            num_ctas=4,\n        )\n        torch.cuda.synchronize()\n        mismatches = int((output != 7).sum().item())\n        if mismatches:\n            failed_trials += 1\n            if failed_trials <= 5:\n                print(f\"trial {trial}: {mismatches} mismatches\")\n\n    print(f\"failed trials: {failed_trials}/{args.trials}\")\n\n\nif __name__ == \"__main__\":\n    main()\n```\n\n</details>\n\n## Testing\n\n- `lit -v test/TritonNvidiaGPU/membar-cluster.mlir`\n- Standalone reproducer: main `1000/1000` failed; this branch `0/1000` failed.\n",
   "body_excerpt": "## Summary\n\n- Track shared-memory effects through memdesc aliases in cluster barrier insertion.\n- Add a four-CTA multicast TMA reuse regression at the membar pass boundary.\n\n## Standalone reproducer\n\nThe reproducer fails 1000/1000 trials on main and passes 1000/1000 trials on this branch.\n\n<details>\n<summary>Four-CTA Gluon reproducer</summary>\n\n```python\n\"\"\"Reproduce synchronization between multicast TMA and a remote shared store.\"\"\"\n\nimport argparse\n\nimport torch\n\nfrom triton.experimental import gluon\nfrom triton.experimental.gluon import language as gl\nfrom triton.experimental.gluon.language.nvidia.hopper import mbarrier, tma\nfrom triton.experimental.gluon.nvidia.hopper import TensorDescriptor\n\nBLOCK_M = gl.constexpr(256)\nBLOCK_N = gl.constexpr(64)\n\n\n@gluon.jit\ndef tma_remote_store_reuse_kernel(input_desc, output):\n    gl.static_assert(gl.num_ctas() == 4)\n\n    # The input value is row-sharded across all four CTAs.\n    src_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_N // 2],\n        threads_per_warp=[16, 2],\n        warps_per_cta=[4, 1],\n        order=[0, 1],\n        cga_layout=((1, 0), (2, 0)),\n    )\n    dst_layout: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, BLOCK_M // 8],\n        threads_per_warp=[8, 4],\n        warps_per_cta=[4, 1],\n        order=[1, 0],\n        cga_layout=((0, 1), (0, 2)),\n    )\n    replacement_layout: gl.constexpr = gl.SwizzledSharedLayout(\n        vec=1,\n        per_phase=1,\n        max_phase=1,\n        ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [
+   11328
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Tracks shared-memory effects through memdesc aliases in cluster barrier insertion to fix missing synchronization.",
-  "category": "hardware_specific",
+  "intent": "Tracks shared-memory effects through memdesc aliases in cluster barrier insertion, fixing missed synchronization with multicast TMA reuse.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonNvidiaGPU/Transforms"
+   "lib/Dialect/TritonNvidiaGPU"
   ],
-  "touched_interfaces": [
-   "ClusterBarrierInsertion"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0018",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0006",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "让 ClusterBarrierInsertion 追踪通过 memdesc 别名传播的 shared memory 副作用，修复多播 TMA 与远程 shared store 之间的同步缺失。",
+  "changes": [
+   "在 lib/Dialect/TritonNvidiaGPU/Transforms/ClusterBarrierInsertion.cpp 中将 allocation.getBufferIds(value) 替换为 allocation.getAllBufferIdsWithAliases(value)，使别名 buffer 的效果也被纳入分析。",
+   "在 test/TritonNvidiaGPU/membar-cluster.mlir 中新增四 CTA 多播 TMA 共享内存复用的回归测试。"
+  ],
+  "layers": [
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

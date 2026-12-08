@@ -37,25 +37,44 @@
  "body_excerpt": "`for ... in tl.static_range(n)` is unrolled by the code generator, and\nits `else:` block was handled inside the unrolled loop: on every\niteration it called `generic_visit` on each statement of the `else`\nblock. So the `else` body ran once per iteration, and since only the\nsub-expressions were visited, an assignment in it never bound its\ntarget.\n\n```python\n@triton.jit\ndef kernel(Y):\n    for i in tl.static_range(3):\n        tl.atomic_add(Y, 1)\n    else:\n        tl.atomic_add(Y + 1, 1)\n```\n\nPython and `TRITON_INTERPRET=1` leave `Y = [3, 1]`. The compiled kernel\nhas six `tt.atomic_rmw` ops, three of them from the `else` block, so\n`Y[1]` is incremented three times. With `x = ...` in the `else` block, a\nlater use of `x` fails with `NameError: x is not defined`.\n\nThe fix visits the `else` block once, after the unrolled loop, with\n`visit_compound_statement`. Triton has no `break`, so the `else` clause\nalways runs once, as in Python. `range`/`tl.range` loops with an `else`\nstill raise an error as before.\n\nTest: `test_static_range_for_else` in\n`python/test/unit/language/test_frontend.py` (FileCheck) checks for\nthree calls from the loop body followed by exactly one call from the\n`else` block,",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Run the else clause of a static_range loop once, after the loop",
+  "base": "main",
+  "merge_commit_sha": "514af0af6c44c8bc49c6ac555d716f22075c6036",
   "labels": [],
+  "body": "`for ... in tl.static_range(n)` is unrolled by the code generator, and its `else:` block was handled inside the unrolled loop: on every iteration it called `generic_visit` on each statement of the `else` block. So the `else` body ran once per iteration, and since only the sub-expressions were visited, an assignment in it never bound its target.\n\n```python\n@triton.jit\ndef kernel(Y):\n    for i in tl.static_range(3):\n        tl.atomic_add(Y, 1)\n    else:\n        tl.atomic_add(Y + 1, 1)\n```\n\nPython and `TRITON_INTERPRET=1` leave `Y = [3, 1]`. The compiled kernel has six `tt.atomic_rmw` ops, three of them from the `else` block, so `Y[1]` is incremented three times. With `x = ...` in the `else` block, a later use of `x` fails with `NameError: x is not defined`.\n\nThe fix visits the `else` block once, after the unrolled loop, with `visit_compound_statement`. Triton has no `break`, so the `else` clause always runs once, as in Python. `range`/`tl.range` loops with an `else` still raise an error as before.\n\nTest: `test_static_range_for_else` in `python/test/unit/language/test_frontend.py` (FileCheck) checks for three calls from the loop body followed by exactly one call from the `else` block, which also contains an assignment. It fails without the fix (`NameError`) and passes with it. `python/test/unit/language/test_frontend.py` and `python/test/gluon/test_frontend.py` pass.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)",
   "body_excerpt": "`for ... in tl.static_range(n)` is unrolled by the code generator, and its `else:` block was handled inside the unrolled loop: on every iteration it called `generic_visit` on each statement of the `else` block. So the `else` body ran once per iteration, and since only the sub-expressions were visited, an assignment in it never bound its target.\n\n```python\n@triton.jit\ndef kernel(Y):\n    for i in tl.static_range(3):\n        tl.atomic_add(Y, 1)\n    else:\n        tl.atomic_add(Y + 1, 1)\n```\n\nPython and `TRITON_INTERPRET=1` leave `Y = [3, 1]`. The compiled kernel has six `tt.atomic_rmw` ops, three of them from the `else` block, so `Y[1]` is incremented three times. With `x = ...` in the `else` block, a later use of `x` fails with `NameError: x is not defined`.\n\nThe fix visits the `else` block once, after the unrolled loop, with `visit_compound_statement`. Triton has no `break`, so the `else` clause always runs once, as in Python. `range`/`tl.range` loops with an `else` still raise an error as before.\n\nTest: `test_static_range_for_else` in `python/test/unit/language/test_frontend.py` (FileCheck) checks for three calls from the loop body followed by exactly one call from the `else` block, which also contains an assignment. It fails without the fix (`NameError`) and passes with it. `python/test/unit/language/test_frontend.py` and `python/test/gluon/test_frontend.py` pass.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x]",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes tl.static_range so its else clause executes once after the loop with targets bound, instead of once per unrolled iteration.",
-  "category": "improvement",
+  "intent": "Fixes static_range loop lowering so the else clause runs exactly once after the loop and assignments in it bind correctly.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton/compiler"
   ],
-  "touched_interfaces": [
-   "tl.static_range",
-   "code_generator"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0007",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:32Z"
+ "phase1_at": "2026-12-06T10:52:45Z",
+ "card": {
+  "summary": "修复 tl.static_range 循环的 else 子句被在展开循环内重复执行且赋值不绑定的问题，改为在展开后只执行一次。",
+  "changes": [
+   "修改 code_generator.py，将 else 块的处理从逐条 generic_visit 改为在展开循环之后调用一次 visit_compound_statement。",
+   "新增 test_static_range_for_else 测试检查 else 块只执行一次且其中的赋值可用。"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

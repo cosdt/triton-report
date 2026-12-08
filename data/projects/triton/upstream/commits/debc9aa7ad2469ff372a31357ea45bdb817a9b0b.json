@@ -205,30 +205,51 @@
  "body_excerpt": "A TMA store can still be reading its shared-memory source when a layout\nconversion runs between the store and its wait. If the store is the\ndescriptor’s last use in SSA, the allocator can assign those same bytes\nto the conversion’s scratch buffer and corrupt the data written to\nglobal memory.\n\nPass the source descriptor to `ttng.async_tma_store_wait` when lowering\ndescriptor stores. The wait becomes a use of the allocation, keeping its\nstorage live through completion. Gluon callers can express the same\ndependency with `tma.store_wait(0, deps=[src])` or `bulk.store_wait(0,\ndeps=[src])`.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Keep TMA store sources live through the completion wait",
+  "base": "main",
+  "merge_commit_sha": "debc9aa7ad2469ff372a31357ea45bdb817a9b0b",
   "labels": [],
+  "body": "A TMA store can still be reading its shared-memory source when a layout conversion runs between the store and its wait. If the store is the descriptor’s last use in SSA, the allocator can assign those same bytes to the conversion’s scratch buffer and corrupt the data written to global memory.\n\nPass the source descriptor to `ttng.async_tma_store_wait` when lowering descriptor stores. The wait becomes a use of the allocation, keeping its storage live through completion. Gluon callers can express the same dependency with `tma.store_wait(0, deps=[src])` or `bulk.store_wait(0, deps=[src])`.\n",
   "body_excerpt": "A TMA store can still be reading its shared-memory source when a layout conversion runs between the store and its wait. If the store is the descriptor’s last use in SSA, the allocator can assign those same bytes to the conversion’s scratch buffer and corrupt the data written to global memory.\n\nPass the source descriptor to `ttng.async_tma_store_wait` when lowering descriptor stores. The wait becomes a use of the allocation, keeping its storage live through completion. Gluon callers can express the same dependency with `tma.store_wait(0, deps=[src])` or `bulk.store_wait(0, deps=[src])`.\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Passes TMA store source descriptor to async_tma_store_wait so the source stays live until completion, preventing allocator reuse corruption.",
-  "category": "hardware_specific",
+  "intent": "Keeps TMA store source descriptors live through the store completion wait to prevent shared-memory reuse corruption.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": true,
   "touched_modules": [
    "include/triton/Dialect/TritonNvidiaGPU",
    "lib/Dialect/TritonNvidiaGPU",
-   "python/src",
-   "python/triton/experimental/gluon",
-   "python/test/gluon",
-   "python/test/gsan"
+   "python/triton/experimental/gluon"
   ],
   "touched_interfaces": [
-   "ttng.async_tma_store_wait",
-   "bulk.tma store API"
+   "ttng.async_tma_store_wait"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:25Z"
+ "phase1_at": "2026-12-06T10:52:19Z",
+ "card": {
+  "summary": "修复 TMA store 与其 wait 之间的 shared memory 生命周期问题：若 store 的 descriptor 是最后一次 SSA 使用，分配器可能把同一块内存复用给中间的 layout conversion，破坏写回数据；现让 ttng.async_tma_store_wait 接收源 descriptor 以延长其存活。",
+  "changes": [
+   "为 TMAStoreWaitOp 增加可变的 deps（Variadic<TTG_MemDescType>）操作数及新的 assemblyFormat 与 builder。",
+   "在 TMALowering.cpp 中 lowering descriptor store 时把对应的 alloc 作为依赖传入 wait。",
+   "在 Gluon 中为 tma.store_wait（及 bulk.store_wait 转发）新增 deps 参数，并同步更新 triton_to_gluon_translator、示例与教程中的调用（移除 alloc._keep_alive() 用法）。"
+  ],
+  "layers": [
+   "nvidia",
+   "gluon",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

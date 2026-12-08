@@ -265,25 +265,49 @@
  "body_excerpt": "PR description written by Codex\n\nNVIDIA CI repeatedly compiled expensive Triton kernels during GPU tests\nand amplified contention with runner-specific pytest pools.\n\nCapture explicitly marked tests in one FakeTensor-only pytest session\nbacked by a globally deduplicated, dynamically balanced compiler pool.\nScoped launch/specialization hooks and reusable warmup-aware testing\nhelpers preserve ordinary test behavior, randomness, pointer alignment,\ninstrumentation, and compiler options. Require every warmed\nspecialization to be consumed and every marked runtime compilation to\nhit its warmed cache entry.\n\nReplace runner-specific Make recipes with a Python suite runner and thin\nMake targets. Dynamically distribute Gluon and replenishing ConSan\nworkers across any requested GPU count, overlap compatible suites, then\nrun memory-intensive examples with bounded per-GPU concurrency. Keep\nmachine GPU counts and compiler-worker budgets in the workflow; remove\nfixed GPU lanes, duration tables, pytest-split, shell process\nmanagement, and test monkeypatches.\n\nValidated on GB300 as GB200:\n\n- Unified warmup produced 23,547 specializations with zero unused\nentries, zero warmed cache misses, and zero mi",
  "pr_meta": {
   "is_pr": true,
+  "title": "[CI] Warm compile-heavy tests in parallel",
+  "base": "main",
+  "merge_commit_sha": "df7fa7bd086c01e2fdc91bd39676d02511b783f3",
   "labels": [],
+  "body": "PR description written by Codex\n\nNVIDIA CI repeatedly compiled expensive Triton kernels during GPU tests and amplified contention with runner-specific pytest pools.\n\nCapture explicitly marked tests in one FakeTensor-only pytest session backed by a globally deduplicated, dynamically balanced compiler pool. Scoped launch/specialization hooks and reusable warmup-aware testing helpers preserve ordinary test behavior, randomness, pointer alignment, instrumentation, and compiler options. Require every warmed specialization to be consumed and every marked runtime compilation to hit its warmed cache entry.\n\nReplace runner-specific Make recipes with a Python suite runner and thin Make targets. Dynamically distribute Gluon and replenishing ConSan workers across any requested GPU count, overlap compatible suites, then run memory-intensive examples with bounded per-GPU concurrency. Keep machine GPU counts and compiler-worker budgets in the workflow; remove fixed GPU lanes, duration tables, pytest-split, shell process management, and test monkeypatches.\n\nValidated on GB300 as GB200:\n\n- Unified warmup produced 23,547 specializations with zero unused entries, zero warmed cache misses, and zero missing marked tests.\n- Full two-GPU Gluon completed in 2m43s versus the previous 4m18s local schedule: 17,688 general cases in 42s, 384 ConSan cases in 2m02s, and 2,479 examples in 29s without CUDA OOM.\n- Full core, Triton-kernels, attention, and regression suites passed; focused runtime/process-pool and knob tests passed 42 and 14 cases respectively.\n- Hopper/Blackwell GPU scheduling was verified for 1, 2, 4, and 8 shards, with a separate Ampere path. Normal launch overhead was unchanged: 11.804 us versus 11.822 us baseline.\n- All pre-commit checks passed.\n\n## Stack\nMerge bottom-up:\n- [ ] #11098 (this PR)\n",
   "body_excerpt": "PR description written by Codex\n\nNVIDIA CI repeatedly compiled expensive Triton kernels during GPU tests and amplified contention with runner-specific pytest pools.\n\nCapture explicitly marked tests in one FakeTensor-only pytest session backed by a globally deduplicated, dynamically balanced compiler pool. Scoped launch/specialization hooks and reusable warmup-aware testing helpers preserve ordinary test behavior, randomness, pointer alignment, instrumentation, and compiler options. Require every warmed specialization to be consumed and every marked runtime compilation to hit its warmed cache entry.\n\nReplace runner-specific Make recipes with a Python suite runner and thin Make targets. Dynamically distribute Gluon and replenishing ConSan workers across any requested GPU count, overlap compatible suites, then run memory-intensive examples with bounded per-GPU concurrency. Keep machine GPU counts and compiler-worker budgets in the workflow; remove fixed GPU lanes, duration tables, pytest-split, shell process management, and test monkeypatches.\n\nValidated on GB300 as GB200:\n\n- Unified warmup produced 23,547 specializations with zero unused entries, zero warmed cache misses, and zero missing marked tests.\n- Full two-GPU Gluon completed in 2m43s versus the previous 4m18s local schedule: 17,688 general cases in 42s, 384 ConSan cases in 2m02s, and 2,479 examples in 29s without CUDA OOM.\n- Full core, Triton-kernels, attention, and regression suites passed; focused runtime/process-pool",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Add a globally deduplicated parallel compile-warmup pytest session so expensive kernels are compiled once ahead of GPU tests.",
-  "category": "infra_docs_tests",
+  "intent": "Parallelizes CI compile warmup with a deduplicated compiler pool and warmup-aware test helpers to cut NVIDIA CI time.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
-   ".github/workflows",
-   "python",
-   "pytest.ini",
-   "Makefile"
+   "python/conftest.py",
+   "python/test",
+   ".github/workflows"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "other-ci",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0061",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:15Z"
+ "phase1_at": "2026-12-06T10:55:16Z",
+ "card": {
+  "summary": "改进 NVIDIA CI：将编译开销大的测试用一次 FakeTensor-only pytest 会话集中预热，配合全局去重、动态均衡的编译进程池，并重构测试调度以减少 GPU 争用和总耗时。",
+  "changes": [
+   "新增 python/triton/_compile_warmup.py 与 _compile_warmup_pool.py 等模块，在 FakeTensor 会话中捕获并预热显式标记的测试特化，要求每个预热特化都被消费且运行时编译命中缓存。",
+   "改造 .github/workflows/integration-tests-nvidia.yml、Makefile 和 pytest.ini/conftest.py，用 Python suite runner 替换各 runner 的 Make recipe，移除固定 GPU lanes、pytest-split 和 shell 进程管理。",
+   "动态分配 Gluon 与 ConSan worker 数量以适配任意 GPU 数量，重叠兼容的测试套件，并限制 examples 的每卡并发以避免 CUDA OOM。"
+  ],
+  "layers": [
+   "build",
+   "runtime",
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

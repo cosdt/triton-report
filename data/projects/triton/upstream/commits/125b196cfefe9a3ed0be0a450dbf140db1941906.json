@@ -37,22 +37,45 @@
  "body_excerpt": "`BypassEpilogueSMEM` only rewrites a store when the `convert_layout`\nfeeding it is MMA (MFMA/WMMA), so FMA is silently skipped. That means\nthat the expensive relayout stays, with its LDS round trip, which hurts\nperformance. This PR replaces that bail-out with a profitability check,\nso the relayout can also be bypassed on FMA kernels when it is\nprofitable. With this PR, we measured ~10% speedup on several FMA\nkernels.\n\nTwo layouts are involved in the decision:\n1. The *candidate* layout is the `convert_layout` source (the one the\nstore would pivot to if the relayout is dropped, **srcType in the\ncode**)\n2. The *current* layout is the coalesced one the store uses today\n(**dstType** in the code)\n\nThe heuristic for when the relayout is profitable for FMA is simple: MMA\nsources keep being bypassed unconditionally. For any other distributed\nlayout (DistributedEncodingTrait: blocked, slice, linear, …), the checks\nbelow are computed on the linear layout. The bypass is applied only if\nall of the following hold:\n1. **No extra replication**: the candidate holds no more elements per\nthread than the current layout. A replicated source, e.g. the slice\nlayout of a reduction, would need more store i",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Bypass the epilogue relayout for FMA",
+  "base": "main",
+  "merge_commit_sha": "125b196cfefe9a3ed0be0a450dbf140db1941906",
   "labels": [],
+  "body": "`BypassEpilogueSMEM` only rewrites a store when the `convert_layout` feeding it is MMA (MFMA/WMMA), so FMA is silently skipped. That means that the expensive relayout stays, with its LDS round trip, which hurts performance. This PR replaces that bail-out with a profitability check, so the relayout can also be bypassed on FMA kernels when it is profitable. With this PR, we measured ~10% speedup on several FMA kernels.\r\n\r\nTwo layouts are involved in the decision:\r\n1. The *candidate* layout is the `convert_layout` source (the one the store would pivot to if the relayout is dropped, **srcType in the code**)\r\n2. The *current* layout is the coalesced one the store uses today (**dstType** in the code)\r\n\r\nThe heuristic for when the relayout is profitable for FMA is simple: MMA sources keep being bypassed unconditionally. For any other distributed layout (DistributedEncodingTrait: blocked, slice, linear, …), the checks below are computed on the linear layout. The bypass is applied only if all of the following hold:\r\n1. **No extra replication**: the candidate holds no more elements per thread than the current layout. A replicated source, e.g. the slice layout of a reduction, would need more store instructions.\r\n2. **Same fastest-varying dimension**: otherwise the two contiguous runs are not comparable.\r\n3. **Coalesced:** consecutive lanes of the candidate layout run along that dimension; otherwise the store would not be coalesced.\r\n4. **No more stores:** the candidate's contiguous run per thread is not shorter than the current one. Both are capped at the 128-bit store width, since neither can store more than that at once.\r\n\r\nIf any of those do not hold, it would be harmful for performance, so it's better to actually apply the relayout. If all of them hold, then skipping is considered to be profitable.\r\n\r\nThis PR also adds several testcases to exercise those situations.\r\n",
   "body_excerpt": "`BypassEpilogueSMEM` only rewrites a store when the `convert_layout` feeding it is MMA (MFMA/WMMA), so FMA is silently skipped. That means that the expensive relayout stays, with its LDS round trip, which hurts performance. This PR replaces that bail-out with a profitability check, so the relayout can also be bypassed on FMA kernels when it is profitable. With this PR, we measured ~10% speedup on several FMA kernels.\r\n\r\nTwo layouts are involved in the decision:\r\n1. The *candidate* layout is the `convert_layout` source (the one the store would pivot to if the relayout is dropped, **srcType in the code**)\r\n2. The *current* layout is the coalesced one the store uses today (**dstType** in the code)\r\n\r\nThe heuristic for when the relayout is profitable for FMA is simple: MMA sources keep being bypassed unconditionally. For any other distributed layout (DistributedEncodingTrait: blocked, slice, linear, …), the checks below are computed on the linear layout. The bypass is applied only if all of the following hold:\r\n1. **No extra replication**: the candidate holds no more elements per thread than the current layout. A replicated source, e.g. the slice layout of a reduction, would need more store instructions.\r\n2. **Same fastest-varying dimension**: otherwise the two contiguous runs are not comparable.\r\n3. **Coalesced:** consecutive lanes of the candidate layout run along that dimension; otherwise the store would not be coalesced.\r\n4. **No more stores:** the candidate's contiguous run ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Allow BypassEpilogueSMEM to skip the LDS relayout for FMA stores based on a profitability check instead of only handling MMA.",
-  "category": "perf",
+  "intent": "Allow BypassEpilogueSMEM to bypass the epilogue relayout for FMA layouts via a profitability check, giving ~10% speedups on some AMD kernels.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "other-AMD",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:40Z"
+ "phase1_at": "2026-12-06T10:51:14Z",
+ "card": {
+  "summary": "在 AMD 的 OptimizeEpilogue 中将 BypassEpilogueSMEM 对非 MMA 布局的直接放弃改为收益性检查，使 FMA kernel 也能绕过带 LDS 往返的 epilogue convert_layout。",
+  "changes": [
+   "新增 isProfitableBypassSource 函数，基于 linear layout 检查无额外复制、最快变化维度一致、访存合并、store 次数不增加等条件；MMA 源仍无条件绕过。",
+   "在 test/TritonGPU/amd/amd-optimize-epilogue.mlir 中添加覆盖这些情形的测试用例。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

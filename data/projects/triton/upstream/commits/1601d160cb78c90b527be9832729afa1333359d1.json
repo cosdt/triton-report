@@ -56,28 +56,49 @@
  "body_excerpt": "In the TMA lowering, the `cp.async.bulk.tensor` messages are tiled by\nthe shared buffer shape, but each message moves the box in the tensor\nmap, which is derived from the descriptor.\n\nThe verifier currently only checks the number of elements, not the exact\nshapes. This relaxation came from #9112 (“Relax rank-reduce verifier to\nallow non-unit leading dims as long as numels remains the same”) and is\nnot sound in general.\n\nA few examples (verified on H100): \n\n```python\n@gluon.jit\ndef tma_copies(desc, smem_shape: gl.constexpr, smem_layout: gl.constexpr):\n    # smem_shape is defined independently of desc\n    smem = gl.allocate_shared_memory(desc.dtype, smem_shape, smem_layout)\n    bar = gl.allocate_shared_memory(gl.int64, [1], mbarrier.MBarrierLayout())\n    mbarrier.init(bar, count=1)\n    mbarrier.expect(bar, desc.block_type.nbytes)\n    tma.async_load(desc, [0] * len(desc.block_type.shape), bar, smem)\n    mbarrier.wait(bar, 0)\n\n# box shape: each dim clamped to 256, last dim clamped to swizzle width\n#\n# assuming f16 elements, 128B swizzle\n#\n# 1. desc [64,128] -> smem [128,64] : mbarrier hang\n#  box shape (smem):    1 x [128,64]\n#  box shape (desc):    [64,64] = 8K\n#  m0        g[0:64, 0:",
  "pr_meta": {
   "is_pr": true,
+  "title": "[BC-Breaking][NVIDIA] Tighten buffer shape verifier for TMA copies",
+  "base": "main",
+  "merge_commit_sha": "1601d160cb78c90b527be9832729afa1333359d1",
   "labels": [],
+  "body": "In the TMA lowering, the `cp.async.bulk.tensor` messages are tiled by the shared buffer shape, but each message moves the box in the tensor map, which is derived from the descriptor.\n\nThe verifier currently only checks the number of elements, not the exact shapes. This relaxation came from #9112 (“Relax rank-reduce verifier to allow non-unit leading dims as long as numels remains the same”) and is not sound in general.\n\nA few examples (verified on H100): \n\n```python\n@gluon.jit\ndef tma_copies(desc, smem_shape: gl.constexpr, smem_layout: gl.constexpr):\n    # smem_shape is defined independently of desc\n    smem = gl.allocate_shared_memory(desc.dtype, smem_shape, smem_layout)\n    bar = gl.allocate_shared_memory(gl.int64, [1], mbarrier.MBarrierLayout())\n    mbarrier.init(bar, count=1)\n    mbarrier.expect(bar, desc.block_type.nbytes)\n    tma.async_load(desc, [0] * len(desc.block_type.shape), bar, smem)\n    mbarrier.wait(bar, 0)\n\n# box shape: each dim clamped to 256, last dim clamped to swizzle width\n#\n# assuming f16 elements, 128B swizzle\n#\n# 1. desc [64,128] -> smem [128,64] : mbarrier hang\n#  box shape (smem):    1 x [128,64]\n#  box shape (desc):    [64,64] = 8K\n#  m0        g[0:64, 0:64] -> s[0K,8K)\n#  8K arrive, 16K expected, and s[8K,16K) is never written.\n#\n# 2. desc [2,256,64] -> smem [512,64] : overlapping messages & overflow\n#  box shape (smem):    2 x [256,64], 32K apart\n#  box shape (desc):    [2,256,64] = 64K\n#  m0        g[0:2,   0:256, 0:64] -> s[ 0K,64K)\n#  m1        g[0:2, 256:512, 0:64] -> s[32K,96K)\n#  m0 and m1 both write s[32K,64K), and m1 writes 32K past the 64K buffer.\n#  -> CUDA illegal memory access\n#\n# 3. desc [2,128,64] -> smem [256,64] : correct by accident\n#  box shape (smem):    1 x [256,64]\n#  box shape (desc):    [2,128,64] = 32K\n#  m0        g[0:2, 0:128, 0:64] -> s[0K,32K)\n#  32K arrive, 32K expected, and the box lands exactly as the block reshaped to\n#  [256,64].\n```\n\nThere might be existing Gluon kernels that silently assume this implicit reshape is correct. I think the sound way is to always write out the reshape explicitly, as the exact condition is hard to state cleanly and depends on lowering details.\n\n```python\n# Accidentally correct cases like 3 above are now rejected, but can be expressed\n# as an explicit reshape\ntma.async_load(desc, [0] * len(desc.block_type.shape), bar, smem.reshape(desc.block_type.shape))\n```\n\nThe fix is to make `verifyDescriptorLoadStoreOp` check that the shapes are equal up to leading unit dims, effectively reverting the relaxation in #9112. This helper is shared by `tt.descriptor_load/store/reduce` and `ttng.async_tma_*` ops. The Triton frontend always emits a matching shape, and `RankedReduceDescriptorLoads` in `Combine.cpp` only drops leading unit dims, so in practice this change affects the Gluon NVIDIA TMA path only.",
   "body_excerpt": "In the TMA lowering, the `cp.async.bulk.tensor` messages are tiled by the shared buffer shape, but each message moves the box in the tensor map, which is derived from the descriptor.\n\nThe verifier currently only checks the number of elements, not the exact shapes. This relaxation came from #9112 (“Relax rank-reduce verifier to allow non-unit leading dims as long as numels remains the same”) and is not sound in general.\n\nA few examples (verified on H100): \n\n```python\n@gluon.jit\ndef tma_copies(desc, smem_shape: gl.constexpr, smem_layout: gl.constexpr):\n    # smem_shape is defined independently of desc\n    smem = gl.allocate_shared_memory(desc.dtype, smem_shape, smem_layout)\n    bar = gl.allocate_shared_memory(gl.int64, [1], mbarrier.MBarrierLayout())\n    mbarrier.init(bar, count=1)\n    mbarrier.expect(bar, desc.block_type.nbytes)\n    tma.async_load(desc, [0] * len(desc.block_type.shape), bar, smem)\n    mbarrier.wait(bar, 0)\n\n# box shape: each dim clamped to 256, last dim clamped to swizzle width\n#\n# assuming f16 elements, 128B swizzle\n#\n# 1. desc [64,128] -> smem [128,64] : mbarrier hang\n#  box shape (smem):    1 x [128,64]\n#  box shape (desc):    [64,64] = 8K\n#  m0        g[0:64, 0:64] -> s[0K,8K)\n#  8K arrive, 16K expected, and s[8K,16K) is never written.\n#\n# 2. desc [2,256,64] -> smem [512,64] : overlapping messages & overflow\n#  box shape (smem):    2 x [256,64], 32K apart\n#  box shape (desc):    [2,256,64] = 64K\n#  m0        g[0:2,   0:256, 0:64] -> s[ 0K,64K)\n#  m1       ",
   "linked_issues": [
    9112
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Tightens the TMA copy buffer shape verifier to check exact shapes rather than only element count, rejecting previously accepted layouts.",
-  "category": "breaking_change",
+  "intent": "Tightens the TMA copy buffer shape verifier to require exact shapes rather than just matching element counts.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": true,
   "touched_modules": [
-   "lib/Dialect/Triton/IR",
-   "python/test/gluon",
-   "test"
+   "lib/Dialect/Triton/IR"
   ],
-  "touched_interfaces": [
-   "TMA descriptor copy verifier"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "other-BC-Breaking",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:25Z"
+ "phase1_at": "2026-12-06T10:52:19Z",
+ "card": {
+  "summary": "收紧 TMA 拷贝中 shared buffer 形状的 verifier：由仅比较元素数改为要求 block 形状与张量形状除前导 unit 维外完全一致，实际只影响 Gluon NVIDIA TMA 路径。",
+  "changes": [
+   "修改 lib/Dialect/Triton/IR/Ops.cpp 中的 verifyDescriptorLoadStoreOp，检查 descriptor block shape 与 tensor shape 在允许丢弃前导 unit 维后必须相等。",
+   "删除原先基于 product(blockShape) 与 product(tensorShape) 元素数比较的宽松校验。",
+   "更新 gluon、Triton、TritonNvidiaGPU 的 invalid 测试用例，覆盖原来会导致 mbarrier hang 或越界写的情况。"
+  ],
+  "layers": [
+   "ir",
+   "nvidia",
+   "gluon"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

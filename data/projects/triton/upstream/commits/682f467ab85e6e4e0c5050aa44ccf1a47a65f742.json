@@ -73,24 +73,49 @@
  "body_excerpt": "This brings AMD TDM descriptor store/scatter pipelining to parity with\nthe NVIDIA side. It mirrors `pipelineTMAStores`\n(`lib/Dialect/TritonGPU/Transforms/Pipeliner/TMAStoresPipeline.cpp`).\nThe gist of change is instead of lowering each in-loop descriptor\nstore/scatter to a blocking `local_store -> async TDM write ->\nwait(num=0)` sequence, the LDS buffer is software-pipelined across\niterations so the outgoing async write can overlap the next iteration's\ncompute.\n\n  ### Main changes\n\n- Token-carrying TDM ops. The async TDM write ops now produce an async\ntoken, and async_tdm_wait consumes tokens\n- New pipelineTDMStores pass. For each descriptor store/scatter\nsurviving in a loop body:\n- Hoist the LDS allocation out of the loop (one alloc per distinct src\nshape/dtype).\n- Thread a loop-carried token per store: each iteration waits on the\nprevious iteration's token before reusing the LDS buffer\n- Seed initial tokens before the loop and emit a drain wait after the\nloop to retire the final in-flight writes\n\nThe pass runs unconditionally over every loop and is a no-op when no\ndescriptor stores/scatters are present, so it is independent of the\nloop's pipeline-stage count.\n\n  ### Caveat\n\nThis ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Pipeline TDM descriptor stores and scatters in loops",
+  "base": "main",
+  "merge_commit_sha": "682f467ab85e6e4e0c5050aa44ccf1a47a65f742",
   "labels": [],
+  "body": "This brings AMD TDM descriptor store/scatter pipelining to parity with the NVIDIA side. It mirrors `pipelineTMAStores` (`lib/Dialect/TritonGPU/Transforms/Pipeliner/TMAStoresPipeline.cpp`). The gist of change is instead of lowering each in-loop descriptor store/scatter to a blocking `local_store -> async TDM write -> wait(num=0)` sequence, the LDS buffer is software-pipelined across iterations so the outgoing async write can overlap the next iteration's compute.\r\n\r\n  ### Main changes\r\n\r\n  - Token-carrying TDM ops. The async TDM write ops now produce an async token, and async_tdm_wait consumes tokens\r\n  - New pipelineTDMStores pass. For each descriptor store/scatter surviving in a loop body:\r\n    - Hoist the LDS allocation out of the loop (one alloc per distinct src shape/dtype).\r\n    - Thread a loop-carried token per store: each iteration waits on the previous iteration's token before reusing the LDS buffer\r\n    - Seed initial tokens before the loop and emit a drain wait after the loop to retire the final in-flight writes\r\n\r\nThe pass runs unconditionally over every loop and is a no-op when no descriptor stores/scatters are present, so it is independent of the loop's pipeline-stage count.\r\n\r\n  ### Caveat\r\n\r\nThis restructures the IR for pipelining, but it does not yet yield true store/compute overlap on current hardware. TDM loads and stores share a single hardware counter: `s_wait_tensorcnt`, and same-warp TDM ops complete in issue order. Because store and load completion cannot be distinguished on that one counter.\r\n\r\nThe PR is still worthwhile as a baseline: it establishes the token-threaded pipeline structure and brings the pass to parity with the NVIDIA flow. Making TDM stores truly overlap is a follow-up work.\r\n\r\nCC: @antiagainst @AlexAUT, already passed review in a downstream fork",
   "body_excerpt": "This brings AMD TDM descriptor store/scatter pipelining to parity with the NVIDIA side. It mirrors `pipelineTMAStores` (`lib/Dialect/TritonGPU/Transforms/Pipeliner/TMAStoresPipeline.cpp`). The gist of change is instead of lowering each in-loop descriptor store/scatter to a blocking `local_store -> async TDM write -> wait(num=0)` sequence, the LDS buffer is software-pipelined across iterations so the outgoing async write can overlap the next iteration's compute.\r\n\r\n  ### Main changes\r\n\r\n  - Token-carrying TDM ops. The async TDM write ops now produce an async token, and async_tdm_wait consumes tokens\r\n  - New pipelineTDMStores pass. For each descriptor store/scatter surviving in a loop body:\r\n    - Hoist the LDS allocation out of the loop (one alloc per distinct src shape/dtype).\r\n    - Thread a loop-carried token per store: each iteration waits on the previous iteration's token before reusing the LDS buffer\r\n    - Seed initial tokens before the loop and emit a drain wait after the loop to retire the final in-flight writes\r\n\r\nThe pass runs unconditionally over every loop and is a no-op when no descriptor stores/scatters are present, so it is independent of the loop's pipeline-stage count.\r\n\r\n  ### Caveat\r\n\r\nThis restructures the IR for pipelining, but it does not yet yield true store/compute overlap on current hardware. TDM loads and stores share a single hardware counter: `s_wait_tensorcnt`, and same-warp TDM ops complete in issue order. Because store and load completion canno",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Software-pipeline TDM descriptor stores and scatters in loops on AMD to match NVIDIA TMA store pipelining.",
-  "category": "improvement",
+  "intent": "Software-pipelines AMD TDM descriptor stores and scatters in loops, mirroring the NVIDIA TMA store pipeline for performance parity.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd"
+   "third_party/amd",
+   "python/test",
+   "test"
   ],
   "touched_interfaces": [
    "TDMStoresPipeline"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0017",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "为 AMD TDM descriptor store/scatter 增加循环内软件流水，对标 NVIDIA 的 pipelineTMAStores。",
+  "changes": [
+   "让 async TDM write op 产生 TTG_AsyncToken 结果，由 async_tdm_wait 消费 token。",
+   "新增 pipelineTDMStores pass（TDMStoresPipeline.cpp）：将 LDS 分配提升出循环、按 store 线程化 loop-carried token，并在循环前后播种和排空 token。",
+   "在 Pipeline.cpp 中对所有循环无条件运行该 pass，并接入 CMakeLists。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

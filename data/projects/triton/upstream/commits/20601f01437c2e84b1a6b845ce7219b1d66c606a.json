@@ -43,24 +43,44 @@
  "body_excerpt": "These flags are currently missing and default to true. When a user\nsupplied flag is false, it can lead to a crash.\n\nReproducer:\n\n```python\n@triton.jit\ndef fp4_matmul(A, B, BS, C):\n    a  = tl.load(A  + tl.arange(0, 128)[:, None] * 32 + tl.arange(0, 32)[None, :])\n    b  = tl.load(B  + tl.arange(0, 32)[:, None]  * 64 + tl.arange(0, 64)[None, :])\n    bs = tl.load(BS + tl.arange(0, 128)[:, None])\n    # a dot with (lhs unscaled, rhs scaled) is transposed to (lhs scaled, rhs unscaled)\n    # in AccelerateMatmul \n    c = tl.dot_scaled(a, None, \"bf16\", b, bs, \"e2m1\", rhs_k_pack=False)\n    tl.store(C + tl.arange(0, 128)[:, None] * 128 + tl.arange(0, 128)[None, :], c)\n\n# LLVM ERROR: scale factor must be 16 or 32. Got 64\n# error: Failures have been detected while processing an MLIR pass pipeline\n# note: Pipeline failed while executing [`TritonGPUAccelerateMatmul` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`\n# RuntimeError: PassManager::run failed\n```",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AccelerateMatmul] Forward lhs/rhs_k_pack flags when transposing a scaled dot",
+  "base": "main",
+  "merge_commit_sha": "20601f01437c2e84b1a6b845ce7219b1d66c606a",
   "labels": [],
+  "body": "These flags are currently missing and default to true. When a user supplied flag is false, it can lead to a crash.\r\n\r\nReproducer:\r\n\r\n```python\r\n@triton.jit\r\ndef fp4_matmul(A, B, BS, C):\r\n    a  = tl.load(A  + tl.arange(0, 128)[:, None] * 32 + tl.arange(0, 32)[None, :])\r\n    b  = tl.load(B  + tl.arange(0, 32)[:, None]  * 64 + tl.arange(0, 64)[None, :])\r\n    bs = tl.load(BS + tl.arange(0, 128)[:, None])\r\n    # a dot with (lhs unscaled, rhs scaled) is transposed to (lhs scaled, rhs unscaled)\r\n    # in AccelerateMatmul \r\n    c = tl.dot_scaled(a, None, \"bf16\", b, bs, \"e2m1\", rhs_k_pack=False)\r\n    tl.store(C + tl.arange(0, 128)[:, None] * 128 + tl.arange(0, 128)[None, :], c)\r\n\r\n# LLVM ERROR: scale factor must be 16 or 32. Got 64\r\n# error: Failures have been detected while processing an MLIR pass pipeline\r\n# note: Pipeline failed while executing [`TritonGPUAccelerateMatmul` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`\r\n# RuntimeError: PassManager::run failed\r\n```",
   "body_excerpt": "These flags are currently missing and default to true. When a user supplied flag is false, it can lead to a crash.\r\n\r\nReproducer:\r\n\r\n```python\r\n@triton.jit\r\ndef fp4_matmul(A, B, BS, C):\r\n    a  = tl.load(A  + tl.arange(0, 128)[:, None] * 32 + tl.arange(0, 32)[None, :])\r\n    b  = tl.load(B  + tl.arange(0, 32)[:, None]  * 64 + tl.arange(0, 64)[None, :])\r\n    bs = tl.load(BS + tl.arange(0, 128)[:, None])\r\n    # a dot with (lhs unscaled, rhs scaled) is transposed to (lhs scaled, rhs unscaled)\r\n    # in AccelerateMatmul \r\n    c = tl.dot_scaled(a, None, \"bf16\", b, bs, \"e2m1\", rhs_k_pack=False)\r\n    tl.store(C + tl.arange(0, 128)[:, None] * 128 + tl.arange(0, 128)[None, :], c)\r\n\r\n# LLVM ERROR: scale factor must be 16 or 32. Got 64\r\n# error: Failures have been detected while processing an MLIR pass pipeline\r\n# note: Pipeline failed while executing [`TritonGPUAccelerateMatmul` on 'builtin.module' operation]: reproducer generated at `std::errs, please share the reproducer above with Triton project.`\r\n# RuntimeError: PassManager::run failed\r\n```",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Propagate lhs_k_pack and rhs_k_pack flags to the transposed scaled dot so user-supplied false flags don't crash.",
-  "category": "hardware_specific",
+  "intent": "Forward user-supplied lhs/rhs_k_pack flags when transposing scaled dots in AccelerateMatmul to avoid crashes when flags are false.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonGPU/Transforms"
+   "lib/Dialect/TritonGPU"
   ],
-  "touched_interfaces": [
-   "AccelerateMatmul scaled dot transposition"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0021",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0017",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:44Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 AccelerateMatmul 中 dot_scaled 转置时丢失 lhs_k_pack/rhs_k_pack 标志导致编译崩溃的问题，改动在 lib/Dialect/TritonGPU/Transforms/AccelerateMatmul.cpp。",
+  "changes": [
+   "在 AccelerateMatmul.cpp 转置 dotOp 重建时把 lhs_k_pack/rhs_k_pack 标志一并传递给新的 dot op",
+   "新增 test_matmul.py 与 accelerate-matmul.mlir 回归测试覆盖该崩溃场景"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

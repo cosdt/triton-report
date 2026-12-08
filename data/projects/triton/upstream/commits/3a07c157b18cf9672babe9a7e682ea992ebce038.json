@@ -37,28 +37,52 @@
  "body_excerpt": "Fixes #11073.\n\n`CodeGenerator.visit_ListComp` bound each iteration value by reading\n`comp.target.id`, which only works for a single-name target. A\ncomprehension\nsuch as:\n\n```python\n[a + b for a, b in ((1, 2), (3, 4))]\n```\n\ntherefore failed during AST lowering instead of unpacking each tuple.\n\nThis moves assignment-target validation into a shared `CodeGenerator`\nmethod\nand routes tuple comprehension targets through the existing recursive\n`assignTarget` path. The two callers share structure validation but\nretain\ntheir required leaf behavior:\n\n```text\nordinary assignment ─┐\n                     ├─ validate tuple shape/arity/starred targets ─┬─ sanitize assignment leaves\ntuple comprehension ─┘                                             └─ preserve constexpr leaves\n                                                                       │\n                                                                       └─ recursively bind names\n```\n\nPreserving comprehension leaves matters because converting them to\ntensors\nwould make a constexpr comprehension fail later `tl.static_assert`\nchecks.\nScalar iteration items now produce a controlled `cannot unpack`\ndiagnostic\ninstead of an internal `.val",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Support tuple targets in list comprehensions",
+  "base": "main",
+  "merge_commit_sha": "3a07c157b18cf9672babe9a7e682ea992ebce038",
   "labels": [],
+  "body": "Fixes #11073.\n\n`CodeGenerator.visit_ListComp` bound each iteration value by reading\n`comp.target.id`, which only works for a single-name target. A comprehension\nsuch as:\n\n```python\n[a + b for a, b in ((1, 2), (3, 4))]\n```\n\ntherefore failed during AST lowering instead of unpacking each tuple.\n\nThis moves assignment-target validation into a shared `CodeGenerator` method\nand routes tuple comprehension targets through the existing recursive\n`assignTarget` path. The two callers share structure validation but retain\ntheir required leaf behavior:\n\n```text\nordinary assignment ─┐\n                     ├─ validate tuple shape/arity/starred targets ─┬─ sanitize assignment leaves\ntuple comprehension ─┘                                             └─ preserve constexpr leaves\n                                                                       │\n                                                                       └─ recursively bind names\n```\n\nPreserving comprehension leaves matters because converting them to tensors\nwould make a constexpr comprehension fail later `tl.static_assert` checks.\nScalar iteration items now produce a controlled `cannot unpack` diagnostic\ninstead of an internal `.values` attribute error.\n\nParser-only regression tests cover simple and nested tuple targets, arity\nmismatch, scalar items, starred targets, and the existing ordinary tuple\nassignment diagnostics.\n\nThis change is behaviorally distinct from #11023, which addresses\ncomprehension scope restoration, but it touches the same lowering and should\nbe rebased or coordinated with that PR.\n\n## Regression proof\n\nThe pre-fix visitor reads `comp.target.id`; that path is unchanged at this\nbranch's base `56f47b51df09`. A tuple target therefore fails before binding\neither name:\n\n```text\nAttributeError: 'Tuple' object has no attribute 'id'\n```\n\nA scalar iteration item also falls through to an internal `.values` attribute\nerror rather than an unpacking diagnostic. With this change, simple and nested\ntuple targets retain constexpr leaves and evaluate to the asserted values;\narity, scalar-item, and starred-target cases reach controlled compilation\ndiagnostics.\n\n## Test plan\n\n```text\npython3 -m pytest -s --tb=short \\\n  python/test/unit/language/test_frontend.py \\\n  -k 'list_comprehension_tuple_target or tuple_assignment'\n\n11 passed, 63 deselected\n```\n\n# New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n",
   "body_excerpt": "Fixes #11073.\n\n`CodeGenerator.visit_ListComp` bound each iteration value by reading\n`comp.target.id`, which only works for a single-name target. A comprehension\nsuch as:\n\n```python\n[a + b for a, b in ((1, 2), (3, 4))]\n```\n\ntherefore failed during AST lowering instead of unpacking each tuple.\n\nThis moves assignment-target validation into a shared `CodeGenerator` method\nand routes tuple comprehension targets through the existing recursive\n`assignTarget` path. The two callers share structure validation but retain\ntheir required leaf behavior:\n\n```text\nordinary assignment ─┐\n                     ├─ validate tuple shape/arity/starred targets ─┬─ sanitize assignment leaves\ntuple comprehension ─┘                                             └─ preserve constexpr leaves\n                                                                       │\n                                                                       └─ recursively bind names\n```\n\nPreserving comprehension leaves matters because converting them to tensors\nwould make a constexpr comprehension fail later `tl.static_assert` checks.\nScalar iteration items now produce a controlled `cannot unpack` diagnostic\ninstead of an internal `.values` attribute error.\n\nParser-only regression tests cover simple and nested tuple targets, arity\nmismatch, scalar items, starred targets, and the existing ordinary tuple\nassignment diagnostics.\n\nThis change is behaviorally distinct from #11023, which addresses\ncomprehension scope restoration, but it",
   "linked_issues": [
    11023,
    11073
-  ]
+  ],
+  "closing_issues": [
+   11073
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Support tuple targets in list comprehensions in the AST frontend by sharing assignment-target handling.",
-  "category": "new_feature",
+  "intent": "Support tuple targets in list comprehensions by generalizing target handling in the AST code generator.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
    "python/triton/compiler"
   ],
   "touched_interfaces": [
-   "CodeGenerator.visit_ListComp",
-   "CodeGenerator assignment target handling"
+   "CodeGenerator.visit_ListComp"
   ],
   "skip_reason": null,
-  "ascend_relevance": "likely"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0029",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:44Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 CodeGenerator.visit_ListComp 只读取 comp.target.id 的问题，使列表推导式支持元组解包目标。",
+  "changes": [
+   "在 code_generator.py 中新增 CodeGenerator._sanitize_target_value 方法，统一普通赋值与推导式目标的校验",
+   "visit_ListComp 对 ast.Tuple 目标改走递归的 assignTarget 路径，并保留 constexpr 叶子",
+   "对标量迭代项产生受控的 cannot unpack 诊断，替代原来的内部属性错误"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,26 +37,47 @@
  "body_excerpt": "Triton LICM still occurs even through `tl.range(..., disable_licm=True)`\nis used. The frontend records this option in the loop's\nllvm.loop_annotation, but Triton's LICM pass previously ignored the\nsetting and hoisted invariant operations out of the loop.\n\nThe issue can be reproduced with:\n```\nimport triton\nimport triton.language as tl\nfrom triton.runtime import MockTensor\n\n\n@triton.jit\ndef kernel(output, n, a, b):\n    product = 0\n    for _ in tl.range(0, n, disable_licm=True):\n        product += a * b\n    tl.store(output, product)\n\n\ncompiled = kernel.warmup(MockTensor(tl.int32), 10, 3, 4, grid=(1, ))\nprint(compiled.asm[\"ttgir\"])\n```\n\nBefore this commit, a * b is hoisted outside the loop:\n```\n%invariant = arith.muli %a, %b\n%result = scf.for ... {\n  %next = arith.addi %acc, %invariant\n}\n```\nAfter this commit, the multiplication remains inside the loop as\nrequested:\n```\n%result = scf.for ... {\n  %invariant = arith.muli %a, %b\n  %next = arith.addi %acc, %invariant\n}\n```\nLoops without disable_licm=True retain the existing LICM behavior. A\nminimal scf.for regression test is included.\n\n\n<!---\nThe core Triton is a small number of people, and we receive many PRs\n(thank\nyou!).  To help us re",
  "pr_meta": {
   "is_pr": true,
+  "title": "[OPTIMIZER] Respect disable_licm in Triton LICM",
+  "base": "main",
+  "merge_commit_sha": "801136e0e90fbd0ace918963b48da64a13554d8e",
   "labels": [],
+  "body": "Triton LICM still occurs even through `tl.range(..., disable_licm=True)` is used. The frontend records this option in the loop's llvm.loop_annotation, but Triton's LICM pass previously ignored the setting and hoisted invariant operations out of the loop.\r\n\r\nThe issue can be reproduced with:\r\n```\r\nimport triton\r\nimport triton.language as tl\r\nfrom triton.runtime import MockTensor\r\n\r\n\r\n@triton.jit\r\ndef kernel(output, n, a, b):\r\n    product = 0\r\n    for _ in tl.range(0, n, disable_licm=True):\r\n        product += a * b\r\n    tl.store(output, product)\r\n\r\n\r\ncompiled = kernel.warmup(MockTensor(tl.int32), 10, 3, 4, grid=(1, ))\r\nprint(compiled.asm[\"ttgir\"])\r\n```\r\n\r\nBefore this commit, a * b is hoisted outside the loop:\r\n```\r\n%invariant = arith.muli %a, %b\r\n%result = scf.for ... {\r\n  %next = arith.addi %acc, %invariant\r\n}\r\n```\r\nAfter this commit, the multiplication remains inside the loop as requested:\r\n```\r\n%result = scf.for ... {\r\n  %invariant = arith.muli %a, %b\r\n  %next = arith.addi %acc, %invariant\r\n}\r\n```\r\nLoops without disable_licm=True retain the existing LICM behavior. A minimal scf.for regression test is included.\r\n\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
   "body_excerpt": "Triton LICM still occurs even through `tl.range(..., disable_licm=True)` is used. The frontend records this option in the loop's llvm.loop_annotation, but Triton's LICM pass previously ignored the setting and hoisted invariant operations out of the loop.\r\n\r\nThe issue can be reproduced with:\r\n```\r\nimport triton\r\nimport triton.language as tl\r\nfrom triton.runtime import MockTensor\r\n\r\n\r\n@triton.jit\r\ndef kernel(output, n, a, b):\r\n    product = 0\r\n    for _ in tl.range(0, n, disable_licm=True):\r\n        product += a * b\r\n    tl.store(output, product)\r\n\r\n\r\ncompiled = kernel.warmup(MockTensor(tl.int32), 10, 3, 4, grid=(1, ))\r\nprint(compiled.asm[\"ttgir\"])\r\n```\r\n\r\nBefore this commit, a * b is hoisted outside the loop:\r\n```\r\n%invariant = arith.muli %a, %b\r\n%result = scf.for ... {\r\n  %next = arith.addi %acc, %invariant\r\n}\r\n```\r\nAfter this commit, the multiplication remains inside the loop as requested:\r\n```\r\n%result = scf.for ... {\r\n  %invariant = arith.muli %a, %b\r\n  %next = arith.addi %acc, %invariant\r\n}\r\n```\r\nLoops without disable_licm=True retain the existing LICM behavior. A minimal scf.for regression test is included.\r\n\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and repla",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Make Triton's LICM pass honor the disable_licm loop annotation emitted by tl.range.",
-  "category": "improvement",
+  "intent": "Makes Triton's LICM pass respect tl.range(..., disable_licm=True) instead of hoisting invariant ops anyway.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib",
-   "test"
+   "lib/Dialect/Triton"
   ],
   "touched_interfaces": [
-   "LoopInvariantCodeMotion pass",
-   "tl.range disable_licm annotation"
+   "LoopInvariantCodeMotion"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
- "feature_id": "other-optimizer",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:23Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "让 Triton 的 LICM pass 尊重 tl.range 的 disable_licm 选项，避免把循环不变操作提升出循环。",
+  "changes": [
+   "在 LoopInvariantCodeMotion.cpp 中新增 isLICMDisabled(LoopLikeOpInterface)，读取循环的 LLVM::LoopAnnotationAttr 中 licm.disable 标记",
+   "LICM 对标记了 disable_licm 的循环跳过不变量外提",
+   "新增 test/Triton/loop-invariant-code-motion.mlir 回归测试"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

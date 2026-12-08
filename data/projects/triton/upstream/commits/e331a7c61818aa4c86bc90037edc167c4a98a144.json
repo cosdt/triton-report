@@ -37,26 +37,48 @@
  "body_excerpt": "## Summary\n\nFixes #10919.\n\n`int1 + int1` produced different results in the interpreter and on the\nGPU:\n\n- **GPU:** `int1` is a 1-bit integer, so `arith.addi` wraps mod 2 and\n`True + True == 0`.\n- **Interpreter:** `binary_op` ran numpy bool arithmetic, which is\nlogical/saturating (`True + True == True == 1`), so it disagreed with\nthe GPU.\n\nAs noted by @peterbell10 in the issue, `0` is the intended result (int1\nshould wrap like any other integer type), so the interpreter is the side\nto change; the GPU path is unchanged.\n\nThis also fixes a related interpreter crash: `int1 - int1` previously\nraised `TypeError: numpy boolean subtract ... is not supported`, since\nnumpy rejects bool subtraction. It now wraps correctly (matching the\nGPU).\n\n## Change\n\nIn `InterpreterBuilder.binary_op`, when the operand type is `int1`,\ncompute the op in a wider integer domain (`int8`) and truncate back to\none bit (`& 1`). This matches the GPU's 1-bit wraparound. Ops whose int1\nresults are already in `{0, 1}` (mul, and, or, xor, min, max,\ncomparisons) are unaffected.\n\n## Test\n\n`test_int1_bin_op_wraparound` in `test_core.py` runs `int1 +/- int1` and\nasserts mod-2 wraparound. Marked `@pytest.mark.interpreter` s",
  "pr_meta": {
   "is_pr": true,
+  "title": "[INTERPRETER] Make int1 add/sub wrap around like the GPU",
+  "base": "main",
+  "merge_commit_sha": "e331a7c61818aa4c86bc90037edc167c4a98a144",
   "labels": [],
+  "body": "## Summary\n\nFixes #10919.\n\n`int1 + int1` produced different results in the interpreter and on the GPU:\n\n- **GPU:** `int1` is a 1-bit integer, so `arith.addi` wraps mod 2 and `True + True == 0`.\n- **Interpreter:** `binary_op` ran numpy bool arithmetic, which is logical/saturating (`True + True == True == 1`), so it disagreed with the GPU.\n\nAs noted by @peterbell10 in the issue, `0` is the intended result (int1 should wrap like any other integer type), so the interpreter is the side to change; the GPU path is unchanged.\n\nThis also fixes a related interpreter crash: `int1 - int1` previously raised `TypeError: numpy boolean subtract ... is not supported`, since numpy rejects bool subtraction. It now wraps correctly (matching the GPU).\n\n## Change\n\nIn `InterpreterBuilder.binary_op`, when the operand type is `int1`, compute the op in a wider integer domain (`int8`) and truncate back to one bit (`& 1`). This matches the GPU's 1-bit wraparound. Ops whose int1 results are already in `{0, 1}` (mul, and, or, xor, min, max, comparisons) are unaffected.\n\n## Test\n\n`test_int1_bin_op_wraparound` in `test_core.py` runs `int1 +/- int1` and asserts mod-2 wraparound. Marked `@pytest.mark.interpreter` so it runs on both the GPU and interpreter paths, pinning them together.",
   "body_excerpt": "## Summary\n\nFixes #10919.\n\n`int1 + int1` produced different results in the interpreter and on the GPU:\n\n- **GPU:** `int1` is a 1-bit integer, so `arith.addi` wraps mod 2 and `True + True == 0`.\n- **Interpreter:** `binary_op` ran numpy bool arithmetic, which is logical/saturating (`True + True == True == 1`), so it disagreed with the GPU.\n\nAs noted by @peterbell10 in the issue, `0` is the intended result (int1 should wrap like any other integer type), so the interpreter is the side to change; the GPU path is unchanged.\n\nThis also fixes a related interpreter crash: `int1 - int1` previously raised `TypeError: numpy boolean subtract ... is not supported`, since numpy rejects bool subtraction. It now wraps correctly (matching the GPU).\n\n## Change\n\nIn `InterpreterBuilder.binary_op`, when the operand type is `int1`, compute the op in a wider integer domain (`int8`) and truncate back to one bit (`& 1`). This matches the GPU's 1-bit wraparound. Ops whose int1 results are already in `{0, 1}` (mul, and, or, xor, min, max, comparisons) are unaffected.\n\n## Test\n\n`test_int1_bin_op_wraparound` in `test_core.py` runs `int1 +/- int1` and asserts mod-2 wraparound. Marked `@pytest.mark.interpreter` so it runs on both the GPU and interpreter paths, pinning them together.",
   "linked_issues": [
    10919
-  ]
+  ],
+  "closing_issues": [
+   10919
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Makes int1 add/sub in the interpreter wrap around modulo 2 to match GPU behavior.",
-  "category": "improvement",
+  "intent": "Make the interpreter's int1 add/sub wrap mod 2 like GPU arithmetic instead of using numpy bool semantics.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton/runtime"
   ],
-  "touched_interfaces": [
-   "interpreter"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0032",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0043",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:32Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复解释器中 int1 加减法与 GPU 语义不一致的问题，使 int1 运算像 GPU 一样按 mod 2 回绕，并修复 numpy bool 减法抛异常的问题。",
+  "changes": [
+   "在 InterpreterBuilder.binary_op 中，当两个操作数都是 np.bool_ 时先转为 int8 计算再 & 1 截断回 bool。",
+   "在 test_core.py 中新增 test_int1_bin_op_wraparound 测试，标记 @pytest.mark.interpreter 以同时覆盖 GPU 与解释器路径。"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

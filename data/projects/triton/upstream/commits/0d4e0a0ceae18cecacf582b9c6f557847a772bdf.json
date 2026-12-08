@@ -49,23 +49,46 @@
  "body_excerpt": "libtriton_amd_codegen is configured independently of the LLVM it links,\nso\nnothing makes their NDEBUG settings agree. LLVM's public headers gate\ndata\nmembers on NDEBUG, so when the two disagree they lay out\nMCSchedClassDesc and\nScheduleDAG differently. LLVMABIGuard.h has the details.\n\nThey are already mismatched: llvm-build.yml builds this library Release\n(-DNDEBUG) against an LLVM configured -DLLVM_ENABLE_ASSERTIONS=ON.\n\nThis adds -UNDEBUG when the linked LLVM has assertions (-DNDEBUG when it\ndoes\nnot), plus a compile-time guard so the next mismatch is a build error\ninstead of\na runtime one.\n\nThis is latent today: amdgpu_codegen.cc never touches MCSchedClassDesc\nor\nScheduleDAG, so the wrong layout is never used. The generated AMDGCN is\nbyte-identical before and after, and compiling the file with -fno-inline\nshows\nno scheduling symbols at all. It stops being latent as soon as this\nlibrary\ncompiles a file that does use those types. The follow-up MIR work adds\none (https://github.com/triton-lang/triton/pull/12122), and\nwith today's flags it segfaults; -UNDEBUG is what fixes it.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Match the standalone code generator's NDEBUG to its LLVM's",
+  "base": "main",
+  "merge_commit_sha": "0d4e0a0ceae18cecacf582b9c6f557847a772bdf",
   "labels": [],
+  "body": "libtriton_amd_codegen is configured independently of the LLVM it links, so\r\nnothing makes their NDEBUG settings agree. LLVM's public headers gate data\r\nmembers on NDEBUG, so when the two disagree they lay out MCSchedClassDesc and\r\nScheduleDAG differently. LLVMABIGuard.h has the details.\r\n\r\nThey are already mismatched: llvm-build.yml builds this library Release\r\n(-DNDEBUG) against an LLVM configured -DLLVM_ENABLE_ASSERTIONS=ON.\r\n\r\nThis adds -UNDEBUG when the linked LLVM has assertions (-DNDEBUG when it does\r\nnot), plus a compile-time guard so the next mismatch is a build error instead of\r\na runtime one.\r\n\r\nThis is latent today: amdgpu_codegen.cc never touches MCSchedClassDesc or\r\nScheduleDAG, so the wrong layout is never used. The generated AMDGCN is\r\nbyte-identical before and after, and compiling the file with -fno-inline shows\r\nno scheduling symbols at all. It stops being latent as soon as this library\r\ncompiles a file that does use those types. The follow-up MIR work adds one (https://github.com/triton-lang/triton/pull/12122), and\r\nwith today's flags it segfaults; -UNDEBUG is what fixes it.\r\n\r\nNo measurable cost: 220 kernels compile in 26.4s with -UNDEBUG against\r\n27.4s/26.8s with -DNDEBUG. The codegen passes live in libLLVM*.a, which is\r\nalready built with assertions; only this library's own translation units change.",
   "body_excerpt": "libtriton_amd_codegen is configured independently of the LLVM it links, so\r\nnothing makes their NDEBUG settings agree. LLVM's public headers gate data\r\nmembers on NDEBUG, so when the two disagree they lay out MCSchedClassDesc and\r\nScheduleDAG differently. LLVMABIGuard.h has the details.\r\n\r\nThey are already mismatched: llvm-build.yml builds this library Release\r\n(-DNDEBUG) against an LLVM configured -DLLVM_ENABLE_ASSERTIONS=ON.\r\n\r\nThis adds -UNDEBUG when the linked LLVM has assertions (-DNDEBUG when it does\r\nnot), plus a compile-time guard so the next mismatch is a build error instead of\r\na runtime one.\r\n\r\nThis is latent today: amdgpu_codegen.cc never touches MCSchedClassDesc or\r\nScheduleDAG, so the wrong layout is never used. The generated AMDGCN is\r\nbyte-identical before and after, and compiling the file with -fno-inline shows\r\nno scheduling symbols at all. It stops being latent as soon as this library\r\ncompiles a file that does use those types. The follow-up MIR work adds one (https://github.com/triton-lang/triton/pull/12122), and\r\nwith today's flags it segfaults; -UNDEBUG is what fixes it.\r\n\r\nNo measurable cost: 220 kernels compile in 26.4s with -UNDEBUG against\r\n27.4s/26.8s with -DNDEBUG. The codegen passes live in libLLVM*.a, which is\r\nalready built with assertions; only this library's own translation units change.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Ensures the standalone AMD codegen library's NDEBUG setting matches its LLVM build so ABI-sensitive LLVM structures layout identically.",
-  "category": "infra_docs_tests",
+  "intent": "Ensures the standalone AMD codegen library's NDEBUG setting matches its LLVM's to avoid ABI mismatches in LLVM data structures.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd",
    "cmake"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0006",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:24Z"
+ "phase1_at": "2026-12-06T10:49:48Z",
+ "card": {
+  "summary": "让独立代码生成库 libtriton_amd_codegen 的 NDEBUG 设置与其链接的 LLVM 保持一致，避免 LLVM 头文件中按 NDEBUG 门控的数据成员导致 MCSchedClassDesc / ScheduleDAG 对象布局不一致。",
+  "changes": [
+   "在 third_party/amd/backend/codegen/CMakeLists.txt 中，当链接的 LLVM 启用断言时添加 -UNDEBUG（否则 -DNDEBUG），并更新 cmake/amd-llvm-build-info.json。",
+   "新增 LLVMABIGuard.h 编译期守卫，检测 NDEBUG 不匹配时报编译错误，并在 amdgpu_codegen.cc 中引入。"
+  ],
+  "layers": [
+   "amd",
+   "build"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,16 +37,27 @@
  "body_excerpt": "## Summary\n\n`TritonGPUOptimizeThreadLocality` miscompiles a reduction accumulator\nthat is also read inside the loop body (#11836). The collector walk in\n`OptimizeThreadLocality.cpp` gates on the reduce having one use and the\nupdate having one use, but never on the accumulator's region block\nargument. For a loop that reads the accumulator in its body, e.g.\nstoring a snapshot before the update, the rewrite re-homes the\naccumulator into a thread-local partial under the optimized view and\nonly merges the running value back after the loop, so every in-loop read\nobserves the partial state instead of the running value. The reported\nsymptom follows exactly: snapshots read zero, the final accumulator\nstays correct.\n\nThe fix adds one gate to the collector walk: the accumulator's region\niter arg must have exactly one use (the update), otherwise the reduce is\nskipped.\n\n## Test plan\n\nNew negative lit test `in_loop_accumulator_use` in\n`test/TritonGPU/optimize-locality.mlir`: a loop that stores the\naccumulator in its body before the update. Without the gate the pass\nrewrites the loop signature and emits the `efficient_layout` view ops\nthe checks reject; with the gate the loop, the in-loop store, ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[TritonGPU] Skip thread-locality rewrite when the accumulator is read in-loop",
+  "base": "main",
+  "merge_commit_sha": "591f849d6fdd47f26d1f544d0630e4171df89d38",
   "labels": [],
+  "body": "## Summary\n\n`TritonGPUOptimizeThreadLocality` miscompiles a reduction accumulator that is also read inside the loop body (#11836). The collector walk in `OptimizeThreadLocality.cpp` gates on the reduce having one use and the update having one use, but never on the accumulator's region block argument. For a loop that reads the accumulator in its body, e.g. storing a snapshot before the update, the rewrite re-homes the accumulator into a thread-local partial under the optimized view and only merges the running value back after the loop, so every in-loop read observes the partial state instead of the running value. The reported symptom follows exactly: snapshots read zero, the final accumulator stays correct.\n\nThe fix adds one gate to the collector walk: the accumulator's region iter arg must have exactly one use (the update), otherwise the reduce is skipped.\n\n## Test plan\n\nNew negative lit test `in_loop_accumulator_use` in `test/TritonGPU/optimize-locality.mlir`: a loop that stores the accumulator in its body before the update. Without the gate the pass rewrites the loop signature and emits the `efficient_layout` view ops the checks reject; with the gate the loop, the in-loop store, and the original update survive unchanged.\n\nVerification scope, stated honestly: the mechanism above is established by reading the walk and the rewrite on current main, and the reporter's Python reproducer maps to every accepted gate (innermost axis, load operands, one-use reduce, one-use update feeding `scf.yield`, constant init). I did not execute the lit test locally: this checkout has no `triton-opt` build and producing one needs the full in-tree LLVM build, which is disproportionate for a one-line gate; the lit run is left to CI. No GPU was used at any point.\n\nCloses #11836\n",
   "body_excerpt": "## Summary\n\n`TritonGPUOptimizeThreadLocality` miscompiles a reduction accumulator that is also read inside the loop body (#11836). The collector walk in `OptimizeThreadLocality.cpp` gates on the reduce having one use and the update having one use, but never on the accumulator's region block argument. For a loop that reads the accumulator in its body, e.g. storing a snapshot before the update, the rewrite re-homes the accumulator into a thread-local partial under the optimized view and only merges the running value back after the loop, so every in-loop read observes the partial state instead of the running value. The reported symptom follows exactly: snapshots read zero, the final accumulator stays correct.\n\nThe fix adds one gate to the collector walk: the accumulator's region iter arg must have exactly one use (the update), otherwise the reduce is skipped.\n\n## Test plan\n\nNew negative lit test `in_loop_accumulator_use` in `test/TritonGPU/optimize-locality.mlir`: a loop that stores the accumulator in its body before the update. Without the gate the pass rewrites the loop signature and emits the `efficient_layout` view ops the checks reject; with the gate the loop, the in-loop store, and the original update survive unchanged.\n\nVerification scope, stated honestly: the mechanism above is established by reading the walk and the rewrite on current main, and the reporter's Python reproducer maps to every accepted gate (innermost axis, load operands, one-use reduce, one-use update fee",
   "linked_issues": [
    11836
-  ]
+  ],
+  "closing_issues": [
+   11836
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Skip the OptimizeThreadLocality accumulator rewrite when the accumulator region argument is read inside the loop body, avoiding miscompilation.",
-  "category": "improvement",
+  "intent": "Skips the thread-locality rewrite when a reduction accumulator is read inside the loop body, fixing a miscompilation.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Dialect/TritonGPU"
   ],
@@ -54,9 +65,22 @@
    "OptimizeThreadLocality"
   ],
   "skip_reason": null,
-  "ascend_relevance": "likely"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0026",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:33Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 TritonGPUOptimizeThreadLocality 在循环体内读取 reduce 累加器时的误编译：当累加器对应的循环 iter arg 不止一个使用时跳过该 rewrite。",
+  "changes": [
+   "在 OptimizeThreadLocality.cpp 的收集遍历中新增条件：forOp 的 region iter arg 必须 hasOneUse，否则跳过该 reduce。",
+   "在 optimize-locality.mlir 中新增 in_loop_accumulator_use 负向 lit 测试，覆盖循环体内先存储累加器再更新的场景。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

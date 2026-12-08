@@ -73,29 +73,52 @@
  "body_excerpt": "The generic `ttg.warp_specialize` dispatcher gives each worker warp a\ncommand byte. When several logical partitions share a physical\nwarpgroup, their commands can send them to different copies of\n`setmaxnreg`. Even with the same register count, executing those copies\nhas undefined behavior. NVIDIA’s PTX ISA states:\n\n> “The same `setmaxnreg` instruction must be executed by all warps in a\nwarpgroup.” [PTX ISA —\n`setmaxnreg`](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#miscellaneous-instructions-setmaxnreg)\n\nFor example, consider a one-warp worker padded to a full warpgroup. Warp\n6 runs the worker body. Warps 4, 5, and 7 participate in synchronization\nas padding. The sketches show the register adjustments and completion\nbarrier for one work command.\n\n**Before**, warps 4–7 read command bytes `[1, 1, 0, 2]`. The disassembly\nshows two distinct instruction addresses for the decrease to 24\nregisters:\n```yaml\nif commands[warp_id - 4] == 0:\n    setmaxnreg.dec(24)          # warp 6, SASS PC 0x0620\n    worker_body()\n    cta_barrier()\n    setmaxnreg.inc(256)\nelse:\n    setmaxnreg.dec(24)          # warps 4, 5, 7, SASS PC 0x0790\n    cta_barrier()\n    setmaxnreg.inc(256)\n```\n",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Fix split `setmaxnreg` instructions in generic warp-specialize dispatch",
+  "base": "main",
+  "merge_commit_sha": "dddf5617b6c406f841d896bf32f14c1c95e064ab",
   "labels": [],
+  "body": "The generic `ttg.warp_specialize` dispatcher gives each worker warp a command byte. When several logical partitions share a physical warpgroup, their commands can send them to different copies of `setmaxnreg`. Even with the same register count, executing those copies has undefined behavior. NVIDIA’s PTX ISA states:\n\n> “The same `setmaxnreg` instruction must be executed by all warps in a warpgroup.” [PTX ISA — `setmaxnreg`](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#miscellaneous-instructions-setmaxnreg)\n\nFor example, consider a one-warp worker padded to a full warpgroup. Warp 6 runs the worker body. Warps 4, 5, and 7 participate in synchronization as padding. The sketches show the register adjustments and completion barrier for one work command.\n\n**Before**, warps 4–7 read command bytes `[1, 1, 0, 2]`. The disassembly shows two distinct instruction addresses for the decrease to 24 registers:\n```yaml\nif commands[warp_id - 4] == 0:\n    setmaxnreg.dec(24)          # warp 6, SASS PC 0x0620\n    worker_body()\n    cta_barrier()\n    setmaxnreg.inc(256)\nelse:\n    setmaxnreg.dec(24)          # warps 4, 5, 7, SASS PC 0x0790\n    cta_barrier()\n    setmaxnreg.inc(256)\n```\n\n**After**, all four warps read the same command byte. They adjust the cap together, select their work by warp ID, and rejoin before restoring the cap:\n```yaml\nif commands[0] == WORK:\n    setmaxnreg.dec(24)          # warps 4–7, one instruction\n    if warp_id == 6:\n        worker_body()\n    cta_barrier()\n    setmaxnreg.inc(256)         # warps 4–7, one instruction\n```\n\nComplete worker warpgroups still dispatch directly from command to body. For `[4, 4]` with equal caps, the two groups can share the register adjustment and use their command bytes to select body A or B without a second warp-ID branch. Workers initialize their idle cap once before entering the command loop.\n",
   "body_excerpt": "The generic `ttg.warp_specialize` dispatcher gives each worker warp a command byte. When several logical partitions share a physical warpgroup, their commands can send them to different copies of `setmaxnreg`. Even with the same register count, executing those copies has undefined behavior. NVIDIA’s PTX ISA states:\n\n> “The same `setmaxnreg` instruction must be executed by all warps in a warpgroup.” [PTX ISA — `setmaxnreg`](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#miscellaneous-instructions-setmaxnreg)\n\nFor example, consider a one-warp worker padded to a full warpgroup. Warp 6 runs the worker body. Warps 4, 5, and 7 participate in synchronization as padding. The sketches show the register adjustments and completion barrier for one work command.\n\n**Before**, warps 4–7 read command bytes `[1, 1, 0, 2]`. The disassembly shows two distinct instruction addresses for the decrease to 24 registers:\n```yaml\nif commands[warp_id - 4] == 0:\n    setmaxnreg.dec(24)          # warp 6, SASS PC 0x0620\n    worker_body()\n    cta_barrier()\n    setmaxnreg.inc(256)\nelse:\n    setmaxnreg.dec(24)          # warps 4, 5, 7, SASS PC 0x0790\n    cta_barrier()\n    setmaxnreg.inc(256)\n```\n\n**After**, all four warps read the same command byte. They adjust the cap together, select their work by warp ID, and rejoin before restoring the cap:\n```yaml\nif commands[0] == WORK:\n    setmaxnreg.dec(24)          # warps 4–7, one instruction\n    if warp_id == 6:\n        worker_body()\n    cta_barr",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fix generic warp-specialize dispatcher so all warps in a warpgroup execute the same setmaxnreg instruction.",
-  "category": "hardware_specific",
+  "intent": "Fix split setmaxnreg in the generic warp-specialize dispatcher so all warps in a warpgroup execute the same instruction.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Conversion",
+   "lib/Conversion/TritonGPUToLLVM",
    "lib/Analysis",
-   "lib/Conversion",
-   "third_party/amd",
-   "third_party/nvidia"
+   "third_party/nvidia",
+   "third_party/amd"
   ],
   "touched_interfaces": [
-   "WarpSpecializeUtility",
-   "warp_specialize lowering"
+   "WarpSpecializeUtility"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "other-NVIDIA",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:17:44Z"
+ "phase1_at": "2026-12-06T10:51:34Z",
+ "card": {
+  "summary": "修复通用 ttg.warp_specialize 调度中同一 warpgroup 内不同 warp 执行不同 setmaxnreg 副本的未定义行为：让同一物理 warpgroup 的所有 warp 读取同一命令字节，一起调整寄存器上限，再按 warp ID 选择工作。重构 WarpSpecializeUtility 的回调接口，并适配 AMD/NVIDIA 后端。",
+  "changes": [
+   "将 WarpSpecializeCallbacks 中的 RegisterReallocPhase 阶段式回调改为 getWorkerRegisterCap、reallocWorkerRegisters、reallocDefaultRegisters 与 createAllBarrier 等函数回调，新增 warpsPerCommand",
+   "重写 lowerWorkerGroup：同一 warpgroup 内各 warp 共享命令字节，先统一执行 setmaxnreg 调整，按 warp ID 分支执行 worker body，汇合后恢复寄存器上限",
+   "调整 lib/Analysis/Allocation.cpp 与 third_party/nvidia 的 Allocation.cpp 中 scratch 大小计算，并更新 AMD/NVIDIA 的 ConvertWarpSpecializeToLLVM.cpp 与 lit 测试"
+  ],
+  "layers": [
+   "passes",
+   "nvidia",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

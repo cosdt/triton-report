@@ -49,27 +49,49 @@
  "body_excerpt": "For NVIDIA `any` and `all` reductions with at least 32 predicates per\nlane, use three interleaved accumulators. `ptxas` can fuse each\ncomparison into a chain update, and the three partials fit in one\n`PLOP3`.\n\n**Before** — GB300 `any(x == key)` packs partial results into a general\nregister and extracts them later.\n\n```asm\nISETP.NE.U32.AND P5, PT, R5, R0, PT;\nISETP.EQ.U32.OR  P5, PT, R4, R0.reuse, !P5;\n@P5 LOP3.LUT R2, R2, 0x1000000, RZ, 0xfc, !PT;       // set bit 24\n// ...\nLOP3.LUT P4, RZ, R2.reuse, 0x1000000, RZ, 0xc0, !PT; // extract bit 24\n```\n\n**After** — each compare updates a running predicate directly.\n\n```asm\nISETP.EQ.U32.OR P0, PT, R249, R0.reuse, P0;\nISETP.EQ.U32.OR P1, PT, R251, R0.reuse, P1;\nISETP.EQ.U32.OR P2, PT, R250, R0,       P2;\nPLOP3.LUT       P0, PT, P2, P0, P1, 0xfe, 0x0;       // P2 | P0 | P1\n```\n\nWith 256 values per lane, this repeated-fold microbenchmark went from\n**20.27 to 5.20 µs (−74.4%)**, with one `VOTE.ANY` per iteration in both\nversions.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Fold wide Boolean register reductions with three predicate chains",
+  "base": "main",
+  "merge_commit_sha": "e8dda3400e82957bf3408c8251619790c78d8d5c",
   "labels": [],
+  "body": "For NVIDIA `any` and `all` reductions, use three interleaved accumulators. `ptxas` can fuse each comparison into a chain update, and the three partials fit in one `PLOP3`.\r\n\r\n**Before** — GB300 `any(x == key)` packs partial results into a general register and extracts them later.\r\n\r\n```asm\r\nISETP.NE.U32.AND P5, PT, R5, R0, PT;\r\nISETP.EQ.U32.OR  P5, PT, R4, R0.reuse, !P5;\r\n@P5 LOP3.LUT R2, R2, 0x1000000, RZ, 0xfc, !PT;       // set bit 24\r\n// ...\r\nLOP3.LUT P4, RZ, R2.reuse, 0x1000000, RZ, 0xc0, !PT; // extract bit 24\r\n```\r\n\r\n**After** — each compare updates a running predicate directly.\r\n\r\n```asm\r\nISETP.EQ.U32.OR P0, PT, R249, R0.reuse, P0;\r\nISETP.EQ.U32.OR P1, PT, R251, R0.reuse, P1;\r\nISETP.EQ.U32.OR P2, PT, R250, R0,       P2;\r\nPLOP3.LUT       P0, PT, P2, P0, P1, 0xfe, 0x0;       // P2 | P0 | P1\r\n```\r\n\r\nWith 256 values per lane, this repeated-fold microbenchmark went from **20.27 to 5.20 µs (−74.4%)**, with one `VOTE.ANY` per iteration in both versions.",
   "body_excerpt": "For NVIDIA `any` and `all` reductions, use three interleaved accumulators. `ptxas` can fuse each comparison into a chain update, and the three partials fit in one `PLOP3`.\r\n\r\n**Before** — GB300 `any(x == key)` packs partial results into a general register and extracts them later.\r\n\r\n```asm\r\nISETP.NE.U32.AND P5, PT, R5, R0, PT;\r\nISETP.EQ.U32.OR  P5, PT, R4, R0.reuse, !P5;\r\n@P5 LOP3.LUT R2, R2, 0x1000000, RZ, 0xfc, !PT;       // set bit 24\r\n// ...\r\nLOP3.LUT P4, RZ, R2.reuse, 0x1000000, RZ, 0xc0, !PT; // extract bit 24\r\n```\r\n\r\n**After** — each compare updates a running predicate directly.\r\n\r\n```asm\r\nISETP.EQ.U32.OR P0, PT, R249, R0.reuse, P0;\r\nISETP.EQ.U32.OR P1, PT, R251, R0.reuse, P1;\r\nISETP.EQ.U32.OR P2, PT, R250, R0,       P2;\r\nPLOP3.LUT       P0, PT, P2, P0, P1, 0xfe, 0x0;       // P2 | P0 | P1\r\n```\r\n\r\nWith 256 values per lane, this repeated-fold microbenchmark went from **20.27 to 5.20 µs (−74.4%)**, with one `VOTE.ANY` per iteration in both versions.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Lowers wide NVIDIA boolean any/all reductions using three interleaved predicate chains to reduce SASS instructions.",
-  "category": "perf",
+  "intent": "Fold wide NVIDIA boolean reductions using three interleaved predicate accumulators for better PTX codegen.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Conversion/TritonGPUToLLVM",
    "lib/Conversion/TritonGPUToLLVM",
-   "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM"
+   "third_party/nvidia",
+   "include/triton"
   ],
   "touched_interfaces": [
-   "TargetInfoBase.reduce",
-   "ReduceOpToLLVM"
+   "TargetInfoBase"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0004",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:47Z"
+ "phase1_at": "2026-12-06T10:51:34Z",
+ "card": {
+  "summary": "NVIDIA 的 any/all 布尔归约改用三条交织的谓词累加链，让 ptxas 把比较折叠进链更新并用一条 PLOP3 合并，微基准提速约 74%。",
+  "changes": [
+   "在 TargetInfoBase 中新增虚函数 preferThreePredicateChains，NVIDIA TargetInfo 返回 true。",
+   "在 ReduceOpToLLVM.cpp 中检测纯布尔组合子（AndI/OrI/XOrI/Min/Max 等 i1），对该类归约用 3 个谓词链交替累加。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -140,32 +140,56 @@
  "body_excerpt": "Gluon TMA operations currently cannot express L2 eviction hints, and\ndescriptor-load rewrites discard their cache policy. Add the single\n`cache_policy` argument to `async_load`, `async_load_im2col`,\n`async_store`, `async_gather`, and `async_scatter`, including the\nBlackwell reexports.\n\nAll five APIs accept the existing generic or NVIDIA `CachePolicy`\nobjects, including `CachePolicy(l2=FractionalEvictionPolicy(...))`.\nOmission or `None` emits no hint; explicit detailed `evict_normal`\nremains a real L2 policy. There is no separate `eviction_policy`\nargument on the TMA frontend. Share the L2-only validation across the\nPython APIs and TMA IR operations: reject L1 policies, cache modifiers,\nand prefetch sizes, while retaining the existing volatile-load\nrejection.\n\nUse one optional `cachePolicy` IR attribute and the common\ndecoder/policy generator. Emit the 64-bit policy operand on every\nmessage, after im2col offsets and the multicast mask where present. Keep\nexisting no-policy C++ builder overloads. Forward load policies through\ndescriptor lowering, pipelining, NVWS, and Hopper warp specialization;\npreserve gather/scatter policies through layout conversion. Memory\neffects, fences, barri",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Gluon][NVIDIA] Support L2 cache policies on TMA transfers",
+  "base": "main",
+  "merge_commit_sha": "6c14a3d5e824fcab6e8c4f7ea137ccd839c87140",
   "labels": [],
+  "body": "Gluon TMA operations currently cannot express L2 eviction hints, and descriptor-load rewrites discard their cache policy. Add the single `cache_policy` argument to `async_load`, `async_load_im2col`, `async_store`, `async_gather`, and `async_scatter`, including the Blackwell reexports.\n\nAll five APIs accept the existing generic or NVIDIA `CachePolicy` objects, including `CachePolicy(l2=FractionalEvictionPolicy(...))`. Omission or `None` emits no hint; explicit detailed `evict_normal` remains a real L2 policy. There is no separate `eviction_policy` argument on the TMA frontend. Share the L2-only validation across the Python APIs and TMA IR operations: reject L1 policies, cache modifiers, and prefetch sizes, while retaining the existing volatile-load rejection.\n\nUse one optional `cachePolicy` IR attribute and the common decoder/policy generator. Emit the 64-bit policy operand on every message, after im2col offsets and the multicast mask where present. Keep existing no-policy C++ builder overloads. Forward load policies through descriptor lowering, pipelining, NVWS, and Hopper warp specialization; preserve gather/scatter policies through layout conversion. Memory effects, fences, barriers, and completion accounting are unchanged.\n\nThe obsolete TMA-load textual `cacheModifier`/`evictionPolicy` syntax is replaced by `cachePolicy`; generic IR with legacy `cache`/`evict` attributes diagnoses instead of silently dropping them.\n\n### Validation\n\nCompiler and GPU validation at 3b0560557d, before the Python-only removal of the separate `eviction_policy` argument:\n\n- Full lit suite: 302 passed, 2 unsupported.\n- Full Gluon frontend suite: 725 passed, 199 skipped.\n- Focused frontend/assembler tests: 193 passed, 15 unsupported architecture cases skipped. Covers SM90 loads/stores and SM100 gather/scatter through pinned PTXAS 12.9.86 / 13.4.59.\n- Focused GPU tests: 175 passed, covering rank 1/2/5, default/generic/NVIDIA policies, false predicates, im2col, multicast, and multi-CTA gather/store/scatter.\n- Repository pre-commit checks passed.\n\nThe subsequent Python-only API cleanup passed pre-commit and signature/call-site checks. The existing tests now pass policies through `cache_policy`; GPU tests were not rerun for that cleanup, and the compiler was not rebuilt.\n\nThe load implementation at d880253fcc also passed the upstream H100 and GB200 jobs. Those jobs will rerun for this extension.\n\nPerformance qualification at d880253fcc: a same-address hot/cold TMA microbenchmark passed exact copy/reduction checks. Across two runs, typed `evict_first` changed approximately 55.4 us to 51.8 us and 73.7 us to 70.3 us in its two configurations; identical-kernel controls differed by up to 1.4%. A separate 16-GB300 integration workload measured +4.95% and +4.94% latency when only TMA hints were removed (+4.94% combined), against +0.024% for the identical-kernel control. All 96 TMA-specific distributed correctness checks passed. These observations are workload-specific and do not establish performance gains for gather/store/scatter. The model and ablation instrumentation are excluded from this PR.\n\n",
   "body_excerpt": "Gluon TMA operations currently cannot express L2 eviction hints, and descriptor-load rewrites discard their cache policy. Add the single `cache_policy` argument to `async_load`, `async_load_im2col`, `async_store`, `async_gather`, and `async_scatter`, including the Blackwell reexports.\n\nAll five APIs accept the existing generic or NVIDIA `CachePolicy` objects, including `CachePolicy(l2=FractionalEvictionPolicy(...))`. Omission or `None` emits no hint; explicit detailed `evict_normal` remains a real L2 policy. There is no separate `eviction_policy` argument on the TMA frontend. Share the L2-only validation across the Python APIs and TMA IR operations: reject L1 policies, cache modifiers, and prefetch sizes, while retaining the existing volatile-load rejection.\n\nUse one optional `cachePolicy` IR attribute and the common decoder/policy generator. Emit the 64-bit policy operand on every message, after im2col offsets and the multicast mask where present. Keep existing no-policy C++ builder overloads. Forward load policies through descriptor lowering, pipelining, NVWS, and Hopper warp specialization; preserve gather/scatter policies through layout conversion. Memory effects, fences, barriers, and completion accounting are unchanged.\n\nThe obsolete TMA-load textual `cacheModifier`/`evictionPolicy` syntax is replaced by `cachePolicy`; generic IR with legacy `cache`/`evict` attributes diagnoses instead of silently dropping them.\n\n### Validation\n\nCompiler and GPU validation at 3b0560557d",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds L2 cache policy arguments to Gluon TMA async load/store/gather/scatter ops including Blackwell reexports.",
-  "category": "new_feature",
+  "intent": "Add a cache_policy argument to Gluon TMA async load/store/gather/scatter operations to express L2 eviction hints.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/TritonNvidiaGPU",
-   "lib/Dialect/TritonNvidiaGPU",
-   "python/triton/experimental/gluon",
-   "python/src"
+   "include/triton",
+   "lib",
+   "python/triton/experimental/gluon"
   ],
   "touched_interfaces": [
-   "Gluon async_load",
+   "async_load",
    "async_load_im2col",
    "async_store",
    "async_gather",
    "async_scatter",
-   "TMA ops IR"
+   "CachePolicy"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0015",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "为 Gluon TMA 操作（async_load、async_load_im2col、async_store、async_gather、async_scatter）支持 L2 cache policy，并在 IR 中统一用 cachePolicy 属性表示。",
+  "changes": [
+   "在 Gluon hopper/blackwell tma.py 中为五个 TMA API 新增 cache_policy 参数及 _tma_cache_policy 校验，仅接受含 L2 eviction policy 的 CachePolicy。",
+   "在 TritonNvidiaGPUOps.td 中为 TMA op 新增可选 cachePolicy 属性，并在 Ops.cpp 中新增 verifyTMACachePolicy 拒绝 L1 policy、cache modifier 与 prefetch size；替换旧的 cacheModifier/evictionPolicy 文本语法。",
+   "在 TMALowering.cpp、LoadStoreOpToLLVM.cpp（新增 createTMACachePolicy 并发射 64 位 policy 操作数）、LowerLoops.cpp、WSLowerMem.cpp、LowerAref.cpp 及 gluon_ir.cc 中透传 cachePolicy 属性。"
+  ],
+  "layers": [
+   "gluon",
+   "nvidia",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

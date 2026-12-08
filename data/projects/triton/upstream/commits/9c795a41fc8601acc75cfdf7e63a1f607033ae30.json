@@ -49,28 +49,48 @@
  "body_excerpt": "<!-- PR title: [FPSAN] Support clamp payload semantics -->\n`tl.clamp` lowers to `tt.clampf`, but FPSan did not rewrite that\noperation.\nBackend-specific floating-point clamp lowering therefore interpreted\nFPSan\ncarrier bit patterns as IEEE floating-point values. Carrier patterns\nthat\nhappen to encode NaNs could be propagated or canonicalized instead of\nbeing\nhandled as payloads.\n\nRewrite `tt.clampf` before target lowering as signed payload operations:\n\n```text\nminsi(maxsi(embed(x), embed(lo)), embed(hi))\n```\n\nThis matches the semantics already used by FPSan for `minimum`,\n`maximum`,\n`minnum`, and `maxnum`. Both `propagateNan` modes intentionally use the\nsame behavior because FPSan does not model IEEE NaN propagation or\nsigned-zero\nsemantics; every floating-point bit pattern is an ordinary payload.\n\nDoing the rewrite in the FPSan pass also makes clamp behavior\nindependent of\nlater target selection, including NVIDIA min/max lowering, Hopper's\nsymmetric\nclamp intrinsic, and AMD `fmed3`.\n\nThe tests cover:\n\n- both `propagateNan = none` and `propagateNan = all` at the IR level;\n- end-to-end `tl.clamp` payload semantics;\n- explicit quiet/signaling NaN carrier encodings;\n- signed-payload-or",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FPSAN] Support clamp payload semantics",
+  "base": "main",
+  "merge_commit_sha": "9c795a41fc8601acc75cfdf7e63a1f607033ae30",
   "labels": [],
+  "body": "<!-- PR title: [FPSAN] Support clamp payload semantics -->\n`tl.clamp` lowers to `tt.clampf`, but FPSan did not rewrite that operation.\nBackend-specific floating-point clamp lowering therefore interpreted FPSan\ncarrier bit patterns as IEEE floating-point values. Carrier patterns that\nhappen to encode NaNs could be propagated or canonicalized instead of being\nhandled as payloads.\n\nRewrite `tt.clampf` before target lowering as signed payload operations:\n\n```text\nminsi(maxsi(embed(x), embed(lo)), embed(hi))\n```\n\nThis matches the semantics already used by FPSan for `minimum`, `maximum`,\n`minnum`, and `maxnum`. Both `propagateNan` modes intentionally use the\nsame behavior because FPSan does not model IEEE NaN propagation or signed-zero\nsemantics; every floating-point bit pattern is an ordinary payload.\n\nDoing the rewrite in the FPSan pass also makes clamp behavior independent of\nlater target selection, including NVIDIA min/max lowering, Hopper's symmetric\nclamp intrinsic, and AMD `fmed3`.\n\nThe tests cover:\n\n- both `propagateNan = none` and `propagateNan = all` at the IR level;\n- end-to-end `tl.clamp` payload semantics;\n- explicit quiet/signaling NaN carrier encodings;\n- signed-payload-ordered lower and upper bounds.\n\nThe FPSan programming guide now documents clamp and its NaN-mode behavior.\n\n## Testing\n\n- `make`\n- `test/TritonGPU/fpsan.mlir` — all three RUN pipelines passed directly with\n  the rebuilt `triton-opt` and `FileCheck`\n- `python3 -m pytest -s --tb=short python/test/gluon/test_fpsan.py::test_clamp_payload_semantics`\n  — 2 passed\n- `pre-commit run --from-ref origin/main --to-ref HEAD`\n\n# New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- [x] I have added tests.\n  - `/test` for `lit` tests\n  - `/python/test` for end-to-end tests\n\n- [ ] I have not added any `lit` tests.\n- [x] The `lit` tests I have added follow these\n  [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n  including the \"tests should be minimal\" section.\n",
   "body_excerpt": "<!-- PR title: [FPSAN] Support clamp payload semantics -->\n`tl.clamp` lowers to `tt.clampf`, but FPSan did not rewrite that operation.\nBackend-specific floating-point clamp lowering therefore interpreted FPSan\ncarrier bit patterns as IEEE floating-point values. Carrier patterns that\nhappen to encode NaNs could be propagated or canonicalized instead of being\nhandled as payloads.\n\nRewrite `tt.clampf` before target lowering as signed payload operations:\n\n```text\nminsi(maxsi(embed(x), embed(lo)), embed(hi))\n```\n\nThis matches the semantics already used by FPSan for `minimum`, `maximum`,\n`minnum`, and `maxnum`. Both `propagateNan` modes intentionally use the\nsame behavior because FPSan does not model IEEE NaN propagation or signed-zero\nsemantics; every floating-point bit pattern is an ordinary payload.\n\nDoing the rewrite in the FPSan pass also makes clamp behavior independent of\nlater target selection, including NVIDIA min/max lowering, Hopper's symmetric\nclamp intrinsic, and AMD `fmed3`.\n\nThe tests cover:\n\n- both `propagateNan = none` and `propagateNan = all` at the IR level;\n- end-to-end `tl.clamp` payload semantics;\n- explicit quiet/signaling NaN carrier encodings;\n- signed-payload-ordered lower and upper bounds.\n\nThe FPSan programming guide now documents clamp and its NaN-mode behavior.\n\n## Testing\n\n- `make`\n- `test/TritonGPU/fpsan.mlir` — all three RUN pipelines passed directly with\n  the rebuilt `triton-opt` and `FileCheck`\n- `python3 -m pytest -s --tb=short python/test/gluon",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Rewrites tt.clampf in the FpSan pass so clamped FPSan carrier bit patterns are not misinterpreted as IEEE values.",
-  "category": "improvement",
+  "intent": "Teaches FpSanitizer to rewrite tt.clampf so backend clamp lowering treats FPSan carrier bit patterns as payloads rather than IEEE floats.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonInstrument",
-   "docs",
-   "python/test",
-   "test"
+   "lib/Dialect/TritonInstrument"
   ],
   "touched_interfaces": [
-   "tt.clampf",
    "FpSanitizer"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0005",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:25:27Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "为 FpSanitizer 增加对 tt.clampf 的支持，将 clamp 在目标 lowering 前改写为带符号 payload 运算，避免后端将 FPSan 载荷位模式当作 IEEE 浮点处理。",
+  "changes": [
+   "在 FpSanitizer.cpp 中新增 ClampFOpPattern，按 propagateNan 模式将 tt.clampf 改写为 minsi(maxsi(embed(x), embed(lo)), embed(hi)) 语义。",
+   "新增 lit 测试（test/TritonGPU/fpsan.mlir）和端到端测试 test_clamp_payload_semantics，覆盖两种 propagateNan 模式与 NaN 载荷编码。",
+   "更新 FPSan 编程指南文档，说明 clamp 及其 NaN 模式行为。"
+  ],
+  "layers": [
+   "instrument",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

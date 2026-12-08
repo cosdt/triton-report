@@ -79,22 +79,47 @@
  "body_excerpt": "## Summary\n\nFollow-up to [Reduce MXFP4 layout conversion\nallocations](https://github.com/triton-lang/triton/pull/11360).\n\nWrite CUDA FP4 values directly from Hopper or Blackwell storage into the\nrequested `StridedLayout(-1)` or `StridedLayout(-2)` output, eliminating\nthe full-sized canonical intermediate.\n\n- Hopper: fuse decoding, inverse tile permutation, and nibble repacking.\n- Blackwell: reuse the existing repacker for the default layout and\nextend the existing shuffled converter to write either packing axis.\n\nBoth use the same layout-level dispatch and destination shape/stride\nmetadata. The public API and forward conversion behavior are unchanged.\nOther conversions retain the canonical fallback; empty public\nconversions preserve output metadata and skip only the kernel launch.\n\n## Performance\n\nSynthetic logical shape `[16, 4096, 4096]`, 128 MiB packed input; four\nbalanced rounds of 25 synchronized warm public `convert_layout` calls.\nBoth platforms use a compiler built from [the main\nrevision](https://github.com/triton-lang/triton/commit/d3554fba526442d878c2eae2bb57cfc3c59eacf6).\nInputs and expected outputs come from the respective baseline's CPU\nconversion.\n\n| GPU / source layo",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] Convert Hopper and Blackwell FP4 directly to strided layouts",
+  "base": "main",
+  "merge_commit_sha": "cd925d1d15b2a2f02e0a1a2f2018a9726c0c4612",
   "labels": [],
+  "body": "## Summary\n\nFollow-up to [Reduce MXFP4 layout conversion allocations](https://github.com/triton-lang/triton/pull/11360).\n\nWrite CUDA FP4 values directly from Hopper or Blackwell storage into the requested `StridedLayout(-1)` or `StridedLayout(-2)` output, eliminating the full-sized canonical intermediate.\n\n- Hopper: fuse decoding, inverse tile permutation, and nibble repacking.\n- Blackwell: reuse the existing repacker for the default layout and extend the existing shuffled converter to write either packing axis.\n\nBoth use the same layout-level dispatch and destination shape/stride metadata. The public API and forward conversion behavior are unchanged. Other conversions retain the canonical fallback; empty public conversions preserve output metadata and skip only the kernel launch.\n\n## Performance\n\nSynthetic logical shape `[16, 4096, 4096]`, 128 MiB packed input; four balanced rounds of 25 synchronized warm public `convert_layout` calls. Both platforms use a compiler built from [the main revision](https://github.com/triton-lang/triton/commit/d3554fba526442d878c2eae2bb57cfc3c59eacf6). Inputs and expected outputs come from the respective baseline's CPU conversion.\n\n| GPU / source layout | Destination | Time before → after | Speedup |\n| --- | --- | ---: | ---: |\n| H100 / Hopper `(-2, 3)` | `StridedLayout(-1)` | 3.228 → 0.161 ms | 20.1× |\n| H100 / Hopper `(-2, 3)` | `StridedLayout(-2)` | 5.648 → 0.147 ms | 38.4× |\n| GB300 / Blackwell default | `StridedLayout(-1)` | 1.571 → 1.534 ms | 1.02× |\n| GB300 / Blackwell default | `StridedLayout(-2)` | 2.986 → 0.079 ms | 37.8× |\n| GB300 / Blackwell shuffled | `StridedLayout(-1)` | 0.142 → 0.096 ms | 1.49× |\n| GB300 / Blackwell shuffled | `StridedLayout(-2)` | 1.577 → 0.083 ms | 18.9× |\n\n[Hopper measurement revisions](https://github.com/triton-lang/triton/compare/d3554fba526442d878c2eae2bb57cfc3c59eacf6...d553740e13a721271574f7517fac6ec4d0f6d637); [Blackwell measurement revisions](https://github.com/triton-lang/triton/compare/d553740e13a721271574f7517fac6ec4d0f6d637...4924ec8fd4329468cee1ef5766883dc5c2c141c7). Subsequent stride-argument cleanup leaves Hopper's kernel arithmetic unchanged.\n\nEvery row reduces incremental peak allocation from **256 to 128 MiB**, including the output and excluding the resident input. With **192 MiB additional allocator headroom**, each baseline OOMs and each optimized conversion succeeds in all four rounds. The main benefit for default Blackwell → row-major is memory, with nearly unchanged latency. Timings exclude first-use JIT compilation and do not measure matmul performance.\n\n## Validation (benchmarked revisions)\n\n- GB300: **897 passed, 8 existing skips** across the tensor/layout suites; **202 focused Blackwell cases pass CUDA memcheck with zero errors**.\n- Exact bytes, shapes, strides, padding, stepped inputs, CPU/meta and dtype fallbacks, zero-sized dimensions, and two-GPU/nondefault-stream behavior are covered. All eight new Blackwell allocation regressions fail on the previous head and pass here.\n- All eight large Blackwell cases match independent CPU fixtures and allocate exactly their **2.5 GiB output**, including stepped source offsets beyond 32 bits.\n- Retained H100 validation: **759 passed, 8 existing skips**, 234 CUDA-memcheck cases with zero errors, and equivalent large-output/allocation checks.\n\n## Diff size\n\n| Files | Added | Removed | Net |\n| --- | ---: | ---: | ---: |\n| Tests | +175 | -11 | +164 |\n| Non-tests | +181 | -72 | +109 |\n| All | +356 | -83 | +273 |\n\n## Reviewer's guide\n\n- [Tensor and layout implementations](https://github.com/triton-lang/triton/tree/16740221f0bb4591cfd56fc38df3b3c296dcc116/python/triton_kernels/triton_kernels): shared direct-conversion dispatch and strided metadata, the fused Hopper inverse kernel, and destination-backed Blackwell conversion using existing repacking/tile logic.\n- [Kernel tests](https://github.com/triton-lang/triton/tree/16740221f0bb4591cfd56fc38df3b3c296dcc116/python/triton_kernels/tests): exact-byte/stride and empty-shape matrices, preserved fallbacks, shared one-output allocation bounds, and device/stream handling.\n",
   "body_excerpt": "## Summary\n\nFollow-up to [Reduce MXFP4 layout conversion allocations](https://github.com/triton-lang/triton/pull/11360).\n\nWrite CUDA FP4 values directly from Hopper or Blackwell storage into the requested `StridedLayout(-1)` or `StridedLayout(-2)` output, eliminating the full-sized canonical intermediate.\n\n- Hopper: fuse decoding, inverse tile permutation, and nibble repacking.\n- Blackwell: reuse the existing repacker for the default layout and extend the existing shuffled converter to write either packing axis.\n\nBoth use the same layout-level dispatch and destination shape/stride metadata. The public API and forward conversion behavior are unchanged. Other conversions retain the canonical fallback; empty public conversions preserve output metadata and skip only the kernel launch.\n\n## Performance\n\nSynthetic logical shape `[16, 4096, 4096]`, 128 MiB packed input; four balanced rounds of 25 synchronized warm public `convert_layout` calls. Both platforms use a compiler built from [the main revision](https://github.com/triton-lang/triton/commit/d3554fba526442d878c2eae2bb57cfc3c59eacf6). Inputs and expected outputs come from the respective baseline's CPU conversion.\n\n| GPU / source layout | Destination | Time before → after | Speedup |\n| --- | --- | ---: | ---: |\n| H100 / Hopper `(-2, 3)` | `StridedLayout(-1)` | 3.228 → 0.161 ms | 20.1× |\n| H100 / Hopper `(-2, 3)` | `StridedLayout(-2)` | 5.648 → 0.147 ms | 38.4× |\n| GB300 / Blackwell default | `StridedLayout(-1)` | 1.571 → 1.534 m",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Write FP4 values directly from Hopper/Blackwell storage into strided layouts, avoiding a canonical intermediate allocation.",
-  "category": "perf",
+  "intent": "Converts Hopper/Blackwell FP4 values directly to strided layouts in triton_kernels, eliminating full-sized canonical intermediates.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "triton_kernels tensor layout conversion"
+  ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:05Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 triton_kernels 的 tensor 布局转换中，让 Hopper 与 Blackwell 的 FP4 存储直接写入 StridedLayout 目标布局，消除全尺寸 canonical 中间张量，大幅降低峰值显存分配并提升性能。",
+  "changes": [
+   "在 LayoutTransformation 基类新增 convert_data 方法作为默认的 canonical 回退路径。",
+   "在 hopper_value.py 中新增 _unswizzle_to_strided_kernel，融合解码、逆 tile 置换与 nibble 重排。",
+   "扩展 blackwell_value.py 与 blackwell_value_shuffled.py 的 convert_data/_convert_data，直接按目标 shape/stride 元数据写出，并在 strided.py 新增 storage_strides 属性。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,24 +37,48 @@
  "body_excerpt": "Hopper's fused FP4 inverse conversion currently requires the full\nnominal padding shape. A compact encoding with complete tiles therefore\nfalls back to full-sized intermediate tensors.\n\nAccept physical encodings made of complete 4×128-byte tiles that cover\nthe logical tensor. Skip source masks only when the physical shape is a\nmultiple of the 16×256-byte kernel tile. The conversion writes directly\ninto the requested strided packing. Unsupported geometry and CPU/meta\ntensors keep the reference path.\n\nThe complementary forward path is covered by [[KERNELS] Fuse forward FP4\nlayout conversion](https://github.com/triton-lang/triton/pull/11495).\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and\nlogical shape `(16, 4112, 4160)`. Build the Hopper encoding on CPU. With\nthe MX axis oriented last and logical tail shape `(M, K)`, crop encoded\nstorage to `(..., 4*cdiv(M,16), 128*cdiv(K,64))`, make it contiguous,\nand transpose back for MX axis `-2`. Copy only this source to CUDA. The\ndense output is 130.5 MiB; packing is the destination `StridedLayout`\nmajor dimension, and `mma_version=3`.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup |\nPe",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] Fuse compact Hopper FP4 inverse layout conversion",
+  "base": "main",
+  "merge_commit_sha": "7acd3f0bdfb50a746e7a9cc71df80f52555cfa59",
   "labels": [],
+  "body": "Hopper's fused FP4 inverse conversion currently requires the full nominal padding shape. A compact encoding with complete tiles therefore falls back to full-sized intermediate tensors.\n\nAccept physical encodings made of complete 4×128-byte tiles that cover the logical tensor. Skip source masks only when the physical shape is a multiple of the 16×256-byte kernel tile. The conversion writes directly into the requested strided packing. Unsupported geometry and CPU/meta tensors keep the reference path.\n\nThe complementary forward path is covered by [[KERNELS] Fuse forward FP4 layout conversion](https://github.com/triton-lang/triton/pull/11495).\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and logical shape `(16, 4112, 4160)`. Build the Hopper encoding on CPU. With the MX axis oriented last and logical tail shape `(M, K)`, crop encoded storage to `(..., 4*cdiv(M,16), 128*cdiv(K,64))`, make it contiguous, and transpose back for MX axis `-2`. Copy only this source to CUDA. The dense output is 130.5 MiB; packing is the destination `StridedLayout` major dimension, and `mma_version=3`.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup | Peak MiB, base → PR |\n|---|---:|---:|---:|---:|---:|---:|\n| H100 / Hopper | -1 | -1 | 0.778 | 0.162 | 4.80× | 261.0 → 130.5 |\n| H100 / Hopper | -1 | -2 | 3.757 | 0.194 | 19.38× | 261.0 → 130.5 |\n| H100 / Hopper | -2 | -1 | 4.270 | 0.189 | 22.60× | 264.1 → 130.5 |\n| H100 / Hopper | -2 | -2 | 7.229 | 0.170 | 42.40× | 264.1 → 130.5 |\n| GB300 / Hopper | -1 | -1 | 0.588 | 0.133 | 4.43× | 261.0 → 130.5 |\n| GB300 / Hopper | -1 | -2 | 2.027 | 0.162 | 12.51× | 261.0 → 130.5 |\n| GB300 / Hopper | -2 | -1 | 2.338 | 0.162 | 14.47× | 264.1 → 130.5 |\n| GB300 / Hopper | -2 | -2 | 3.755 | 0.149 | 25.28× | 264.1 → 130.5 |\n\nFully padded controls at the same large shape change latency by -1.8% to +1.0% and keep the same output-only peak allocation. For `(64, 64)`, compact sources improve 2.10–6.73×; fully padded controls change by -1.7 to +6.4 µs (two balanced rounds each, with visible variation between processes).\n\nWith the CUDA allocator capped at 192 MiB above the resident input, all eight baseline compact cases OOM and all eight PR cases succeed. After warmup and `empty_cache()`, set `set_per_process_memory_fraction((resident_allocated + 192 * 2**20) / total_memory)`; restore the limit after each probe.\n\nTimes measure the warm public `convert_layout(source, destination)` call, including allocation and synchronization but excluding output destruction. Each main-table value is the median of four fresh-process medians: 25 calls after five warmups, alternating baseline/PR order. For peak allocation, release prior outputs, synchronize, empty the cache, record `memory_allocated()` and reset peak stats; report `max_memory_allocated() - resident_allocated`. This includes the output and intermediates, not the input. Cached baseline CPU references check exact bytes, shape and strides outside timing. These are conversion measurements, not matmul or cold-compilation results.\n\nMeasured against [[AMD][LAYOUTS] Refine segment computation to support DS_READ_B128](https://github.com/triton-lang/triton/commit/0699c93421aaa077667280f69c5dfef68ac629bd), using Python 3.12, a build based on PyTorch 2.11, and CUDA 13.0. Both revisions use the same compiler from [[NVIDIA] Snapshot synthetic cluster-barrier counters before rendezvous](https://github.com/triton-lang/triton/commit/b3762cc612ff2925d9a81308513b91ff89bac636). Measured PR head: [[KERNELS] Preserve compact FP4 conversion compile warmup](https://github.com/triton-lang/triton/commit/3c5f3d9be4aaf9797e37044e4ae30225277a759c).\n\nValidation on H100 and GB300: 595 Hopper tests passed per GPU setup, plus 144 cases under Compute Sanitizer memcheck with no errors. Coverage includes both MX/packing axes and MMA versions, compact tails, batches, stepped storage, empty shapes, malformed encodings and CPU/meta tensors. Separate large-address checks cover source offsets above 4 GiB and outputs above 2 GiB. All eight compact peak-allocation checks fail on the baseline and pass with this change. Compile warmup captures and executes all 128 conversion cases with zero misses on both GPU families.\n\n| LoC | Added | Removed | Net |\n|---|---:|---:|---:|\n| Tests | +63 | -7 | +56 |\n| Non-tests | +25 | -17 | +8 |\n| All | +88 | -24 | +64 |\n\n## Reviewer's guide\n\n- `python/triton_kernels/triton_kernels/tensor_details/layout_details/hopper_value.py`: validate physical tile coverage and bound the inverse kernel's source loads.\n- `python/triton_kernels/tests/test_tensor_details/test_layout_hopper.py`: extend the compact-source matrix and verify output-only peak allocation and fallback behavior.\n",
   "body_excerpt": "Hopper's fused FP4 inverse conversion currently requires the full nominal padding shape. A compact encoding with complete tiles therefore falls back to full-sized intermediate tensors.\n\nAccept physical encodings made of complete 4×128-byte tiles that cover the logical tensor. Skip source masks only when the physical shape is a multiple of the 16×256-byte kernel tile. The conversion writes directly into the requested strided packing. Unsupported geometry and CPU/meta tensors keep the reference path.\n\nThe complementary forward path is covered by [[KERNELS] Fuse forward FP4 layout conversion](https://github.com/triton-lang/triton/pull/11495).\n\n## Benchmarks\n\nSynthetic FP4 data uses uniform random `uint8` bytes with seed 0 and logical shape `(16, 4112, 4160)`. Build the Hopper encoding on CPU. With the MX axis oriented last and logical tail shape `(M, K)`, crop encoded storage to `(..., 4*cdiv(M,16), 128*cdiv(K,64))`, make it contiguous, and transpose back for MX axis `-2`. Copy only this source to CUDA. The dense output is 130.5 MiB; packing is the destination `StridedLayout` major dimension, and `mma_version=3`.\n\n| GPU / layout | MX axis | Packing | Base (ms) | PR (ms) | Speedup | Peak MiB, base → PR |\n|---|---:|---:|---:|---:|---:|---:|\n| H100 / Hopper | -1 | -1 | 0.778 | 0.162 | 4.80× | 261.0 → 130.5 |\n| H100 / Hopper | -1 | -2 | 3.757 | 0.194 | 19.38× | 261.0 → 130.5 |\n| H100 / Hopper | -2 | -1 | 4.270 | 0.189 | 22.60× | 264.1 → 130.5 |\n| H100 / Hopper | -2 | -2 | 7.229 | 0.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Allows Hopper fused FP4 inverse layout conversion to accept compact physical encodings made of complete tiles instead of full nominal padding shapes.",
-  "category": "improvement",
+  "intent": "Extends Hopper's fused FP4 inverse layout conversion to accept compact encodings of complete tiles, avoiding full-sized intermediate tensors.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
   "touched_interfaces": [
-   "hopper_value"
+   "layout_details.hopper_value"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:15Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 triton_kernels 中让 Hopper FP4 逆布局转换支持紧凑（compact）物理编码，避免回退到全尺寸中间张量，并直接写入目标 strided 打包。",
+  "changes": [
+   "修改 hopper_value.py 中的 _unswizzle_to_stridedKernel，将 LEADING_SHAPE 参数改为 X_SHAPE，并新增 PACK_M、MMA_VERSION、BLOCK_M、BLOCK_K 参数。",
+   "convert_data 中新增对物理编码 4×128 tile 覆盖逻辑张量的校验，几何不满足或 CPU/meta 张量时回退到 super().convert_data 参考路径。",
+   "扩展 test_layout_hopper.py 的 compact-source 测试矩阵，验证仅输出峰值的内存分配与回退行为。"
+  ],
+  "layers": [
+   "kernels",
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

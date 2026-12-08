@@ -61,30 +61,50 @@
  "body_excerpt": "## Summary\n\nReplace ordered buffer-view deduplication with a hash set. This avoids\nrepeated address-set comparisons used only to order views. Each stored\nview caches a full hash of its metadata, cooperative thread array (CTA)\nIDs, and exact address sets. Matching hashes still require full\nequality.\n\n`BufferRegionView` stores its full-content hash in a private\n`std::optional`, computed on first use by the hash set. All equality\nfields are const, so the cached value cannot become stale. Translation\nand subview construction produce new values with empty caches; copies\npreserve the cache. Equality can reject different cached hashes\nimmediately, but matching hashes still require full comparison.\n`RegionInfo` uses copy-and-swap assignment for libc++ compatibility with\nimmutable elements. Diagnostics and emitted sanitizer cases are sorted\nfor deterministic output.\n\nHash collisions can still require O(n²) equality checks across n\ninsertions; ordered-set insertion requires O(n log n) ordering\ncomparisons.\n\n## Desired features\n\n- Deduplicate buffer views without per-insertion address-set ordering.\n- Lazily cache full-content hashes inside immutable buffer views.\n\n## Validation\n\nNVIDIA GB300 ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Analysis] Speed up buffer-view deduplication",
+  "base": "main",
+  "merge_commit_sha": "1c1604eea99f51d319edda6fc9176b583a19c2af",
   "labels": [],
+  "body": "## Summary\n\nReplace ordered buffer-view deduplication with a hash set. This avoids repeated address-set comparisons used only to order views. Each stored view caches a full hash of its metadata, cooperative thread array (CTA) IDs, and exact address sets. Matching hashes still require full equality.\n\n`BufferRegionView` stores its full-content hash in a private `std::optional`, computed on first use by the hash set. All equality fields are const, so the cached value cannot become stale. Translation and subview construction produce new values with empty caches; copies preserve the cache. Equality can reject different cached hashes immediately, but matching hashes still require full comparison. `RegionInfo` uses copy-and-swap assignment for libc++ compatibility with immutable elements. Diagnostics and emitted sanitizer cases are sorted for deterministic output.\n\nHash collisions can still require O(n²) equality checks across n insertions; ordered-set insertion requires O(n log n) ordering comparisons.\n\n## Desired features\n\n- Deduplicate buffer views without per-insertion address-set ordering.\n- Lazily cache full-content hashes inside immutable buffer views.\n\n## Validation\n\nNVIDIA GB300 / Linux AArch64; two fresh-process, empty-cache runs per workload, with line information disabled. Previously recorded mean compilation times, before this immutable-view refactor: **1.482 s** synthetic, **10.346 s** for 15 tutorial/example compilations, and **49.578 s** for the 135-compilation sweep. Synthetic timing covers cold compilation; tutorial timing sums compiler-listener measurements.\n\nValidation includes native analysis tests and compiler regressions on macOS (Apple Clang/libc++) and Linux AArch64 (GCC/libstdc++), plus focused Concurrency Sanitizer (ConSan) GPU tests on NVIDIA GB300. Performance benchmarks were not rerun for this immutable-view refactor. Earlier benchmark runs matched GPU test outcomes and compiled binaries; early source/IR names matched after normalizing Python object addresses.\n\n### Recorded master comparison\n\n**These historical benchmark and profile tables predate cached full-content hashing; their PR columns do not measure the current head.** Master is `dd7167259f38`; LLVM is `b010a18d2b64`. Times are seconds; two cold runs per individual workload and one per compiler for the 135-compilation sweep.\n\n| Workload | Master | This PR | Speedup |\n| --- | ---: | ---: | ---: |\n| Synthetic stress case | 70.308 | 1.453 | 48.40x |\n| Overlapping accumulator | 2.325 | 0.663 | 3.51x |\n| Multi-CTA tutorial | 1.477 | 0.624 | 2.37x |\n| Attention | 6.531 | 3.707 | 1.76x |\n| 135-compilation tutorial/example sweep | 72.545 | 50.545 | 1.44x |\n\n**Recorded profile highlights — time and share of compilation:**\n\n| Cost | Synthetic stress case | 15 tutorial/example kernels |\n| --- | ---: | ---: |\n| Equality | 52.0 ms (3.55%) | 17.5 ms (0.17%) |\n| Copying | 366.8 ms (25.04%) | 135.2 ms (1.33%) |\n| Footprint construction | 39.9 ms (2.72%) | 267.3 ms (2.62%) |\n| All measured analysis operations | 472.6 ms (32.25%) | 532.1 ms (5.22%) |\n\nProfile: `bf5bb5373058`, excluding nested double-counting; timer overhead may remain. The recorded master/hash-set comparison produced identical GPU binaries, and the synthetic also matched intermediate representations and PTX. Historical hash-variant checks matched binaries and LLVM IR across 30 focused and 270 broad compilation pairs.\n\nRecorded native collision stress before the move optimization: 4,096 views sharing descriptor metadata took **2.079 ms** with an 8-address common prefix and **7.909 ms** with a 256-address common prefix, including construction, hash preparation, and insertion (two-run means).\n\n## Lines Changed\n\n| Type | Added | Removed | Net |\n| --- | ---: | ---: | ---: |\n| Tests | 133 | 7 | 126 |\n| Core Logic | 110 | 38 | 72 |\n| AutoGenerated | 0 | 0 | 0 |\n| Total | 243 | 45 | 198 |\n\n## Synthetic benchmark\n\nThis kernel repeatedly merges two equal shared-memory footprints across 128 unrolled branches. It deliberately exaggerates comparison cost, rather than representing a typical workload.\n\nMeasured with `WIDTH=131072`, `STEPS=128`, `CTAS=8`, `STAGES=1`, `num_warps=4`, `num_ctas=8`, and `grid=(1,)`. The first two `flags` entries are zero; the remaining entries are runtime booleans. Timing covers cold compilation; GPU execution is checked afterward (all 128 outputs must equal 9).\n\n<details>\n<summary>Synthetic kernel</summary>\n\n```python\nfrom triton.experimental import gluon as g\nfrom triton.experimental.gluon import language as gl\n\n@g.jit\ndef descriptor_swap(flags, out, WIDTH: gl.constexpr, STEPS: gl.constexpr, CTAS: gl.constexpr, STAGES: gl.constexpr):\n    cga: gl.constexpr = [[0]] * (CTAS.bit_length() - 1)\n    layout: gl.constexpr = gl.BlockedLayout([1], [32], [4], [0], cga_layout=cga)\n    parent = gl.allocate_shared_memory(gl.int8, [STAGES, WIDTH], gl.SwizzledSharedLayout(1, 1, 1, [0], cga_layout=cga))\n    for stage in gl.static_range(STAGES):\n        parent.index(stage).slice(0, 128).store(gl.full([128], 3 + 4 * stage, gl.int8, layout))\n    ia = gl.load(flags)\n    ib = gl.load(flags + 1)\n    if STAGES != 1:\n        ia = ia % STAGES\n        ib = ib % STAGES\n    a = parent.index(ia)\n    b = parent.index(ib)\n    for i in gl.static_range(STEPS):\n        cond = gl.load(flags + 2 + i) != 0\n        if cond:\n            a, b = b, a\n    x = a.slice(0, 128).load(layout)\n    y = b.slice(0, 128).load(layout)\n    gl.store(out + gl.arange(0, 128, layout=layout), x.to(gl.int32) + 2 * y.to(gl.int32))\n```\n\n</details>\n\n## Reviewers Guide\n\n- `include/triton/Analysis/BufferRegion.h`: immutable view fields, lazy hash cache, hash-set storage, and deterministic printing.\n- `lib/Analysis/BufferRegion.cpp`: full-content hashing and construction of translated views and subviews.\n- `lib/Dialect/TritonInstrument/IR/Utility.cpp`: sorts `(baseOffset, ctaMask)` cases for deterministic ConSan output.\n- `test/lib/Analysis/TestBufferRegion.cpp`: constructs views with their allocation frame.\n- `unittest/Analysis/UtilityTest.cpp` and `test/Analysis/test-membar.mlir`: equality/collision, immutable cached-hash, container assignment, and barrier regressions.\n\nThere are no movement-only files.\n",
   "body_excerpt": "## Summary\n\nReplace ordered buffer-view deduplication with a hash set. This avoids repeated address-set comparisons used only to order views. Each stored view caches a full hash of its metadata, cooperative thread array (CTA) IDs, and exact address sets. Matching hashes still require full equality.\n\n`BufferRegionView` stores its full-content hash in a private `std::optional`, computed on first use by the hash set. All equality fields are const, so the cached value cannot become stale. Translation and subview construction produce new values with empty caches; copies preserve the cache. Equality can reject different cached hashes immediately, but matching hashes still require full comparison. `RegionInfo` uses copy-and-swap assignment for libc++ compatibility with immutable elements. Diagnostics and emitted sanitizer cases are sorted for deterministic output.\n\nHash collisions can still require O(n²) equality checks across n insertions; ordered-set insertion requires O(n log n) ordering comparisons.\n\n## Desired features\n\n- Deduplicate buffer views without per-insertion address-set ordering.\n- Lazily cache full-content hashes inside immutable buffer views.\n\n## Validation\n\nNVIDIA GB300 / Linux AArch64; two fresh-process, empty-cache runs per workload, with line information disabled. Previously recorded mean compilation times, before this immutable-view refactor: **1.482 s** synthetic, **10.346 s** for 15 tutorial/example compilations, and **49.578 s** for the 135-compilation sweep",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Replaces ordered buffer-view deduplication with a hash set of cached full-content hashes, falling back to exact equality on hash match.",
-  "category": "perf",
+  "intent": "Speed up buffer-view deduplication in the BufferRegion analysis by replacing ordered comparison with a hash set that caches per-view hashes.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Analysis",
-   "lib/Analysis",
-   "lib/Dialect/TritonInstrument",
-   "test/Analysis",
-   "test/lib/Analysis",
-   "unittest/Analysis"
+   "include/triton",
+   "lib",
+   "test"
   ],
   "touched_interfaces": [
-   "BufferRegionView",
-   "BufferRegion"
+   "BufferRegionView"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:16Z"
+ "phase1_at": "2026-12-06T10:49:30Z",
+ "card": {
+  "summary": "将 buffer-view 去重从有序集合改为 hash set，并在 BufferRegionView 中惰性缓存完整内容哈希，加速编译分析。",
+  "changes": [
+   "重写 BufferRegionView，所有字段为 const，并用私有 std::optional 缓存首次计算的完整哈希；BufferRegion.cpp 中新增基于 metadata、CTA ID 与地址集的 hash()。",
+   "RegionInfo 改用 copy-and-swap 赋值以兼容 libc++ 的不可变元素。",
+   "对诊断信息和 sanitizer 用例排序以保证输出确定，并更新 test-membar、TestBufferRegion、UtilityTest 等测试。"
+  ],
+  "layers": [
+   "passes",
+   "instrument"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

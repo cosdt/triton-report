@@ -37,22 +37,45 @@
  "body_excerpt": "## Summary\n\nConverting packed 4-bit floating-point (FP4) values between\n`BlackwellMXValueLayout` and `BlackwellMX4ValueShuffledLayout` currently\nrepacks bytes into canonical storage and then back into K-packed\nstorage. Both layouts already pack the K dimension, so this intermediate\nadds memory traffic and a weight-sized allocation without changing the\nlogical values.\n\nDispatch both directions through the shuffled layout's existing\nstride-aware conversion kernel with K packing enabled. The conversions\ncopy packed bytes directly and support caller-provided `out` buffers and\nsliced storage. The forward direction ignores source padding and zeros\nshuffled destination padding. The direct reverse path writes only\nlogical bytes; plain Blackwell padding remains unspecified, and padding\nin supplied output buffers is left untouched. Other inputs retain the\nexisting fallback.\n\n## Validation\n\nTested on NVIDIA GB300 GPUs on an aarch64 host with the installed Triton\n3.8.0 compiler and this branch's `triton_kernels` sources.\n\n```sh\nPYTHONPATH=python/triton_kernels python -m pytest -s --tb=short python/triton_kernels/tests/test_tensor.py -k blackwell_fp4_shuffle\n```\n\nRegression coverage exercises b",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] Convert between Blackwell FP4 layouts directly",
+  "base": "main",
+  "merge_commit_sha": "e08ec196b4abae13c40ee73fbffe9ad70db7582c",
   "labels": [],
+  "body": "## Summary\n\nConverting packed 4-bit floating-point (FP4) values between `BlackwellMXValueLayout` and `BlackwellMX4ValueShuffledLayout` currently repacks bytes into canonical storage and then back into K-packed storage. Both layouts already pack the K dimension, so this intermediate adds memory traffic and a weight-sized allocation without changing the logical values.\n\nDispatch both directions through the shuffled layout's existing stride-aware conversion kernel with K packing enabled. The conversions copy packed bytes directly and support caller-provided `out` buffers and sliced storage. The forward direction ignores source padding and zeros shuffled destination padding. The direct reverse path writes only logical bytes; plain Blackwell padding remains unspecified, and padding in supplied output buffers is left untouched. Other inputs retain the existing fallback.\n\n## Validation\n\nTested on NVIDIA GB300 GPUs on an aarch64 host with the installed Triton 3.8.0 compiler and this branch's `triton_kernels` sources.\n\n```sh\nPYTHONPATH=python/triton_kernels python -m pytest -s --tb=short python/triton_kernels/tests/test_tensor.py -k blackwell_fp4_shuffle\n```\n\nRegression coverage exercises both directions with ranks 2–5, aligned and padded shapes, alternate tile sizes, empty tensors, sliced input/output storage, CPU/meta/CUDA paths, byte equality over logical values, roundtrips, output-padding preservation, and peak allocation with and without `out`.\n\nAdditional standalone checks in both directions passed for 65,537 batches, input and output buffers larger than 2 GiB, a different current CUDA device, a nondefault stream, non-byte storage fallback, and fake CPU tensors. For an 8 MiB output, measured peak additional allocation fell from 16 MiB through canonical storage to 8 MiB through direct conversion in both directions.\n\nSynthetic conversion benchmarks used `triton.testing.do_bench_cudagraph(rep=100)` on one GB300. Each baseline explicitly composes the source's `unswizzle_data` and destination's `swizzle_data` using the same compiler and source snapshot as its direct-conversion measurement. Logical output bytes matched the reference in every case. Improvement is canonical-path time divided by direct-conversion time.\n\n### Plain → shuffled\n\n| Logical shape `[batch, K, N]` | Canonical path | Direct conversion | Improvement |\n| --- | ---: | ---: | ---: |\n| `[4, 64, 64]` | 0.01775 ms | 0.00132 ms | 13.4x |\n| `[8, 3072, 4096]` | 0.54885 ms | 0.01338 ms | 41.0x |\n| `[16, 3072, 4096]` | 1.12805 ms | 0.03006 ms | 37.5x |\n| `[64, 3072, 4096]` | 4.71011 ms | 0.11388 ms | 41.4x |\n| `[256, 3072, 4096]` | 18.76957 ms | 0.44985 ms | 41.7x |\n| `[2, 4096, 8192]` | 0.36042 ms | 0.00713 ms | 50.5x |\n| `[16, 4096, 8192]` | 3.10246 ms | 0.07694 ms | 40.3x |\n| `[64, 4096, 8192]` | 12.33963 ms | 0.30228 ms | 40.8x |\n| `[256, 4096, 8192]` | 49.29435 ms | 1.20041 ms | 41.1x |\n\n### Shuffled → plain\n\n| Logical shape `[batch, K, N]` | Canonical path | Direct conversion | Improvement |\n| --- | ---: | ---: | ---: |\n| `[4, 64, 64]` | 0.01704 ms | 0.00114 ms | 14.9x |\n| `[8, 3072, 4096]` | 0.53339 ms | 0.01195 ms | 44.6x |\n| `[16, 3072, 4096]` | 1.09479 ms | 0.03044 ms | 36.0x |\n| `[64, 3072, 4096]` | 4.56858 ms | 0.11555 ms | 39.5x |\n| `[256, 3072, 4096]` | 18.18451 ms | 0.45454 ms | 40.0x |\n| `[2, 4096, 8192]` | 0.36055 ms | 0.00710 ms | 50.8x |\n| `[16, 4096, 8192]` | 3.05142 ms | 0.07799 ms | 39.1x |\n| `[64, 4096, 8192]` | 12.13680 ms | 0.30443 ms | 39.9x |\n| `[256, 4096, 8192]` | 48.43273 ms | 1.20905 ms | 40.1x |\n\nThese measure conversion GPU time; end-to-end model startup was not measured.\n\n## Lines Changed\n\n| Type | Added | Removed | Net |\n| --- | ---: | ---: | ---: |\n| Tests | 79 | 0 | 79 |\n| Core Logic | 13 | 0 | 13 |\n| AutoGenerated | 0 | 0 | 0 |\n| Total | 92 | 0 | 92 |\n\n## Reviewers Guide\n\n- `python/triton_kernels/triton_kernels/tensor_details/layout_details/blackwell_value_shuffled.py`: direct conversion in both directions, reusing the existing kernel and allocating padded column-major storage for the reverse direction.\n- `python/triton_kernels/tests/test_tensor.py`: conversion correctness, padding, and peak-allocation regression tests in both directions.\n- No files are primarily movements.\n",
   "body_excerpt": "## Summary\n\nConverting packed 4-bit floating-point (FP4) values between `BlackwellMXValueLayout` and `BlackwellMX4ValueShuffledLayout` currently repacks bytes into canonical storage and then back into K-packed storage. Both layouts already pack the K dimension, so this intermediate adds memory traffic and a weight-sized allocation without changing the logical values.\n\nDispatch both directions through the shuffled layout's existing stride-aware conversion kernel with K packing enabled. The conversions copy packed bytes directly and support caller-provided `out` buffers and sliced storage. The forward direction ignores source padding and zeros shuffled destination padding. The direct reverse path writes only logical bytes; plain Blackwell padding remains unspecified, and padding in supplied output buffers is left untouched. Other inputs retain the existing fallback.\n\n## Validation\n\nTested on NVIDIA GB300 GPUs on an aarch64 host with the installed Triton 3.8.0 compiler and this branch's `triton_kernels` sources.\n\n```sh\nPYTHONPATH=python/triton_kernels python -m pytest -s --tb=short python/triton_kernels/tests/test_tensor.py -k blackwell_fp4_shuffle\n```\n\nRegression coverage exercises both directions with ranks 2–5, aligned and padded shapes, alternate tile sizes, empty tensors, sliced input/output storage, CPU/meta/CUDA paths, byte equality over logical values, roundtrips, output-padding preservation, and peak allocation with and without `out`.\n\nAdditional standalone checks in bo",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Converts Blackwell FP4 values directly between packed layouts, avoiding intermediate canonical-storage repacking and extra allocation.",
-  "category": "perf",
+  "intent": "Adds direct conversion between Blackwell MX value and shuffled FP4 layouts, avoiding an intermediate canonical repack.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:35Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 triton_kernels 中为 Blackwell FP4 权重增加 BlackwellMXValueLayout 与 BlackwellMX4ValueShuffledLayout 之间的直接转换，避免经 canonical storage 中转，显著降低耗时与临时分配。",
+  "changes": [
+   "在 blackwell_value_shuffled.py 的 conversion 路径中，对 CUDA uint8 且形状匹配 storage_shape 的 FP4 数据直接调用 _convert_data（启用 K packing），支持调用方传入 out 缓冲和切片存储。",
+   "shuffled→plain 方向默认按 strides_major_dim_m2 分配 padded 列主序输出缓冲；其他输入保持原有 fallback 路径。",
+   "在 test_tensor.py 中新增覆盖 rank 2–5、对齐/填充形状、空张量、切片存储、out 缓冲及峰值分配等场景的双向转换测试。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

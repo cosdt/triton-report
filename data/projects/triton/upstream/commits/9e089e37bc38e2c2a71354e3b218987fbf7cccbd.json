@@ -61,14 +61,25 @@
  "body_excerpt": "Closes https://github.com/triton-lang/triton/issues/10821\n\nThe problematic kernel in question has the following form where every\nMMA op depends on the result of the previous MMA - either from the same\niteration (MMA2 consuming the result of MMA1) or from the previous\niteration (a loop-carried dep):\n```\nacc_init = ...\nfor ... (acc = acc_init)\n  acc = dot(a1, b1, acc)\n  acc = dot(a2, b2, acc)\n  yield acc\n```\n\nAt the TTGIR level, we currently allocate one accumulator for each MMA,\nrather than using one for both MMAs:\n```\n  MMA1 -> acc0\n  load acc0\n  store acc1\n  MMA2 -> acc1\n```\n\nIt is clear that there is no opportunity to overlap two MMAs in this\nkernel. But the pipeliner miscompiles this IR by assigning different\npipelining stages to MMA1 and MMA2. During pipeline expansion, this\nallows MMA1(i+1) to execute before MMA2(i) has completed and updated the\nloop-carried accumulator value.\n\nThis PR addresses this problem in two ways:\n* To fix functional correctness, updated `AssignLatencies` so that MMA\nops whose accumulator is part of a cyclic dependency chain across the\nloop will not be assigned the `tt.latency` attribute, preventing their\nusers from being moved to later pipeline stages.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Blackwell] Fix incorrectly pipelined back-to-back MMAs sharing the same accumulator",
+  "base": "main",
+  "merge_commit_sha": "9e089e37bc38e2c2a71354e3b218987fbf7cccbd",
   "labels": [],
+  "body": "Closes https://github.com/triton-lang/triton/issues/10821\r\n\r\nThe problematic kernel in question has the following form where every MMA op depends on the result of the previous MMA - either from the same iteration (MMA2 consuming the result of MMA1) or from the previous iteration (a loop-carried dep): \r\n```\r\nacc_init = ...\r\nfor ... (acc = acc_init)\r\n  acc = dot(a1, b1, acc)\r\n  acc = dot(a2, b2, acc)\r\n  yield acc\r\n```\r\n\r\nAt the TTGIR level, we currently allocate one accumulator for each MMA, rather than using one for both MMAs:\r\n```\r\n  MMA1 -> acc0\r\n  load acc0\r\n  store acc1\r\n  MMA2 -> acc1\r\n```\r\n\r\nIt is clear that there is no opportunity to overlap two MMAs in this kernel. But the pipeliner miscompiles this IR by assigning different pipelining stages to MMA1 and MMA2. During pipeline expansion, this allows MMA1(i+1) to execute before MMA2(i) has completed and updated the loop-carried accumulator value.\r\n\r\nThis PR addresses this problem in two ways:\r\n* To fix functional correctness, updated `AssignLatencies` so that MMA ops whose accumulator is part of a cyclic dependency chain across the loop will not be assigned the `tt.latency` attribute, preventing their users from being moved to later pipeline stages. This fixes the correctness problem in the pipeliner. \r\n* The input IR to the pipeliner is not ideal in that we are allocating multiple accumulators in the loop even though the two MMA ops can read and modify the same accumulator. Updated `AccelerateMatmul` to rewrite the naive pattern\r\n```\r\n  MMA1 -> acc0\r\n  load acc0\r\n  store acc1\r\n  MMA2 -> acc1\r\n```\r\ninto\r\n```\r\n  MMA1 -> acc\r\n  MMA2 -> acc\r\n```\r\nThis is not only more efficient, but also happens to make the original kernel compile correctly because the pipeliner does not place back-to-back MMAs sharing the same accumulator in different stages.",
   "body_excerpt": "Closes https://github.com/triton-lang/triton/issues/10821\r\n\r\nThe problematic kernel in question has the following form where every MMA op depends on the result of the previous MMA - either from the same iteration (MMA2 consuming the result of MMA1) or from the previous iteration (a loop-carried dep): \r\n```\r\nacc_init = ...\r\nfor ... (acc = acc_init)\r\n  acc = dot(a1, b1, acc)\r\n  acc = dot(a2, b2, acc)\r\n  yield acc\r\n```\r\n\r\nAt the TTGIR level, we currently allocate one accumulator for each MMA, rather than using one for both MMAs:\r\n```\r\n  MMA1 -> acc0\r\n  load acc0\r\n  store acc1\r\n  MMA2 -> acc1\r\n```\r\n\r\nIt is clear that there is no opportunity to overlap two MMAs in this kernel. But the pipeliner miscompiles this IR by assigning different pipelining stages to MMA1 and MMA2. During pipeline expansion, this allows MMA1(i+1) to execute before MMA2(i) has completed and updated the loop-carried accumulator value.\r\n\r\nThis PR addresses this problem in two ways:\r\n* To fix functional correctness, updated `AssignLatencies` so that MMA ops whose accumulator is part of a cyclic dependency chain across the loop will not be assigned the `tt.latency` attribute, preventing their users from being moved to later pipeline stages. This fixes the correctness problem in the pipeliner. \r\n* The input IR to the pipeliner is not ideal in that we are allocating multiple accumulators in the loop even though the two MMA ops can read and modify the same accumulator. Updated `AccelerateMatmul` to rewrite the naiv",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [
+   10821
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes incorrect pipelining of back-to-back MMAs that share an accumulator through loop-carried or intra-iteration dependencies.",
-  "category": "improvement",
+  "intent": "Fix mispipelining of back-to-back MMAs that share the same accumulator on Blackwell.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Dialect/TritonGPU"
   ],
@@ -78,9 +89,24 @@
    "AssignLatencies"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0039",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:32Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 Blackwell 上共享同一 accumulator 的背靠背 MMA 被错误地分配到不同流水线阶段导致的误编译。",
+  "changes": [
+   "AssignLatencies.cpp 中新增 hasLoopCarriedAccumulatorCycle，对 accumulator 处于跨迭代循环依赖链的 MMA 不赋 tt.latency 属性，保证正确性。",
+   "OptimizeAccumulatorInit.cpp 中新增 accumulatorInitReachesMMA 并扩展 AccelerateMatmul 相关模式，将 acc0 load/store acc1 的模式重写为两个 MMA 直接共用同一 accumulator。",
+   "HoistTMEMAlloc.cpp 中新增 TMEMLoadForwarding 模式以转发 TMEM load。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

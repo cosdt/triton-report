@@ -121,28 +121,53 @@
  "body_excerpt": "We mix a few bugfixes and optimisations to avoid regressing due to\nthe bug fixes in real workloads. This PR does not materially change\nthe barriers emitted in most kernels.\n\nThere will be a follow up where we use BufferIndex and BufferRegion\nto actually materially improve the intersection analysis.\n\n[BUGFIX] Compare indices only within the same source\n--------------------------------------------------\nDifferent indices can alias after shifting or reinterpreting the source:\n\n    slots = gl.allocate_shared_memory(gl.int32, [4, 128], ...)\n    slots.index(1).store(x128)\n    y = slots.slice(1, 2).index(0).load(R)  # Same slot.\n\n    wide = slots.reinterpret(shape=[2, 256])\n    slots.index(2).store(x128)  # [256, 384)\n    y = wide.index(1).load(R)   # [256, 512)\n\nRequire the same indexed descriptor, not just a common allocation root,\nbefore using index differences to prove disjointness.\n\n[BUGFIX] Compare subslices in common coordinates\n----------------------------------------------\nDifferent local offsets can identify the same physical region:\n\n    a = slots.slice(1, 2).index(0).slice(0, 64)\n    b = slots.reinterpret(shape=[2, 256]).index(0).slice(128, 64)\n    a.store(x64)\n    y = b.load(",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Membar] Fix shared alias reasoning and recover physical footprints",
+  "base": "main",
+  "merge_commit_sha": "eaa06d8bfc4ebe887791648bbe3fa3543289678f",
   "labels": [],
+  "body": "We mix a few bugfixes and optimisations to avoid regressing due to\nthe bug fixes in real workloads. This PR does not materially change\nthe barriers emitted in most kernels.\n\nThere will be a follow up where we use BufferIndex and BufferRegion\nto actually materially improve the intersection analysis.\n\n[BUGFIX] Compare indices only within the same source\n--------------------------------------------------\nDifferent indices can alias after shifting or reinterpreting the source:\n\n    slots = gl.allocate_shared_memory(gl.int32, [4, 128], ...)\n    slots.index(1).store(x128)\n    y = slots.slice(1, 2).index(0).load(R)  # Same slot.\n\n    wide = slots.reinterpret(shape=[2, 256])\n    slots.index(2).store(x128)  # [256, 384)\n    y = wide.index(1).load(R)   # [256, 512)\n\nRequire the same indexed descriptor, not just a common allocation root,\nbefore using index differences to prove disjointness.\n\n[BUGFIX] Compare subslices in common coordinates\n----------------------------------------------\nDifferent local offsets can identify the same physical region:\n\n    a = slots.slice(1, 2).index(0).slice(0, 64)\n    b = slots.reinterpret(shape=[2, 256]).index(0).slice(128, 64)\n    a.store(x64)\n    y = b.load(R)\n\nBoth cover [128, 192), despite final offsets of 0 and 128. Require a common\nimmediate source; matching encodings and allocation IDs are insufficient.\n\n[OPTIM] Allow subslice proofs for nested views\n--------------------------------------------\nIn a non-inlined helper with a 512-element shared allocation:\n\n    if choose:\n        middle = arena.slice(0, 256)\n    else:\n        middle = arena.slice(256, 256)\n    middle.slice(0, 128).store(x128)\n    y = middle.slice(128, 128).load(R)\n\nThe halves are disjoint even though middle does not cover its allocation.\n\n[BUGFIX] Expire iteration-relative source and index facts\n-------------------------------------------------------\nDifferent slots within one iteration can overlap across iterations:\n\n    for i in range(n_iters):\n        total += slots.index(i % 2).load(R)\n        slots.index((i + 1) % 2).store(x128)\n\nIteration i writes the slot read by i+1. Clear index/source facts at loop\nbackedges and function boundaries, including structured, nested and\nirreducible CFGs. Complete physical footprints remain valid within their\nallocation frame.\n\n[BUGFIX] Invalidate wrapping AMD pipeline dependencies\n----------------------------------------------------\nReuse BlockInfo's invalidation for dependencies crossing the loop tail:\n\n    pages = arena.reinterpret(shape=[8, 64])\n    first = pages.slice(0, 4).reinterpret(shape=[256])\n    shifted = pages.slice(1, 4).reinterpret(shape=[256])\n    source = first\n    for i in range(n_iters):\n        with gl.amd.warp_pipeline_stage(\"read\"):\n            last = source.slice(0, 128).load(W)\n        with gl.amd.warp_pipeline_stage(\"advance\"):\n            next_source = shifted if i == 0 else first\n        with gl.amd.warp_pipeline_stage(\"write\"):\n            source.slice(128, 128).store(x128)\n            source = next_source\n\nThe first write [128, 256) overlaps the next read [64, 192). Keep the\nloop-tail barrier, including self-dependencies across iterations, while\nretaining relative proofs for nonwrapping pairs.\n\n[OPTIM] Refine aliases using complete physical footprints\n--------------------------------------------------------\nDifferent parents can select disjoint or overlapping sets of slots:\n\n    stage = i % 2\n    low = slots.slice(0, 2).index(stage)\n    high = slots.slice(HIGH_BASE, 2).index(1 - stage)\n    low.store(x128)\n    y = high.load(R)\n\nHIGH_BASE=2 gives disjoint unions {0,1} and {2,3}: no barrier is needed,\neven across iterations. HIGH_BASE=1 overlaps at slot one when stage=1.\nCache BufferRegion's complete address union per descriptor in single-CTA\nkernel frames; unknown or untranslated origins retain the coarse fallback.\n\nBufferRegion also accounts for padding and partition bases:\n\n    piece = gl.PaddedSharedLayout.with_identity_for(\n        [[16, 4]], [4, 16], [1, 0])\n    layout = PartitionedSharedLayout(2, 1, 0, piece)\n    buf = gl.allocate_shared_memory(gl.float16, [8, 16], layout)\n    left, right = buf.slice(0, 4), buf.slice(4, 4)\n\nThese views remain physically disjoint when forwarding hides their direct\nsubslice relationship, which the containing allocation interval cannot prove.\n\n[NFC] Reuse canonical indices and immutable slice metadata\n--------------------------------------------------------\nInterning already normalizes modular offsets:\n\n    a = slots.index((i + 1) % 4)\n    b = slots.index((i + 5) % 4)  # Same canonical offset as a.\n    c = slots.index((i + 2) % 4)  # Different slot in this iteration.\n\nCompare those offsets directly and borrow immutable offset/shape arrays\ninstead of copying them.\n",
   "body_excerpt": "We mix a few bugfixes and optimisations to avoid regressing due to\nthe bug fixes in real workloads. This PR does not materially change\nthe barriers emitted in most kernels.\n\nThere will be a follow up where we use BufferIndex and BufferRegion\nto actually materially improve the intersection analysis.\n\n[BUGFIX] Compare indices only within the same source\n--------------------------------------------------\nDifferent indices can alias after shifting or reinterpreting the source:\n\n    slots = gl.allocate_shared_memory(gl.int32, [4, 128], ...)\n    slots.index(1).store(x128)\n    y = slots.slice(1, 2).index(0).load(R)  # Same slot.\n\n    wide = slots.reinterpret(shape=[2, 256])\n    slots.index(2).store(x128)  # [256, 384)\n    y = wide.index(1).load(R)   # [256, 512)\n\nRequire the same indexed descriptor, not just a common allocation root,\nbefore using index differences to prove disjointness.\n\n[BUGFIX] Compare subslices in common coordinates\n----------------------------------------------\nDifferent local offsets can identify the same physical region:\n\n    a = slots.slice(1, 2).index(0).slice(0, 64)\n    b = slots.reinterpret(shape=[2, 256]).index(0).slice(128, 64)\n    a.store(x64)\n    y = b.load(R)\n\nBoth cover [128, 192), despite final offsets of 0 and 128. Require a common\nimmediate source; matching encodings and allocation IDs are insufficient.\n\n[OPTIM] Allow subslice proofs for nested views\n--------------------------------------------\nIn a non-inlined helper with a 512-element shared all",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fix membar shared-memory alias reasoning (index comparison within same source) and recover physical footprint analysis.",
-  "category": "improvement",
+  "intent": "Fixes shared-memory alias reasoning in membar analysis (compare indices only within same source) and recovers physical footprints to avoid perf regressions.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "include/triton/Analysis",
    "lib/Analysis",
    "lib/Conversion/TritonInstrumentToLLVM",
-   "lib/Dialect/TritonInstrument/IR"
+   "lib/Dialect/TritonInstrument"
   ],
   "touched_interfaces": [
+   "MembarAnalysis",
    "BufferIndexAnalysis",
-   "Membar"
+   "BufferRegion"
   ],
   "skip_reason": null,
-  "ascend_relevance": "likely"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0018",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0005",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:05Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 Membar/BufferIndexAnalysis 中 shared memory 别名推理的多处 bug，并利用 BufferRegion 的完整物理足迹优化屏障插入，避免不必要的 barrier。",
+  "changes": [
+   "要求相同 indexed descriptor 才能用 index 差异证明不相交，并在 subslice 比较时要求共同的 immediate source，修复 slice/reinterpret 导致的错误别名判断。",
+   "在 loop backedge 与函数边界清除迭代相关的 index/source 事实，新增 invalidateIterationInfo/invalidateBufferIndices，并在 ConvertWarpPipeline 中处理循环尾部跨迭代的依赖。",
+   "在单 CTA kernel 中按 descriptor 缓存 BufferRegion 的完整地址并集（含 padding 与 partition base）用于不相交证明，同时复用 interning 的 canonical indices 与不可变 slice 元数据。"
+  ],
+  "layers": [
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

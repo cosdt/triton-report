@@ -37,24 +37,47 @@
  "body_excerpt": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n\n## Silently ignored autotune key names\n\n`key`, `reset_to_zero` and `restore_value` are documented as lists of\nargument names, but a name that is not one is silently dropped.\n`Autotuner.run()` builds the tuning key as:\n\n```python\n_args = {k: v for (k, v) in all_args.items() if k in self.arg_names}\nkey = [_args[key] for key in self.keys if key in _args]\n```\n\nso a stale or misspelled entry leaves the kernel tuning once and then\nreusing that config no matter how the real argument changes. There is no\nerror and no warning; the only symptom is a kernel that quietly stopped\nre-tuning, which reads as a performance mystery rather than a bug.\n\nThis is easy to hit. `test_tmem_out_of_resource` in\n`python/test/unit/runtime/test_autotuner.py` passes `key=['N']` to a\nkernel whose arguments are `dst` and `BLOCK_SIZE`, so that test's tuning\nkey has been empt",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AUTOTUNER] Reject autotune name lists that are not kernel arguments",
+  "base": "main",
+  "merge_commit_sha": "20e6ba864830b88f56b907fef85cab5097cf3892",
   "labels": [],
+  "body": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n\n## Silently ignored autotune key names\n\n`key`, `reset_to_zero` and `restore_value` are documented as lists of argument names, but a name that is not one is silently dropped. `Autotuner.run()` builds the tuning key as:\n\n```python\n_args = {k: v for (k, v) in all_args.items() if k in self.arg_names}\nkey = [_args[key] for key in self.keys if key in _args]\n```\n\nso a stale or misspelled entry leaves the kernel tuning once and then reusing that config no matter how the real argument changes. There is no error and no warning; the only symptom is a kernel that quietly stopped re-tuning, which reads as a performance mystery rather than a bug.\n\nThis is easy to hit. `test_tmem_out_of_resource` in `python/test/unit/runtime/test_autotuner.py` passes `key=['N']` to a kernel whose arguments are `dst` and `BLOCK_SIZE`, so that test's tuning key has been empty since it was written. An AST scan over `python/` and `third_party/` found it to be the only such usage in the repository, and dropping the stale name is behaviour-preserving: the key already resolved to the empty tuple.\n\nThis PR validates the three name lists in `__init__` and raises `ValueError` naming the offending entries and the valid argument names, matching how the class already reports conflicting meta-parameters. Happy to downgrade it to a `warnings.warn` if you would rather not fail at decoration time.\n\n## `restore_copies` is never initialized\n\nPassing `pre_hook` together with `restore_value` replaces the default pre_hook that populates `restore_copies`, but the default post_hook that reads it stays installed, because it is selected independently:\n\n```python\nif post_hook:\n    self.post_hook = post_hook\nelif len(self.restore_value) > 0:\n    def _post_hook(kwargs, exception):\n        for name, value in self.restore_copies.items():   # never set\n```\n\nAutotuning such a kernel raised `AttributeError: 'Autotuner' object has no attribute 'restore_copies'` instead of benchmarking. Initializing it in `__init__` fixes that; the default pre_hook still overwrites it when it runs.\n\n## Tests\n\nTwo tests added next to the existing `Autotuner`-constructed ones, both device-free:\n\n- `test_unknown_key_name_is_rejected` — parametrised over the three arguments, asserts `ValueError`.\n- `test_restore_value_with_user_pre_hook` — asserts both configs get benchmarked instead of raising `AttributeError`.\n\nBoth fail on `main` and pass with this change. `pre-commit` passes on the two touched files (ruff, yapf, mypy included).\n",
   "body_excerpt": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n\n## Silently ignored autotune key names\n\n`key`, `reset_to_zero` and `restore_value` are documented as lists of argument names, but a name that is not one is silently dropped. `Autotuner.run()` builds the tuning key as:\n\n```python\n_args = {k: v for (k, v) in all_args.items() if k in self.arg_names}\nkey = [_args[key] for key in self.keys if key in _args]\n```\n\nso a stale or misspelled entry leaves the kernel tuning once and then reusing that config no matter how the real argument changes. There is no error and no warning; the only symptom is a kernel that quietly stopped re-tuning, which reads as a performance mystery rather than a bug.\n\nThis is easy to hit. `test_tmem_out_of_resource` in `python/test/unit/runtime/test_autotuner.py` passes `key=['N']` to a kernel whose arguments are `dst` and `BLOCK_SIZE`, so that test's tuning key has been empty since it was written. An AST scan over `python/` and `third_party/` found it to be the only such usage in the repository, and dropping the stale name is behaviour-preserving: the key already resolved to the empty tuple.\n\nThis PR validates the three name lists in `__init__` and raises `ValueError` ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Validate that autotune config key names refer to actual kernel arguments and reject unknown names like 'key' or 'reset_to_zero' that were silently ignored.",
-  "category": "improvement",
+  "intent": "Make the autotuner reject name lists (key, reset_to_zero, etc.) that are not kernel arguments instead of silently ignoring them.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": true,
   "touched_modules": [
    "python/triton/runtime"
   ],
   "touched_interfaces": [
-   "triton.runtime.autotuner.Autotuner"
+   "triton.autotune"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0001",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:44Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "Autotuner 在 __init__ 中校验 key、reset_to_zero、restore_value 列表必须是 kernel 参数名，否则抛 ValueError，并修复 restore_copies 未初始化的问题。",
+  "changes": [
+   "在 autotuner.py 中对三个名称列表做校验，未知名称抛出列出非法项和合法参数名的 ValueError。",
+   "在 __init__ 中初始化 self.restore_copies 为空字典，修复传入 pre_hook 时 AttributeError。",
+   "新增 test_unknown_key_name_is_rejected 和 test_restore_value_with_user_pre_hook 两个测试。"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

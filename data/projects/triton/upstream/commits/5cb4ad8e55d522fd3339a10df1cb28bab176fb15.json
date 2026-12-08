@@ -73,29 +73,50 @@
  "body_excerpt": "Closes #11674\n\nThis identifies and fixes all the root causes of the issues in\n@lezcano's PR, but with a slightly different approach.\n\n\n## `preserve_join_layout`\n```mlir\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [4, 1, 1], instrShape = [1, 16, 8]}>\n#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\n#auto = #gluon.auto_encoding\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32, ttg.target = \"cuda:103\", \"ttg.threads-per-warp\" = 32 : i32} {\n  tt.func public @preserve_join_layout(%arg: bf16) -> tensor<4x128x16xbf16, #dot> {\n    %input = tt.splat %arg : bf16 -> tensor<4x8x128xbf16, #auto>\n    %padding = arith.constant dense<0.0> : tensor<4x8x128xbf16, #auto>\n    %joined = tt.join %input, %padding : tensor<4x8x128xbf16, #auto> -> tensor<4x8x128x2xbf16, #auto>\n    %transposed = tt.trans %joined {order = array<i32: 0, 3, 1, 2>} : tensor<4x8x128x2xbf16, #auto> -> tensor<4x2x8x128xbf16, #auto>\n    %reshaped = tt.reshape %transposed : tensor<4x2x8x128xbf16, #auto> -> tensor<4x16x128xbf16, #auto>\n    %lhs = tt.trans %reshaped {order = array<i32: 0, 2, 1>} : tensor<4x16x128xbf16, #auto> -> tensor<4x128x16xbf16, #auto>\n    %result = glu",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Gluon] Improve auto layout propagation",
+  "base": "main",
+  "merge_commit_sha": "5cb4ad8e55d522fd3339a10df1cb28bab176fb15",
   "labels": [],
+  "body": "Closes #11674\r\n\r\nThis identifies and fixes all the root causes of the issues in @lezcano's PR, but with a slightly different approach. \r\n\r\n\r\n## `preserve_join_layout`\r\n```mlir\r\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [4, 1, 1], instrShape = [1, 16, 8]}>\r\n#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\r\n#auto = #gluon.auto_encoding\r\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32, ttg.target = \"cuda:103\", \"ttg.threads-per-warp\" = 32 : i32} {\r\n  tt.func public @preserve_join_layout(%arg: bf16) -> tensor<4x128x16xbf16, #dot> {\r\n    %input = tt.splat %arg : bf16 -> tensor<4x8x128xbf16, #auto>\r\n    %padding = arith.constant dense<0.0> : tensor<4x8x128xbf16, #auto>\r\n    %joined = tt.join %input, %padding : tensor<4x8x128xbf16, #auto> -> tensor<4x8x128x2xbf16, #auto>\r\n    %transposed = tt.trans %joined {order = array<i32: 0, 3, 1, 2>} : tensor<4x8x128x2xbf16, #auto> -> tensor<4x2x8x128xbf16, #auto>\r\n    %reshaped = tt.reshape %transposed : tensor<4x2x8x128xbf16, #auto> -> tensor<4x16x128xbf16, #auto>\r\n    %lhs = tt.trans %reshaped {order = array<i32: 0, 2, 1>} : tensor<4x16x128xbf16, #auto> -> tensor<4x128x16xbf16, #auto>\r\n    %result = gluon.set_auto_layout %lhs : tensor<4x128x16xbf16, #auto> -> tensor<4x128x16xbf16, #dot>\r\n    tt.return %result : tensor<4x128x16xbf16, #dot>\r\n  }\r\n}\r\n```\r\n\r\nIn this example we first propagate the layouts backward with `mayVary = true`, and then once we get to the splat it tries to propagate forwards through the join and gives an incompatible layout. The above PR unconditionally picks the result layout, which works here but would be wrong if we were doing forward inference from the seed.\r\n\r\nI fix this case by changing `bool mayVary` to `int distance`, which tells us the number of variable inferences between the current layout and a seed. By always preferring the lower distance layout, we remove the ambiguity and pick the correct layout.\r\n\r\n# `equivalent_join_operands`\r\n\r\n```mlir\r\n#q = #ttg.blocked<{sizePerThread = [1, 1, 1, 1], threadsPerWarp = [1, 1, 1, 32], warpsPerCTA = [1, 1, 1, 4], order = [0, 1, 2, 3]}>\r\n#j = #ttg.blocked<{sizePerThread = [1, 1, 1, 1, 2], threadsPerWarp = [1, 1, 1, 32, 1], warpsPerCTA = [1, 1, 1, 4, 1], order = [4, 0, 2, 1, 3]}>\r\n#auto = #gluon.auto_encoding\r\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32, ttg.target = \"cuda:103\", \"ttg.threads-per-warp\" = 32 : i32} {\r\n  tt.func public @equivalent_join_operands(%ptr: !tt.ptr<f32>) -> (tensor<1x1x1x128xf32, #q>, tensor<1x1x1x128x2xf32, #j>) {\r\n    %p = tt.splat %ptr : !tt.ptr<f32> -> tensor<1x1x1x128x!tt.ptr<f32>, #auto>\r\n    %x = tt.load %p : tensor<1x1x1x128x!tt.ptr<f32>, #auto>\r\n    %a = tt.trans %x {order = array<i32: 1, 0, 2, 3>} : tensor<1x1x1x128xf32, #auto> -> tensor<1x1x1x128xf32, #auto>\r\n    %b = tt.trans %x {order = array<i32: 0, 2, 1, 3>} : tensor<1x1x1x128xf32, #auto> -> tensor<1x1x1x128xf32, #auto>\r\n    %joined = tt.join %a, %b : tensor<1x1x1x128xf32, #auto> -> tensor<1x1x1x128x2xf32, #auto>\r\n    %anchor = gluon.set_auto_layout %x : tensor<1x1x1x128xf32, #auto> -> tensor<1x1x1x128xf32, #q>\r\n    %out = ttg.convert_layout %joined : tensor<1x1x1x128x2xf32, #auto> -> tensor<1x1x1x128x2xf32, #j>\r\n    tt.return %anchor, %out : tensor<1x1x1x128xf32, #q>, tensor<1x1x1x128x2xf32, #j>\r\n  }\r\n}\r\n```\r\n\r\nIn this example, the layout of `%x` is fixed but the two transposes `%a` and `%b` will infer different layouts, both with `distance=1`. Backward propagation through the join will return the same layout for both, but there is no rule that would make that preferred over the original layouts so the choice is made at random. This can lead to invalid join calls where the input layouts are different.\r\n\r\nI fix this by explicitly updating based on `SameOperandTypes`, and similarly for split we add the `SameResultTypes` trait. This strictly enforces the validity of the IR and provides a same-distance propagation path through mayVary ops.",
   "body_excerpt": "Closes #11674\r\n\r\nThis identifies and fixes all the root causes of the issues in @lezcano's PR, but with a slightly different approach. \r\n\r\n\r\n## `preserve_join_layout`\r\n```mlir\r\n#mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [4, 1, 1], instrShape = [1, 16, 8]}>\r\n#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>\r\n#auto = #gluon.auto_encoding\r\nmodule attributes {\"ttg.num-ctas\" = 1 : i32, \"ttg.num-warps\" = 4 : i32, ttg.target = \"cuda:103\", \"ttg.threads-per-warp\" = 32 : i32} {\r\n  tt.func public @preserve_join_layout(%arg: bf16) -> tensor<4x128x16xbf16, #dot> {\r\n    %input = tt.splat %arg : bf16 -> tensor<4x8x128xbf16, #auto>\r\n    %padding = arith.constant dense<0.0> : tensor<4x8x128xbf16, #auto>\r\n    %joined = tt.join %input, %padding : tensor<4x8x128xbf16, #auto> -> tensor<4x8x128x2xbf16, #auto>\r\n    %transposed = tt.trans %joined {order = array<i32: 0, 3, 1, 2>} : tensor<4x8x128x2xbf16, #auto> -> tensor<4x2x8x128xbf16, #auto>\r\n    %reshaped = tt.reshape %transposed : tensor<4x2x8x128xbf16, #auto> -> tensor<4x16x128xbf16, #auto>\r\n    %lhs = tt.trans %reshaped {order = array<i32: 0, 2, 1>} : tensor<4x16x128xbf16, #auto> -> tensor<4x128x16xbf16, #auto>\r\n    %result = gluon.set_auto_layout %lhs : tensor<4x128x16xbf16, #auto> -> tensor<4x128x16xbf16, #dot>\r\n    tt.return %result : tensor<4x128x16xbf16, #dot>\r\n  }\r\n}\r\n```\r\n\r\nIn this example we first propagate the layouts backward with `mayVary = true`, and then once we get to the splat it tries to p",
   "linked_issues": [
    11674
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Improves Gluon auto layout propagation by fixing root causes around join layout preservation and dot operand inference.",
-  "category": "improvement",
+  "intent": "Improves Gluon auto layout propagation by fixing root causes in preserve_join_layout and related inference logic.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
    "lib/Dialect/Gluon",
-   "include/triton/Dialect/Triton",
-   "lib/Dialect/Triton"
+   "lib/Dialect/Triton",
+   "include/triton/Dialect/Triton"
   ],
-  "touched_interfaces": [
-   "AutoEncodingInferLayout",
-   "Triton IR traits/interfaces"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "other-gluon",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0044",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:01Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "改进 Gluon auto layout 的自动传播，用距离（distance）代替 mayVary 布尔标记消除布局推断歧义，并强制 join/split 等操作数与结果类型一致。",
+  "changes": [
+   "在 InferLayoutUtils.cpp 的 LayoutInfo 中把 bool mayVary 改为 unsigned distance，比较时优先选择距离更小的布局",
+   "新增 SameResultsType trait（Traits.h/Traits.cpp/TritonInterfaces.td）并挂到相关 op 上，为 split 提供同距离传播路径，join 则依据 SameOperandTypes 传播",
+   "新增/更新 Gluon auto 编码相关 MLIR 测试（auto_encoding.mlir、invalid_auto_encoding.mlir、invalid.mlir）"
+  ],
+  "layers": [
+   "gluon",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -49,30 +49,49 @@
  "body_excerpt": "ConSan expands full proxy buffer and barrier tables even when existing\ndescriptor analysis proves a single selected row. Use those proofs to\nnarrow proxy updates and completed-phase loads, retaining full-table\nfallback when the proof is unavailable. Preserve all physical strides,\norigin/CTA/thread masks, both phase banks, no-match behavior, and the\nfull waiting-bit clear mask.\n\nInclude the two adaptations needed to combine the upstream changes:\nconvert completed-copy observer masks to the compact visibility integer\ntype, and clear rank-three copy-commit tables along their issuer axis.\n\nThis patch depends on\n[#11446](https://github.com/triton-lang/triton/pull/11446)–[#11452](https://github.com/triton-lang/triton/pull/11452)\nand [#11626](https://github.com/triton-lang/triton/pull/11626). Its\nexact prepared base is local integration commit\n`e118eeea489cb581d90bec5b8bfe1fc1783cc637`: stack head\n`cb75befccddbb77d7237853d11c6b2140297fc90` plus the current mbarrier\nchange set at `7efc58faf2c1813c3da3588ba57ed1bedcb28413`. Both\nintegration adaptations are included in this patch. Rebase and\nrevalidate if the dependencies change before landing.\n\nValidation:\n\n- Normal native build and `make`;",
  "pr_meta": {
   "is_pr": true,
+  "title": "[ConSan] Slice proxy and barrier bookkeeping by proven indices",
+  "base": "main",
+  "merge_commit_sha": "a9dfd47b6519be55a3168d384ad1cf927e3010dc",
   "labels": [],
+  "body": "ConSan expands full proxy buffer and barrier tables even when existing descriptor analysis proves a single selected row. Use those proofs to narrow proxy updates and completed-phase loads, retaining full-table fallback when the proof is unavailable. Preserve all physical strides, origin/CTA/thread masks, both phase banks, no-match behavior, and the full waiting-bit clear mask.\n\nInclude the two adaptations needed to combine the upstream changes: convert completed-copy observer masks to the compact visibility integer type, and clear rank-three copy-commit tables along their issuer axis.\n\nThis patch depends on [#11446](https://github.com/triton-lang/triton/pull/11446)–[#11452](https://github.com/triton-lang/triton/pull/11452) and [#11626](https://github.com/triton-lang/triton/pull/11626). Its exact prepared base is local integration commit `e118eeea489cb581d90bec5b8bfe1fc1783cc637`: stack head `cb75befccddbb77d7237853d11c6b2140297fc90` plus the current mbarrier change set at `7efc58faf2c1813c3da3588ba57ed1bedcb28413`. Both integration adaptations are included in this patch. Rebase and revalidate if the dependencies change before landing.\n\nValidation:\n\n- Normal native build and `make`; three focused lit files passed. Existing GPU regressions: 127 passed, seven expected skips.\n- A saved attention-backward dQ specialization compiled in **119.78s**, versus **330.11s** with the prior integrated stack before row optimizations. Input, compiler options, PTXAS binary/flags, CPU allocation and memory limit match.\n- One complete bitwise-mode native attention grade passed in **430.13s of GPU-lock hold time**, under the unchanged **590s** work cap. All four witnesses and functional, FPSan, ConSan, GSan and performance phases passed. This application result also uses the separate conservative GSan initializer-memory bound; the candidate cache was cold, while normal shared native cubins remained available.\n- The actual optimized FPSan candidate also passed its complete grade in **424.78s of GPU-lock hold time**, with the full recorded tolerance budget and all four witnesses. This used the same initializer-memory bound and fresh candidate cache. The same candidate previously took 1,080.05s with the earlier integrated compiler; the two application runs used different GB300 devices of the same worker.\n\nThe patch contains generic compiler code and regression tests only. Captured application IR and runtime artifacts are not included.\n",
   "body_excerpt": "ConSan expands full proxy buffer and barrier tables even when existing descriptor analysis proves a single selected row. Use those proofs to narrow proxy updates and completed-phase loads, retaining full-table fallback when the proof is unavailable. Preserve all physical strides, origin/CTA/thread masks, both phase banks, no-match behavior, and the full waiting-bit clear mask.\n\nInclude the two adaptations needed to combine the upstream changes: convert completed-copy observer masks to the compact visibility integer type, and clear rank-three copy-commit tables along their issuer axis.\n\nThis patch depends on [#11446](https://github.com/triton-lang/triton/pull/11446)–[#11452](https://github.com/triton-lang/triton/pull/11452) and [#11626](https://github.com/triton-lang/triton/pull/11626). Its exact prepared base is local integration commit `e118eeea489cb581d90bec5b8bfe1fc1783cc637`: stack head `cb75befccddbb77d7237853d11c6b2140297fc90` plus the current mbarrier change set at `7efc58faf2c1813c3da3588ba57ed1bedcb28413`. Both integration adaptations are included in this patch. Rebase and revalidate if the dependencies change before landing.\n\nValidation:\n\n- Normal native build and `make`; three focused lit files passed. Existing GPU regressions: 127 passed, seven expected skips.\n- A saved attention-backward dQ specialization compiled in **119.78s**, versus **330.11s** with the prior integrated stack before row optimizations. Input, compiler options, PTXAS binary/flags, CPU allocatio",
   "linked_issues": [
    11446,
    11452,
    11626
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Narrow ConSan proxy and barrier bookkeeping updates to proven single rows using descriptor analysis, falling back to full tables otherwise.",
-  "category": "perf",
+  "intent": "Narrows ConSan proxy-buffer and barrier bookkeeping to proven descriptor indices to reduce instrumentation cost, with full-table fallback.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/TritonInstrument",
    "lib/Dialect/TritonInstrument"
   ],
-  "touched_interfaces": [
-   "FunctionBuilder",
-   "ConcurrencySanitizer"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0001",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:52Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "ConSan 利用已有描述符分析的结果收窄 proxy 与 barrier 簿记表，把全表 proxy 更新和已完成 phase 加载按已证明的单行索引切片，无证明时回退到全表。",
+  "changes": [
+   "FunctionBuilder 新增按 bufferIndex 切片的 createLoadTrackingPhase、createSetProxyAccessCall 与 buffer view 构造，保留步长、origin/CTA/thread 掩码和两个 phase bank。",
+   "ConcurrencySanitizer.cpp 调用处传入 materialized.bufferIndex，并加入两项适配：已完成拷贝的观察者掩码转为紧凑可见性整数类型、rank-3 copy-commit 表沿 issuer 轴清零。"
+  ],
+  "layers": [
+   "instrument",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

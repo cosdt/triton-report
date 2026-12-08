@@ -32,22 +32,43 @@
  "body_excerpt": "Use a single scheduling domain for RDNA3 and RDNA4. The existing\neight-way behavior remains unchanged for CDNA and other AMD\ntargets.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][KERNELS] Disable XCD swizzle on RDNA",
+  "base": "main",
+  "merge_commit_sha": "83a381bb1103862c395f2143b26838e2b08b63db",
   "labels": [],
+  "body": "## Summary\n\nAMD matmul defaults currently apply an eight-way XCD program-ID swizzle to\nevery HIP target. This is useful on multi-XCD CDNA GPUs, where consecutive\nprograms may otherwise be distributed across XCDs, but RDNA does not expose\nthat topology. On RDNA, the permutation instead disrupts the grouped-tile\nordering and reduces cache locality.\n\nUse a single scheduling domain for RDNA3 and RDNA4. The existing eight-way\nbehavior remains unchanged for CDNA and other AMD targets. The selected XCD\ncount is also passed consistently to the block-size heuristic.\n\n## Performance\n\nMeasured on an AMD Radeon AI PRO R9700 (`gfx1201`) with ROCm 7.2. The workload\nis BF16 x BF16 -> BF16 with FP32 accumulation. Each session used three warmups\nand ten timed samples per shape. The A/B comparison held all launch parameters\nconstant (`BLOCK_M=128`, `BLOCK_N=256`, `BLOCK_K=64`, 8 warps, 2 stages,\n`GROUP_M=4`) and changed only `XCD_SWIZZLE` from 8 to 1.\n\nRepresentative session medians:\n\n| Shape (M x N x K) | XCD=8 | XCD=1 | Reduction |\n|---|---:|---:|---:|\n| 9322 x 21504 x 5376 | 21.500 ms | 19.045 ms | 11.4% |\n| 9322 x 5376 x 7168 | 7.355 ms | 6.733 ms | 8.5% |\n| 9322 x 28672 x 5376 | 29.108 ms | 25.343 ms | 12.9% |\n| 9322 x 5376 x 14336 | 15.730 ms | 14.486 ms | 7.9% |\n| **Aggregate** | **73.693 ms** | **65.606 ms** | **11.0%** |\n\nAcross three independently ordered sessions, the aggregate reduction was\n10.97%, 11.83%, and 11.89%. Running through the patched default selector\nproduced the same launch configuration and performance as the explicit\n`XCD_SWIZZLE=1` case.\n\n## Validation\n\n- Existing `test_opt_flags_split_k.py` coverage: 8 passed.\n- Full-size deterministic `+/-1` fixtures for all four shapes produced the\n  independently derived BF16 result bit-for-bit, were bitwise deterministic\n  across two runs, and contained no non-finite values.\n- `pre-commit run --from-ref upstream/main --to-ref HEAD`: all hooks passed,\n  including ruff, yapf, and mypy.\n\n# New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref upstream/main --to-ref HEAD`.\n\n- [x] This PR does not need an added test because it changes a one-line\n  architecture-specific scheduling heuristic and is validated by the\n  performance and correctness measurements above.\n\n- [x] I have not added any `lit` tests.\n\ncc @zhangnju\n",
   "body_excerpt": "## Summary\n\nAMD matmul defaults currently apply an eight-way XCD program-ID swizzle to\nevery HIP target. This is useful on multi-XCD CDNA GPUs, where consecutive\nprograms may otherwise be distributed across XCDs, but RDNA does not expose\nthat topology. On RDNA, the permutation instead disrupts the grouped-tile\nordering and reduces cache locality.\n\nUse a single scheduling domain for RDNA3 and RDNA4. The existing eight-way\nbehavior remains unchanged for CDNA and other AMD targets. The selected XCD\ncount is also passed consistently to the block-size heuristic.\n\n## Performance\n\nMeasured on an AMD Radeon AI PRO R9700 (`gfx1201`) with ROCm 7.2. The workload\nis BF16 x BF16 -> BF16 with FP32 accumulation. Each session used three warmups\nand ten timed samples per shape. The A/B comparison held all launch parameters\nconstant (`BLOCK_M=128`, `BLOCK_N=256`, `BLOCK_K=64`, 8 warps, 2 stages,\n`GROUP_M=4`) and changed only `XCD_SWIZZLE` from 8 to 1.\n\nRepresentative session medians:\n\n| Shape (M x N x K) | XCD=8 | XCD=1 | Reduction |\n|---|---:|---:|---:|\n| 9322 x 21504 x 5376 | 21.500 ms | 19.045 ms | 11.4% |\n| 9322 x 5376 x 7168 | 7.355 ms | 6.733 ms | 8.5% |\n| 9322 x 28672 x 5376 | 29.108 ms | 25.343 ms | 12.9% |\n| 9322 x 5376 x 14336 | 15.730 ms | 14.486 ms | 7.9% |\n| **Aggregate** | **73.693 ms** | **65.606 ms** | **11.0%** |\n\nAcross three independently ordered sessions, the aggregate reduction was\n10.97%, 11.83%, and 11.89%. Running through the patched default selector\nproduced the same l",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Disables the XCD program-ID swizzle for matmul on RDNA targets where the multi-XCD topology does not exist.",
-  "category": "hardware_specific",
+  "intent": "Disable the XCD program-ID swizzle default for RDNA targets where the topology does not exist.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0025",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 triton_kernels 的 AMD matmul 启发式中对 RDNA3/RDNA4 禁用八路 XCD program-ID swizzle，改用单一调度域以提升 cache 局部性。",
+  "changes": [
+   "修改 matmul_details/opt_flags.py 中的 num_xcds：get_rdna_version() 为 3 或 4 时取 1，否则保持 8。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

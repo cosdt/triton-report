@@ -55,27 +55,51 @@
  "body_excerpt": "`translate_to_mir` dumped MIR with `-stop-before=machine-scheduler`,\nthen\nre-parsed that text into a fresh `MachineFunction` to build the\nscheduling DAG.\nThis emits the DAG from the pipeline's own `MachineFunction` instead,\nresolving\nthe `TODO` left in `DAGBuilder.cpp` by #11251.\n\n## Why\n\nBesides dropping the round-trip and reusing the `LiveIntervals` the\npipeline\nalready computed, this fixes a real mis-keying bug.\n\nThe DAG keys instruction identity on `(bb, pos)`, so a consumer resolves\n`region <bb>` against the `bb.N` labels in the MIR dumped beside it. But\nthe MIR\nparser numbers blocks in the order it reads them, so on a re-parsed\nfunction that\nnumber is the block's **layout position**, not its original number. The\ntwo agree\nonly when layout order happens to match numbering.\n\nIt does not always match. A plain fp16 matmul on gfx1250 lays its tail\nout as\n`... bb.73 bb.76 bb.74 bb.75`, and the DAG published `bb.74`'s\ndependencies under\nthe name `region 75` and `bb.75`'s under `region 76` — 41 of 710 nodes\nkeyed to\nthe wrong block. A consumer reordering on that information is reordering\nagainst\nanother block's constraints.\n\nEmitting from the live function keys on the same `MachineBa",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Build the scheduling DAG on the live codegen MachineFunction",
+  "base": "main",
+  "merge_commit_sha": "ebdd5b6b485600bdd62fb3becab87e0f6bf15b6f",
   "labels": [],
+  "body": "`translate_to_mir` dumped MIR with `-stop-before=machine-scheduler`, then\r\nre-parsed that text into a fresh `MachineFunction` to build the scheduling DAG.\r\nThis emits the DAG from the pipeline's own `MachineFunction` instead, resolving\r\nthe `TODO` left in `DAGBuilder.cpp` by #11251.\r\n\r\n## Why\r\n\r\nBesides dropping the round-trip and reusing the `LiveIntervals` the pipeline\r\nalready computed, this fixes a real mis-keying bug.\r\n\r\nThe DAG keys instruction identity on `(bb, pos)`, so a consumer resolves\r\n`region <bb>` against the `bb.N` labels in the MIR dumped beside it. But the MIR\r\nparser numbers blocks in the order it reads them, so on a re-parsed function that\r\nnumber is the block's **layout position**, not its original number. The two agree\r\nonly when layout order happens to match numbering.\r\n\r\nIt does not always match. A plain fp16 matmul on gfx1250 lays its tail out as\r\n`... bb.73 bb.76 bb.74 bb.75`, and the DAG published `bb.74`'s dependencies under\r\nthe name `region 75` and `bb.75`'s under `region 76` — 41 of 710 nodes keyed to\r\nthe wrong block. A consumer reordering on that information is reordering against\r\nanother block's constraints.\r\n\r\nEmitting from the live function keys on the same `MachineBasicBlock` the MIR\r\nprinter labels, so the two cannot diverge.\r\n\r\n## How\r\n\r\nThe pass takes the machine scheduler's slot via `substitutePass`, and the\r\npipeline stops after it.\r\n\r\n`insertPass(&MachineSchedulerID, ...)` does not work here:\r\n`-stop-before=machine-scheduler` sets `Stopped`, so `TargetPassConfig::addPass`\r\ntakes its `delete P` branch and silently drops anything inserted at that anchor.\r\nAnchoring on `RenameIndependentSubregs` instead would place the pass ahead of\r\nAMDGPU's own `GCNRewritePartialRegUses` insertion, which rewrites instructions —\r\nthe DAG would then describe a different function than the one dumped.\r\nSubstituting runs the pass at exactly the point `MachineScheduler` would have,\r\nwith the same `LiveIntervals`, and it preserves all analyses.\r\n\r\nOne subtlety: building the DAG perturbs the function. `buildSchedGraph` clears\r\n`undef` on subregister defs, expecting the scheduler to re-add it as it places\r\ninstructions. Nothing restores it when we only build the graph, and a\r\nsubregister def that loses `undef` makes the dumped MIR unparseable (\"Use not\r\njointly dominated by defs\"). That was harmless while the function was a\r\nthrowaway re-parse. The pass now snapshots those flags and restores them.",
   "body_excerpt": "`translate_to_mir` dumped MIR with `-stop-before=machine-scheduler`, then\r\nre-parsed that text into a fresh `MachineFunction` to build the scheduling DAG.\r\nThis emits the DAG from the pipeline's own `MachineFunction` instead, resolving\r\nthe `TODO` left in `DAGBuilder.cpp` by #11251.\r\n\r\n## Why\r\n\r\nBesides dropping the round-trip and reusing the `LiveIntervals` the pipeline\r\nalready computed, this fixes a real mis-keying bug.\r\n\r\nThe DAG keys instruction identity on `(bb, pos)`, so a consumer resolves\r\n`region <bb>` against the `bb.N` labels in the MIR dumped beside it. But the MIR\r\nparser numbers blocks in the order it reads them, so on a re-parsed function that\r\nnumber is the block's **layout position**, not its original number. The two agree\r\nonly when layout order happens to match numbering.\r\n\r\nIt does not always match. A plain fp16 matmul on gfx1250 lays its tail out as\r\n`... bb.73 bb.76 bb.74 bb.75`, and the DAG published `bb.74`'s dependencies under\r\nthe name `region 75` and `bb.75`'s under `region 76` — 41 of 710 nodes keyed to\r\nthe wrong block. A consumer reordering on that information is reordering against\r\nanother block's constraints.\r\n\r\nEmitting from the live function keys on the same `MachineBasicBlock` the MIR\r\nprinter labels, so the two cannot diverge.\r\n\r\n## How\r\n\r\nThe pass takes the machine scheduler's slot via `substitutePass`, and the\r\npipeline stops after it.\r\n\r\n`insertPass(&MachineSchedulerID, ...)` does not work here:\r\n`-stop-before=machine-scheduler` sets `S",
   "linked_issues": [
    11251
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Build the AMD scheduling DAG directly on the live pipeline MachineFunction instead of dumping and re-parsing MIR.",
-  "category": "improvement",
+  "intent": "Build the AMD MIR scheduling DAG from the live pipeline MachineFunction instead of re-parsing dumped MIR text, avoiding a round-trip and fixing a real bug.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd/lib/Target/MIRDAG",
-   "python/src"
+   "python/src",
+   "third_party/amd"
   ],
   "touched_interfaces": [
    "DAGBuilder"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0006",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:06Z"
+ "phase1_at": "2026-12-06T10:49:30Z",
+ "card": {
+  "summary": "AMD 的 MIRDAG 调度 DAG 不再 dump 并重新解析 MIR 文本，而是直接从流水线中活跃的 MachineFunction 构建，修复了 basic block 编号错位的 bug。",
+  "changes": [
+   "DAGBuilder 删除 buildSchedulingDAGText，新增 armLivePipelineDAGEmission/disarmLivePipelineDAGEmission/livePipelineDAGPassName，通过 substitutePass 占用 MachineScheduler 的位置。",
+   "DAGBuilder 在 buildSchedGraph 前快照并在之后恢复子寄存器 def 上的 undef 标志，保证 dump 出的 MIR 可解析。",
+   "llvm.cc 的 translate_to_mir 改为 stop-after 该 DAG pass 并在 scope_exit 中解除 emission。"
+  ],
+  "layers": [
+   "amd",
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

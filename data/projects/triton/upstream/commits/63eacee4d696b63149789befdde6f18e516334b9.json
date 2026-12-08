@@ -61,24 +61,46 @@
  "body_excerpt": "## Summary\n\nLoading of AOT cache is thread-unsafe on amd. \nAvoid a ROCm startup deadlock by replacing Triton’s dl_iterate_phdr\npython\ncallback with a fully native callback compiled into the existing\ntriton._C.libtriton.amd extension.\n\nThis avoids entering Python while glibc holds its dynamic-loader lock\nwithout\nintroducing a separately runtime-compiled helper.\n\nAnother approach would be to add native callback that is compiled in\nruntime, but this seems a b it cleaner.\n\n## Root cause\n\nParallel AOT-cache deserialization can create an ABBA deadlock between\nPython's GIL and glibc's dynamic linker lock `_dl_load_write_lock`:\n\n- Triton calls `dl_iterate_phdr()` through `ctypes.CDLL`, which releases\nthe\nGIL for the native call. glibc acquires `_dl_load_write_lock` and\ninvokes\nTriton's `ctypes.CFUNCTYPE` callback while still holding it. Entering\nthat\n  Python callback requires reacquiring the GIL.\n\n- Concurrently, another Python thread calls `hipModuleLoadData()`\nthrough a\n  native extension that has not released the GIL. HIP/HSA calls\n`dl_iterate_phdr()` and blocks on `_dl_load_write_lock` while that\nthread\n  still owns the GIL.\n\nThis leaves one thread holding `_dl_load_write_lock` and wa",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Avoid GIL deadlock during HIP library lookup",
+  "base": "main",
+  "merge_commit_sha": "63eacee4d696b63149789befdde6f18e516334b9",
   "labels": [],
+  "body": "## Summary\r\n\r\nLoading of AOT cache is thread-unsafe on amd. \r\nAvoid a ROCm startup deadlock by replacing Triton’s dl_iterate_phdr python\r\ncallback with a fully native callback compiled into the existing\r\ntriton._C.libtriton.amd extension.\r\n\r\nThis avoids entering Python while glibc holds its dynamic-loader lock without\r\nintroducing a separately runtime-compiled helper.\r\n\r\nAnother approach would be to add native callback that is compiled in runtime, but this seems a b it cleaner.\r\n\r\n## Root cause\r\n\r\nParallel AOT-cache deserialization can create an ABBA deadlock between\r\nPython's GIL and glibc's dynamic linker lock `_dl_load_write_lock`:\r\n\r\n- Triton calls `dl_iterate_phdr()` through `ctypes.CDLL`, which releases the\r\n  GIL for the native call. glibc acquires `_dl_load_write_lock` and invokes\r\n  Triton's `ctypes.CFUNCTYPE` callback while still holding it. Entering that\r\n  Python callback requires reacquiring the GIL.\r\n\r\n- Concurrently, another Python thread calls `hipModuleLoadData()` through a\r\n  native extension that has not released the GIL. HIP/HSA calls\r\n  `dl_iterate_phdr()` and blocks on `_dl_load_write_lock` while that thread\r\n  still owns the GIL.\r\n\r\nThis leaves one thread holding `_dl_load_write_lock` and waiting for the GIL,\r\nand the other holding the GIL and waiting for `_dl_load_write_lock` (as shown in gdb and pyspy trace)\r\n\r\nThis all is observed in vllm workload with amd/Mistral-7B-v0.1-FP8-KV model (vllm loads AOT cache concurrently). Hang is non-deterministic, and I was not able to repro this with vllm workload using Qwen3.5-9B model, but even with mistral it happens not that often, sometimes more than 5 subsequent runs finish normally.\r\n\r\n`py-spy --native` captured the same two blocking paths in both tensor-parallel\r\n  workers. For example, TP0 contained:\r\n\r\n  ```text\r\n  Thread 7306\r\n    pthread_mutex_lock\r\n    dl_iterate_phdr\r\n    CodeObjectReaderImpl::SetMemory\r\n    load_kernel\r\n    ...\r\n    _load_entry\r\n\r\n  Thread 7307\r\n    pthread_cond_timedwait\r\n    ...\r\n    dl_iterate_phdr\r\n    _find_already_mmapped_dylib_on_linux\r\n    ...\r\n    _load_entry\r\n\r\n  Main thread\r\n    wait\r\n    result\r\n    result_iterator\r\n    load_all\r\n```\r\n  \r\n  GDB resolved the previously unidentified frames and confirmed the two sides of\r\n  the lock cycle:\r\n\r\n```text\r\n  LWP 7307, waiting for the GIL:\r\n    pthread_cond_timedwait\r\n    take_gil\r\n    PyEval_RestoreThread\r\n    PyGILState_Ensure\r\n    closure_fcn\r\n    ffi_closure_unix64\r\n    dl_iterate_phdr\r\n\r\n  LWP 7306, waiting for the loader lock:\r\n    pthread_mutex_lock(0x... <_rtld_global+2608>)\r\n    dl_iterate_phdr\r\n    CodeObjectReaderImpl::SetMemory\r\n    ...\r\n    hipModuleLoadData\r\n    load_kernel\r\n```\r\n  GDB also identified _rtld_global+2608 as _dl_load_write_lock and showed that\r\n  it was owned by LWP 7307:\r\n\r\n  &_rtld_global._dl_load_write_lock = 0x...2a30\r\n\r\n  mutex = {\r\n    __lock = 2,\r\n    __count = 1,\r\n    __owner = 7307,\r\n    ...\r\n  }\r\n\r\nThe full captures are available in:\r\n\r\n- `pyspy_tp0.txt`:  \r\n[pyspy_tp0.txt](https://github.com/user-attachments/files/30930227/pyspy_tp0.txt)\r\n\r\n- `pyspy_tp1.txt`: \r\n[pyspy_tp1.txt](https://github.com/user-attachments/files/30930229/pyspy_tp1.txt)\r\n\r\n- `gdb-tp0.txt`: \r\n[gdb-tp0.txt](https://github.com/user-attachments/files/30930231/gdb-tp0.txt)\r\n\r\n\r\n## Fix\r\n\r\nPreserve the existing dl_iterate_phdr() lookup behavior while moving the\r\nimplementation into the existing build-time triton._C.libtriton.amd\r\nextension.\r\n\r\nThe new implementation:\r\n\r\n- invokes an entirely native callback while _dl_load_write_lock is held;\r\n- does not call Python or nanobind from the callback;\r\n- releases the GIL around the complete dl_iterate_phdr() walk;\r\n- reacquires the GIL only after dl_iterate_phdr() has returned and released\r\nthe loader lock;\r\n- preserves first-match traversal and basename-substring matching;\r\n- preserves Python filesystem-path decoding;\r\n- returns None when no matching library is loaded;\r\n- retains the existing non-Linux platform check;\r\n- keeps the existing TRITON_LIBHIP_PATH override and filesystem-search\r\nprecedence unchanged.\r\n\r\nThe native callback is the correctness-critical part: it removes the\r\n_dl_load_write_lock -> GIL edge. Releasing the GIL around the walk also\r\npreserves concurrency and avoids acquiring the loader lock while unnecessarily\r\nholding the GIL.\r\n\r\nCompiling this function into libtriton instead in runtime avoids:\r\n\r\n- invoking a compiler during HIP runtime discovery;\r\n- redundant concurrent helper compilation;\r\n- creating and loading a separate cached extension;\r\n- silently falling back to another HIP runtime when runtime helper compilation\r\nfails.\r\n\r\nTests\r\n\r\npython -m pytest \\\r\n  third_party/amd/python/test/test_libhip_lookup.py \\\r\n  -v\r\n\r\nThe focused tests verify that:\r\n\r\n- an already-loaded shared library is found and returned as a valid path;\r\n- a library that is not loaded returns None.\r\n\r\nRuntime validation confirmed that:\r\n\r\n- the build-time native binding finds the mapped HIP runtime;\r\n- Triton selects the same mapped HIP runtime used by the process;\r\n- the original concurrent warm-cache vLLM startup workload no longer hangs.\r\n\r\nHelp of AI agents was used in this investigation, but every line was throughly reviewed by human.",
   "body_excerpt": "## Summary\r\n\r\nLoading of AOT cache is thread-unsafe on amd. \r\nAvoid a ROCm startup deadlock by replacing Triton’s dl_iterate_phdr python\r\ncallback with a fully native callback compiled into the existing\r\ntriton._C.libtriton.amd extension.\r\n\r\nThis avoids entering Python while glibc holds its dynamic-loader lock without\r\nintroducing a separately runtime-compiled helper.\r\n\r\nAnother approach would be to add native callback that is compiled in runtime, but this seems a b it cleaner.\r\n\r\n## Root cause\r\n\r\nParallel AOT-cache deserialization can create an ABBA deadlock between\r\nPython's GIL and glibc's dynamic linker lock `_dl_load_write_lock`:\r\n\r\n- Triton calls `dl_iterate_phdr()` through `ctypes.CDLL`, which releases the\r\n  GIL for the native call. glibc acquires `_dl_load_write_lock` and invokes\r\n  Triton's `ctypes.CFUNCTYPE` callback while still holding it. Entering that\r\n  Python callback requires reacquiring the GIL.\r\n\r\n- Concurrently, another Python thread calls `hipModuleLoadData()` through a\r\n  native extension that has not released the GIL. HIP/HSA calls\r\n  `dl_iterate_phdr()` and blocks on `_dl_load_write_lock` while that thread\r\n  still owns the GIL.\r\n\r\nThis leaves one thread holding `_dl_load_write_lock` and waiting for the GIL,\r\nand the other holding the GIL and waiting for `_dl_load_write_lock` (as shown in gdb and pyspy trace)\r\n\r\nThis all is observed in vllm workload with amd/Mistral-7B-v0.1-FP8-KV model (vllm loads AOT cache concurrently). Hang is non-deterministic, an",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Replace the Python dl_iterate_phdr callback for HIP library lookup with a native callback in triton._C.libtriton.amd to avoid a GIL deadlock at startup.",
-  "category": "hardware_specific",
+  "intent": "Avoids a GIL/dynamic-loader-lock deadlock during HIP library lookup on AMD by moving the dl_iterate_phdr callback into a native helper compiled into libtriton.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
-  "touched_interfaces": [
-   "backend.driver"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "other-amd",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0058",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:09Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 AMD 上并行加载 AOT 缓存时 dl_iterate_phdr 的 ctypes Python 回调与 glibc 动态加载锁、GIL 之间形成的 ABBA 死锁：把查找已加载 HIP 库的逻辑移入编译进 triton._C.libtriton.amd 的原生实现。",
+  "changes": [
+   "新增 third_party/amd/python/dylib_utils.cc/.h，实现原生 findLoadedLibrary（基于 dl_iterate_phdr 的全原生回调），并在 triton_amd.cc 中通过 init_triton_amd_loader 注册。",
+   "修改 third_party/amd/backend/driver.py，删除 ctypes 版 DlPhdrInfo 回调，改为在 Linux 上调用 amd.find_loaded_library，非 Linux 保留原有路径。",
+   "更新 third_party/amd/CMakeLists.txt 并新增 third_party/amd/python/test/test_libhip_lookup.py 测试。"
+  ],
+  "layers": [
+   "amd",
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

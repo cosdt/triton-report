@@ -43,28 +43,53 @@
  "body_excerpt": "Fixes #11961.\n\n### Motivation and Root Cause\n`NvidiaMmaEncodingAttr` lacked verification (`genVerifyDecl = 1`),\nallowing unsupported or arbitrary `versionMajor` values (e.g. Volta\n`versionMajor = 1` or invalid numbers) to be parsed or created via\nGluon/IR without diagnostic checks.\n\nWhen downstream operations (such as `SliceEncodingAttr::toLinearLayout`\nor `verifyTensorLayouts` on `MakeRangeOp`) attempted to compute the\nLinear Layout for an encoding with an unsupported parent,\n`NvidiaMmaEncodingAttr::toLinearLayout` assumed `isHopper()` when\n`!isAmpere()`, failing an assertion and aborting the compiler process\n(`assert(isHopper())` / SIGABRT):\n```\npython3: /project/lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp:953: \nLinearLayout mlir::triton::gpu::NvidiaMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t>) const: \nAssertion `isHopper()' failed.\n```\n\n### Proposed Changes\n1. **`include/triton/Dialect/TritonGPU/IR/TritonGPUAttrDefs.td`**:\n   - Enabled `let genVerifyDecl = 1;` on `NvidiaMmaEncodingAttr`.\n2. **`lib/Dialect/TritonGPU/IR/Dialect.cpp`**:\n- Implemented `NvidiaMmaEncodingAttr::verify(...)` to validate\n`versionMajor`, rejecting unsupported versions (emitting explicit\ndiag",
  "pr_meta": {
   "is_pr": true,
+  "title": "[TRITONGPU] Add verifier for NvidiaMmaEncodingAttr and handle unsupported versions in toLinearLayout",
+  "base": "main",
+  "merge_commit_sha": "3ee177d0468b2fbfd0fe259641244ecd9c2f00e5",
   "labels": [],
+  "body": "Fixes #11961.\n\n### Motivation and Root Cause\n`NvidiaMmaEncodingAttr` lacked verification (`genVerifyDecl = 1`), allowing unsupported or arbitrary `versionMajor` values (e.g. Volta `versionMajor = 1` or invalid numbers) to be parsed or created via Gluon/IR without diagnostic checks.\n\nWhen downstream operations (such as `SliceEncodingAttr::toLinearLayout` or `verifyTensorLayouts` on `MakeRangeOp`) attempted to compute the Linear Layout for an encoding with an unsupported parent, `NvidiaMmaEncodingAttr::toLinearLayout` assumed `isHopper()` when `!isAmpere()`, failing an assertion and aborting the compiler process (`assert(isHopper())` / SIGABRT):\n```\npython3: /project/lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp:953: \nLinearLayout mlir::triton::gpu::NvidiaMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t>) const: \nAssertion `isHopper()' failed.\n```\n\n### Proposed Changes\n1. **`include/triton/Dialect/TritonGPU/IR/TritonGPUAttrDefs.td`**:\n   - Enabled `let genVerifyDecl = 1;` on `NvidiaMmaEncodingAttr`.\n2. **`lib/Dialect/TritonGPU/IR/Dialect.cpp`**:\n   - Implemented `NvidiaMmaEncodingAttr::verify(...)` to validate `versionMajor`, rejecting unsupported versions (emitting explicit diagnostics for deprecated Volta `versionMajor = 1` and any version outside `{2, 3}`).\n3. **`lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp`**:\n   - Replaced unchecked fallback assertion with `else if (isHopper())` and a defensive `llvm::report_fatal_error(...)` for invalid versions in `toLinearLayout`.\n4. **`test/TritonGPU/invalid-attributes.mlir`**:\n   - Added regression test cases verifying clean diagnostics on unsupported Volta (`versionMajor = 1`) and invalid MMA versions.\n\n### Validation\n- Tested `test/TritonGPU/invalid-attributes.mlir` with `triton-opt -split-input-file -verify-diagnostics` (all 16 tests passing, expected errors matched).\n- Validated that supported versions (`versionMajor = 2` for Ampere and `versionMajor = 3` for Hopper) continue to parse and verify cleanly.\n",
   "body_excerpt": "Fixes #11961.\n\n### Motivation and Root Cause\n`NvidiaMmaEncodingAttr` lacked verification (`genVerifyDecl = 1`), allowing unsupported or arbitrary `versionMajor` values (e.g. Volta `versionMajor = 1` or invalid numbers) to be parsed or created via Gluon/IR without diagnostic checks.\n\nWhen downstream operations (such as `SliceEncodingAttr::toLinearLayout` or `verifyTensorLayouts` on `MakeRangeOp`) attempted to compute the Linear Layout for an encoding with an unsupported parent, `NvidiaMmaEncodingAttr::toLinearLayout` assumed `isHopper()` when `!isAmpere()`, failing an assertion and aborting the compiler process (`assert(isHopper())` / SIGABRT):\n```\npython3: /project/lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp:953: \nLinearLayout mlir::triton::gpu::NvidiaMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t>) const: \nAssertion `isHopper()' failed.\n```\n\n### Proposed Changes\n1. **`include/triton/Dialect/TritonGPU/IR/TritonGPUAttrDefs.td`**:\n   - Enabled `let genVerifyDecl = 1;` on `NvidiaMmaEncodingAttr`.\n2. **`lib/Dialect/TritonGPU/IR/Dialect.cpp`**:\n   - Implemented `NvidiaMmaEncodingAttr::verify(...)` to validate `versionMajor`, rejecting unsupported versions (emitting explicit diagnostics for deprecated Volta `versionMajor = 1` and any version outside `{2, 3}`).\n3. **`lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp`**:\n   - Replaced unchecked fallback assertion with `else if (isHopper())` and a defensive `llvm::report_fatal_error(...)` for invalid versions in `toLinea",
   "linked_issues": [
    11961
-  ]
+  ],
+  "closing_issues": [
+   11961
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds verification for NvidiaMmaEncodingAttr to reject unsupported versionMajor values and handles them gracefully in toLinearLayout.",
-  "category": "improvement",
+  "intent": "Add a verifier for NvidiaMmaEncodingAttr and reject unsupported version values in toLinearLayout instead of crashing or misbehaving.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/TritonGPU",
+   "include/triton",
    "lib/Dialect/TritonGPU"
   ],
   "touched_interfaces": [
    "NvidiaMmaEncodingAttr",
-   "SliceEncodingAttr::toLinearLayout"
+   "toLinearLayout"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0007",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "为 NvidiaMmaEncodingAttr 增加 verifier 并在 toLinearLayout 中处理不支持的版本，避免非法 versionMajor 触发 assert(isHopper()) 导致编译器崩溃。",
+  "changes": [
+   "在 TritonGPUAttrDefs.td 中为 NvidiaMmaEncodingAttr 启用 genVerifyDecl 并更新文档说明。",
+   "在 lib/Dialect/TritonGPU/IR/Dialect.cpp 中实现 NvidiaMmaEncodingAttr::verify，拒绝 Volta（versionMajor = 1）及 {2, 3} 之外的版本。",
+   "在 LinearLayoutConversions.cpp 的 toLinearLayout 中用 isHopper() 分支和 report_fatal_error 替代断言，并在 invalid-attributes.mlir 中添加回归测试。"
+  ],
+  "layers": [
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

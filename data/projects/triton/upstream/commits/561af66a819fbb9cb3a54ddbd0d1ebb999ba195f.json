@@ -44,24 +44,47 @@
  "body_excerpt": "Adds a scheduling variant to the AMD stream pipeliner that reorders TDM-fed loop bodies for better async overlap. The new schedule issues all async_tdm_copy_global_to_local operations first, followed by an async_tdm_wait, then the local loads and dot -- improving latency hiding.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][GFX1250] TDM copy reordering in the pipeliner",
+  "base": "main",
+  "merge_commit_sha": "561af66a819fbb9cb3a54ddbd0d1ebb999ba195f",
   "labels": [],
+  "body": "* [AMD][GFX1250] TDM copy reordering in the pipeliner\r\n\r\nSummary\r\n\r\nAdds a scheduling variant to the AMD stream pipeliner that reorders TDM-fed loop bodies for better async overlap. The new schedule issues all async_tdm_copy_global_to_local operations first, followed by an async_tdm_wait, then the local loads and dot -- improving latency hiding.\r\n\r\nMotivation\r\n\r\nThe previous schedule issued async_tdm_wait first, then interleaved async_tdm_copy_global_to_local and local_load operations, followed by the dot. This had two key drawbacks:\r\n- Global loads were issued after the waitcnt, draining the current copies before the next were issued and effectively serializing consecutive iterations' copies.\r\n- There're explicit barriers between async_tdm_copy_global_to_local and local_load operations.\r\n\r\nThe new schedule addresses both issues: by issuing global loads before the waitcnt, the waitcnt latency can be hidden. This is especially beneficial in the memory-bound regime, where the current TDM copies may overlap with the next TDM copies on the TDM engine. Additionally, the barriers between async_tdm_copy_global_to_local and local_load are removed naturally. Note that removing the barriers alone only yields a 3-5% improvement; the majority of the gain comes from issuing global loads before waitcnt.\r\n\r\nPerformance\r\n\r\n- The reordering yields a 10-29% improvement in Triton MXFP GEMM performance on GFX1250;\r\n- After reordering, triton performance reaches 80-100% of Gluon performance on GFX1250.\r\n\r\nDetails\r\n\r\n- The reordering is currently gated behind the TRITON_HIP_DISABLE_TDM_REORDER flag (off by default).\r\n- Adds a lit test.\r\n",
   "body_excerpt": "* [AMD][GFX1250] TDM copy reordering in the pipeliner\r\n\r\nSummary\r\n\r\nAdds a scheduling variant to the AMD stream pipeliner that reorders TDM-fed loop bodies for better async overlap. The new schedule issues all async_tdm_copy_global_to_local operations first, followed by an async_tdm_wait, then the local loads and dot -- improving latency hiding.\r\n\r\nMotivation\r\n\r\nThe previous schedule issued async_tdm_wait first, then interleaved async_tdm_copy_global_to_local and local_load operations, followed by the dot. This had two key drawbacks:\r\n- Global loads were issued after the waitcnt, draining the current copies before the next were issued and effectively serializing consecutive iterations' copies.\r\n- There're explicit barriers between async_tdm_copy_global_to_local and local_load operations.\r\n\r\nThe new schedule addresses both issues: by issuing global loads before the waitcnt, the waitcnt latency can be hidden. This is especially beneficial in the memory-bound regime, where the current TDM copies may overlap with the next TDM copies on the TDM engine. Additionally, the barriers between async_tdm_copy_global_to_local and local_load are removed naturally. Note that removing the barriers alone only yields a 3-5% improvement; the majority of the gain comes from issuing global loads before waitcnt.\r\n\r\nPerformance\r\n\r\n- The reordering yields a 10-29% improvement in Triton MXFP GEMM performance on GFX1250;\r\n- After reordering, triton performance reaches 80-100% of Gluon performance on GF",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds an AMD pipeliner schedule variant that issues all async TDM global-to-local copies before the TDM wait and subsequent local loads/dot for better latency hiding, gated by an environment knob.",
-  "category": "hardware_specific",
+  "intent": "Adds a scheduling variant to the AMD stream pipeliner that reorders TDM copy loops for better async overlap on GFX1250.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd",
-   "include/triton/Tools",
-   "test/TritonGPU"
+   "include/triton"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0017",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:49Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "为 GFX1250 的 AMD stream pipeliner 新增 TDM copy 重排调度：先发全部 async_tdm_copy_global_to_local，再 wait，再做 local_load 和 dot，以隐藏延迟，GEMM 性能提升 10-29%。",
+  "changes": [
+   "LowerLoops.cpp 新增 tdmReorder 调度变体，将 TDM copies、wait、local_load、dot_scaled 分配到不同 cluster 顺序",
+   "通过 TRITON_HIP_DISABLE_TDM_REORDER 环境变量门控该重排",
+   "新增 lit 测试 amd-pipeline-tdm.mlir"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

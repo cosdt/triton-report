@@ -67,28 +67,51 @@
  "body_excerpt": "Fold a comparison against a constant when every element in the range\nagrees. This removes a full-tile mask before memory-width selection\nwhile preserving the partial tail.\n\nIn a 513-column two-tile softmax on GB300, five scalar loads and five\nscalar stores became one 128-bit access and one guarded 32-bit access in\neach direction. Runtime went from 4.872 to 3.791 µs (22% less time), and\nfrom 6.074 to 4.820 µs at 767 columns (21%).\n\nFolding a mask can also expose a wide byte store. `packLLVector` now\nbuilds 32-bit groups of narrow lanes and joins them with typed LLVM\nshuffles, preserving lane order and allowing the backend to reuse packed\nconversion results. On GB300, a Gluon FP32-to-E4M3 conversion storing\neight bytes per thread drops from six `PRMT` instructions to zero and\nemits one `STG.E.64`. The tests cover 16-bit lane packing and FP8 stores\non SM90 and SM100.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Gluon] Fold uniform comparisons of tt.make_range",
+  "base": "main",
+  "merge_commit_sha": "03bc8f1a37e46835d2646a0e04e5c988d8304f9f",
   "labels": [],
+  "body": "Fold a comparison against a constant when every element in the range agrees. This removes a full-tile mask before memory-width selection while preserving the partial tail.\n\nIn a 513-column two-tile softmax on GB300, five scalar loads and five scalar stores became one 128-bit access and one guarded 32-bit access in each direction. Runtime went from 4.872 to 3.791 µs (22% less time), and from 6.074 to 4.820 µs at 767 columns (21%).\n\nFolding a mask can also expose a wide byte store. `packLLVector` now builds 32-bit groups of narrow lanes and joins them with typed LLVM shuffles, preserving lane order and allowing the backend to reuse packed conversion results. On GB300, a Gluon FP32-to-E4M3 conversion storing eight bytes per thread drops from six `PRMT` instructions to zero and emits one `STG.E.64`. The tests cover 16-bit lane packing and FP8 stores on SM90 and SM100.\n",
   "body_excerpt": "Fold a comparison against a constant when every element in the range agrees. This removes a full-tile mask before memory-width selection while preserving the partial tail.\n\nIn a 513-column two-tile softmax on GB300, five scalar loads and five scalar stores became one 128-bit access and one guarded 32-bit access in each direction. Runtime went from 4.872 to 3.791 µs (22% less time), and from 6.074 to 4.820 µs at 767 columns (21%).\n\nFolding a mask can also expose a wide byte store. `packLLVector` now builds 32-bit groups of narrow lanes and joins them with typed LLVM shuffles, preserving lane order and allowing the backend to reuse packed conversion results. On GB300, a Gluon FP32-to-E4M3 conversion storing eight bytes per thread drops from six `PRMT` instructions to zero and emits one `STG.E.64`. The tests cover 16-bit lane packing and FP8 stores on SM90 and SM100.\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Canonicalizes comparisons of tt.make_range against constants when all range elements agree, enabling tighter memory vectorization.",
-  "category": "improvement",
+  "intent": "Fold uniform comparisons against constant tt.make_range in Gluon canonicalization, enabling wider memory accesses and ~20% speedups.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Dialect/Triton/IR",
-   "lib/Conversion/TritonGPUToLLVM",
-   "lib/Dialect/Gluon/Transforms",
-   "lib/Dialect/Triton/IR"
+   "include/triton",
+   "lib/Dialect/Gluon",
+   "lib/Dialect/Triton",
+   "lib/Conversion/TritonGPUToLLVM"
   ],
   "touched_interfaces": [
-   "tt.make_range canonicalization",
-   "TritonOps.td"
+   "tt.make_range"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "other-Gluon",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:47Z"
+ "phase1_at": "2026-12-06T10:51:14Z",
+ "card": {
+  "summary": "为 tt.make_range 与常量的比较添加整数范围折叠（当所有元素比较结果一致时折叠为常量），从而在访存宽度选择前移除全 tile 掩码；同时改进 packLLVector 对窄通道的打包方式。",
+  "changes": [
+   "在 Ops.cpp 中为 MakeRangeOp 添加 canonicalization pattern，用 intrange::evaluatePred 折叠 arith::CmpIOp，并在 Gluon 的 Canonicalize.cpp 中注册该 pattern。",
+   "Utility.cpp 中 packLLVector 对小于 32 位的元素按 32 位分组递归打包，并用带类型的 LLVM ShuffleVectorOp 保持通道顺序。"
+  ],
+  "layers": [
+   "ir",
+   "gluon",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

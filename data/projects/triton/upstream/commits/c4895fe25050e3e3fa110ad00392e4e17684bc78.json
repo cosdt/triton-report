@@ -43,28 +43,52 @@
  "body_excerpt": "Concurrent threads can miss the same Triton file-cache group before\npublication and compile it more than once. This change coalesces those\nbuilds within a process and rechecks the published group before a\nwaiting thread compiles. Different groups can still build concurrently.\n\nCoalescing is restricted to the default `FileCacheManager` when forced\ncompilation, overrides, dumps, and stage-inspection hooks are inactive.\nNested compilation bypasses waiting to prevent deadlocks. Publication\nreleases the lock before listener callbacks, and a failed builder allows\nanother caller to retry.\n\nReview order: #12792 (merged) → this PR → #12796. This PR and #12796 are\nindependent siblings based on `main`, which includes #12792.\n\nThe performance numbers below were measured on revision `25e9d2359d`,\nbefore the fork handling and its test were removed. Performance was not\nremeasured after that removal or the later identifier-only rename.\n\nGB300 paired measurement against #12792: two discarded initialization\ntrials followed by ABBA, with two independent trials per arm. Each trial\nused a fresh cache for the same seven CI warmup cases, then reused it\nfor eight numerical cases. Both arms used the identi",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Runtime] Coalesce concurrent compilation of the same file cache group",
+  "base": "main",
+  "merge_commit_sha": "c4895fe25050e3e3fa110ad00392e4e17684bc78",
   "labels": [],
+  "body": "Concurrent threads can miss the same Triton file-cache group before publication and compile it more than once. This change coalesces those builds within a process and rechecks the published group before a waiting thread compiles. Different groups can still build concurrently.\n\nCoalescing is restricted to the default `FileCacheManager` when forced compilation, overrides, dumps, and stage-inspection hooks are inactive. Nested compilation bypasses waiting to prevent deadlocks. Publication releases the lock before listener callbacks, and a failed builder allows another caller to retry.\n\nReview order: #12792 (merged) → this PR → #12796. This PR and #12796 are independent siblings based on `main`, which includes #12792.\n\nThe performance numbers below were measured on revision `25e9d2359d`, before the fork handling and its test were removed. Performance was not remeasured after that removal or the later identifier-only rename.\n\nGB300 paired measurement against #12792: two discarded initialization trials followed by ABBA, with two independent trials per arm. Each trial used a fresh cache for the same seven CI warmup cases, then reused it for eight numerical cases. Both arms used the identical native compiler and compiled the same distinct kernel/mode combinations.\n\n| Metric | #12792 | Measured revision | Observed reduction |\n|---|---:|---:|---:|\n| Warmup sum of test durations | 25.59 s | 22.37 s | 12.6% |\n| Warmup pytest process wall | 76.78 s | 76.63 s | 0.2% |\n| Numerical pytest process wall | 61.98 s | 60.29 s | 2.7% |\n| Combined sum of test durations | 32.79 s | 28.64 s | 12.6% |\n| Combined pytest process wall | 138.76 s | 136.92 s | 1.3% |\n| Warmup aggregate compilation work | 85.36 s | 46.88 s | 45.1% |\n| Warmup compile misses | 73, 74 | 55, 55 | 25.2% mean |\n\nEvery warmup compiled 55 distinct groups (45 plain and 10 ConSan); duplicate builds fell from 18–19 to zero. Every numerical run passed 8/8 and compiled the same two remaining groups (one ConSan). Aggregate compilation work sums overlapping compilations and is not elapsed time. Combined process-wall changes in the temporal pairs were -1.3% and +4.1%; the 1.3% mean difference is small relative to variation and does not establish a reliable process-level speedup. Both arms include the same observation callback overhead.\n\nPre-rebase head `6f7b1d9696`: Python syntax check and all four focused concurrent/retry, independent-key, and nested-build tests passed using an explicit offline CUDA sm80 target. This revision differs from `8945e13c0a` only by renaming the `ExitStack` variable and parameter from `build_lock` to `build_stack`.\n\nGB300 validation on revision `8945e13c0a`, using the installed Triton 3.9.0 native library (Python-only change; no native rebuild):\n- Focused concurrent miss/retry, independent keys, and nested compilation: 4 passed.\n- Complete runtime cache suite: 76 passed, 1 skipped.\n- Compilation listener, cache determinism, and compile-error compatibility suites: 41 passed.\n- Existing subprocess-compilation tests, including compilation after a completed parent compile: 3 passed.\n\nEarlier revision `25e9d2359d`: complete ConSan diagnostic suite from the #12792 source, 504 passed, 75 skipped.",
   "body_excerpt": "Concurrent threads can miss the same Triton file-cache group before publication and compile it more than once. This change coalesces those builds within a process and rechecks the published group before a waiting thread compiles. Different groups can still build concurrently.\n\nCoalescing is restricted to the default `FileCacheManager` when forced compilation, overrides, dumps, and stage-inspection hooks are inactive. Nested compilation bypasses waiting to prevent deadlocks. Publication releases the lock before listener callbacks, and a failed builder allows another caller to retry.\n\nReview order: #12792 (merged) → this PR → #12796. This PR and #12796 are independent siblings based on `main`, which includes #12792.\n\nThe performance numbers below were measured on revision `25e9d2359d`, before the fork handling and its test were removed. Performance was not remeasured after that removal or the later identifier-only rename.\n\nGB300 paired measurement against #12792: two discarded initialization trials followed by ABBA, with two independent trials per arm. Each trial used a fresh cache for the same seven CI warmup cases, then reused it for eight numerical cases. Both arms used the identical native compiler and compiled the same distinct kernel/mode combinations.\n\n| Metric | #12792 | Measured revision | Observed reduction |\n|---|---:|---:|---:|\n| Warmup sum of test durations | 25.59 s | 22.37 s | 12.6% |\n| Warmup pytest process wall | 76.78 s | 76.63 s | 0.2% |\n| Numerical pytest pr",
   "linked_issues": [
    12792,
    12796
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Coalesces concurrent in-process compilations of the same file cache group and rechecks the published group before waiting threads compile.",
-  "category": "improvement",
+  "intent": "Concurrent threads compiling the same file-cache group are coalesced within a process so the group is compiled once instead of redundantly.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/runtime",
-   "python/triton/compiler"
+   "python/triton/compiler",
+   "python/triton/runtime"
   ],
   "touched_interfaces": [
-   "FileCacheManager"
+   "FileCacheManager",
+   "compiler.py compilation path"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:05Z"
+ "phase1_at": "2026-12-06T10:51:59Z",
+ "card": {
+  "summary": "在 Python 运行时为同一文件缓存组（cache group）的并发编译加锁合并，避免多线程对同一组重复编译。",
+  "changes": [
+   "python/triton/runtime/cache.py 新增基于 threading.Lock 和 WeakValueDictionary 的 _lock_compile 上下文管理器，按 (cache_dir, filename) 键合并编译，嵌套编译直接跳过等待以防死锁。",
+   "python/triton/compiler/compiler.py 在默认 FileCacheManager 且无强制编译、override、dump、stage-inspection hook 时，编译前获取锁并重新检查已发布的 metadata 组。",
+   "新增 python/test/unit/runtime/test_cache.py 中的并发 miss/retry、独立 key 与嵌套编译测试。"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

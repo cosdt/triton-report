@@ -43,25 +43,48 @@
  "body_excerpt": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/python/test/unit` for end-to-end tests\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n\n\n---\n\n## Summary\n\n`tl.unsqueeze(x, dim)` and `tl.squeeze(x, dim)` document `dim` as an\nindex that\nmay count from the end — like `torch`, `numpy`, and `tl.expand_dims` —\nbut neither\nnormalizes a negative `dim` before it indexes `x.shape`. A negative\n`dim` therefore\nnames the wrong axis and, for `unsqueeze`, silently returns the wrong\nshape (no\nerror). For a `(4,)` input:\n\n```python\ntl.unsqueeze(x, -1)   # returns (1, 4); torch/expand_dims give (4, 1)\ntl.unsqueeze(x, 1)    # returns (4, 1)  — the positive spelling is already correct\n```\n\nBecause the shape is a `constexpr` fixed at compile time and `(1, 4)` is\nitself a\nvalid shape, nothing errors — the wrong shape just flows downstream. An\nouter\nproduct `a[:, None] * b[None, ",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Normalize negative dim in squeeze / unsqueeze",
+  "base": "main",
+  "merge_commit_sha": "567d94cd434f60d097182a023bf5ef0ef95fcc8c",
   "labels": [],
+  "body": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/python/test/unit` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n\r\n\r\n---\r\n\r\n## Summary\r\n\r\n`tl.unsqueeze(x, dim)` and `tl.squeeze(x, dim)` document `dim` as an index that\r\nmay count from the end — like `torch`, `numpy`, and `tl.expand_dims` — but neither\r\nnormalizes a negative `dim` before it indexes `x.shape`. A negative `dim` therefore\r\nnames the wrong axis and, for `unsqueeze`, silently returns the wrong shape (no\r\nerror). For a `(4,)` input:\r\n\r\n```python\r\ntl.unsqueeze(x, -1)   # returns (1, 4); torch/expand_dims give (4, 1)\r\ntl.unsqueeze(x, 1)    # returns (4, 1)  — the positive spelling is already correct\r\n```\r\n\r\nBecause the shape is a `constexpr` fixed at compile time and `(1, 4)` is itself a\r\nvalid shape, nothing errors — the wrong shape just flows downstream. An outer\r\nproduct `a[:, None] * b[None, :]` built with `unsqueeze(a, -1)` compiles and runs\r\nbut comes out transposed:\r\n\r\n```python\r\n@triton.jit\r\ndef outer(out_ptr):\r\n    a = tl.arange(0, 4)\r\n    b = tl.arange(0, 4) + 10\r\n    col = tl.unsqueeze(a, -1)   # intended (4, 1); actually (1, 4)\r\n    row = tl.unsqueeze(b, 0)    # (1, 4)\r\n    tile = col * row\r\n    i = tl.arange(0, 4)[:, None]\r\n    j = tl.arange(0, 4)[None, :]\r\n    tl.store(out_ptr + i * 4 + j, tile)\r\n\r\n# observed (no error):       intended a[:, None] * b[None, :]:\r\n#  [[ 0 11 24 39]             [[ 0  0  0  0]\r\n#   [ 0 11 24 39]              [10 11 12 13]\r\n#   [ 0 11 24 39]              [20 22 24 26]\r\n#   [ 0 11 24 39]]             [30 33 36 39]]\r\n```\r\n\r\n`tl.squeeze` has the same missing normalization, but slices `x.shape[dim + 1:]`\r\nwith the still-negative `dim`, so `tl.squeeze((8, 1), -1)` builds a shape whose\r\nelement count does not match the input and raises a spurious\r\n`reshape() cannot change total number of elements` error instead of returning\r\n`(8,)`.\r\n\r\n## Root cause\r\n\r\nBoth functions in `python/triton/language/standard.py` index `x.shape` with the\r\nraw `dim`:\r\n\r\n- `squeeze`: `x.reshape(x.shape[:dim] + x.shape[dim + 1:])`\r\n- `unsqueeze`: `x.reshape(x.shape[:dim] + (1,) + x.shape[dim:])`\r\n\r\nA negative `dim` is passed straight to the tuple slice, so it names a position\r\ncounted from the wrong end. The sibling primitives in the same area already handle\r\nthis: `flip` normalizes via `_get_flip_dim` (`if dim < 0: dim += len(shape)`) and\r\n`expand_dims` via `_wrap_axis` (`axis if axis >= 0 else axis + ndim`), computed\r\nagainst the result rank. `squeeze`/`unsqueeze` simply omit that step — and the\r\n`unsqueeze` docstring names `expand_dims` as its equivalent, which it does not\r\nmatch for negative `dim`.\r\n\r\n## Fix\r\n\r\nNormalize `dim` from the end before use, matching `flip`/`expand_dims`:\r\n`unsqueeze` against the result rank (`len(x.shape) + 1`), `squeeze` against the\r\ninput rank (`len(x.shape)`). A non-negative `dim` is left unchanged, so existing\r\nuses are unaffected.\r\n\r\n## Test\r\n\r\nAdds `test_squeeze_unsqueeze_negative_dim` (next to `test_expand_dims`), which\r\n`static_assert`s the shapes of `unsqueeze`/`squeeze` at negative dims at compile\r\ntime. It fails before this change (the `unsqueeze(-1)` shape assert trips and the\r\n`squeeze(-1)` case raises) and passes after, on both the compiled and interpreter\r\npaths.\r\n",
   "body_excerpt": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/python/test/unit` for end-to-end tests\r\n\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n\r\n\r\n---\r\n\r\n## Summary\r\n\r\n`tl.unsqueeze(x, dim)` and `tl.squeeze(x, dim)` document `dim` as an index that\r\nmay count from the end — like `torch`, `numpy`, and `tl.expand_dims` — but neither\r\nnormalizes a negative `dim` before it indexes `x.shape`. A negative `dim` therefore\r\nnames the wrong axis and, for `unsqueeze`, silently returns the wrong shape (no\r\nerror). For a `(4,)` input:\r\n\r\n```python\r\ntl.unsqueeze(x, -1)   # returns (1, 4); torch/expand_dims give (4, 1)\r\ntl.unsqueeze(x, 1)    # returns (4, 1)  — the positive spelling is already correct\r\n```\r\n\r\nBecause the shape is a `constexpr` fixed at compile time and `(1, 4)` is itself a\r\nvalid shape, nothing errors — the wrong shape just flows downstream. An outer\r\nproduct `a[:, None] * b[None, :]` built with `unsqueeze(a, -1)` compiles and runs\r\nbut comes out transposed:\r\n\r\n```python\r\n@triton.jit\r\ndef outer(out_ptr):\r\n    a = tl.arange(0, 4)\r\n    b = tl.arange(0, 4) + 10\r\n    col = tl.unsqueeze(a, -1)   # intended (4, 1); actually (1, 4)\r\n    row = tl.unsq",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Normalize negative dimension arguments in squeeze and unsqueeze.",
-  "category": "improvement",
+  "intent": "Normalizes negative dimension indices in tl squeeze and unsqueeze so they resolve like standard Python indexing.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/language"
+   "python/triton",
+   "python/test"
   ],
   "touched_interfaces": [
-   "tl.squeeze",
-   "tl.unsqueeze"
+   "squeeze",
+   "unsqueeze"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0012",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 standard.py 中 tl.squeeze 和 tl.unsqueeze 未对负数 dim 做归一化的问题，行为与 torch、numpy 及 tl.expand_dims 保持一致。",
+  "changes": [
+   "在 squeeze/unsqueeze 中对负数 dim 加上 rank 进行归一化（unsqueeze 按结果 rank，squeeze 按输入 rank），并补充 static_assert 范围检查。",
+   "新增测试 test_squeeze_unsqueeze_negative_dim，用 static_assert 验证负 dim 下的形状。"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

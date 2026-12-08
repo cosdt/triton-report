@@ -193,34 +193,53 @@
  "body_excerpt": "The current lowering using branching and llvm load/store results in a\nmiscompile that causes kernels to hang (see llvm/llvm-project#224146).\n\nThis moves over to inline asm, and also improves vectorization while\nwe're at it. We can now emit full 128 bit vectorized atomic loads and\nstores.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Backend] Lower atomic_{load,store} with inline ptx",
+  "base": "main",
+  "merge_commit_sha": "6254d1e2cf2283d1d8ac078483e7c3eee68f7f4d",
   "labels": [],
+  "body": "The current lowering using branching and llvm load/store results in a miscompile that causes kernels to hang (see llvm/llvm-project#224146).\r\n\r\nThis moves over to inline asm, and also improves vectorization while we're at it. We can now emit full 128 bit vectorized atomic loads and stores. ",
   "body_excerpt": "The current lowering using branching and llvm load/store results in a miscompile that causes kernels to hang (see llvm/llvm-project#224146).\r\n\r\nThis moves over to inline asm, and also improves vectorization while we're at it. We can now emit full 128 bit vectorized atomic loads and stores. ",
   "linked_issues": [
    224146
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Lower atomic load/store using inline PTX asm to avoid a miscompile causing kernel hangs, and enable full 128-bit vectorized atomic loads and stores.",
-  "category": "improvement",
+  "intent": "Lowers atomic load/store through inline PTX instead of branching LLVM load/store, fixing hangs and enabling 128-bit vectorized atomics.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Conversion/TritonGPUToLLVM",
-   "include/triton/Conversion/TritonGPUToLLVM",
-   "lib/Conversion/TritonInstrumentToLLVM",
    "lib/Dialect/TritonGPU",
-   "third_party/amd",
-   "test/Conversion"
+   "include/triton"
   ],
   "touched_interfaces": [
-   "AtomicRMWOpConversion",
-   "TargetInfoBase",
-   "TargetInfo::getAtomicAddressSpace",
-   "Utility.h atomic helpers"
+   "TargetInfoBase"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.8.0..v3.9.0-0010",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "将 atomic_load/atomic_store 的 lowering 从分支加 llvm load/store 改为 inline asm（如 inline ptx），修复导致 kernel 挂起的 miscompile，并支持最多 128 位的向量化原子读写。",
+  "changes": [
+   "在 TargetInfoBase 新增纯虚接口 loadRelaxed/storeRelaxed 和 getMaxAtomicLoadStoreVectorSize，并加入 registerFactory/fromModuleOp 工厂机制，由 NVIDIA 和 AMD 后端分别注册 \"cuda\"/\"hip\" 目标并实现。",
+   "重写 lib/Conversion/TritonGPUToLLVM/MemoryOpToLLVM.cpp 中 AtomicLoad/AtomicStore 的 lowering，删除旧的 emitPredicatedAtomicLoad/emitPredicatedAtomicStore，改用 targetInfo.loadRelaxed 加轮询循环，并通过新增的 getAtomicLoadStoreVectorSize 实现向量化。",
+   "将 ModuleAxisInfoAnalysis 传入 populateMemoryOpToLLVMPatterns 及 GSanToLLVM 等调用点，并在 TritonGPU Utility 中用 getAtomicElementsPerThreadCap 替代 getAtomicWriteElementsPerThreadCap 以按目标限制原子操作向量宽度。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

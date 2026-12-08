@@ -37,26 +37,50 @@
  "body_excerpt": "## Summary\n\nThe precondition assertion of `tl.cat` follows the input contract of\n`torch.cat` — all dims except `dim` must match, and `dim` itself is\nallowed to differ. However, any input that differs along `dim` always\nfails to compile under the current implementation (the `join → permute →\nreshape` decomposition), and the error comes from the broadcast inside\n`join` or from the shape check inside `reshape` — it never mentions\n`cat`, so nothing points back to the call site. This PR tightens the\nassertion to require identical shapes and makes the error state the\nreason directly.\n\n## Background\n\nThe first step of the decomposition, `join`, requires both operands to\nhave the same shape at the IR level (`SameTypeOperands`). The frontend\naligns the shapes with `broadcast_impl_value` — that is broadcast\nsemantics, not concat semantics — so inputs that differ along `dim` fail\nin one of two ways:\n\n- Not broadcastable (e.g. `16 vs 8`): `join` raises `Cannot\nmake_shape_compatible: incompatible dimensions at index 0: 16 and 8`.\n- Broadcastable (e.g. `1 vs 8`): `join` broadcasts silently, then\n`reshape` raises `Shape element 0 must be a power of 2`.\n\nThis cannot be fixed by a better implementa",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Require identical operand shapes in `tl.cat`",
+  "base": "main",
+  "merge_commit_sha": "c2698d07543514cf4f6837199cde5c37a40fec81",
   "labels": [],
+  "body": "## Summary\r\n\r\nThe precondition assertion of `tl.cat` follows the input contract of `torch.cat` — all dims except `dim` must match, and `dim` itself is allowed to differ. However, any input that differs along `dim` always fails to compile under the current implementation (the `join → permute → reshape` decomposition), and the error comes from the broadcast inside `join` or from the shape check inside `reshape` — it never mentions `cat`, so nothing points back to the call site. This PR tightens the assertion to require identical shapes and makes the error state the reason directly.\r\n\r\n## Background\r\n\r\nThe first step of the decomposition, `join`, requires both operands to have the same shape at the IR level (`SameTypeOperands`). The frontend aligns the shapes with `broadcast_impl_value` — that is broadcast semantics, not concat semantics — so inputs that differ along `dim` fail in one of two ways:\r\n\r\n- Not broadcastable (e.g. `16 vs 8`): `join` raises `Cannot make_shape_compatible: incompatible dimensions at index 0: 16 and 8`.\r\n- Broadcastable (e.g. `1 vs 8`): `join` broadcasts silently, then `reshape` raises `Shape element 0 must be a power of 2`.\r\n\r\nThis cannot be fixed by a better implementation: the sum of two distinct powers of two is never a power of two, so with different sizes along `dim` the output shape is itself not a legal Triton block shape, and no implementation that returns a block tensor can produce it. Tightening the assertion is the only correct fix.\r\n\r\n## Changes\r\n\r\n- `python/triton/language/core.py`: the assertion in `cat` no longer exempts the concat dim (`if i != dim`) and now requires equal shapes on all dims; the message becomes `tl.cat requires tensors of the same shape, got [16] and [8]` (shapes rendered through `_unwrap_if_constexpr`).\r\n- `python/test/unit/language/test_core.py`: add `test_cat_shape_mismatch`, parametrized over both failure modes (`non_broadcastable`: `(16,) + (8,)`; `broadcastable`: `(1,) + (8,)`), asserting the new message.\r\n\r\n## Behavior impact\r\n\r\n- No input that compiled before breaks: inputs that differ along `dim` already failed to compile (in `join` or in `reshape`). This PR only moves the failure to the entry of `cat`, with an error that points to the call site.\r\n- Inputs with identical shapes behave exactly as before.\r\n\r\n## Testing\r\n\r\n- The new `test_cat_shape_mismatch` (both `non_broadcastable` / `broadcastable` cases) passes.\r\n- The existing `test_cat` / `test_cat_nd` cover the identical-shape correctness path and are unaffected.\r\n\r\nFixes #11352 ",
   "body_excerpt": "## Summary\r\n\r\nThe precondition assertion of `tl.cat` follows the input contract of `torch.cat` — all dims except `dim` must match, and `dim` itself is allowed to differ. However, any input that differs along `dim` always fails to compile under the current implementation (the `join → permute → reshape` decomposition), and the error comes from the broadcast inside `join` or from the shape check inside `reshape` — it never mentions `cat`, so nothing points back to the call site. This PR tightens the assertion to require identical shapes and makes the error state the reason directly.\r\n\r\n## Background\r\n\r\nThe first step of the decomposition, `join`, requires both operands to have the same shape at the IR level (`SameTypeOperands`). The frontend aligns the shapes with `broadcast_impl_value` — that is broadcast semantics, not concat semantics — so inputs that differ along `dim` fail in one of two ways:\r\n\r\n- Not broadcastable (e.g. `16 vs 8`): `join` raises `Cannot make_shape_compatible: incompatible dimensions at index 0: 16 and 8`.\r\n- Broadcastable (e.g. `1 vs 8`): `join` broadcasts silently, then `reshape` raises `Shape element 0 must be a power of 2`.\r\n\r\nThis cannot be fixed by a better implementation: the sum of two distinct powers of two is never a power of two, so with different sizes along `dim` the output shape is itself not a legal Triton block shape, and no implementation that returns a block tensor can produce it. Tightening the assertion is the only correct fix.\r\n\r\n## Cha",
   "linked_issues": [
    11352
-  ]
+  ],
+  "closing_issues": [
+   11352
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Requires tl.cat operands to have identical shapes on all dims, matching what the implementation actually supports.",
-  "category": "breaking_change",
+  "intent": "Requires tl.cat operands to have identical shapes and gives a clear error instead of failing in the join/reshape decomposition.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": true,
   "touched_modules": [
    "python/triton/language"
   ],
   "touched_interfaces": [
-   "cat"
+   "tl.cat"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0012",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0024",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "收紧 tl.cat 的前置断言，要求两个输入张量形状完全一致，并让错误信息直接指向 cat 调用点。",
+  "changes": [
+   "修改 python/triton/language/core.py 中 cat 的断言，去掉对拼接维度的豁免，要求所有维度相等，错误信息改为 'tl.cat requires tensors of the same shape, got ...'。",
+   "在 python/test/unit/language/test_core.py 中新增 test_cat_shape_mismatch，覆盖 non_broadcastable 与 broadcastable 两种失败模式。"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

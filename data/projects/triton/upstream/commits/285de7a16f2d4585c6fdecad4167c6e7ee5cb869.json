@@ -43,26 +43,48 @@
  "body_excerpt": "(Came across this while trying to understand the codebase for a PR for\n#10693, which is still under work.)\n\nConsider the following handwritten add combiners for a reduction, which\nshould be equivalent for all commutative combiners.\n\n```python\n@triton.jit\ndef fwd_add(a, b):\n    return a + b\n\n@triton.jit\ndef rev_add(a, b):\n    return b + a\n\n@triton.jit\ndef compare_reduce(X, O1, O2, BLOCK: tl.constexpr):\n    x = tl.load(X + tl.arange(0, BLOCK))\n    fwd_reduce = tl.reduce(x, 0, fwd_add)\n    rev_reduce = tl.reduce(x, 0, rev_add)\n    tl.store(O1, fwd_reduce)\n    tl.store(O2, rev_reduce)\n```\n\nThe `fwd_reduce` generate 1 x `redux` in ptx:\n\n```python\nmov.b32  %r29, -1 \nredux.sync.add.s32  %r30, %r28, %r29\n```\n\nWhile `rev_reduce` generate the generic 5 x `shfl` algorithm:\n\n```python\nshfl.sync.bfly.b32 %r48, %r47, 16, 31, -1 ; add.s32 ; intra-warp tree, offset 16\nshfl.sync.bfly.b32 %r50, %r49,  8, 31, -1 ; add.s32 ;                  offset 8\nshfl.sync.bfly.b32 %r52, %r51,  4, 31, -1 ; add.s32 ;                  offset 4\nshfl.sync.bfly.b32 %r54, %r53,  2, 31, -1 ; add.s32 ;                  offset 2\nshfl.sync.bfly.b32 %r56, %r55,  1, 31, -1 ; add.s32 ;                  offset 1\n```\n\nThis is du",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Backend] Recognise reversed operand-argument mapping in ReduceOp::getSingleCombiner for commutative combiners",
+  "base": "main",
+  "merge_commit_sha": "285de7a16f2d4585c6fdecad4167c6e7ee5cb869",
   "labels": [],
+  "body": "(Came across this while trying to understand the codebase for a PR for #10693, which is still under work.)\r\n\r\nConsider the following handwritten add combiners for a reduction, which should be equivalent for all commutative combiners.\r\n\r\n```python\r\n@triton.jit\r\ndef fwd_add(a, b):\r\n    return a + b\r\n\r\n@triton.jit\r\ndef rev_add(a, b):\r\n    return b + a\r\n\r\n@triton.jit\r\ndef compare_reduce(X, O1, O2, BLOCK: tl.constexpr):\r\n    x = tl.load(X + tl.arange(0, BLOCK))\r\n    fwd_reduce = tl.reduce(x, 0, fwd_add)\r\n    rev_reduce = tl.reduce(x, 0, rev_add)\r\n    tl.store(O1, fwd_reduce)\r\n    tl.store(O2, rev_reduce)\r\n```\r\n\r\nThe `fwd_reduce` generate 1 x `redux` in ptx:\r\n\r\n```python\r\nmov.b32  %r29, -1 \r\nredux.sync.add.s32  %r30, %r28, %r29\r\n```\r\n\r\nWhile `rev_reduce` generate the generic 5 x `shfl` algorithm:\r\n\r\n```python\r\nshfl.sync.bfly.b32 %r48, %r47, 16, 31, -1 ; add.s32 ; intra-warp tree, offset 16\r\nshfl.sync.bfly.b32 %r50, %r49,  8, 31, -1 ; add.s32 ;                  offset 8\r\nshfl.sync.bfly.b32 %r52, %r51,  4, 31, -1 ; add.s32 ;                  offset 4\r\nshfl.sync.bfly.b32 %r54, %r53,  2, 31, -1 ; add.s32 ;                  offset 2\r\nshfl.sync.bfly.b32 %r56, %r55,  1, 31, -1 ; add.s32 ;                  offset 1\r\n```\r\n\r\nThis is due to `ReduceOp::getSingleCombiner()` currently only accept the case when the mapping between block arguments and the combiner operands is arg0 == lhs and arg1 == rhs, but not the reversed case, even if both forms are equivalent when the combiner is commutative.\r\n\r\nAdded 3 lit tests, 1 for each existing downstream consumer of `getSingleCombiner()` , showing both arg-operand mappings correctly generate the identical check lines.\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
   "body_excerpt": "(Came across this while trying to understand the codebase for a PR for #10693, which is still under work.)\r\n\r\nConsider the following handwritten add combiners for a reduction, which should be equivalent for all commutative combiners.\r\n\r\n```python\r\n@triton.jit\r\ndef fwd_add(a, b):\r\n    return a + b\r\n\r\n@triton.jit\r\ndef rev_add(a, b):\r\n    return b + a\r\n\r\n@triton.jit\r\ndef compare_reduce(X, O1, O2, BLOCK: tl.constexpr):\r\n    x = tl.load(X + tl.arange(0, BLOCK))\r\n    fwd_reduce = tl.reduce(x, 0, fwd_add)\r\n    rev_reduce = tl.reduce(x, 0, rev_add)\r\n    tl.store(O1, fwd_reduce)\r\n    tl.store(O2, rev_reduce)\r\n```\r\n\r\nThe `fwd_reduce` generate 1 x `redux` in ptx:\r\n\r\n```python\r\nmov.b32  %r29, -1 \r\nredux.sync.add.s32  %r30, %r28, %r29\r\n```\r\n\r\nWhile `rev_reduce` generate the generic 5 x `shfl` algorithm:\r\n\r\n```python\r\nshfl.sync.bfly.b32 %r48, %r47, 16, 31, -1 ; add.s32 ; intra-warp tree, offset 16\r\nshfl.sync.bfly.b32 %r50, %r49,  8, 31, -1 ; add.s32 ;                  offset 8\r\nshfl.sync.bfly.b32 %r52, %r51,  4, 31, -1 ; add.s32 ;                  offset 4\r\nshfl.sync.bfly.b32 %r54, %r53,  2, 31, -1 ; add.s32 ;                  offset 2\r\nshfl.sync.bfly.b32 %r56, %r55,  1, 31, -1 ; add.s32 ;                  offset 1\r\n```\r\n\r\nThis is due to `ReduceOp::getSingleCombiner()` currently only accept the case when the mapping between block arguments and the combiner operands is arg0 == lhs and arg1 == rhs, but not the reversed case, even if both forms are equivalent when the combiner is commutative.",
   "linked_issues": [
    10693
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Extends ReduceOp::getSingleCombiner to detect combiners whose operand/argument order is reversed for commutative operations.",
-  "category": "improvement",
+  "intent": "ReduceOp::getSingleCombiner now recognizes reversed operand-argument mappings for commutative combiners.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/Triton/IR"
+   "lib/Dialect"
   ],
   "touched_interfaces": [
    "ReduceOp::getSingleCombiner"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "other-backend",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0033",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:25:34Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "让 ReduceOp::getSingleCombiner 对可交换 combiner 也接受操作数与块参数反向映射的情况，从而在后端生成更高效的 reduction（如 redux 指令）。",
+  "changes": [
+   "修改 lib/Dialect/Triton/IR/Ops.cpp，在 combiner 具有 IsCommutative trait 时接受 lhs==arg1、rhs==arg0 的反向映射。",
+   "在 test/Conversion/tritongpu_to_llvm.mlir 和 amd 的 tritongpu_to_llvm.mlir 中新增 lit 测试覆盖两种映射。"
+  ],
+  "layers": [
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

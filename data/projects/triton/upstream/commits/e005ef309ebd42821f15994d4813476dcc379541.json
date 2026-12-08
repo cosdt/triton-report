@@ -37,7 +37,11 @@
  "body_excerpt": "Fixes #12741.\n\nCasting float64 to bfloat16 with `fp_downcast_rounding=\"rtz\"` on a\ntarget below SM90 compiled to PTX with no conversion in it, and the\nkernel stored garbage. With this change the cast is lowered through\nfloat32 and gives the right values.\n\nThe cast compiled for `cuda:80` and `cuda:89`, with the resulting PTX\nloaded and run on an RTX 5080:\n\nBefore (main at cc3d5aef):\n\n```\nerror: in function cast_rtz void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ptr addrspace(1)): unsupported conversion or rounding mode for llvm.fptrunc.round\nsm_80: .target sm_80 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16  (first values [-1.9938419936773738e+36, -1.9938419936773738e+36, -1.9938419936773738e+36])\nsm_89: .target sm_89 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16\n```\n\nAfter:\n\n```\nsm_80: .target sm_80 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16  (first values [1.0, 1.0, -1.0])\nsm_89: .target sm_89 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16\nsm_90: .target sm_90a | cvt.rz.bf16.f64\n```\n\nSM90 and newer still use the direct `cvt.rz.bf16.f64`.\n\n## Why\n\nSince #12237 the cast is lowered to `llvm.fptrunc.round.bf16.f64` with\n`round.to",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Fix f64 to bf16 RTZ cast before SM90",
+  "base": "main",
+  "merge_commit_sha": "e005ef309ebd42821f15994d4813476dcc379541",
   "labels": [],
+  "body": "Fixes #12741.\n\nCasting float64 to bfloat16 with `fp_downcast_rounding=\"rtz\"` on a target below SM90 compiled to PTX with no conversion in it, and the kernel stored garbage. With this change the cast is lowered through float32 and gives the right values.\n\nThe cast compiled for `cuda:80` and `cuda:89`, with the resulting PTX loaded and run on an RTX 5080:\n\nBefore (main at cc3d5aef):\n\n```\nerror: in function cast_rtz void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ptr addrspace(1)): unsupported conversion or rounding mode for llvm.fptrunc.round\nsm_80: .target sm_80 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16  (first values [-1.9938419936773738e+36, -1.9938419936773738e+36, -1.9938419936773738e+36])\nsm_89: .target sm_89 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16\n```\n\nAfter:\n\n```\nsm_80: .target sm_80 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16  (first values [1.0, 1.0, -1.0])\nsm_89: .target sm_89 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16\nsm_90: .target sm_90a | cvt.rz.bf16.f64\n```\n\nSM90 and newer still use the direct `cvt.rz.bf16.f64`.\n\n## Why\n\nSince #12237 the cast is lowered to `llvm.fptrunc.round.bf16.f64` with `round.towardzero`. PTX has `cvt.rz.bf16.f64` only from SM90, so below that NVPTX reports an error for the call and emits nothing for it. Round-to-nearest is not affected, because NVPTX expands that case itself.\n\n`FpToFpOpConversion` now emits f64 -> f32 and then f32 -> bf16, both toward zero, when the target is below SM90. Every bf16 value is exact in f32, so truncating in two steps gives the same result as truncating once.\n\n## Testing\n\n- `test/Conversion/tritongpu_to_ptx.mlir`: the existing `f64_bf16.mlir` module now also runs for SM80 and checks for `cvt.rz.f32.f64` followed by `cvt.rz.bf16.f32`. The new run line fails on main with the LLVM error above.\n- All lit tests pass (308 passed, 2 unsupported).\n- `python/test/unit/language/test_core.py -k \"cast or downcast or fp_to_fp\"` passes on an RTX 5080 (188 passed, 2 skipped).\n\n## Limits\n\n- I have no SM8x GPU. The SM80 and SM89 results above come from compiling for those targets and letting the CUDA driver JIT that PTX on an SM120 device, so the conversion instructions are the ones selected for the older target but the machine code is not.\n- This does not make Triton fail when LLVM reports a codegen error. #12083 does that and is independent of this change.\n- #12276 proposed the same two-step lowering for #12260 before #12237 changed this code. It no longer applies to main.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices), including the \"tests should be minimal\" section. (Usually running Python code and using the instructions it generates is not minimal.)\n",
   "body_excerpt": "Fixes #12741.\n\nCasting float64 to bfloat16 with `fp_downcast_rounding=\"rtz\"` on a target below SM90 compiled to PTX with no conversion in it, and the kernel stored garbage. With this change the cast is lowered through float32 and gives the right values.\n\nThe cast compiled for `cuda:80` and `cuda:89`, with the resulting PTX loaded and run on an RTX 5080:\n\nBefore (main at cc3d5aef):\n\n```\nerror: in function cast_rtz void (ptr addrspace(1), ptr addrspace(1), ptr addrspace(1), ptr addrspace(1)): unsupported conversion or rounding mode for llvm.fptrunc.round\nsm_80: .target sm_80 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16  (first values [-1.9938419936773738e+36, -1.9938419936773738e+36, -1.9938419936773738e+36])\nsm_89: .target sm_89 | no cvt in PTX\n    f64 -> bf16 rtz: WRONG 16/16\n```\n\nAfter:\n\n```\nsm_80: .target sm_80 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16  (first values [1.0, 1.0, -1.0])\nsm_89: .target sm_89 | cvt.rz.bf16.f32; cvt.rz.f32.f64\n    f64 -> bf16 rtz: OK 16/16\nsm_90: .target sm_90a | cvt.rz.bf16.f64\n```\n\nSM90 and newer still use the direct `cvt.rz.bf16.f64`.\n\n## Why\n\nSince #12237 the cast is lowered to `llvm.fptrunc.round.bf16.f64` with `round.towardzero`. PTX has `cvt.rz.bf16.f64` only from SM90, so below that NVPTX reports an error for the call and emits nothing for it. Round-to-nearest is not affected, because NVPTX expands that case itself.\n\n`FpToFpOpConversion` now emits f64 -> f32 and then f32 -> bf16, both toward zero, when the targe",
   "linked_issues": [
    12083,
@@ -45,20 +49,42 @@
    12260,
    12276,
    12741
-  ]
+  ],
+  "closing_issues": [
+   12741
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes garbage output for f64-to-bf16 RTZ casts on pre-SM90 targets by lowering through float32.",
-  "category": "improvement",
+  "intent": "Fixes f64-to-bf16 RTZ casting on pre-SM90 targets that previously stored garbage by lowering the cast through float32.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/nvidia"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "ElementwiseOpToLLVM"
+  ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0003",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-12-04T07:53:09Z"
+ "phase1_at": "2026-12-06T10:52:38Z",
+ "card": {
+  "summary": "修复 SM90 以下目标上 f64 到 bf16 的 RTZ downcast 在 PTX 中不生成任何转换指令的问题，改为经 f32 两步截断。",
+  "changes": [
+   "FpToFpOpConversion 在 computeCapability < 90 且为 f64->bf16、RTZ 舍入时，先做 f64->f32 再 f32->bf16 两步 convertFpTrunc。",
+   "tritongpu_to_ptx.mlir 中 f64_bf16 模块新增 SM80 运行线，检查生成 cvt.rz.f32.f64 与 cvt.rz.bf16.f32。"
+  ],
+  "layers": [
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -31,19 +31,28 @@
  "body_excerpt": "`optimize_module` drops the target machine whenever an LLVM-IR pass\nplugin is loaded (`LLVM_PASS_PLUGIN_PATH`). That guard was added in\n#4669 for instrumentation plugins that splice in externally\n(Clang-)compiled code. This PR creates the target machine whenever\n`arch` is known, whether or not a plugin is loaded.\n\n## Why\n\nLoading a plugin currently changes how the kernel itself is optimized,\nnot only what the plugin adds. Without a target machine, the O3 pipeline\nruns without the AMDGPU target passes (for example `AMDGPUAttributor`)\nand without target cost models. Measured on gfx950 with a vector-add\nkernel:\n\n| | no plugin | in-tree `GPUHello` plugin loaded |\n|---|---:|---:|\n| `amdgpu-no-*` attributes in LLIR, `main` | 21 | 0 |\n| `amdgpu-no-*` attributes in LLIR, this PR | 21 | 21 |\n\n`GPUHello` only prints, yet loading it removes every attribute the\nattributor infers for this kernel. How much that matters depends on the\nkernel; for a plain matmul the generated code is nearly identical, while\nscheduler-style plugins, such as the out-of-tree LLIR scheduler used by\nthe gfx950 Gluon tutorials, lose performance without the target cost\nmodels. With this PR the optimized IR no longer depe",
  "pr_meta": {
   "is_pr": true,
+  "title": "[LLVM] Always set the target machine when arch is specified",
+  "base": "main",
+  "merge_commit_sha": "4fd7cc5cfd0a84acfeb5dadb1578dffa409903fc",
   "labels": [],
+  "body": "`optimize_module` drops the target machine whenever an LLVM-IR pass plugin is loaded (`LLVM_PASS_PLUGIN_PATH`). That guard was added in #4669 for instrumentation plugins that splice in externally (Clang-)compiled code. This PR creates the target machine whenever `arch` is known, whether or not a plugin is loaded.\n\n## Why\n\nLoading a plugin currently changes how the kernel itself is optimized, not only what the plugin adds. Without a target machine, the O3 pipeline runs without the AMDGPU target passes (for example `AMDGPUAttributor`) and without target cost models. Measured on gfx950 with a vector-add kernel:\n\n| | no plugin | in-tree `GPUHello` plugin loaded |\n|---|---:|---:|\n| `amdgpu-no-*` attributes in LLIR, `main` | 21 | 0 |\n| `amdgpu-no-*` attributes in LLIR, this PR | 21 | 21 |\n\n`GPUHello` only prints, yet loading it removes every attribute the attributor infers for this kernel. How much that matters depends on the kernel; for a plain matmul the generated code is nearly identical, while scheduler-style plugins, such as the out-of-tree LLIR scheduler used by the gfx950 Gluon tutorials, lose performance without the target cost models. With this PR the optimized IR no longer depends on whether a plugin is loaded.\n\n## What #4669 was working around\n\nWith a target machine, the AMDGPU attributor runs at `OptimizerLastEP` before any plugin pass, because the target machine registers its callbacks in the `PassBuilder` constructor. It marks kernels `amdgpu-no-*` for implicit inputs they do not use. An instrumentation plugin that then injects calls reading those inputs (workgroup id y/z, the implicit-argument pointer, ...) leaves the kernel with attributes that no longer hold, and the backend does not set those inputs up. Dropping the target machine avoided this by never running the attributor, at the cost of disabling every target pass for all plugins.\n\nThe correct fix is in the plugin, which should remove `amdgpu-no-*` from the functions it instruments. For Omniprobe, the instrumentation tool this guard was written for, that fix is AMDResearch/omniprobe#44 (reproduction and details in AMDResearch/omniprobe#43). I verified on gfx950 that with this PR and that fix, Omniprobe's instrumented kernels get the same implicit-input setup as today.\n\n## Scope\n\nToday this only affects AMD. The NVIDIA backend calls `optimize_module` without `arch`, so it never creates a target machine, with or without a plugin. If #11156 lands and passes `arch` for NVIDIA, NVIDIA plugin users get the target machine as well.\n\n## Testing\n\n- Merged current `main`; `python/test/unit/instrumentation/test_gpuhello.py` passes on gfx950 with `LLVM_PASS_PLUGIN_PATH` set, as in the AMD CI job.\n- The table above, before and after this change.\n- Omniprobe's Triton plugin with and without AMDResearch/omniprobe#44, as described above.\n",
   "body_excerpt": "`optimize_module` drops the target machine whenever an LLVM-IR pass plugin is loaded (`LLVM_PASS_PLUGIN_PATH`). That guard was added in #4669 for instrumentation plugins that splice in externally (Clang-)compiled code. This PR creates the target machine whenever `arch` is known, whether or not a plugin is loaded.\n\n## Why\n\nLoading a plugin currently changes how the kernel itself is optimized, not only what the plugin adds. Without a target machine, the O3 pipeline runs without the AMDGPU target passes (for example `AMDGPUAttributor`) and without target cost models. Measured on gfx950 with a vector-add kernel:\n\n| | no plugin | in-tree `GPUHello` plugin loaded |\n|---|---:|---:|\n| `amdgpu-no-*` attributes in LLIR, `main` | 21 | 0 |\n| `amdgpu-no-*` attributes in LLIR, this PR | 21 | 21 |\n\n`GPUHello` only prints, yet loading it removes every attribute the attributor infers for this kernel. How much that matters depends on the kernel; for a plain matmul the generated code is nearly identical, while scheduler-style plugins, such as the out-of-tree LLIR scheduler used by the gfx950 Gluon tutorials, lose performance without the target cost models. With this PR the optimized IR no longer depends on whether a plugin is loaded.\n\n## What #4669 was working around\n\nWith a target machine, the AMDGPU attributor runs at `OptimizerLastEP` before any plugin pass, because the target machine registers its callbacks in the `PassBuilder` constructor. It marks kernels `amdgpu-no-*` for implicit inputs",
   "linked_issues": [
    43,
    44,
    4669,
    11156
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Makes optimize_module always construct the LLVM target machine when an arch is specified, instead of dropping it when an LLVM pass plugin is loaded.",
-  "category": "improvement",
+  "intent": "Fixes optimize_module dropping the LLVM target machine when a pass plugin is loaded, by always setting it when arch is known.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/src"
   ],
@@ -51,9 +60,22 @@
    "optimize_module"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0013",
+ "feature_id": "other",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:49Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修改 optimize_module 中 target machine 的创建条件，只要指定了 arch 就创建，无论是否加载 LLVM pass 插件。",
+  "changes": [
+   "在 python/src/llvm.cc 中把 `!arch.empty() && pluginFile.empty()` 改为 `!arch.empty()`，加载 LLVM_PASS_PLUGIN_PATH 插件时也创建 target machine。"
+  ],
+  "layers": [
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

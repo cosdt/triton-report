@@ -37,27 +37,48 @@
  "body_excerpt": "`tl.dot(a, b, acc)` accepts an accumulator whose dtype differs from the\ndot's result dtype, and the mismatch only surfaces later as an unrelated\ncompiler error. For example, int8 operands with an fp32 accumulator,\nwhich is easy to write when porting a float kernel:\n\n```python\nacc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\nacc = tl.dot(a_int8, b_int8, acc)\n```\n\nThe frontend types the result as int32, but `create_dot` builds the IR\nop with the accumulator's f32 type. Compilation then fails far from the\ncause: `arith.sitofp` on an f32 tensor, \"Loop-carried variable ...\nre-assigned\", or \"error encountered during parsing\", depending on how\nthe result is used.\n\nThe existing `acc.type.element_ty == out_dtype` check does not catch\nthis, because `out_dtype` defaults to the accumulator's dtype when only\n`acc` is passed. The comparison then holds by construction. The same gap\naffects bf16/fp32 operands with an fp16 accumulator and fp64 operands\nwith a non-fp64 accumulator.\n\nThis PR checks the accumulator against the result dtype that the\noperands produce. The check runs before the `out_dtype` check, so the\nerror suggests a fix that works: a matching accumulator, or `acc +=\ntl.dot(a, b).",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Reject tl.dot accumulators whose dtype differs from the dot result",
+  "base": "main",
+  "merge_commit_sha": "3412130d638105963a34c3e8c622a98f843625ae",
   "labels": [],
+  "body": "`tl.dot(a, b, acc)` accepts an accumulator whose dtype differs from the dot's result dtype, and the mismatch only surfaces later as an unrelated compiler error. For example, int8 operands with an fp32 accumulator, which is easy to write when porting a float kernel:\n\n```python\nacc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\nacc = tl.dot(a_int8, b_int8, acc)\n```\n\nThe frontend types the result as int32, but `create_dot` builds the IR op with the accumulator's f32 type. Compilation then fails far from the cause: `arith.sitofp` on an f32 tensor, \"Loop-carried variable ... re-assigned\", or \"error encountered during parsing\", depending on how the result is used.\n\nThe existing `acc.type.element_ty == out_dtype` check does not catch this, because `out_dtype` defaults to the accumulator's dtype when only `acc` is passed. The comparison then holds by construction. The same gap affects bf16/fp32 operands with an fp16 accumulator and fp64 operands with a non-fp64 accumulator.\n\nThis PR checks the accumulator against the result dtype that the operands produce. The check runs before the `out_dtype` check, so the error suggests a fix that works: a matching accumulator, or `acc += tl.dot(a, b).to(acc.dtype)`. With only the `out_dtype` check, the message would suggest passing an `out_dtype` that the operand types ignore. For example:\n\n```\nexpected accumulator dtype int32 for int8 operands, got fp32; use a int32 accumulator, or accumulate with acc += tl.dot(a, b).to(acc.dtype)\n```\n\n`acc += tl.dot(a, b)` without an accumulator argument is not affected.\n\n`test_dot_acc_dtype_mismatch` in `test_frontend.py` covers int8, bf16, fp32 and fp64 operands with a mismatched accumulator, with and without an explicit `out_dtype`. It also covers the remaining `out_dtype` message. It runs the parser against the stub target, so it needs no GPU. Six of its seven cases fail without the fix; the seventh covers the existing `out_dtype` message.\n\nTested on an RTX 3060 Ti (sm_86): `test_frontend.py` passes, and `test_core.py -k dot` shows no failures (777 passed, 1901 skipped). An earlier revision of the check also passed `test_core.py -k dot` on the Intel XPU backend (Arc B580). Hopper and Blackwell paths were not tested locally.\n\nFound while working on intel/intel-xpu-backend-for-triton#8381.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n",
   "body_excerpt": "`tl.dot(a, b, acc)` accepts an accumulator whose dtype differs from the dot's result dtype, and the mismatch only surfaces later as an unrelated compiler error. For example, int8 operands with an fp32 accumulator, which is easy to write when porting a float kernel:\n\n```python\nacc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\nacc = tl.dot(a_int8, b_int8, acc)\n```\n\nThe frontend types the result as int32, but `create_dot` builds the IR op with the accumulator's f32 type. Compilation then fails far from the cause: `arith.sitofp` on an f32 tensor, \"Loop-carried variable ... re-assigned\", or \"error encountered during parsing\", depending on how the result is used.\n\nThe existing `acc.type.element_ty == out_dtype` check does not catch this, because `out_dtype` defaults to the accumulator's dtype when only `acc` is passed. The comparison then holds by construction. The same gap affects bf16/fp32 operands with an fp16 accumulator and fp64 operands with a non-fp64 accumulator.\n\nThis PR checks the accumulator against the result dtype that the operands produce. The check runs before the `out_dtype` check, so the error suggests a fix that works: a matching accumulator, or `acc += tl.dot(a, b).to(acc.dtype)`. With only the `out_dtype` check, the message would suggest passing an `out_dtype` that the operand types ignore. For example:\n\n```\nexpected accumulator dtype int32 for int8 operands, got fp32; use a int32 accumulator, or accumulate with acc += tl.dot(a, b).to(acc.dtype)\n```\n\n`acc += ",
   "linked_issues": [
    8381
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Make the frontend reject tl.dot accumulators whose dtype differs from the dot result dtype with a clear error.",
-  "category": "improvement",
+  "intent": "Reject tl.dot calls whose accumulator dtype differs from the dot result dtype, surfacing the error in the frontend instead of the compiler.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": true,
   "touched_modules": [
    "python/triton/language"
   ],
   "touched_interfaces": [
-   "tl.dot",
-   "semantic.dot"
+   "tl.dot"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "other-FRONTEND",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:35:40Z"
+ "phase1_at": "2026-12-06T10:51:14Z",
+ "card": {
+  "summary": "在前端语义检查中拒绝 tl.dot 的累加器 dtype 与操作数决定的结果 dtype 不一致的情况，替代原来在编译后期才报出的含糊错误。",
+  "changes": [
+   "在 python/triton/language/semantic.py 中新增断言，检查 acc 的元素类型与操作数推出的 ret_ty 一致，并在报错信息中给出修复建议；该检查在 out_dtype 检查之前执行。",
+   "在 test_frontend.py 中新增 test_dot_acc_dtype_mismatch，覆盖 int8、bf16、fp32、fp64 操作数与不匹配累加器的组合。"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

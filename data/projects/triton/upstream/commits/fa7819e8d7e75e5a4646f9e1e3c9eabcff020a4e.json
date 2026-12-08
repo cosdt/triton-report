@@ -73,27 +73,49 @@
  "body_excerpt": "ConSan leaves `cp.async` writes pending when they complete through\n`cp.async.mbarrier.arrive` and `mbarrier.wait`. Valid kernels then fail\nwith `Pending access type: async_copy_global_to_shared`.\n\nTrack the copies associated with each barrier phase using the existing\nwrite-tracking state. Preserve the copy issuer when mixing `wait_group`\nwith barrier completion, transfer visibility only to the acquiring\nthread/CTA, and protect the barrier while its asynchronous completion is\noutstanding. New writes clear stale copy and barrier associations.\nExisting wait-group-only kernels keep their current bookkeeping.\n\nThe regressions cover valid waits, missing or wrong waits, copies issued\nafter arrival, buffer reuse, cross-CTA visibility, barrier invalidation,\nmixed TMA/copy completion, and mixed wait-group/barrier synchronization.\nThe shared helper cache distinguishes mask layouts without introducing\nshared-memory conversions after allocation.\n\nValidation at `2c01e5879ae65d1d00e99a0aafa26162b1726caf`, based on\nupstream `20e6ba864830b88f56b907fef85cab5097cf3892`:\n\n- Fresh AArch64 GCC 13.3 build with assertions and the pinned LLVM\n`b010a18d2b648cab83c83967ff26b8fde11acdc6` passed.\n- Both existi",
  "pr_meta": {
   "is_pr": true,
+  "title": "[ConSan] Track async-copy completion through mbarriers",
+  "base": "main",
+  "merge_commit_sha": "fa7819e8d7e75e5a4646f9e1e3c9eabcff020a4e",
   "labels": [],
+  "body": "ConSan leaves `cp.async` writes pending when they complete through `cp.async.mbarrier.arrive` and `mbarrier.wait`. Valid kernels then fail with `Pending access type: async_copy_global_to_shared`.\n\nTrack the copies associated with each barrier phase using the existing write-tracking state. Preserve the copy issuer when mixing `wait_group` with barrier completion, transfer visibility only to the acquiring thread/CTA, and protect the barrier while its asynchronous completion is outstanding. New writes clear stale copy and barrier associations. Existing wait-group-only kernels keep their current bookkeeping.\n\nThe regressions cover valid waits, missing or wrong waits, copies issued after arrival, buffer reuse, cross-CTA visibility, barrier invalidation, mixed TMA/copy completion, and mixed wait-group/barrier synchronization. The shared helper cache distinguishes mask layouts without introducing shared-memory conversions after allocation.\n\nValidation at `2c01e5879ae65d1d00e99a0aafa26162b1726caf`, based on upstream `20e6ba864830b88f56b907fef85cab5097cf3892`:\n\n- Fresh AArch64 GCC 13.3 build with assertions and the pinned LLVM `b010a18d2b648cab83c83967ff26b8fde11acdc6` passed.\n- Both existing NVIDIA and AMD ConSan lit regression files passed.\n- On NVIDIA GB300 with a `ptxas` 13.3.69 override: 55 GPU cases passed, 6 skipped, and 492 deselected in 60.74 seconds. The negative cases still reject invalid synchronization.\n\nGPU regression command:\n\n```sh\nTRITON_PTXAS_BLACKWELL_PATH=/path/to/ptxas-13.3.69 python -m pytest \\\n  python/test/gluon/test_consan.py -s -q --tb=short \\\n  -k 'async_copy or barrier_invalidate_requires_completion_wait or tma_multicast'\n```\n",
   "body_excerpt": "ConSan leaves `cp.async` writes pending when they complete through `cp.async.mbarrier.arrive` and `mbarrier.wait`. Valid kernels then fail with `Pending access type: async_copy_global_to_shared`.\n\nTrack the copies associated with each barrier phase using the existing write-tracking state. Preserve the copy issuer when mixing `wait_group` with barrier completion, transfer visibility only to the acquiring thread/CTA, and protect the barrier while its asynchronous completion is outstanding. New writes clear stale copy and barrier associations. Existing wait-group-only kernels keep their current bookkeeping.\n\nThe regressions cover valid waits, missing or wrong waits, copies issued after arrival, buffer reuse, cross-CTA visibility, barrier invalidation, mixed TMA/copy completion, and mixed wait-group/barrier synchronization. The shared helper cache distinguishes mask layouts without introducing shared-memory conversions after allocation.\n\nValidation at `2c01e5879ae65d1d00e99a0aafa26162b1726caf`, based on upstream `20e6ba864830b88f56b907fef85cab5097cf3892`:\n\n- Fresh AArch64 GCC 13.3 build with assertions and the pinned LLVM `b010a18d2b648cab83c83967ff26b8fde11acdc6` passed.\n- Both existing NVIDIA and AMD ConSan lit regression files passed.\n- On NVIDIA GB300 with a `ptxas` 13.3.69 override: 55 GPU cases passed, 6 skipped, and 492 deselected in 60.74 seconds. The negative cases still reject invalid synchronization.\n\nGPU regression command:\n\n```sh\nTRITON_PTXAS_BLACKWELL_PATH=/path/to/",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Track cp.async completion through mbarrier arrive/wait in ConSan so valid kernels no longer report pending async_copy_global_to_shared accesses.",
-  "category": "improvement",
+  "intent": "Fix ConSan false failures by tracking async-copy completion through mbarriers and transferring visibility only to barrier acquirers.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Dialect/TritonInstrument",
-   "lib/Dialect/TritonNvidiaGPU/Transforms"
+   "lib/Dialect/TritonNvidiaGPU"
   ],
   "touched_interfaces": [
-   "ConcurrencySanitizer",
-   "ConSanTargetHooks",
-   "FunctionBuilder"
+   "ConSanTargetHooks"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0008",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0001",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:44Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "ConSan 现在能追踪通过 cp.async.mbarrier.arrive 与 mbarrier 完成的 cp.async 写入，避免合法 kernel 被误报为 Pending async_copy_global_to_shared 错误。改动集中在 TritonInstrument 的 FunctionBuilder/Utility 与 ConcurrencySanitizer，以及 NVIDIA 侧 ConSanNVIDIA 的分析钩子。",
+  "changes": [
+   "在 FunctionBuilder 新增 createTrackAsyncCopiesForBarrierCall，并在 Utility 中新增 hasAsyncCopyMbarriers 标记，将 AsyncCopyMbarrierArriveOp 视为 TMA 类操作。",
+   "ConcurrencySanitizer 新增 BarrierTrackingMode::AsyncCopies 分支，按 barrier phase 关联拷贝、向获取的线程/CTA 传递可见性，并与 wait_group 记账混合处理。",
+   "ConSanNVIDIA 让 AsyncCopyMbarrierArriveOp 也产生 barrier 追踪条目（count 依据 NoIncrement 决定），并在共享 helper 缓存 key 中加入 mask encoding。"
+  ],
+  "layers": [
+   "instrument",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

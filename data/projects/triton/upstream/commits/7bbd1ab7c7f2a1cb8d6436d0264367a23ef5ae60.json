@@ -49,14 +49,23 @@
  "body_excerpt": "Blackwell FP4 conversion had a separate column-major stride algorithm,\nand the shuffled-layout converter imported it to allocate plain-layout\noutput. Make physical strides part of\n`BlackwellMXValueLayoutTransformation` and derive them through the\nexisting `StridedLayout` implementation. All three allocation sites now\nuse layout-owned metadata, removing the duplicate algorithm and keeping\nthe physical layout definition in one place.\n\nThe two direct-conversion calls use `major_dim=-2`, which the shared\nconverter already normalizes. GPU kernels, packing, padding semantics,\nand output allocation sizes are unchanged. This follows [Convert between\nBlackwell FP4 layouts\ndirectly](https://github.com/triton-lang/triton/pull/11563).\n\nMove the Blackwell-specific conversion and allocation tests beside the\nexisting Blackwell tests. Keep all 96 CUDA conversion cases, including\nempty inputs and supplied output buffers, while reducing repeated\nCPU/meta fallback cases from 192 to 32. Check output device, default\nplain-layout strides, and shuffled contiguity; value equality alone\nwould miss an incorrectly ordered allocation. Extend the existing\nempty-shape roundtrip cases with plain → shuffled → pla",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] Consolidate Blackwell FP4 layout metadata and tests",
+  "base": "main",
+  "merge_commit_sha": "7bbd1ab7c7f2a1cb8d6436d0264367a23ef5ae60",
   "labels": [],
+  "body": "Blackwell FP4 conversion had a separate column-major stride algorithm, and the shuffled-layout converter imported it to allocate plain-layout output. Make physical strides part of `BlackwellMXValueLayoutTransformation` and derive them through the existing `StridedLayout` implementation. All three allocation sites now use layout-owned metadata, removing the duplicate algorithm and keeping the physical layout definition in one place.\n\nThe two direct-conversion calls use `major_dim=-2`, which the shared converter already normalizes. GPU kernels, packing, padding semantics, and output allocation sizes are unchanged. This follows [Convert between Blackwell FP4 layouts directly](https://github.com/triton-lang/triton/pull/11563).\n\nMove the Blackwell-specific conversion and allocation tests beside the existing Blackwell tests. Keep all 96 CUDA conversion cases, including empty inputs and supplied output buffers, while reducing repeated CPU/meta fallback cases from 192 to 32. Check output device, default plain-layout strides, and shuffled contiguity; value equality alone would miss an incorrectly ordered allocation. Extend the existing empty-shape roundtrip cases with plain → shuffled → plain, covering empty K/N and leading dimensions. Padding poisoning, output sentinels, and all four allocation cases remain covered.\n\n## Validation\n\nValidated baseline and branch package snapshots on the same NVIDIA GB300 with the installed Triton 3.8.0 compiler, PyTorch 2.11.0, and CUDA 13.0. The baseline passed 837 selected cases; this branch passed 719, with no skips in either run. The reduction is 160 repeated fallback cases removed and 42 empty-shape cases added.\n\nThe selection includes the complete Blackwell layout test module plus generic FP4 output-buffer, meta-device, and storage-shape tests. It exercises both conversion directions, ranks 2–5, irregular tiles, sliced storage, padding, output layout, and all four direct-conversion allocation cases. Remote source hashes match the committed files. This validates the Python package changes against the installed compiler; Triton main's compiler was not rebuilt.\n\n`pre-commit run --from-ref origin/main --to-ref HEAD` passed.\n\n## Lines changed\n\n| Files | Added | Removed | Net |\n| --- | ---: | ---: | ---: |\n| Tests | +92 | -79 | +13 |\n| Non-test | +11 | -21 | -10 |\n| All | +103 | -100 | +3 |\n\n## Reviewer's guide\n\n- `python/triton_kernels/triton_kernels/tensor_details/layout_details/`: consolidate plain Blackwell storage metadata through the existing strided implementation and simplify direct-conversion calls.\n- `python/triton_kernels/tests/`: move the two Blackwell-specific tests from `test_tensor.py` to `test_tensor_details/test_layout_blackwell.py`, reduce fallback repetition, and strengthen output-layout and empty-shape coverage.\n\n<!-- codex-thread: 01a064c1-5fae-7e31-9f79-2aeb8e10070d -->\n",
   "body_excerpt": "Blackwell FP4 conversion had a separate column-major stride algorithm, and the shuffled-layout converter imported it to allocate plain-layout output. Make physical strides part of `BlackwellMXValueLayoutTransformation` and derive them through the existing `StridedLayout` implementation. All three allocation sites now use layout-owned metadata, removing the duplicate algorithm and keeping the physical layout definition in one place.\n\nThe two direct-conversion calls use `major_dim=-2`, which the shared converter already normalizes. GPU kernels, packing, padding semantics, and output allocation sizes are unchanged. This follows [Convert between Blackwell FP4 layouts directly](https://github.com/triton-lang/triton/pull/11563).\n\nMove the Blackwell-specific conversion and allocation tests beside the existing Blackwell tests. Keep all 96 CUDA conversion cases, including empty inputs and supplied output buffers, while reducing repeated CPU/meta fallback cases from 192 to 32. Check output device, default plain-layout strides, and shuffled contiguity; value equality alone would miss an incorrectly ordered allocation. Extend the existing empty-shape roundtrip cases with plain → shuffled → plain, covering empty K/N and leading dimensions. Padding poisoning, output sentinels, and all four allocation cases remain covered.\n\n## Validation\n\nValidated baseline and branch package snapshots on the same NVIDIA GB300 with the installed Triton 3.8.0 compiler, PyTorch 2.11.0, and CUDA 13.0. The base",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Makes physical strides part of Blackwell MXValueLayoutTransformation metadata, removing the duplicated column-major stride algorithm.",
-  "category": "refactor",
+  "intent": "Consolidates Blackwell FP4 layout stride metadata into BlackwellMXValueLayoutTransformation, removing a duplicated column-major algorithm.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
@@ -64,9 +73,23 @@
    "BlackwellMXValueLayoutTransformation"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0003",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:35Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "将 Blackwell FP4 的物理 stride 计算收敛到 BlackwellMXValueLayoutTransformation，删除独立的列主序 stride 算法，并重组相关测试。",
+  "changes": [
+   "在 blackwell_value.py 中新增 storage_strides 属性，基于 StridedLayout 生成，删除 strides_major_dim_m2 函数，两处分配改用 torch.empty_strided 和该属性。",
+   "blackwell_value_shuffled.py 改为使用 destination.storage_strides 分配输出，直接转换调用统一传 major_dim=-2。",
+   "将两个 Blackwell 转换/分配测试从 test_tensor.py 移到 test_layout_blackwell.py，减少 CPU/meta fallback 重复用例并增加空形状往返覆盖。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,22 +37,46 @@
  "body_excerpt": "`cloneMultiPartitionDataOps` in\n\n`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp`\nclones a data op that partition scheduling assigned to multiple\npartitions\ninto one clone per partition, then rewrites the old op's uses to point\nat the\nmatching clone:\n\n```cpp\nfor (auto &use : oldOp->getUses()) {\n  ...\n  use.set(newOp->getResult(idx));  // unlinks `use` from oldOp's use-chain\n}\n```\n\n`use.set()` unlinks the current use from `oldOp`'s use-chain while that\nsame\nchain is being iterated, so only the first matching use is visited and\nrewritten. Any remaining users in the same partition keep consuming the\nold\nmulti-partition op. The function's own header comment says it exists\nbecause\n\"insert-aref pass cannot currently handle these\" — the surviving stale\nop is\nexactly such an input: `NVWSInsertAref::insertArefs` buckets the stale\nop's\nuse under the residual partition (membership minus producer partitions),\nwhile `getTransitiveConsumers` matches uses by exact partition-set\nequality\n(`{0,1} != {1}`), finds zero consumers, and aborts the compile:\n\n```\nthird_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp:448:\nvoid createArefGet(...): Assertion `consumers.si",
  "pr_meta": {
   "is_pr": true,
+  "title": "[WS] Fix use-list iterator invalidation in cloneMultiPartitionDataOps",
+  "base": "main",
+  "merge_commit_sha": "c119b55d678063c482f59129d2a1fcf9d8fb6c53",
   "labels": [],
+  "body": "`cloneMultiPartitionDataOps` in\n`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp`\nclones a data op that partition scheduling assigned to multiple partitions\ninto one clone per partition, then rewrites the old op's uses to point at the\nmatching clone:\n\n```cpp\nfor (auto &use : oldOp->getUses()) {\n  ...\n  use.set(newOp->getResult(idx));  // unlinks `use` from oldOp's use-chain\n}\n```\n\n`use.set()` unlinks the current use from `oldOp`'s use-chain while that same\nchain is being iterated, so only the first matching use is visited and\nrewritten. Any remaining users in the same partition keep consuming the old\nmulti-partition op. The function's own header comment says it exists because\n\"insert-aref pass cannot currently handle these\" — the surviving stale op is\nexactly such an input: `NVWSInsertAref::insertArefs` buckets the stale op's\nuse under the residual partition (membership minus producer partitions),\nwhile `getTransitiveConsumers` matches uses by exact partition-set equality\n(`{0,1} != {1}`), finds zero consumers, and aborts the compile:\n\n```\nthird_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp:448:\nvoid createArefGet(...): Assertion `consumers.size() > 0' failed.\n```\n\n### Reproducer\n\nThe fused-attention tutorial (`python/tutorials/06-fused-attention.py`) with\n`BLOCK_M ∈ {16, 32}` and `warp_specialize=True` on Blackwell\n(`sm_100`/`sm_103a`) hits the assert at compile time. On this band there is\nno tcgen05 MMA, partition scheduling duplicates the cheap softmax-correction\npair (`arith.subf` + `math.exp2`) into two partitions, and the pair has two\nusers in the same partition — the second user is left pointing at the stale\nop. The tutorial's autotune space starts at `BLOCK_M=64`, so its tuner never\ncompiles this band; the crash surfaces as soon as the config is pinned\nexplicitly. Reproduced identically on the 3.7.1 wheel and on a source build\n(asserts enabled); the affected code is unchanged at `main`.\n\nNote this is a process abort, not a compile error — an autotuner sweeping\nthis band takes down the whole process rather than skipping the config.\n\n### Fix\n\nIterate the use-chain with `llvm::make_early_inc_range` so every\nsame-partition use is visited and redirected. One line, plus a comment.\n\n### Validation\n\n- New lit regression test in `test/TritonGPU/partition-scheduling.mlir`\n  (`@clone_multi_partition_repeated_users`): a multi-partition op with two\n  users in one partition. On the old code only the first user is redirected\n  and the stale multi-partition op survives (it keeps its\n  `ttg.partition = array<i32: 0, 1>` tag and one user still consumes it), so\n  the test fails; with the fix all users land on the per-partition clone and\n  the original chain is erased.\n- All existing cases in `partition-scheduling.mlir` pass unchanged with the\n  fix.\n- On a Blackwell (`sm_103a`) source build with asserts: the four\n  previously-aborting tutorial configs (`BLOCK_M=16/32` × variants with\n  `warp_specialize=True`) all compile after the fix. The non-causal unlocked\n  configs pass an fp32 `F.scaled_dot_product_attention` reference check\n  (max_abs_err ≈ 1.9e-3, same as tuner-space configs) plus repeated-launch\n  bit-stability and two-stream interleaving checks.\n- No behavior change on previously-compiling configs: 7/10 tutorial-config\n  cubins byte-identical with and without the patch; the 3 that differ flip\n  between two byte-variants that recur on both builds (pre-existing compile\n  nondeterminism, uncorrelated with this patch), and all pass numerics.\n\nThis is a robustness fix, not a perf unlock: on the hardware we measured,\n`warp_specialize=True` in the `BLOCK_M<64` band is slower than\n`warp_specialize=False` at the same tile size — the point is that an\nenumerable autotune coordinate must not abort the compiler process.\n\n### Possible follow-up (not in this PR)\n\n`InsertAref`'s consumer matching (membership bucketing vs exact-equality\nmatching) could use a defensive diagnostic pointing at PartitionScheduling\nwhen it sees a multi-partition consumer. Two defensive guards inside\nInsertAref were prototyped and rejected: dropping the vestigial bucket just\nmoves the failure to \"operation destroyed but still has uses\" in\nTritonGPUPartitionLoops, because the dangling use is the real invariant\nviolation.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n- Select one of the following.\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section.\ncc @3gx @masahi\n",
   "body_excerpt": "`cloneMultiPartitionDataOps` in\n`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/PartitionScheduling.cpp`\nclones a data op that partition scheduling assigned to multiple partitions\ninto one clone per partition, then rewrites the old op's uses to point at the\nmatching clone:\n\n```cpp\nfor (auto &use : oldOp->getUses()) {\n  ...\n  use.set(newOp->getResult(idx));  // unlinks `use` from oldOp's use-chain\n}\n```\n\n`use.set()` unlinks the current use from `oldOp`'s use-chain while that same\nchain is being iterated, so only the first matching use is visited and\nrewritten. Any remaining users in the same partition keep consuming the old\nmulti-partition op. The function's own header comment says it exists because\n\"insert-aref pass cannot currently handle these\" — the surviving stale op is\nexactly such an input: `NVWSInsertAref::insertArefs` buckets the stale op's\nuse under the residual partition (membership minus producer partitions),\nwhile `getTransitiveConsumers` matches uses by exact partition-set equality\n(`{0,1} != {1}`), finds zero consumers, and aborts the compile:\n\n```\nthird_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp:448:\nvoid createArefGet(...): Assertion `consumers.size() > 0' failed.\n```\n\n### Reproducer\n\nThe fused-attention tutorial (`python/tutorials/06-fused-attention.py`) with\n`BLOCK_M ∈ {16, 32}` and `warp_specialize=True` on Blackwell\n(`sm_100`/`sm_103a`) hits the assert at compile time. On this band there is\nno tcgen05 MMA, partition scheduling duplicates ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fix use-list iterator invalidation when cloneMultiPartitionDataOps rewrites uses of a cloned data op.",
-  "category": "refactor",
+  "intent": "Fixes use-list iterator invalidation in cloneMultiPartitionDataOps during partition scheduling.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonGPU/Transforms/WarpSpecialization"
+   "lib/Dialect/TritonGPU"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "cloneMultiPartitionDataOps"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "other-ws",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0036",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 WarpSpecialization 中 cloneMultiPartitionDataOps 遍历 use 链时因 use.set() 使迭代器失效、只改写第一个 user 的问题，避免残留 stale op 触发 InsertAref 断言崩溃。",
+  "changes": [
+   "在 PartitionScheduling.cpp 中用 llvm::make_early_inc_range 遍历 oldOp 的 uses，确保同分区的所有 user 都被重定向到对应 clone。",
+   "在 test/TritonGPU/partition-scheduling.mlir 中新增回归用例 clone_multi_partition_repeated_users。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

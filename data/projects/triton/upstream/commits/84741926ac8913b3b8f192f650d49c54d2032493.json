@@ -37,25 +37,47 @@
  "body_excerpt": "`tl.fma(x, y, z)` performs a fused multiply-add, so the exact product\nand addend must be rounded together once. The interpreter instead\nevaluated it as `x * y + z`, rounding the product before the addition.\n\nThis can produce different results from the compiled kernel. In\nparticular, if `z` cancels the already-rounded product, the interpreter\nreturns zero while a fused operation retains the rounding residual:\n\n```python\nx = 1.4142135    # float32\ny = 1.7320508\nz = -(x * y)     # cancels the rounded product\nresult = tl.fma(x, y, z)\n```\n\nProduced:\n\n```text\ninterpreter (before)   0.0            0x00000000\ncompiled kernel        6.339208e-08   0x3388222a\n```\n\nCompute float16 and float32 operations through a float64 intermediate,\nwhich has enough precision to produce the correctly rounded target\nresult. Since no NumPy type is wide enough to hold the exact float64\nproduct, compute its exact rational result before converting back to\nfloat64. Preserve the expected IEEE behavior for NaN, infinity,\noverflow, underflow, exact cancellation, and signed zero.\n\nUpdate `test_math_fma_op` to use an exact reference instead of `x * y +\nz`, add float16 coverage, and include cancellation inputs that\ndis",
  "pr_meta": {
   "is_pr": true,
+  "title": "[INTERPRETER] Fix double rounding in tl.fma",
+  "base": "main",
+  "merge_commit_sha": "84741926ac8913b3b8f192f650d49c54d2032493",
   "labels": [],
+  "body": "`tl.fma(x, y, z)` performs a fused multiply-add, so the exact product and addend must be rounded together once. The interpreter instead evaluated it as `x * y + z`, rounding the product before the addition.\r\n\r\nThis can produce different results from the compiled kernel. In particular, if `z` cancels the already-rounded product, the interpreter returns zero while a fused operation retains the rounding residual:\r\n\r\n```python\r\nx = 1.4142135    # float32\r\ny = 1.7320508\r\nz = -(x * y)     # cancels the rounded product\r\nresult = tl.fma(x, y, z)\r\n```\r\n\r\nProduced:\r\n\r\n```text\r\ninterpreter (before)   0.0            0x00000000\r\ncompiled kernel        6.339208e-08   0x3388222a\r\n```\r\n\r\nCompute float16 and float32 operations through a float64 intermediate, which has enough precision to produce the correctly rounded target result. Since no NumPy type is wide enough to hold the exact float64 product, compute its exact rational result before converting back to float64. Preserve the expected IEEE behavior for NaN, infinity, overflow, underflow, exact cancellation, and signed zero.\r\n\r\nUpdate `test_math_fma_op` to use an exact reference instead of `x * y + z`, add float16 coverage, and include cancellation inputs that distinguish fused from non-fused evaluation. Also add focused float64 special-value cases.",
   "body_excerpt": "`tl.fma(x, y, z)` performs a fused multiply-add, so the exact product and addend must be rounded together once. The interpreter instead evaluated it as `x * y + z`, rounding the product before the addition.\r\n\r\nThis can produce different results from the compiled kernel. In particular, if `z` cancels the already-rounded product, the interpreter returns zero while a fused operation retains the rounding residual:\r\n\r\n```python\r\nx = 1.4142135    # float32\r\ny = 1.7320508\r\nz = -(x * y)     # cancels the rounded product\r\nresult = tl.fma(x, y, z)\r\n```\r\n\r\nProduced:\r\n\r\n```text\r\ninterpreter (before)   0.0            0x00000000\r\ncompiled kernel        6.339208e-08   0x3388222a\r\n```\r\n\r\nCompute float16 and float32 operations through a float64 intermediate, which has enough precision to produce the correctly rounded target result. Since no NumPy type is wide enough to hold the exact float64 product, compute its exact rational result before converting back to float64. Preserve the expected IEEE behavior for NaN, infinity, overflow, underflow, exact cancellation, and signed zero.\r\n\r\nUpdate `test_math_fma_op` to use an exact reference instead of `x * y + z`, add float16 coverage, and include cancellation inputs that distinguish fused from non-fused evaluation. Also add focused float64 special-value cases.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes the interpreter's tl.fma to compute a single fused rounding instead of rounding the product before the add.",
-  "category": "improvement",
+  "intent": "Interpreter computes tl.fma as a true fused multiply-add in exact arithmetic instead of x*y+z with double rounding, matching compiled results.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/runtime",
-   "python/test"
+   "python/triton/runtime"
   ],
   "touched_interfaces": [
    "interpreter"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0032",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0043",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:32:15Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复解释器中 tl.fma 的双重舍入问题，使其与编译结果一致地执行融合乘加。",
+  "changes": [
+   "在 interpreter.py 中新增 _fma_fp64，用 float64 中间值并用 Fraction 计算精确有理数结果，保留 NaN、无穷、上下溢、精确抵消和带符号零的 IEEE 语义。",
+   "更新 test_core.py 的 test_math_fma_op，使用精确参考值，增加 float16 覆盖和区分融合/非融合求值的抵消用例及 float64 特殊值用例。"
+  ],
+  "layers": [
+   "runtime",
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

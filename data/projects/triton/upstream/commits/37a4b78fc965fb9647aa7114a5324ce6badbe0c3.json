@@ -37,26 +37,46 @@
  "body_excerpt": "`lowerWarpSpecializeCommon` emits a CTA-wide barrier at every\n`ttg.warp_yield`, and every partition executes one at `ttg.warp_return`\nwith the same barrier id, so the two are a rendezvous: shared memory\neffects inside the regions are ordered before the code that follows the\nop. Membar did not model that, so it inserted a redundant `ttg.barrier`\nafter a `warp_specialize` whenever the code after it touched shared\nmemory that the region had touched.\n\nUnlike the entry-side rule in #11323, this one does change generated\ncode. Compiling `python/test/unit/language/test_warp_specialization.py`\non an H100, one fresh cache per build, across the same 75 kernels with\n145 passed / 1432 skipped every time: 2016 `bar.sync` on `main`, 1956\nwith this patch. On the membar corpus, `test/Analysis/test-membar.mlir`\ngoes from 127 to 126 emitted `ttg.barrier`.\n\nThere is no measurable wall-clock difference: I timed\n`matmul_tma_ws_kernel` at 4096^3 over seven configurations and the\ndeltas range from -0.38% to +0.25%, which is noise. The case for this\nchange is that the analysis is more conservative than it needs to be,\nnot that kernels get faster.\n\nThe barrier is CTA-wide on both in-tree backends\n(`llvm.nv",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Membar] Treat the warp_specialize terminators as CTA sync points",
+  "base": "main",
+  "merge_commit_sha": "37a4b78fc965fb9647aa7114a5324ce6badbe0c3",
   "labels": [],
+  "body": "`lowerWarpSpecializeCommon` emits a CTA-wide barrier at every `ttg.warp_yield`, and every partition executes one at `ttg.warp_return` with the same barrier id, so the two are a rendezvous: shared memory effects inside the regions are ordered before the code that follows the op. Membar did not model that, so it inserted a redundant `ttg.barrier` after a `warp_specialize` whenever the code after it touched shared memory that the region had touched.\n\nUnlike the entry-side rule in #11323, this one does change generated code. Compiling `python/test/unit/language/test_warp_specialization.py` on an H100, one fresh cache per build, across the same 75 kernels with 145 passed / 1432 skipped every time: 2016 `bar.sync` on `main`, 1956 with this patch. On the membar corpus, `test/Analysis/test-membar.mlir` goes from 127 to 126 emitted `ttg.barrier`.\n\nThere is no measurable wall-clock difference: I timed `matmul_tma_ws_kernel` at 4096^3 over seven configurations and the deltas range from -0.38% to +0.25%, which is noise. The case for this change is that the analysis is more conservative than it needs to be, not that kernels get faster.\n\nThe barrier is CTA-wide on both in-tree backends (`llvm.nvvm.barrier.cta.sync.all` on NVIDIA, `rocdl.barrier` on AMD) and `lowerWarpSpecializeBarriers` runs before `lowerWarpSpecialize`, so it is not rewritten into a warp-group named barrier. Every path through one `warp_specialize` executes exactly three of these: the default warp group takes the two on entry plus the one at the yield, a warp assigned to a partition takes the switch-loop head, the partition entry, and the one at `warp_return`, and an unassigned warp takes the head plus the two in the idle block. That is what pairs `warp_return` with `warp_yield`.\n\n`lit` over `test/Analysis`, `test/TritonGPU`, `test/Conversion`, `test/TritonNvidiaGPU` and `test/NVWS` gives the same result before and after: the same 14 pre-existing failures in both runs, none of them a membar test.\n\nThis overlaps #11323 in the same `if`/`else`, so whichever lands second needs a trivial rebase. They are independent: that one is about entering the default region, this one about leaving it.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)",
   "body_excerpt": "`lowerWarpSpecializeCommon` emits a CTA-wide barrier at every `ttg.warp_yield`, and every partition executes one at `ttg.warp_return` with the same barrier id, so the two are a rendezvous: shared memory effects inside the regions are ordered before the code that follows the op. Membar did not model that, so it inserted a redundant `ttg.barrier` after a `warp_specialize` whenever the code after it touched shared memory that the region had touched.\n\nUnlike the entry-side rule in #11323, this one does change generated code. Compiling `python/test/unit/language/test_warp_specialization.py` on an H100, one fresh cache per build, across the same 75 kernels with 145 passed / 1432 skipped every time: 2016 `bar.sync` on `main`, 1956 with this patch. On the membar corpus, `test/Analysis/test-membar.mlir` goes from 127 to 126 emitted `ttg.barrier`.\n\nThere is no measurable wall-clock difference: I timed `matmul_tma_ws_kernel` at 4096^3 over seven configurations and the deltas range from -0.38% to +0.25%, which is noise. The case for this change is that the analysis is more conservative than it needs to be, not that kernels get faster.\n\nThe barrier is CTA-wide on both in-tree backends (`llvm.nvvm.barrier.cta.sync.all` on NVIDIA, `rocdl.barrier` on AMD) and `lowerWarpSpecializeBarriers` runs before `lowerWarpSpecialize`, so it is not rewritten into a warp-group named barrier. Every path through one `warp_specialize` executes exactly three of these: the default warp group takes the two on e",
   "linked_issues": [
    11323
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Models warp_specialize terminators as CTA sync points in Membar, avoiding redundant barriers after the op.",
-  "category": "improvement",
+  "intent": "Teaches Membar that warp_specialize terminators are CTA sync points so redundant barriers are no longer inserted after warp_specialize.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "lib/Analysis"
   ],
-  "touched_interfaces": [
-   "Membar"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0018",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0005",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "让 Membar 分析把 warp_specialize 的 ttg.warp_yield / ttg.warp_return 终结符视为 CTA 级同步点，删除其后冗余的 ttg.barrier。",
+  "changes": [
+   "在 Membar.cpp 中将 WarpYieldOp 和 WarpReturnOp 识别为同步点",
+   "更新 test/Analysis/test-membar.mlir 预期（发出的 ttg.barrier 由 127 减为 126）"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

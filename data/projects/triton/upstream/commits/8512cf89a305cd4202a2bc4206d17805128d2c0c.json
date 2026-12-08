@@ -37,27 +37,48 @@
  "body_excerpt": "Fixes #10872.\n\n`topk_forward` allocates the bitmatrix with `stride(1) = cdiv(n_rows,\n32) * 32`, but `_topk_forward` and `_sum_bitmatrix_rows` declare their\nbitmatrix strides `tl.constexpr`, so every new 32-row bucket of `n_rows`\ntriggers a full recompile at run time (~700ms each). In LLM serving\n`n_rows` is the per-batch token count, so this fires continually on the\nrequest path — originally observed as recurring ~1s TTFT stalls on a\nproduction gpt-oss-120b deployment (4×H100, TP4; details and standalone\nrepro in #10872).\n\nThe strides only feed address arithmetic: `stride_rm == 1` still\nspecializes to a constexpr via the `==1` rule, and `stride_rn` is always\na multiple of 32 so the divisibility-16 specialization keeps the\nalignment facts. Generated PTX is unchanged for both kernels (identical\nglobal memory-op histograms; neither kernel has any vectorised access\ninvolving these strides — the only wide loads are the logits reads on a\nliteral stride-1 axis), kernel timing is flat, and outputs are\nbit-identical.\n\nControlled serving A/B (sglang `triton_kernel` MoE backend, gpt-oss-20b\non 1×H100 — same kernels/quantization as 120b, sized for paired\nexperiments; cold engine, identical 200",
  "pr_meta": {
   "is_pr": true,
+  "title": "[KERNELS] topk: don't specialize on bitmatrix strides (fixes per-batch-size recompiles)",
+  "base": "main",
+  "merge_commit_sha": "8512cf89a305cd4202a2bc4206d17805128d2c0c",
   "labels": [],
+  "body": "Fixes #10872.\n\n`topk_forward` allocates the bitmatrix with `stride(1) = cdiv(n_rows, 32) * 32`, but `_topk_forward` and `_sum_bitmatrix_rows` declare their bitmatrix strides `tl.constexpr`, so every new 32-row bucket of `n_rows` triggers a full recompile at run time (~700ms each). In LLM serving `n_rows` is the per-batch token count, so this fires continually on the request path — originally observed as recurring ~1s TTFT stalls on a production gpt-oss-120b deployment (4×H100, TP4; details and standalone repro in #10872).\n\nThe strides only feed address arithmetic: `stride_rm == 1` still specializes to a constexpr via the `==1` rule, and `stride_rn` is always a multiple of 32 so the divisibility-16 specialization keeps the alignment facts. Generated PTX is unchanged for both kernels (identical global memory-op histograms; neither kernel has any vectorised access involving these strides — the only wide loads are the logits reads on a literal stride-1 axis), kernel timing is flat, and outputs are bit-identical.\n\nControlled serving A/B (sglang `triton_kernel` MoE backend, gpt-oss-20b on 1×H100 — same kernels/quantization as 120b, sized for paired experiments; cold engine, identical 200-request varied-length sequences at 1 QPS):\n- steady state: stalls from these two kernels drop to zero — stock still hits fresh recompiles indefinitely as new lengths arrive (p99 TTFT 682ms, stalls ongoing after 200 warmup requests); fixed: p99 316ms = p50, no stalls.\n- whole cold run including startup: 66/200 → 14/200 requests >500ms. The residual 14 are first-encounter compiles of unrelated kernels' bounded config space (matmul block_m/split_k variants): 9 in the initial burst plus 5 isolated later first-touches — at identical request positions with near-identical durations whether or not this PR's patches are applied (and present in the stock run at the same positions), confirming they are independent of these two kernels. Zero events in the subsequent 100-request phase.\n\n\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
   "body_excerpt": "Fixes #10872.\n\n`topk_forward` allocates the bitmatrix with `stride(1) = cdiv(n_rows, 32) * 32`, but `_topk_forward` and `_sum_bitmatrix_rows` declare their bitmatrix strides `tl.constexpr`, so every new 32-row bucket of `n_rows` triggers a full recompile at run time (~700ms each). In LLM serving `n_rows` is the per-batch token count, so this fires continually on the request path — originally observed as recurring ~1s TTFT stalls on a production gpt-oss-120b deployment (4×H100, TP4; details and standalone repro in #10872).\n\nThe strides only feed address arithmetic: `stride_rm == 1` still specializes to a constexpr via the `==1` rule, and `stride_rn` is always a multiple of 32 so the divisibility-16 specialization keeps the alignment facts. Generated PTX is unchanged for both kernels (identical global memory-op histograms; neither kernel has any vectorised access involving these strides — the only wide loads are the logits reads on a literal stride-1 axis), kernel timing is flat, and outputs are bit-identical.\n\nControlled serving A/B (sglang `triton_kernel` MoE backend, gpt-oss-20b on 1×H100 — same kernels/quantization as 120b, sized for paired experiments; cold engine, identical 200-request varied-length sequences at 1 QPS):\n- steady state: stalls from these two kernels drop to zero — stock still hits fresh recompiles indefinitely as new lengths arrive (p99 TTFT 682ms, stalls ongoing after 200 warmup requests); fixed: p99 316ms = p50, no stalls.\n- whole cold run including star",
   "linked_issues": [
    10872
-  ]
+  ],
+  "closing_issues": [
+   10872
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Stop marking topk bitmatrix strides as tl.constexpr so varying per-batch sizes no longer trigger constant recompiles.",
-  "category": "perf",
+  "intent": "Stop declaring bitmatrix strides constexpr in triton_kernels topk so per-batch-size recompiles are avoided.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "python/triton_kernels"
   ],
-  "touched_interfaces": [
-   "topk_forward",
-   "sum_bitmatrix_rows"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0020",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0031",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:40Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 topk kernel 因 bitmatrix stride 声明为 tl.constexpr 而在 LLM serving 中按 batch 大小反复重编译的问题，将 stride 改为运行时参数，生成的 PTX 与输出不变。",
+  "changes": [
+   "将 _sum_bitmatrix_rows 的 stride_bm、stride_bn 从 tl.constexpr 改为普通运行时参数。",
+   "将 _topk_forward 的 stride_rm、stride_rn 从 tl.constexpr 改为普通运行时参数，仍可由 ==1 与 divisibility-16 规则保留特化。"
+  ],
+  "layers": [
+   "kernels"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

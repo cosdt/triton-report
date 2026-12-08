@@ -61,24 +61,52 @@
  "body_excerpt": "Fixes #12589.\n\nDevice-created tensor maps can miss Blackwell's large allocation class,\nwhich slows some TMA loads from tensors spanning at least 128 KiB.\n\nOn SM90, SM100, and SM103, pack compile-time-known tensor map fields\ninto zero-initialized descriptor words. This works during offline\ncompilation. The device uses `tensormap.replace` for the runtime address\nand any remaining fields. Other targets use the zero-fill fallback.\n\nOn SM100 and SM103 with PTX 9.5 or later, the allocation-class cutoff\nuses the last element's starting byte and accounts for padded strides.\nWhen the span is known, the compiler packs the class and uses\n`.alloc_same` to preserve a packed large class while patching the\naddress. When the span is dynamic, the kernel predicates `.alloc_large`\non the runtime span. Earlier PTX versions leave the allocation flag at\nits default. [PTX ISA\nreference](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-tensormap-replace)\n\n## Testing\n\n- 235 tests passed on GB300, covering descriptor loads and stores,\nswizzled Gluon transfers, and the allocation-class cutoff for dense and\npadded strides.\n- The host comparison checks",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Pack known fields into device TMA descriptors",
+  "base": "main",
+  "merge_commit_sha": "2811380e19eb4133fd7549096828edc36f479362",
   "labels": [],
+  "body": "Fixes #12589.\n\nDevice-created tensor maps can miss Blackwell's large allocation class, which slows some TMA loads from tensors spanning at least 128 KiB.\n\nOn SM90, SM100, and SM103, pack compile-time-known tensor map fields into zero-initialized descriptor words. This works during offline compilation. The device uses `tensormap.replace` for the runtime address and any remaining fields. Other targets use the zero-fill fallback.\n\nOn SM100 and SM103 with PTX 9.5 or later, the allocation-class cutoff uses the last element's starting byte and accounts for padded strides. When the span is known, the compiler packs the class and uses `.alloc_same` to preserve a packed large class while patching the address. When the span is dynamic, the kernel predicates `.alloc_large` on the runtime span. Earlier PTX versions leave the allocation flag at its default. [PTX ISA reference](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-tensormap-replace)\n\n## Testing\n\n- 235 tests passed on GB300, covering descriptor loads and stores, swizzled Gluon transfers, and the allocation-class cutoff for dense and padded strides.\n- The host comparison checks ranks 1–5 with three dtypes. Static and runtime device descriptors must match the 64 hardware bytes from `cuTensorMapEncodeTiled` with matching encoder settings and have zeroes in the trailing 64 bytes.\n- 55 compile-only tests passed. Six descriptor cases also passed with CUDA hidden for SM90, SM100, and SM103.\n- 308 lit tests passed and two were unsupported. The lowering checks cover packed fields, the runtime allocation-class predicate, and the zero-fill fallback.\n- With ptxas 13.4.59, all six offline descriptor cases and both GB300 cutoff cases passed with the small allocation class.\n",
   "body_excerpt": "Fixes #12589.\n\nDevice-created tensor maps can miss Blackwell's large allocation class, which slows some TMA loads from tensors spanning at least 128 KiB.\n\nOn SM90, SM100, and SM103, pack compile-time-known tensor map fields into zero-initialized descriptor words. This works during offline compilation. The device uses `tensormap.replace` for the runtime address and any remaining fields. Other targets use the zero-fill fallback.\n\nOn SM100 and SM103 with PTX 9.5 or later, the allocation-class cutoff uses the last element's starting byte and accounts for padded strides. When the span is known, the compiler packs the class and uses `.alloc_same` to preserve a packed large class while patching the address. When the span is dynamic, the kernel predicates `.alloc_large` on the runtime span. Earlier PTX versions leave the allocation flag at its default. [PTX ISA reference](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-tensormap-replace)\n\n## Testing\n\n- 235 tests passed on GB300, covering descriptor loads and stores, swizzled Gluon transfers, and the allocation-class cutoff for dense and padded strides.\n- The host comparison checks ranks 1–5 with three dtypes. Static and runtime device descriptors must match the 64 hardware bytes from `cuTensorMapEncodeTiled` with matching encoder settings and have zeroes in the trailing 64 bytes.\n- 55 compile-only tests passed. Six descriptor cases also passed with CUDA hidden for SM90, SM10",
   "linked_issues": [
    12589
-  ]
+  ],
+  "closing_issues": [
+   12589
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Packs compile-time-known fields into device TMA tensor descriptors on SM90/SM100/SM103 so tensor maps get the large allocation class and loads are faster.",
-  "category": "perf",
+  "intent": "Pack compile-time-known fields into device TMA descriptors on SM90/100/103 to get Blackwell's large allocation class and speed up large TMA loads.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "third_party/nvidia"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "TMAToLLVM"
+  ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0003",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-12-04T07:53:09Z"
+ "phase1_at": "2026-12-06T10:51:34Z",
+ "card": {
+  "summary": "在 SM90/SM100/SM103 上把编译期已知的 tensor map 字段预先打包进零初始化的设备 TMA 描述符，设备上只用 tensormap.replace 补运行时地址，修复设备创建的 tensor map 遗漏 Blackwell 大分配类别导致 TMA 加载变慢的问题。",
+  "changes": [
+   "在 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TMAToLLVM.cpp 新增 TensormapTemplate，打包元素类型等已知字段；SM100/SM103 且 PTX 9.5+ 时按最后一个元素起始字节（含 padded stride）判定分配类别，span 已知时打包类别并用 .alloc_same，span 动态时按运行时 span 谓词化 .alloc_large",
+   "populateTMAToLLVMPatterns 新增 ModuleAxisInfoAnalysis 参数，在 TritonGPUToLLVM.cpp 中传入 axisInfoAnalysis",
+   "更新 test/Conversion/tritonnvidiagpu_to_llvm.mlir 及 python 测试（test_tensor_descriptor_cuda.py、test_compile_only.py），覆盖打包字段、运行时分配类别谓词与零填充回退"
+  ],
+  "layers": [
+   "nvidia",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

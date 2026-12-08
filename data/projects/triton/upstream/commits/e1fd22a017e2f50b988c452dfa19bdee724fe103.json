@@ -38,22 +38,44 @@
  "body_excerpt": "This reduces flakiness for Proton's rocprofiler-sdk shutdown.\n\nROCprofiler-SDK can deliver buffered profiling records during process\nshutdown. Proton previously allowed its profiler state to be destroyed\nbefore that delivery was complete, so late callbacks could access freed\nstate.\n\nThe resulting failures were timing- and allocator-dependent: affected\nprocesses could exit successfully, hang during teardown, report heap\ncorruption, or terminate with `SIGSEGV`/`SIGABRT` after profiling had\notherwise completed successfully. Explicit `proton.finalize()` often hid\nthe issue by draining pending records earlier, but process exit without\nexplicit finalization remained unsafe.\n\nThis change makes Proton’s lifetime agree with the ROCprofiler-SDK\nclient lifecycle: all callbacks required during terminal SDK shutdown\ncomplete while their Proton destinations remain valid. It also adds\nsubprocess coverage for SDK-driven shutdown, using heap perturbation to\nreliably expose stale- state access that would otherwise depend on\nallocator reuse and timing.\n\nThe included regression test runs profiling in a subprocess, queues GPU\nwork, and deliberately exits without synchronizing the device or calling\n`pro",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Proton][AMD] Finalize the ROCprofiler client before process teardown",
+  "base": "main",
+  "merge_commit_sha": "e1fd22a017e2f50b988c452dfa19bdee724fe103",
   "labels": [],
+  "body": "This reduces flakiness for Proton's rocprofiler-sdk shutdown.\r\n\r\nROCprofiler-SDK can deliver buffered profiling records during process shutdown. Proton previously allowed its profiler state to be destroyed before that delivery was complete, so late callbacks could access freed state.\r\n\r\nThe resulting failures were timing- and allocator-dependent: affected processes could exit successfully, hang during teardown, report heap corruption, or terminate with `SIGSEGV`/`SIGABRT` after profiling had otherwise completed successfully. Explicit `proton.finalize()` often hid the issue by draining pending records earlier, but process exit without explicit finalization remained unsafe.\r\n\r\nThis change makes Proton’s lifetime agree with the ROCprofiler-SDK client lifecycle: all callbacks required during terminal SDK shutdown complete while their Proton destinations remain valid. It also adds subprocess coverage for SDK-driven shutdown, using heap perturbation to reliably expose stale- state access that would otherwise depend on allocator reuse and timing.\r\n\r\nThe included regression test runs profiling in a subprocess, queues GPU work, and deliberately exits without synchronizing the device or calling `proton.finalize()`. This leaves rocprofiler-sdk responsible for completing outstanding work and delivering pending callbacks during its process-exit shutdown sequence, which is where the lifetime bug occurs.\r\n\r\nThe test also enables glibc’s `MALLOC_PERTURB_` debugging behavior. Without it, freed Proton storage often retains enough of its previous contents for the invalid callback to appear to work, making the bug highly sensitive to allocator reuse and timing. I initially used a simpler test that reproduced the original `SIGSEGV`, but only once across many runs, so it was not reliable enough to demonstrate that the fix changed the behavior rather than merely getting lucky.\r\n\r\nWith heap perturbation, freed allocations are overwritten with a recognizable byte pattern, making callbacks into destroyed Proton state consistently fail instead of accidentally succeeding. Running the test for 10 subprocesses without the fix in this PR resulted in 10 failures (non-termination during teardown, at least not within a generous timeout). With the fix, 60 out of 60 runs exited successfully (well under timeout).",
   "body_excerpt": "This reduces flakiness for Proton's rocprofiler-sdk shutdown.\r\n\r\nROCprofiler-SDK can deliver buffered profiling records during process shutdown. Proton previously allowed its profiler state to be destroyed before that delivery was complete, so late callbacks could access freed state.\r\n\r\nThe resulting failures were timing- and allocator-dependent: affected processes could exit successfully, hang during teardown, report heap corruption, or terminate with `SIGSEGV`/`SIGABRT` after profiling had otherwise completed successfully. Explicit `proton.finalize()` often hid the issue by draining pending records earlier, but process exit without explicit finalization remained unsafe.\r\n\r\nThis change makes Proton’s lifetime agree with the ROCprofiler-SDK client lifecycle: all callbacks required during terminal SDK shutdown complete while their Proton destinations remain valid. It also adds subprocess coverage for SDK-driven shutdown, using heap perturbation to reliably expose stale- state access that would otherwise depend on allocator reuse and timing.\r\n\r\nThe included regression test runs profiling in a subprocess, queues GPU work, and deliberately exits without synchronizing the device or calling `proton.finalize()`. This leaves rocprofiler-sdk responsible for completing outstanding work and delivering pending callbacks during its process-exit shutdown sequence, which is where the lifetime bug occurs.\r\n\r\nThe test also enables glibc’s `MALLOC_PERTURB_` debugging behavior. Without it, free",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Finalize the ROCprofiler client before process teardown to avoid late callbacks touching freed profiler state.",
-  "category": "hardware_specific",
+  "intent": "Finalizes the ROCprofiler client before process teardown in Proton so buffered records delivered at shutdown do not access freed state.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/proton"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0015",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0004",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:09Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 Proton 的 ROCprofiler-sdk 在进程退出阶段可能回调已销毁 profiler 状态导致的挂起或 SIGSEGV/SIGABRT，使 Proton 生命周期与 ROCprofiler client 关闭流程一致。",
+  "changes": [
+   "RocprofSDKProfiler.cpp 新增 finalizeRocprofilerClient 及相关状态（clientId、clientFinalized、registerShutdownFlag），确保 SDK 终止关闭期间回调目标仍有效",
+   "test_profile.py 新增子进程回归测试：不调用 proton.finalize() 直接退出，并开启 glibc MALLOC_PERTURB_ 暴露释放后访问"
+  ],
+  "layers": [
+   "proton"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

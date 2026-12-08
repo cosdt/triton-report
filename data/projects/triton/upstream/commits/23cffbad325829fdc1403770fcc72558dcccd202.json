@@ -80,27 +80,49 @@
  "body_excerpt": "Before this PR scaled_upcast required unpacked scales which did result\nin unnecessary reshape + convert_layout, which did cause a roundtrip to\nLDS in some cases. With this PR we can do a `scaled_upcast` which\ndirectly feeds a dot without any expensive `convert_layouts` (they will\nbe nops).\n\nThe lowering is generalized to build a map from 8-packed elements to\ntheir scales value instead of hardcoding the distribution of scales to\nregisters. This allows us to handle arbitrary \"BLOCK_SCALE\" values along\nthe axis dim, the only real requirement is that 8 contiguous fp4 values\nuse the same scale (intrinsic requirement).\nThe verifier is extended to infer the scale layout from the output\nencoding which will also be used to verify the passed layout from Gluon.\nNote that we remove broadcasting dims for the comparison since the\nlowering will do the coordinate based lookup so broadcasting dims will\nbe ignored anyways.\n\nThe intrinsic also supports `opsel` to densely pack/select the fp8\nscales into/from registers, this will be added in a follow up PR and\nwill be done purely in the lowering of the op.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD][GLUON] Allow compact scales for fp `scaled_upcast'",
+  "base": "main",
+  "merge_commit_sha": "23cffbad325829fdc1403770fcc72558dcccd202",
   "labels": [],
+  "body": "Before this PR scaled_upcast required unpacked scales which did result in unnecessary reshape + convert_layout, which did cause a roundtrip to LDS in some cases. With this PR we can do a `scaled_upcast` which directly feeds a dot without any expensive `convert_layouts` (they will be nops).\r\n\r\nThe lowering is generalized to build a map from 8-packed elements to their scales value instead of hardcoding the distribution of scales to registers. This allows us to handle arbitrary \"BLOCK_SCALE\" values along the axis dim, the only real requirement is that 8 contiguous fp4 values use the same scale (intrinsic requirement).\r\nThe verifier is extended to infer the scale layout from the output encoding which will also be used to verify the passed layout from Gluon. Note that we remove broadcasting dims for the comparison since the lowering will do the coordinate based lookup so broadcasting dims will be ignored anyways.\r\n\r\nThe intrinsic also supports `opsel` to densely pack/select the fp8 scales into/from registers, this will be added in a follow up PR and will be done purely in the lowering of the op.",
   "body_excerpt": "Before this PR scaled_upcast required unpacked scales which did result in unnecessary reshape + convert_layout, which did cause a roundtrip to LDS in some cases. With this PR we can do a `scaled_upcast` which directly feeds a dot without any expensive `convert_layouts` (they will be nops).\r\n\r\nThe lowering is generalized to build a map from 8-packed elements to their scales value instead of hardcoding the distribution of scales to registers. This allows us to handle arbitrary \"BLOCK_SCALE\" values along the axis dim, the only real requirement is that 8 contiguous fp4 values use the same scale (intrinsic requirement).\r\nThe verifier is extended to infer the scale layout from the output encoding which will also be used to verify the passed layout from Gluon. Note that we remove broadcasting dims for the comparison since the lowering will do the coordinate based lookup so broadcasting dims will be ignored anyways.\r\n\r\nThe intrinsic also supports `opsel` to densely pack/select the fp8 scales into/from registers, this will be added in a follow up PR and will be done purely in the lowering of the op.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Allow scaled_upcast to consume compact (packed) scales, avoiding unnecessary convert_layout/LDS roundtrips before a dot.",
-  "category": "new_feature",
+  "intent": "Allow packed (compact) scales for AMD scaled_upcast so it can feed dot ops directly without costly convert_layout roundtrips.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/experimental/gluon/language/amd",
-   "third_party/amd",
-   "test"
+   "python/triton/experimental/gluon",
+   "third_party/amd"
   ],
   "touched_interfaces": [
-   "scaled_upcast",
-   "ScaledUpcastToLLVM"
+   "scaled_upcast"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0034",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0017",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:40Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "允许 fp4 scaled_upcast 使用 compact scales（按 scale block 压缩的 scale 张量），避免多余的 reshape 与 convert_layout。改动覆盖 Gluon AMD 前端、TritonAMDGPU op 定义与 lowering。",
+  "changes": [
+   "放宽 Gluon 端 _ops.py 与 gfx1250 文档中的 scale 形状检查，支持沿 axis 维的 compact scales（输出 axis 长度需可被 scale axis 长度整除）。",
+   "在 TritonAMDGPUOps.td 中新增 ScaledUpcastFp4Op 的 computeScaleLayout，并在 Dialect.cpp 中扩展 verifier，从输出 encoding 推断 scale layout 进行校验。",
+   "泛化 ScaledUpcastToLLVM.cpp 的 lowering，新增 computeFp4GroupScaleRegisters 基于 LinearLayout 做 8 元素组到 scale 的坐标查找，并修改 Utility.h 中 packed scale 的 insert_element 逻辑。"
+  ],
+  "layers": [
+   "amd",
+   "gluon"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -265,32 +265,56 @@
  "body_excerpt": "**For reviewers**\nDepends on #12745. This PR targets its branch so GitHub shows only the\nMembar changes.\n\nThe PR is split into 5 commits:\n- An NFC commit that splits Membar into SMemModel and TMemModel to\ncreate the graph\n- Two small commits with small placement changes to barriers/waits\n- The solver\n- The graph creation\n\n**Summary**\nWe build a CFG for each function / WS region. We will solve for these\nseparately.\nThis CFG has as vertices the ops that have some SMEM or TMEM effect, and\nas edges the execution order, together with backedges.\nWe mark edges by the cost of putting a barrier/tmem_wait there with the\nheuristic $\\mathrm{cost} = 4^{\\mathrm{loopDepth}}$ (i.e., assume every\nloop is executed 4 times).\n\nThen we iterate this graph, and find pairs of nodes that can have races.\nWe do this using a flow pass.\n\nWe model placement as a **weighted directed multicut**. A feasible\nplacement \\(S\\) inserts barriers and waits that satisfy every ordering\nrequirement, including a wait followed by a barrier for a cross-warp\nTMEM handoff. We minimize\n\n$$\n\\mathrm{OPT} = \\min_{S \\text{ feasible}} C(S),\n\\qquad\nC(S) = \\sum_{s \\in S} 4^{\\mathrm{loopDepth}(s)}.\n$$\n\nEach level of loop nesting makes an",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Analysis] Place barriers and TMEM waits on the program CFG",
+  "base": "codex/membar-peer-notifications",
+  "merge_commit_sha": "c421e6dbb897dee3d8c25378b82cef5cb74f4b12",
   "labels": [],
+  "body": "**For reviewers**\nDepends on #12745. This PR targets its branch so GitHub shows only the Membar changes.\n\nThe PR is split into 5 commits:\n- An NFC commit that splits Membar into SMemModel and TMemModel to create the graph\n- Two small commits with small placement changes to barriers/waits\n- The solver\n- The graph creation\n\n**Summary**\nWe build a CFG for each function / WS region. We will solve for these separately.\nThis CFG has as vertices the ops that have some SMEM or TMEM effect, and as edges the execution order, together with backedges. \nWe mark edges by the cost of putting a barrier/tmem_wait there with the heuristic $\\mathrm{cost} = 4^{\\mathrm{loopDepth}}$ (i.e., assume every loop is executed 4 times).\n\nThen we iterate this graph, and find pairs of nodes that can have races. We do this using a flow pass.\n\nWe model placement as a **weighted directed multicut**. A feasible placement \\(S\\) inserts barriers and waits that satisfy every ordering requirement, including a wait followed by a barrier for a cross-warp TMEM handoff. We minimize\n\n$$\n\\mathrm{OPT} = \\min_{S \\text{ feasible}} C(S),\n\\qquad\nC(S) = \\sum_{s \\in S} 4^{\\mathrm{loopDepth}(s)}.\n$$\n\nEach level of loop nesting makes an insertion four times as expensive, without requiring known trip counts. Directed multicut is NP-hard in general, so we use a primal–dual heuristic that returns a feasible placement \\(\\widehat S\\) and a lower bound \\(L\\) satisfying\n\n$$\nL \\le \\mathrm{OPT} \\le C(\\widehat S).\n$$\n\nWhen the bounds match, the placement is provably optimal under the loop-depth cost model. They matched for all 28 kernels in our evaluation.\n",
   "body_excerpt": "**For reviewers**\nDepends on #12745. This PR targets its branch so GitHub shows only the Membar changes.\n\nThe PR is split into 5 commits:\n- An NFC commit that splits Membar into SMemModel and TMemModel to create the graph\n- Two small commits with small placement changes to barriers/waits\n- The solver\n- The graph creation\n\n**Summary**\nWe build a CFG for each function / WS region. We will solve for these separately.\nThis CFG has as vertices the ops that have some SMEM or TMEM effect, and as edges the execution order, together with backedges. \nWe mark edges by the cost of putting a barrier/tmem_wait there with the heuristic $\\mathrm{cost} = 4^{\\mathrm{loopDepth}}$ (i.e., assume every loop is executed 4 times).\n\nThen we iterate this graph, and find pairs of nodes that can have races. We do this using a flow pass.\n\nWe model placement as a **weighted directed multicut**. A feasible placement \\(S\\) inserts barriers and waits that satisfy every ordering requirement, including a wait followed by a barrier for a cross-warp TMEM handoff. We minimize\n\n$$\n\\mathrm{OPT} = \\min_{S \\text{ feasible}} C(S),\n\\qquad\nC(S) = \\sum_{s \\in S} 4^{\\mathrm{loopDepth}(s)}.\n$$\n\nEach level of loop nesting makes an insertion four times as expensive, without requiring known trip counts. Directed multicut is NP-hard in general, so we use a primal–dual heuristic that returns a feasible placement \\(\\widehat S\\) and a lower bound \\(L\\) satisfying\n\n$$\nL \\le \\mathrm{OPT} \\le C(\\widehat S).\n$$\n\nWhen the bounds match",
   "linked_issues": [
    12745
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Rebuild Membar barrier and TMEM-wait placement on a per-function program CFG solved by cut analysis, splitting SMem/TMem models.",
-  "category": "refactor",
+  "intent": "Rebuilds the Membar analysis around an explicit per-function CFG so barrier and TMEM wait placement is solved on the control-flow graph.",
+  "changes_product_code": true,
+  "type": "refactor",
+  "breaking": false,
   "touched_modules": [
    "include/triton/Analysis",
-   "lib/Analysis",
-   "lib/Dialect/TritonGPU"
+   "lib/Analysis"
   ],
   "touched_interfaces": [
    "Membar",
-   "Membar CFGBuilder",
+   "CFGBuilder",
    "Solver",
    "SmemModel",
    "TmemModel"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:14Z"
+ "phase1_at": "2026-12-06T10:52:19Z",
+ "card": {
+  "summary": "将 Membar 分析重构为在程序 CFG 上建模，把 barrier 和 TMEM wait 的放置问题建模为带权有向多割并用原始-对偶启发式求解，成本按循环深度以 4^loopDepth 加权。",
+  "changes": [
+   "将 Membar 拆分为 SmemModel 和 TMemModel，并新增 CFGBuilder、Dependencies、Solver、Pass 等模块，用 MembarCFG 表示有 SMEM/TMEM 副作用的 op 及执行顺序边，通过 placeBarriers 接口放置同步。",
+   "BufferIndexAnalysis 新增 getLoopInfo 与不可归约 CFG 检测，用于计算循环深度权重。",
+   "将 TTG_ThreadPredicateOp 标记为 Pure 并更新其语义描述；相应调整 NVIDIA 与 AMD 侧 Membar、ClusterBarrierInsertion、TMemBarrierInsertion 等 pass。"
+  ],
+  "layers": [
+   "passes",
+   "ir",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

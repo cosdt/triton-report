@@ -79,26 +79,50 @@
  "body_excerpt": "Stacked on #12704.\n\nGSan reconstructs the pool and reservation base from absolute pointer\nbits, requiring a 16 TiB-aligned reservation even though only ten 1 TiB\npools are used. Compute pool indices, allocation modes, and shadow\naddresses relative to the explicit reservation base instead. Request the\nmaximum of CUDA's minimum allocation granularities across visible\ndevices, and remove the unused padding from the reservation. On GB300\nthis requests 2 MiB alignment and reserves 10 TiB; individual pool\ncapacities are unchanged.\n\nUpdate allocator, device, and testing helpers consistently. Classify\nunmanaged addresses before decoding granularity. Add regression coverage\nfor all five granularities and both allocation modes at deliberately\nnon-TiB-aligned bases, plus exporting an allocation before allocator\ninitialization.\n\n### Validation\n\nFresh validation after stacking on #12704\n(`218f015ceb40350fe519f7cf3f517e4eb8353f55`):\n\n- Rebuilt the native code on GB300.\n- Full `python/test/gsan` suite with three GPUs visible: **672 passed, 3\nexpected failures**. This includes the three-GPU subgroup and the new\nsnapshot-lifetime tests from #12704.\n- `make test-lit`: **308 passed, 2 unsupported**.\n",
  "pr_meta": {
   "is_pr": true,
+  "title": "[GSan] Use base-relative shadow addressing",
+  "base": "codex/gsan-read-acquire-shadow-unlock",
+  "merge_commit_sha": "8d8cb6752544db4b70a3fbe0afe96e3be141a93d",
   "labels": [],
+  "body": "Stacked on #12704.\n\nGSan reconstructs the pool and reservation base from absolute pointer bits, requiring a 16 TiB-aligned reservation even though only ten 1 TiB pools are used. Compute pool indices, allocation modes, and shadow addresses relative to the explicit reservation base instead. Request the maximum of CUDA's minimum allocation granularities across visible devices, and remove the unused padding from the reservation. On GB300 this requests 2 MiB alignment and reserves 10 TiB; individual pool capacities are unchanged.\n\nUpdate allocator, device, and testing helpers consistently. Classify unmanaged addresses before decoding granularity. Add regression coverage for all five granularities and both allocation modes at deliberately non-TiB-aligned bases, plus exporting an allocation before allocator initialization.\n\n### Validation\n\nFresh validation after stacking on #12704 (`218f015ceb40350fe519f7cf3f517e4eb8353f55`):\n\n- Rebuilt the native code on GB300.\n- Full `python/test/gsan` suite with three GPUs visible: **672 passed, 3 expected failures**. This includes the three-GPU subgroup and the new snapshot-lifetime tests from #12704.\n- `make test-lit`: **308 passed, 2 unsupported**.\n- Pre-commit formatting, lint, and type checks passed.\n\n### Earlier GB300 performance comparison\n\nThe unchanged Gluon MoE example, GPT-OSS-120B configuration, normal 4-byte GSan pools. Three alternating baseline/candidate rounds with 15 CUDA-event samples each; values are medians of round medians for the instrumented kernel. Inputs and launch configurations are identical, and instrumented outputs match uninstrumented outputs bitwise.\n\n| Batch | Baseline | Base-relative | Time change |\n|---:|---:|---:|---:|\n| 128 | 30.76 ms | 30.89 ms | +0.4% |\n| 512 | 55.40 ms | 57.44 ms | +3.7% |\n| 2,048 | 78.60 ms | 80.73 ms | +2.7% |\n| 8,192 | 105.78 ms | 109.34 ms | +3.4% |\n\nThese measurements compare against `dddf5617b6c406f841d896bf32f14c1c95e064ab` and predate stacking onto #12704. They show a small instrumentation cost, up to 3.7% for these cases. Validation is limited to a single GB300 host.\n",
   "body_excerpt": "Stacked on #12704.\n\nGSan reconstructs the pool and reservation base from absolute pointer bits, requiring a 16 TiB-aligned reservation even though only ten 1 TiB pools are used. Compute pool indices, allocation modes, and shadow addresses relative to the explicit reservation base instead. Request the maximum of CUDA's minimum allocation granularities across visible devices, and remove the unused padding from the reservation. On GB300 this requests 2 MiB alignment and reserves 10 TiB; individual pool capacities are unchanged.\n\nUpdate allocator, device, and testing helpers consistently. Classify unmanaged addresses before decoding granularity. Add regression coverage for all five granularities and both allocation modes at deliberately non-TiB-aligned bases, plus exporting an allocation before allocator initialization.\n\n### Validation\n\nFresh validation after stacking on #12704 (`218f015ceb40350fe519f7cf3f517e4eb8353f55`):\n\n- Rebuilt the native code on GB300.\n- Full `python/test/gsan` suite with three GPUs visible: **672 passed, 3 expected failures**. This includes the three-GPU subgroup and the new snapshot-lifetime tests from #12704.\n- `make test-lit`: **308 passed, 2 unsupported**.\n- Pre-commit formatting, lint, and type checks passed.\n\n### Earlier GB300 performance comparison\n\nThe unchanged Gluon MoE example, GPT-OSS-120B configuration, normal 4-byte GSan pools. Three alternating baseline/candidate rounds with 15 CUDA-event samples each; values are medians of round medians fo",
   "linked_issues": [
    12704
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Computes GSan pool indices, allocation modes and shadow addresses relative to an explicit reservation base instead of absolute pointer bits.",
-  "category": "improvement",
+  "intent": "GSan computes pool indices and shadow addresses relative to an explicit reservation base, relaxing the 16 TiB alignment requirement and its CUDA allocation granularity handling.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
    "python/triton/experimental/gsan"
   ],
   "touched_interfaces": [
-   "GSanAllocator"
+   "GSan runtime (GSan.h, GSanAllocator.cc, GSanLibrary.cu)"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:19:07Z"
+ "phase1_at": "2026-12-06T10:51:59Z",
+ "card": {
+  "summary": "GSan 改为相对预留基址（reserveBase）计算 pool 索引、分配模式和 shadow 地址，不再需要 16 TiB 对齐的预留，在 GB300 上只预留 10 TiB。",
+  "changes": [
+   "GSan.h 中 getPoolIndex、getShadowGranularity、isWriteOnceAddress、getShadowCellSize 等函数改为接收 reserveBase 参数并做相对计算，kReserveSize 改为 kNumPools * kPoolReserveSize",
+   "GSanAllocator.cc 按 reserveBaseAddress 查找节点和计算 shadow 大小，新增 getReserveAlignment 请求各可见设备的最小分配粒度中的最大值",
+   "同步更新 _testing.py、gsan_testing.cc 等 host 侧与测试辅助接口，传入 reserve base"
+  ],
+  "layers": [
+   "instrument",
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

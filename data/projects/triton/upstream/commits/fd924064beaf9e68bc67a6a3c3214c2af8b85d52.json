@@ -169,30 +169,54 @@
  "body_excerpt": "Stacked on #12752.\n\nMembar currently treats a noinline call as a synchronization boundary.\nThis change follows `tt.call` into the callee and carries pending\nshared-memory and tensor-memory accesses back to the caller. A wait or\nbarrier can then land at the operation that needs it, including inside a\nhelper.\n\nEach warp role gets its own graph, with one copy of each reachable\ncallee. Returns connect to all call-site continuations in that graph.\nShared-memory footprints include the possible kernel-frame offsets of\neach callee, and helpers called per element have no collective insertion\nsites.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Analysis] Connect noinline calls in the SMEM/TMEM placement graph",
+  "base": "codex/membar-graph-placement-pr",
+  "merge_commit_sha": "fd924064beaf9e68bc67a6a3c3214c2af8b85d52",
   "labels": [],
+  "body": "Stacked on #12752.\n\nMembar currently treats a noinline call as a synchronization boundary. This change follows `tt.call` into the callee and carries pending shared-memory and tensor-memory accesses back to the caller. A wait or barrier can then land at the operation that needs it, including inside a helper.\n\nEach warp role gets its own graph, with one copy of each reachable callee. Returns connect to all call-site continuations in that graph. Shared-memory footprints include the possible kernel-frame offsets of each callee, and helpers called per element have no collective insertion sites.",
   "body_excerpt": "Stacked on #12752.\n\nMembar currently treats a noinline call as a synchronization boundary. This change follows `tt.call` into the callee and carries pending shared-memory and tensor-memory accesses back to the caller. A wait or barrier can then land at the operation that needs it, including inside a helper.\n\nEach warp role gets its own graph, with one copy of each reachable callee. Returns connect to all call-site continuations in that graph. Shared-memory footprints include the possible kernel-frame offsets of each callee, and helpers called per element have no collective insertion sites.",
   "linked_issues": [
    12752
-  ]
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Follow noinline tt.call edges in the SMEM/TMEM placement graph so barriers and waits can be placed inside callees.",
-  "category": "improvement",
+  "intent": "Extends Membar analysis to follow noinline tt.call into callees and carry pending SMEM/TMEM accesses back to callers, placing waits where needed including inside helpers.",
+  "changes_product_code": true,
+  "type": "improvement",
+  "breaking": false,
   "touched_modules": [
-   "include/triton/Analysis",
    "lib/Analysis",
+   "include/triton/Analysis",
    "lib/Dialect/Triton"
   ],
   "touched_interfaces": [
-   "Membar",
-   "CFGBuilder",
+   "Membar CFGBuilder",
+   "SmemModel",
+   "TmemModel",
    "BufferRegion"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:18:14Z"
+ "phase1_at": "2026-12-06T10:52:38Z",
+ "card": {
+  "summary": "让 Membar 的 SMEM/TMEM 放置图跟随 noinline 的 tt.call 进入被调函数，把挂起的共享内存和张量内存访问带回调用方，使 wait 或 barrier 可以落在真正需要它的操作处。",
+  "changes": [
+   "在 CFGBuilder 中为每个 warp 角色构建独立图，内联可达的被调函数副本，并把 return 连接到图中所有调用点续接处；新增 getBlockWeight 按 invocation 权重计算块权重。",
+   "BufferRegionAnalysis 新增 getKernelFootprint，将被调函数可能的 kernel-frame 偏移并入共享内存 footprint；Pass.cpp 新增 getCalleeWeights 计算调用权重。",
+   "SmemModel 的 hasRegionLocalUses 增加 followCalls 参数以跨调用追踪使用；Triton IR Utility 新增 getTensorCallbackOps，并把 OptimizeThreadRegions 及 TmemModel::isPrivate 等接口相应调整。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

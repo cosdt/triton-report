@@ -49,28 +49,53 @@
  "body_excerpt": "### Summary (updated)\n\nTMA needs every non-contiguous descriptor stride to be 16-byte aligned.\nHost `TensorDescriptor` already checks; device\n`tl.make_tensor_descriptor` did not, so misaligned strides could silence\nwrong results on device TMA (#10927, tried on sm100).\n\nExample: bf16 `[M, K]`, `K=511` → row stride 1022 B (not ÷16) → broken\ntiles + wrong `tl.dot`.\n\n### Fixes\n\n- Compile-time `ValueError` for **static** misaligned strides (matches\nhost message).\n- **Dynamic** strides: still a precondition in normal builds;\n**`TRITON_INSTRUMENTATION_MODE=iisan`** adds device asserts for\nnon-constexpr strides only (Gluon TMA pattern — no always-on /\ndebug-only assert).\n\nsummary of how solved:\n```\nCase                          normal              iisan\nstatic misaligned stride      compile error       compile error\ndynamic misaligned stride     no check            device assert\ndynamic aligned stride          unchanged           unchanged\n```\n\n### checklist\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n- [x] I have written a PR description following these\n[rules](https://cbea.ms/git-commit/#why-not-how).\n- [x] I have run `pre-commit run --from-ref origin/main",
  "pr_meta": {
   "is_pr": true,
+  "title": "[frontend] Validate 16-byte stride alignment in make_tensor_descriptor",
+  "base": "main",
+  "merge_commit_sha": "ce9338d0f83bc7a1dd4d595ef787178f216b167d",
   "labels": [],
+  "body": "### Summary (updated)\r\n\r\nTMA needs every non-contiguous descriptor stride to be 16-byte aligned. Host `TensorDescriptor` already checks; device `tl.make_tensor_descriptor` did not, so misaligned strides could silence wrong results on device TMA (#10927, tried on sm100).\r\n\r\nExample: bf16 `[M, K]`, `K=511` → row stride 1022 B (not ÷16) → broken tiles + wrong `tl.dot`. \r\n\r\n### Fixes\r\n\r\n- Compile-time `ValueError` for **static** misaligned strides (matches host message).\r\n- **Dynamic** strides: still a precondition in normal builds; **`TRITON_INSTRUMENTATION_MODE=iisan`** adds device asserts for non-constexpr strides only (Gluon TMA pattern — no always-on / debug-only assert).\r\n\r\nsummary of how solved:\r\n```\r\nCase                          normal              iisan\r\nstatic misaligned stride      compile error       compile error\r\ndynamic misaligned stride     no check            device assert\r\ndynamic aligned stride          unchanged           unchanged\r\n```\r\n\r\n### checklist\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n- [x] I have added tests (`/python/test`).\r\n- [x] I have not added any `lit` tests.\r\n\r\nFixes #10927\r\n\r\n<details>\r\n<summary>Env — develop & test</summary>\r\n\r\n- Triton: this branch on `triton-lang/triton` main + frontend changes in `semantic.py`\r\n- Tests: `python/test/unit/language/test_tensor_descriptor.py` (static compile error, iisan dynamic stride on Hopper+)\r\n- iisan: `TRITON_INSTRUMENTATION_MODE=iisan`, `CUDA_LAUNCH_BLOCKING=1` in subprocess tests\r\n\r\n</details>\r\n\r\n<details>\r\n<summary>Env — where #10927 shows up</summary>\r\n\r\n- **Bug:** device-side descriptor + TMA gather/load × `tl.dot`, misaligned leading stride → wrong output (reported on **Blackwell sm100**)\r\n- **Repro shape:** bf16, leading stride not multiple of 16 bytes (e.g. `K=511`)\r\n\r\n</details>\r\n\r\n<details>\r\n<summary>Driver / API — host vs device</summary>\r\n\r\n- **Host** `TensorDescriptor` / `cuTensorMapEncodeTiled`: invalid stride → **`CUDA_ERROR_INVALID_VALUE`** (seen with driver **580.159.03**, CUDA **13.0**)\r\n- **Device** `tl.make_tensor_descriptor`: builds tensormap on-device, **does not** call that encode path → **no driver error**, silent miscompute until this PR (compile error or iisan assert)\r\n\r\n</details>",
   "body_excerpt": "### Summary (updated)\r\n\r\nTMA needs every non-contiguous descriptor stride to be 16-byte aligned. Host `TensorDescriptor` already checks; device `tl.make_tensor_descriptor` did not, so misaligned strides could silence wrong results on device TMA (#10927, tried on sm100).\r\n\r\nExample: bf16 `[M, K]`, `K=511` → row stride 1022 B (not ÷16) → broken tiles + wrong `tl.dot`. \r\n\r\n### Fixes\r\n\r\n- Compile-time `ValueError` for **static** misaligned strides (matches host message).\r\n- **Dynamic** strides: still a precondition in normal builds; **`TRITON_INSTRUMENTATION_MODE=iisan`** adds device asserts for non-constexpr strides only (Gluon TMA pattern — no always-on / debug-only assert).\r\n\r\nsummary of how solved:\r\n```\r\nCase                          normal              iisan\r\nstatic misaligned stride      compile error       compile error\r\ndynamic misaligned stride     no check            device assert\r\ndynamic aligned stride          unchanged           unchanged\r\n```\r\n\r\n### checklist\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n- [x] I have added tests (`/python/test`).\r\n- [x] I have not added any `lit` tests.\r\n\r\nFixes #10927\r\n\r\n<details>\r\n<summary>Env — develop & test</summary>\r\n\r\n- Triton: this branch on `triton-lang/triton` main + frontend changes in `semantic.py`\r\n- Tests: `pyth",
   "linked_issues": [
    10927
-  ]
+  ],
+  "closing_issues": [
+   10927
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds compile-time validation that non-contiguous tensor descriptor strides are 16-byte aligned for device-side make_tensor_descriptor.",
-  "category": "improvement",
+  "intent": "Add compile-time validation that non-contiguous strides in device-side make_tensor_descriptor are 16-byte aligned, preventing silent wrong results with TMA.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/language",
-   "python/triton/experimental/gluon"
+   "python/triton"
   ],
   "touched_interfaces": [
-   "tl.make_tensor_descriptor",
-   "gluon TMA descriptor helpers"
+   "tl.make_tensor_descriptor"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0030",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:57Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "为 device 侧 tl.make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验，避免 TMA 加载产生错误结果。",
+  "changes": [
+   "在 semantic.py 中新增 _check_tensor_descriptor_alignment_static，对静态 stride 不满足 16 字节对齐的情况在编译期抛出 ValueError。",
+   "新增 _iisan_check_tensor_descriptor_alignment，仅在 TRITON_INSTRUMENTATION_MODE=iisan 下对动态 stride 生成设备端断言。",
+   "在 Gluon nvidia/hopper/tma.py 的 tensor descriptor 路径中调用上述两个检查，并更新 test_tensor_descriptor.py 与 gluon test_core.py。"
+  ],
+  "layers": [
+   "language",
+   "gluon",
+   "instrument"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

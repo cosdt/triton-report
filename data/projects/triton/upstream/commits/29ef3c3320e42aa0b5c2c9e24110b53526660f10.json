@@ -43,27 +43,48 @@
  "body_excerpt": "A narrow loop operand can change value when `visit_For` promotes it to\nthe induction type. For example, a loaded `uint8` upper bound of 200 is\nsign-extended to -56, so `range(n)` executes zero iterations. Negative\nnarrow signed operands are likewise zero-extended when the induction\ntype is unsigned.\n\nChoose each lower bound, upper bound, and step cast's extension from the\nsource operand's signedness. The existing cast operations are retained,\nincluding equal-width casts, to avoid unrelated frontend IR changes.\n\nFixes #12347. Credit to @Hughshine for the report, diagnosis, and\nproposed source-signedness correction in that issue.\n\nThe separate full-width unsigned loop-comparison behavior described in\n#12347 is outside this fix.\n\nValidation on source-built upstream `2122e24ef` plus this patch:\n\n- Triton frontend suite: **946 passed**, including 120 new Triton/Gluon\ncases covering all three operands, signed/unsigned/boolean sources, and\nsigned/unsigned 32/64-bit induction types.\n- Gluon frontend suite: **604 passed, 184 skipped**.\n- Runtime loop regressions and existing loop coverage: **54 passed on\nA100 and 54 passed on H100**. The new runtime cases check both trip\ncounts and inductio",
  "pr_meta": {
   "is_pr": true,
+  "title": "[FRONTEND] Preserve source signedness in loop operands",
+  "base": "main",
+  "merge_commit_sha": "29ef3c3320e42aa0b5c2c9e24110b53526660f10",
   "labels": [],
+  "body": "A narrow loop operand can change value when `visit_For` promotes it to the induction type. For example, a loaded `uint8` upper bound of 200 is sign-extended to -56, so `range(n)` executes zero iterations. Negative narrow signed operands are likewise zero-extended when the induction type is unsigned.\n\nChoose each lower bound, upper bound, and step cast's extension from the source operand's signedness. The existing cast operations are retained, including equal-width casts, to avoid unrelated frontend IR changes.\n\nFixes #12347. Credit to @Hughshine for the report, diagnosis, and proposed source-signedness correction in that issue.\n\nThe separate full-width unsigned loop-comparison behavior described in #12347 is outside this fix.\n\nValidation on source-built upstream `2122e24ef` plus this patch:\n\n- Triton frontend suite: **946 passed**, including 120 new Triton/Gluon cases covering all three operands, signed/unsigned/boolean sources, and signed/unsigned 32/64-bit induction types.\n- Gluon frontend suite: **604 passed, 184 skipped**.\n- Runtime loop regressions and existing loop coverage: **54 passed on A100 and 54 passed on H100**. The new runtime cases check both trip counts and induction-value sums for `range` and `tl.range`.\n- Paired baseline checks: 60 of the new compiler cases and 16 selected runtime cases fail without the fix; the same cases pass with it.\n- `pre-commit run --from-ref origin/main --to-ref HEAD` passed.\n\nAMD runtime testing was not performed.\n\n### New contributor declaration\n\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n- [x] I have added tests under `/python/test`.\n- [x] I have not added any lit tests.\n",
   "body_excerpt": "A narrow loop operand can change value when `visit_For` promotes it to the induction type. For example, a loaded `uint8` upper bound of 200 is sign-extended to -56, so `range(n)` executes zero iterations. Negative narrow signed operands are likewise zero-extended when the induction type is unsigned.\n\nChoose each lower bound, upper bound, and step cast's extension from the source operand's signedness. The existing cast operations are retained, including equal-width casts, to avoid unrelated frontend IR changes.\n\nFixes #12347. Credit to @Hughshine for the report, diagnosis, and proposed source-signedness correction in that issue.\n\nThe separate full-width unsigned loop-comparison behavior described in #12347 is outside this fix.\n\nValidation on source-built upstream `2122e24ef` plus this patch:\n\n- Triton frontend suite: **946 passed**, including 120 new Triton/Gluon cases covering all three operands, signed/unsigned/boolean sources, and signed/unsigned 32/64-bit induction types.\n- Gluon frontend suite: **604 passed, 184 skipped**.\n- Runtime loop regressions and existing loop coverage: **54 passed on A100 and 54 passed on H100**. The new runtime cases check both trip counts and induction-value sums for `range` and `tl.range`.\n- Paired baseline checks: 60 of the new compiler cases and 16 selected runtime cases fail without the fix; the same cases pass with it.\n- `pre-commit run --from-ref origin/main --to-ref HEAD` passed.\n\nAMD runtime testing was not performed.\n\n### New contributo",
   "linked_issues": [
    12347
-  ]
+  ],
+  "closing_issues": [
+   12347
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Fixes the frontend's loop bound/step promotion so narrow operands are extended according to their own signedness, preventing value corruption in range loops.",
-  "category": "improvement",
+  "intent": "Preserve source signedness when casting loop lower/upper bounds and step to the induction type, avoiding wrong iteration counts for narrow operands.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "python/triton/compiler",
-   "python/test/unit/language"
+   "python/triton/compiler"
   ],
-  "touched_interfaces": [
-   "visit_For"
-  ],
+  "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0007",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:54Z"
+ "phase1_at": "2026-12-06T10:50:08Z",
+ "card": {
+  "summary": "修复前端 visit_For 中窄类型循环操作数被提升到归纳变量类型时因符号处理错误而改变值的问题（如 uint8 上界 200 被符号扩展为 -56）。",
+  "changes": [
+   "code_generator.py 中对 lb/ub/step 的 create_int_cast 改为按各自源操作数的 is_int_signed() 决定扩展方式，不再统一使用归纳类型的符号性",
+   "在 test_core.py 和 test_frontend.py 新增多组循环操作数符号性测试用例"
+  ],
+  "layers": [
+   "language"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

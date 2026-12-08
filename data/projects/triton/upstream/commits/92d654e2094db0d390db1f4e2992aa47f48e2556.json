@@ -85,29 +85,51 @@
  "body_excerpt": "The redux lowering already includes an implementation to support masked\nreduxes, but notes that this is never profitable.\n\nThis PR takes a slightly different approach which makes it profitable.\nInstead of using the member mask, which results in extra reconvergence\ninstructions being generated, we instead use `select` to replace\nnon-participants with the identity element of the reduction. So say\nthere are 16 elements in each group, then we emit two full-warp reduxes\nwith selects to chose which one is active.\n\nWe also allow lane broadcasting. For some ops, we have `op(x, x) == x`\ni.e. min, max, and, or. In these cases we can use the redux without\nmasking off any elements in the larger reduction + broadcasting group.\nOr, for add and xor we can mask the non-leader elements out but still\nuse the redux result.\n\nThis leads to a slightly complex matrix of possible combinations of\nbroadcasting and multiple-groups, which have been benchmarked to come up\nwith a concise heuristic. The chosen heuristic is conservative and\nchoses only cases where both latency and throughput improved.\n\nGB300 results:\n<img width=\"2412\" height=\"1368\" alt=\"image\"\nsrc=\"https://github.com/user-attachments/assets/b8c5c",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Backend] Emit redux for < 32 elements",
+  "base": "main",
+  "merge_commit_sha": "92d654e2094db0d390db1f4e2992aa47f48e2556",
   "labels": [],
+  "body": "The redux lowering already includes an implementation to support masked reduxes, but notes that this is never profitable.\r\n\r\nThis PR takes a slightly different approach which makes it profitable. Instead of using the member mask, which results in extra reconvergence instructions being generated, we instead use `select` to replace non-participants with the identity element of the reduction. So say there are 16 elements in each group, then we emit two full-warp reduxes with selects to chose which one is active.\r\n\r\nWe also allow lane broadcasting. For some ops, we have `op(x, x) == x` i.e. min, max, and, or. In these cases we can use the redux without masking off any elements in the larger reduction + broadcasting group. Or, for add and xor we can mask the non-leader elements out but still use the redux result.\r\n\r\nThis leads to a slightly complex matrix of possible combinations of broadcasting and multiple-groups, which have been benchmarked to come up with a concise heuristic. The chosen heuristic is conservative and choses only cases where both latency and throughput improved.\r\n\r\nGB300 results:\r\n<img width=\"2412\" height=\"1368\" alt=\"image\" src=\"https://github.com/user-attachments/assets/b8c5c85b-a315-451d-bd2c-485779e2c17a\" />\r\n\r\nH100 results:\r\n<img width=\"2412\" height=\"1368\" alt=\"image\" src=\"https://github.com/user-attachments/assets/622d5470-92bf-426a-8b04-1e1da7776be2\" />\r\n\r\n\r\n",
   "body_excerpt": "The redux lowering already includes an implementation to support masked reduxes, but notes that this is never profitable.\r\n\r\nThis PR takes a slightly different approach which makes it profitable. Instead of using the member mask, which results in extra reconvergence instructions being generated, we instead use `select` to replace non-participants with the identity element of the reduction. So say there are 16 elements in each group, then we emit two full-warp reduxes with selects to chose which one is active.\r\n\r\nWe also allow lane broadcasting. For some ops, we have `op(x, x) == x` i.e. min, max, and, or. In these cases we can use the redux without masking off any elements in the larger reduction + broadcasting group. Or, for add and xor we can mask the non-leader elements out but still use the redux result.\r\n\r\nThis leads to a slightly complex matrix of possible combinations of broadcasting and multiple-groups, which have been benchmarked to come up with a concise heuristic. The chosen heuristic is conservative and choses only cases where both latency and throughput improved.\r\n\r\nGB300 results:\r\n<img width=\"2412\" height=\"1368\" alt=\"image\" src=\"https://github.com/user-attachments/assets/b8c5c85b-a315-451d-bd2c-485779e2c17a\" />\r\n\r\nH100 results:\r\n<img width=\"2412\" height=\"1368\" alt=\"image\" src=\"https://github.com/user-attachments/assets/622d5470-92bf-426a-8b04-1e1da7776be2\" />\r\n\r\n\r\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Enable redux lowering for reductions over fewer than 32 elements by substituting identity values for non-participants instead of using a member mask.",
-  "category": "improvement",
+  "intent": "Emits redux instructions for sub-warp reductions with fewer than 32 elements using select-based masking instead of member masks.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
    "lib/Conversion/TritonGPUToLLVM",
-   "include/triton/Conversion/TritonGPUToLLVM",
    "third_party/amd",
-   "third_party/nvidia",
-   "test/Conversion"
+   "third_party/nvidia"
   ],
   "touched_interfaces": [
-   "TargetInfoBase::emitReduxCombination",
-   "ReduceOpConversion"
+   "TargetInfoBase"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0019",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0033",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 NVIDIA 后端对小于 32 元素的 reduction 也发出 redux 指令：用 select 把非参与线程替换为归约单位元，并支持 lane 广播，经基准测试得到保守启发式选择。改动位于 ReduceOpToLLVM 公共 lowering 及 NVIDIA/AMD 的 TargetInfo 接口。",
+  "changes": [
+   "扩展 TargetInfoBase 与 warpReduce 接口，新增 broadcastLaneIdMask 参数，并在 ReduceOpToLLVM.cpp 中计算 lane 广播掩码。",
+   "NVIDIA TargetInfo 新增 createReduxIdentity，为各 NVVM::ReductionKind 生成单位元，用于 select 屏蔽非参与 lane。",
+   "AMD TargetInfo 同步更新 warpReduce 签名（忽略广播掩码），并更新 Gluon lowering 与 MLIR 转换测试。"
+  ],
+  "layers": [
+   "nvidia",
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

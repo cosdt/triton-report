@@ -43,24 +43,44 @@
  "body_excerpt": "Keep signaling NaNs from becoming infinities when CDNA3 prepares FP32\ninputs for XF32 matrix instructions.\n\n```text\nFP32 input bits       main after truncation    this PR\n0x7f800001 (NaN)       0x7f800000 (+inf)        NaN\n```\n\nXF32 discards the low 13 mantissa bits. If those are a NaN's only\npayload bits, truncation erases the distinction between NaN and\ninfinity. Quiet the NaNs first with LLVM's canonicalization intrinsic,\nwhich becomes one native instruction per value on CDNA3. This preserves\nNaNs in `tl.dot(..., input_precision=\"tf32\")`, including cast-first\nmixed matmuls whose FP8 FNUZ conversion produces a low-payload NaN.\n\nFinite values, including subnormals, are unchanged with the default\nsettings. Explicitly enabling `allow_flush_denorm` permits subnormals to\nbecome signed zero. Tests cover both operands, both MFMA instruction\nsizes, NaNs, infinities, signed zero and subnormals.",
  "pr_meta": {
   "is_pr": true,
+  "title": "Preserve NaNs in AMD TF32 matmuls",
+  "base": "main",
+  "merge_commit_sha": "e9e7b2ba5622e34e86b4f02c2a4d26bcf9e954b3",
   "labels": [],
+  "body": "Keep signaling NaNs from becoming infinities when CDNA3 prepares FP32 inputs for XF32 matrix instructions.\n\n```text\nFP32 input bits       main after truncation    this PR\n0x7f800001 (NaN)       0x7f800000 (+inf)        NaN\n```\n\nXF32 discards the low 13 mantissa bits. If those are a NaN's only payload bits, truncation erases the distinction between NaN and infinity. Quiet the NaNs first with LLVM's canonicalization intrinsic, which becomes one native instruction per value on CDNA3. This preserves NaNs in `tl.dot(..., input_precision=\"tf32\")`, including cast-first mixed matmuls whose FP8 FNUZ conversion produces a low-payload NaN.\n\nFinite values, including subnormals, are unchanged with the default settings. Explicitly enabling `allow_flush_denorm` permits subnormals to become signed zero. Tests cover both operands, both MFMA instruction sizes, NaNs, infinities, signed zero and subnormals.\n\nIndependent fix, based on [main](https://github.com/triton-lang/triton/tree/main).\n\n## Benchmarks\n\nAMD gfx942, four warps, two stages. Geometric mean of two process medians, five graph/event samples each. Speed = main time / PR time; ⚪ marks ±5%.\n\n| M=N=K | Block tile | Arithmetic / instruction tile | Main µs | PR µs | Speed | Vector registers/thread, main → PR |\n| ---: | --- | --- | ---: | ---: | ---: | ---: |\n| 128 | 32 × 32 × 32 | XF32, 16 × 16 | 2.364 | 2.418 | ⚪ **0.978×** | 50 → 53 |\n| 128 | 32 × 32 × 32 | XF32, 32 × 32 | 3.142 | 3.338 | 🔴 **0.941×** | 51 → 60 |\n| 512 | 32 × 32 × 32 | XF32, 16 × 16 | 5.708 | 5.770 | ⚪ **0.989×** | 50 → 53 |\n| 512 | 32 × 32 × 32 | XF32, 32 × 32 | 8.078 | 8.186 | ⚪ **0.987×** | 51 → 60 |\n| 2,048 | 32 × 32 × 32 | XF32, 16 × 16 | 132.993 | 137.041 | ⚪ **0.970×** | 50 → 53 |\n| 2,048 | 32 × 32 × 32 | XF32, 32 × 32 | 218.772 | 230.788 | 🔴 **0.948×** | 51 → 60 |\n| 2,048 | 64 × 64 × 32 | XF32, 16 × 16 | 83.767 | 88.366 | 🔴 **0.948×** | 76 → 70 |\n| 2,048 | 64 × 64 × 32 | XF32, 32 × 32 | 91.278 | 93.196 | ⚪ **0.979×** | 70 → 63 |\n| 512 | 32 × 32 × 32 | IEEE FP32 control, 16 × 16 | 8.002 | 7.996 | ⚪ **1.001×** | 50 → 50 |\n\nNaN handling still has a cost; the IEEE control stays within **0.1%**. Shared memory is unchanged: 8 KiB for the 32 × 32 × 32 block and 16 KiB for the 64 × 64 × 32 block. No local/spill bytes, global scratch or additional preallocated-launch tensor allocations.\n\n[Raw measurements, special-value cases and the comparison with the previous implementation](https://gist.github.com/roman-openai/377c73de2633ba1f35206bd37d80264a).\n\n| LoC | Added | Removed | Net |\n| --- | ---: | ---: | ---: |\n| Tests | +38 | -0 | +38 |\n| Non-tests | +7 | -0 | +7 |\n| All | +45 | -0 | +45 |\n\n## Reviewer's guide\n\n- `third_party/amd/`: quiet NaNs before XF32 operand truncation.\n- `python/test/unit/language/`, `test/TritonGPU/amd/`: both operands, special values and both MFMA tile sizes.\n\n<!-- codex-thread: 01a09682-aa2a-7282-ba71-cfb6b3bbabcf -->\n",
   "body_excerpt": "Keep signaling NaNs from becoming infinities when CDNA3 prepares FP32 inputs for XF32 matrix instructions.\n\n```text\nFP32 input bits       main after truncation    this PR\n0x7f800001 (NaN)       0x7f800000 (+inf)        NaN\n```\n\nXF32 discards the low 13 mantissa bits. If those are a NaN's only payload bits, truncation erases the distinction between NaN and infinity. Quiet the NaNs first with LLVM's canonicalization intrinsic, which becomes one native instruction per value on CDNA3. This preserves NaNs in `tl.dot(..., input_precision=\"tf32\")`, including cast-first mixed matmuls whose FP8 FNUZ conversion produces a low-payload NaN.\n\nFinite values, including subnormals, are unchanged with the default settings. Explicitly enabling `allow_flush_denorm` permits subnormals to become signed zero. Tests cover both operands, both MFMA instruction sizes, NaNs, infinities, signed zero and subnormals.\n\nIndependent fix, based on [main](https://github.com/triton-lang/triton/tree/main).\n\n## Benchmarks\n\nAMD gfx942, four warps, two stages. Geometric mean of two process medians, five graph/event samples each. Speed = main time / PR time; ⚪ marks ±5%.\n\n| M=N=K | Block tile | Arithmetic / instruction tile | Main µs | PR µs | Speed | Vector registers/thread, main → PR |\n| ---: | --- | --- | ---: | ---: | ---: | ---: |\n| 128 | 32 × 32 × 32 | XF32, 16 × 16 | 2.364 | 2.418 | ⚪ **0.978×** | 50 → 53 |\n| 128 | 32 × 32 × 32 | XF32, 32 × 32 | 3.142 | 3.338 | 🔴 **0.941×** | 51 → 60 |\n| 512 | 32 × 32 × 32 | ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Quiet signaling NaNs before truncating FP32 inputs for AMD XF32 matrix instructions so NaN inputs are not converted to infinities.",
-  "category": "hardware_specific",
+  "intent": "Quiets signaling NaNs before FP32 input truncation for AMD XF32 matmuls so they no longer become infinities.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd",
-   "test/TritonGPU/amd",
-   "python/test/unit/language"
+   "third_party/amd"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0044",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0017",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "在 AMD CDNA3 上为 XF32（tf32）矩阵指令准备 FP32 输入时保留 NaN，避免截断低 13 位尾数把 signaling NaN 变成无穷。",
+  "changes": [
+   "在 DotOpToLLVM/MFMA.cpp 中对 F32 且允许 XF32 的操作数逐元素调用 llvm.canonicalize intrinsic 做 NaN 静默化。",
+   "新增 test_core.py 单元测试与 test/TritonGPU/amd/mfma-xf32.mlir，覆盖两个操作数、两种 MFMA tile 大小及 NaN/Inf/带符号零/subnormal 等特殊值。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

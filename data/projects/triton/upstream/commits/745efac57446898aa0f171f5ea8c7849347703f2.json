@@ -37,16 +37,27 @@
  "body_excerpt": "fixes #11999\n\n`FileCacheManager.put_group` wrote the full path of every child into\n`__grp__<name>.json`, and `get_group` looked up those exact paths. so a\ncache dir only worked where it was built: copy it somewhere else, remove\nthe original and every lookup misses and triton recompiles everything.\n\nnow `put_group` stores children that live in the cache dir by name like\n`RemoteCacheManager.put_group` already does and `get_group` joins them\nwith the cache dir. full paths from older group files and children\noutside the cache dir still work. nothing needs migrating, since the key\nincludes `triton_key()` and a different triton build never reads these\nfiles.\n\nadded `test_file_cache_manager_get_group_relocated_dir` and\n`test_file_cache_manager_get_group_accepts_full_child_paths`.\n\nchecked on an A100 with triton 3.8.0 (its `cache.py` is identical to\nmain's) with the patched file dropped in:\n- the relocated test fails without the patch and passes with it\n- `test_cache.py` from 3.8.0: 41 passed, 1 skipped, with and without the\npatch\n- in the repro from #11999 the plain copy now hits. the script's own\nrebase step assumes full paths, so it errors out after that step with\nthis change\n\n# New con",
  "pr_meta": {
   "is_pr": true,
+  "title": "[RUNTIME] Store file cache group children relative to the cache dir",
+  "base": "main",
+  "merge_commit_sha": "745efac57446898aa0f171f5ea8c7849347703f2",
   "labels": [],
+  "body": "fixes #11999\r\n\r\n`FileCacheManager.put_group` wrote the full path of every child into `__grp__<name>.json`, and `get_group` looked up those exact paths. so a cache dir only worked where it was built: copy it somewhere else, remove the original and every lookup misses and triton recompiles everything.\r\n\r\nnow `put_group` stores children that live in the cache dir by name like `RemoteCacheManager.put_group` already does and `get_group` joins them with the cache dir. full paths from older group files and children outside the cache dir still work. nothing needs migrating, since the key includes `triton_key()` and a different triton build never reads these files.\r\n\r\nadded `test_file_cache_manager_get_group_relocated_dir` and `test_file_cache_manager_get_group_accepts_full_child_paths`.\r\n\r\nchecked on an A100 with triton 3.8.0 (its `cache.py` is identical to main's) with the patched file dropped in:\r\n- the relocated test fails without the patch and passes with it\r\n- `test_cache.py` from 3.8.0: 41 passed, 1 skipped, with and without the patch\r\n- in the repro from #11999 the plain copy now hits. the script's own rebase step assumes full paths, so it errors out after that step with this change\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n- Select one of the following.\r\n  - [x] I have not added any `lit` tests.\r\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices), including the \"tests should be minimal\" section. (Usually running Python code and using the instructions it generates is not minimal.)",
   "body_excerpt": "fixes #11999\r\n\r\n`FileCacheManager.put_group` wrote the full path of every child into `__grp__<name>.json`, and `get_group` looked up those exact paths. so a cache dir only worked where it was built: copy it somewhere else, remove the original and every lookup misses and triton recompiles everything.\r\n\r\nnow `put_group` stores children that live in the cache dir by name like `RemoteCacheManager.put_group` already does and `get_group` joins them with the cache dir. full paths from older group files and children outside the cache dir still work. nothing needs migrating, since the key includes `triton_key()` and a different triton build never reads these files.\r\n\r\nadded `test_file_cache_manager_get_group_relocated_dir` and `test_file_cache_manager_get_group_accepts_full_child_paths`.\r\n\r\nchecked on an A100 with triton 3.8.0 (its `cache.py` is identical to main's) with the patched file dropped in:\r\n- the relocated test fails without the patch and passes with it\r\n- `test_cache.py` from 3.8.0: 41 passed, 1 skipped, with and without the patch\r\n- in the repro from #11999 the plain copy now hits. the script's own rebase step assumes full paths, so it errors out after that step with this change\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n- [x] I have written a PR description following these [rules](https://cbea.ms/git-commit/#why-not-how).\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n- Select o",
   "linked_issues": [
    11999
-  ]
+  ],
+  "closing_issues": [
+   11999
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Store file cache group children by name relative to the cache dir so a copied cache directory still resolves entries.",
-  "category": "improvement",
+  "intent": "File cache groups now store child paths relative to the cache dir so a cache directory remains usable after being moved.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "python/triton/runtime"
   ],
@@ -54,9 +65,22 @@
    "FileCacheManager"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0005",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:06Z"
+ "phase1_at": "2026-12-06T10:49:25Z",
+ "card": {
+  "summary": "修复 FileCacheManager 的缓存组文件写入子项完整路径的问题，改为相对缓存目录存储，使缓存目录可被搬移后继续命中。",
+  "changes": [
+   "FileCacheManager.put_group 对位于缓存目录内的子项按名称写入 __grp__<name>.json。",
+   "get_group 在查找时将这些名称与缓存目录拼接，同时兼容旧格式完整路径和目录外的子项。"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

@@ -37,26 +37,46 @@
  "body_excerpt": "",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Pipeliner] Only add extra buffer for loads that are already pipelined",
+  "base": "main",
+  "merge_commit_sha": "b891c3766756457a0f348e6b5b798e0f9802ac0b",
   "labels": [],
+  "body": "Problem\r\n\r\nA block-scaled FP8 MoE GEMM got 8-10% slower while emitting fewer instructions and using fewer registers. Not worse codegen -- lost overlap.\r\n\r\nWhat the MLIR showed\r\n\r\n`getDefUseStageDiff` bumps the use stage when a load's user lands in a later cluster:\r\n\r\n    if (*_useCluster > *defCluster)\r\n      _useStage++; // \"extra buffer due to unusual execution order\"\r\n\r\n\"Extra\" assumes the load is already pipelined, but the bump fires unconditionally. On a load with real `useStage == defStage` it turns `stageDiff` 0 -> 1, and those mean very different things:\r\n\r\n- `stageDiff == 0`: not pipelined, `lowerLoads` skips the load\r\n- `stageDiff == 1`: async copy with `numBuffers == 1`\r\n\r\nOne buffer can't hold a value across an iteration, so no prologue copy is emitted -- the copy is issued, awaited, and consumed in the same iteration. All the cost of `cp.async`, none of the overlap.\r\n\r\nWorse, retiring it needs `cp.async.wait_group 0`, whose counter is global: it waits for every copy in flight, including the real multi-buffered prefetch the loop depends on.\r\n\r\nInstrumenting the affected loop made it concrete. `a_scale` and `b_scale` are the same kind of load at the same stage/cluster -- only `b_scale`'s user lands in a later cluster:\r\n\r\n    A/B:     def s0/c6 -> user mma s2/c3            stageDiff=3 (3 buffers)\r\n    a_scale: def s3/c0 -> user expand_dims s3/c0    stageDiff=0 (registers)\r\n    b_scale: def s3/c0 -> user convert_layout s3/c2 stageDiff=1 (BUMP, 1 buffer)\r\n\r\nResult: buffer depths a=3, b=3, b_scale=1, and the in-loop barrier went from `wait_group 2` to `wait_group 0`, draining the 3-deep prefetch on each of the 56 K-iterations.\r\n\r\nFix\r\n\r\nOne line -- gate the bump on the load actually being pipelined:\r\n\r\n    if (*_useCluster > *defCluster && _useStage > defStage)\r\n\r\nThis restores leaving such loads in registers. It does not make them pipelined -- forcing `numBuffers = max(stageDiff, 2)` was tested and still produces no prologue copy, because buffer count is downstream of the schedule.\r\n\r\nValidation\r\n\r\nNew lit test `@no_async_copy_for_same_stage_later_cluster`: same stage, later cluster -> no `async_copy_global_to_local`.\r\n\r\n    test/TritonGPU, without fix: 136/137 (only the new test fails)\r\n    test/TritonGPU, with fix:    137/137\r\n\r\nFP8 W8A8 MoE, E=256 top-k=8, hidden=7168, B200 (before = with bug, after = with fix):\r\n\r\n    batch  BLOCK_M  before   after\r\n    1024   32       +1.73%   +0.63%\r\n    1536   64       +8.56%   +1.24%\r\n    2048   64       +10.00%  +1.78%\r\n    4096   64       +9.95%   +2.22%\r\n    8192   64       +9.33%   +1.99%\r\n    16384  64       +7.38%   +0.75%\r\n\r\n~78-90% recovered. Batch 1024 / BLOCK_M=32 is a control -- it never hit the bump and is unaffected. Output bit-identical, 0 NaN/Inf. A residual ~1-2% at batch >= 2048 remains, unrelated to this defect.\r\n\r\n<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
   "body_excerpt": "Problem\r\n\r\nA block-scaled FP8 MoE GEMM got 8-10% slower while emitting fewer instructions and using fewer registers. Not worse codegen -- lost overlap.\r\n\r\nWhat the MLIR showed\r\n\r\n`getDefUseStageDiff` bumps the use stage when a load's user lands in a later cluster:\r\n\r\n    if (*_useCluster > *defCluster)\r\n      _useStage++; // \"extra buffer due to unusual execution order\"\r\n\r\n\"Extra\" assumes the load is already pipelined, but the bump fires unconditionally. On a load with real `useStage == defStage` it turns `stageDiff` 0 -> 1, and those mean very different things:\r\n\r\n- `stageDiff == 0`: not pipelined, `lowerLoads` skips the load\r\n- `stageDiff == 1`: async copy with `numBuffers == 1`\r\n\r\nOne buffer can't hold a value across an iteration, so no prologue copy is emitted -- the copy is issued, awaited, and consumed in the same iteration. All the cost of `cp.async`, none of the overlap.\r\n\r\nWorse, retiring it needs `cp.async.wait_group 0`, whose counter is global: it waits for every copy in flight, including the real multi-buffered prefetch the loop depends on.\r\n\r\nInstrumenting the affected loop made it concrete. `a_scale` and `b_scale` are the same kind of load at the same stage/cluster -- only `b_scale`'s user lands in a later cluster:\r\n\r\n    A/B:     def s0/c6 -> user mma s2/c3            stageDiff=3 (3 buffers)\r\n    a_scale: def s3/c0 -> user expand_dims s3/c0    stageDiff=0 (registers)\r\n    b_scale: def s3/c0 -> user convert_layout s3/c2 stageDiff=1 (BUMP, 1 buffer)\r\n\r\nResult: bu",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Only add an extra pipeline buffer when the load is already pipelined, preventing lost overlap in stage-difference computation for unpipelined loads.",
-  "category": "perf",
+  "intent": "Fixes a pipeliner issue where extra buffers were added for loads not already pipelined, restoring lost overlap and fixing an 8-10% MoE GEMM regression.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonGPU/Transforms/Pipeliner",
-   "test/TritonGPU"
+   "lib/Dialect/TritonGPU"
   ],
   "touched_interfaces": [
-   "getDefUseStageDiff",
-   "LowerLoops pipeliner"
+   "getDefUseStageDiff"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0042",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修复 Pipeliner 中 getDefUseStageDiff 对未被流水化的 load 也递增 useStage 的问题，避免产生只有单个 buffer 的 async copy 导致丢失重叠和性能回退。",
+  "changes": [
+   "修改 LowerLoops.cpp 中 getDefUseStageDiff，将 useStage 递增条件增加 _useStage > defStage 的判断，仅对已流水化的 load 加额外 buffer。",
+   "新增 lit 测试 @no_async_copy_for_same_stage_later_cluster 验证同 stage 更晚 cluster 的 load 不产生 async_copy_global_to_local。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

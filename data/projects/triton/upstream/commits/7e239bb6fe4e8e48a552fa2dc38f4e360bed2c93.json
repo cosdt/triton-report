@@ -43,26 +43,49 @@
  "body_excerpt": "RDNA4 implements `v_cvt_pk_f32_fp8` with OCP E4M3FN semantics, but\nTriton's AMD lowering currently selects hardware paths only for CDNA4\nand GFX1250. On gfx1200/gfx1201, OCP E4M3FN upcasts therefore fall back\nto the much larger software decoder, including in inner loops that\nupcast FP8 inputs before arithmetic.\n\nEnable the packed hardware conversion for all three supported OCP E4M3FN\nupcasts:\n\n- FP8 -> FP32 uses the packed FP32 result directly.\n- FP8 -> FP16 converts the packed FP32 result to FP16.\n- FP8 -> BF16 converts the packed FP32 result to BF16. This leg is exact\n  because E4M3 has three mantissa bits while BF16 has seven.\n\nFixes #11497.\n\n---------\n\nCo-authored-by: Lei Zhang <antiagainst@gmail.com>",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Use hardware OCP FP8 upcasts on RDNA4",
+  "base": "main",
+  "merge_commit_sha": "7e239bb6fe4e8e48a552fa2dc38f4e360bed2c93",
   "labels": [],
+  "body": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I ran pre-commit over the PR diff (`HEAD^..HEAD`); all applicable hooks passed. The workflow-only YAML expansion hook was skipped because this PR does not touch workflow files.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n\n## Problem\n\nRDNA4 implements `v_cvt_pk_f32_fp8` with OCP E4M3FN semantics, but Triton's AMD lowering currently selects hardware paths only for CDNA4 and GFX1250. On gfx1200/gfx1201, OCP E4M3FN upcasts therefore fall back to the much larger software decoder, including in inner loops that upcast FP8 inputs before arithmetic.\n\nFixes #11497.\n\n## Solution\n\nEnable the packed hardware conversion specifically for `ISAFamily::RDNA4` and use it for all three supported OCP E4M3FN upcasts:\n\n- FP8 -> FP32 uses the packed FP32 result directly.\n- FP8 -> FP16 converts the packed FP32 result to FP16.\n- FP8 -> BF16 converts the packed FP32 result to BF16. This leg is exact because E4M3 has three mantissa bits while BF16 has seven.\n\nThe RDNA4 gate is separate from `hasFnuzFp8HW`: the same opcode has FNUZ semantics on CDNA3, so extending that existing gate would be incorrect. Existing CDNA3, CDNA4, GFX1250, and software fallback behavior is preserved.\n\n### Avoiding the gfx12 e32 assembler mismatch\n\nUsing `ROCDL::CvtPkF32Fp8Op` with `wordSel=false` causes the currently pinned AMD LLVM instruction selector to choose the e32 form for the low word. Triton's pinned AMD assembler then rejects the generated gfx12 assembly:\n\n```text\nv_cvt_pk_f32_fp8_e32 v[0:1], v0\n                         ^ operands are not valid for this GPU or mode\n```\n\nThe RDNA4 path avoids inline assembly while retaining the standard ROCDL intrinsic. It shifts the packed low word into the high half and invokes both conversions with `wordSel=true`. LLVM consequently selects the accepted e64 form for both conversions:\n\n```text\nv_lshlrev_b32_e32 ..., 16, ...\nv_cvt_pk_f32_fp8_e64 ..., ... op_sel:[1,0]\nv_cvt_pk_f32_fp8_e64 ..., ... op_sel:[1,0]\n```\n\nThis costs one shift per four FP8 inputs, but keeps the workaround in typed LLVM/ROCDL IR and leaves the existing CDNA3 path unchanged.\n\n## Tests\n\n- Full incremental build completed successfully.\n- `lit -sv build/cmake.linux-x86_64-cpython-3.12/test/Conversion/amd`: 50/50 passed.\n- Applicable pre-commit hooks passed, including ruff, yapf, clang-format, and mypy.\n- Complete f32, f16, and bf16 kernels compiled and assembled with Triton's pinned AMD LLVM for both gfx1200 and gfx1201.\n- On an AMD Radeon AI PRO R9700 (gfx1201), standalone Triton kernels generated the shift plus e64 sequence above. Exhaustively testing all 256 E4M3FN byte patterns produced:\n\n```text\nf32 runtime mismatches:  0/256\nf16 runtime mismatches:  0/256\nbf16 runtime mismatches: 0/256\n```\n\nThe existing exhaustive Python upcast test is now enabled for RDNA4. The PyTorch-based test suite was not run locally because this development environment does not have PyTorch installed; the standalone Triton/HIP hardware test covered the same 256 input encodings for all three destination types.\n\ngfx1200 was validated through lowering, complete kernel compilation, and assembly, but not on hardware.\n",
   "body_excerpt": "# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I ran pre-commit over the PR diff (`HEAD^..HEAD`); all applicable hooks passed. The workflow-only YAML expansion hook was skipped because this PR does not touch workflow files.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n\n## Problem\n\nRDNA4 implements `v_cvt_pk_f32_fp8` with OCP E4M3FN semantics, but Triton's AMD lowering currently selects hardware paths only for CDNA4 and GFX1250. On gfx1200/gfx1201, OCP E4M3FN upcasts therefore fall back to the much larger software decoder, including in inner loops that upcast FP8 inputs before arithmetic.\n\nFixes #11497.\n\n## Solution\n\nEnable the packed hardware conversion specifically for `ISAFamily::RDNA4` and use it for all three supported OCP E4M3FN upcasts:\n\n- FP8 -> FP32 uses the packed ",
   "linked_issues": [
    11497
-  ]
+  ],
+  "closing_issues": [
+   11497
+  ],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Uses RDNA4 hardware instructions for OCP FP8 upcasts rather than software emulation.",
-  "category": "hardware_specific",
+  "intent": "Enables hardware OCP FP8 upcast instructions on RDNA4 targets instead of software emulation.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "third_party/amd",
-   "test",
-   "python/test"
+   "third_party/amd"
   ],
   "touched_interfaces": [],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-P002",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:24Z"
+ "phase1_at": "2026-12-06T10:49:48Z",
+ "card": {
+  "summary": "在 RDNA4（gfx1200/gfx1201）上启用硬件 OCP FP8 upcast，使用 `v_cvt_pk_f32_fp8` 替代软件解码路径。",
+  "changes": [
+   "在 ConvertFpCastOpToLLVM.cpp 中扩展 `hasUnscaledOcpFp8Cvt` 覆盖 `ISAFamily::RDNA4`，新增 `UnscaledF8x4ToFp32` 为 FP8→FP32/FP16/BF16 三种 upcast 使用打包硬件转换。",
+   "通过先左移低字并两次以 wordSel=true 调用转换的 ROCDL intrinsic，规避 gfx12 上 e32 汇编形式被 assembler 拒绝的问题。",
+   "更新 lit 测试 ocp_fp8_cvt_lowering.mlir，并为 RDNA4 启用 python/test/unit/language/test_conversions.py 中的穷举 upcast 测试。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

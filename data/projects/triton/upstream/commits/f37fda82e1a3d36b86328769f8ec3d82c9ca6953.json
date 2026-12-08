@@ -61,27 +61,51 @@
  "body_excerpt": "LLVM's generic TTI charges for `extractelement` even when an element\nalready occupies a separate register. This can make VectorCombine\nscalarize an aligned vector load whose elements are all used, obscuring\nthe vector structure needed by later optimizations.\n\nAdd a Triton NVPTX TTI derived from `TargetTransformInfoImplCRTPBase`,\nthe same generic foundation used by `NoTTIImpl`. Its first override\nmakes constant, in-range extracts from fixed vectors with 32- or 64-bit\nelements free. Sub-word elements, dynamic indices, and other cost\nqueries retain the generic behavior. This provides a place to add\nindividually validated target information without adopting the full\nNVPTX target-machine cost model.\n\nThe NVIDIA backend enables this analysis. Other backends and pipelines\nwith an explicit target machine keep their existing TTI. The binding\nretains an opt-out for differential testing.\n\nTwo small synthetic loops illustrate the codegen effect. Each iteration\nloads an aligned vector and adds each element to a separate loop-carried\nFP32 accumulator. For example, the two-element loop starts with:\n\n```llvm\n%v = load <2 x float>, ptr addrspace(1) %p, align 8\n%x0 = extractelement <2 x float> %v, i",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NVIDIA] Preserve unpacked vector loads with a conservative TTI",
+  "base": "main",
+  "merge_commit_sha": "f37fda82e1a3d36b86328769f8ec3d82c9ca6953",
   "labels": [],
+  "body": "LLVM's generic TTI charges for `extractelement` even when an element already occupies a separate register. This can make VectorCombine scalarize an aligned vector load whose elements are all used, obscuring the vector structure needed by later optimizations.\n\nAdd a Triton NVPTX TTI derived from `TargetTransformInfoImplCRTPBase`, the same generic foundation used by `NoTTIImpl`. Its first override makes constant, in-range extracts from fixed vectors with 32- or 64-bit elements free. Sub-word elements, dynamic indices, and other cost queries retain the generic behavior. This provides a place to add individually validated target information without adopting the full NVPTX target-machine cost model.\n\nThe NVIDIA backend enables this analysis. Other backends and pipelines with an explicit target machine keep their existing TTI. The binding retains an opt-out for differential testing.\n\nTwo small synthetic loops illustrate the codegen effect. Each iteration loads an aligned vector and adds each element to a separate loop-carried FP32 accumulator. For example, the two-element loop starts with:\n\n```llvm\n%v = load <2 x float>, ptr addrspace(1) %p, align 8\n%x0 = extractelement <2 x float> %v, i32 0\n%x1 = extractelement <2 x float> %v, i32 1\n%next0 = fadd float %sum0, %x0\n%next1 = fadd float %sum1, %x1\n```\n\nWith generic TTI, VectorCombine splits the load and the arithmetic stays scalar. Preserving the vector load lets the existing NVPTX vectorizer form packed accumulators. Compiling identical inputs with only `enable_nvptx_tti` toggled (`O3`, SLP disabled, NVPTX vectorizer enabled, `sm_100a`, PTX 9.4, ptxas 13.4.59) gives:\n\n| Synthetic loop | Generic TTI: SASS per iteration | Custom TTI: SASS per iteration | Registers, before → after |\n| --- | --- | --- | --- |\n| Two FP32 accumulators | 2 × `FADD` | 1 × `FADD2` | 8 → 8 |\n| Four FP32 accumulators | 4 × `FADD` | 2 × `FADD2` | 14 → 14 |\n\nFor the two-element case, the PTX arithmetic changes from two `add.rn.f32` instructions to one `add.rn.f32x2`. The actual SASS arithmetic is:\n\n```sass\n// Before\nFADD R5, R2, R5;\nFADD R0, R3, R0;\n\n// After: each operand denotes a pair of FP32 registers\nFADD2 R2, R2.F32x2.HI_LO, R4.F32x2.HI_LO;\n```\n\nBoth versions ultimately use one `LDG.E.64` (two elements) or one `LDG.E.128` (four elements); the improvement here is packed arithmetic. The same results hold when loading integer vectors and bitcasting them to FP32. These are code-generation checks, not runtime speedup measurements.\n\n<details>\n<summary>Standalone two-accumulator reproducer</summary>\n\nSave this as `example.mlir`. This is a compiler-only example; its loop executes at least once.\n\n```mlir\nmodule {\n  llvm.func @accumulate(%input: !llvm.ptr<1>, %output: !llvm.ptr<1>, %count: i32) attributes {nvvm.kernel = 1 : ui1} {\n    %c0 = llvm.mlir.constant(0 : i32) : i32\n    %c1 = llvm.mlir.constant(1 : i32) : i32\n    %c2 = llvm.mlir.constant(2 : i32) : i32\n    %zero = llvm.mlir.constant(0.0 : f32) : f32\n    llvm.br ^loop(%c0, %zero, %zero : i32, f32, f32)\n  ^loop(%index: i32, %sum0: f32, %sum1: f32):\n    %offset = llvm.mul %index, %c2 : i32\n    %ptr = llvm.getelementptr %input[%offset] : (!llvm.ptr<1>, i32) -> !llvm.ptr<1>, f32\n    %values = llvm.load %ptr {alignment = 8 : i64} : !llvm.ptr<1> -> vector<2xf32>\n    %x0 = llvm.extractelement %values[%c0 : i32] : vector<2xf32>\n    %next0 = llvm.fadd %sum0, %x0 : f32\n    %x1 = llvm.extractelement %values[%c1 : i32] : vector<2xf32>\n    %next1 = llvm.fadd %sum1, %x1 : f32\n    %inc = llvm.add %index, %c1 : i32\n    %more = llvm.icmp \"ult\" %inc, %count : i32\n    llvm.cond_br %more, ^loop(%inc, %next0, %next1 : i32, f32, f32), ^exit {loop_annotation = #llvm.loop_annotation<unroll = <disable = true>>}\n  ^exit:\n    %out0 = llvm.getelementptr %output[%c0] : (!llvm.ptr<1>, i32) -> !llvm.ptr<1>, f32\n    llvm.store %next0, %out0 : f32, !llvm.ptr<1>\n    %out1 = llvm.getelementptr %output[%c1] : (!llvm.ptr<1>, i32) -> !llvm.ptr<1>, f32\n    llvm.store %next1, %out1 : f32, !llvm.ptr<1>\n    llvm.return\n  }\n}\n```\n\nRun with a build containing this change:\n\n```python\nfrom pathlib import Path\nimport subprocess\n\nfrom triton import knobs\nfrom triton._C.libtriton import ir, llvm\nfrom triton.backends.compiler import GPUTarget\nfrom triton.backends.nvidia.compiler import CUDABackend, get_features\n\nllvm.init_targets()\nbackend = CUDABackend(GPUTarget(\"cuda\", 100, 32))\noptions = backend.parse_options({})\nfor enabled in (False, True):\n    name = \"custom\" if enabled else \"generic\"\n    context = ir.context()\n    ir.load_dialects(context)\n    module = ir.parse_mlir_module(\"example.mlir\", context)\n    llvm_context = llvm.context()\n    llmod = llvm.to_module(module, llvm_context)\n    next(iter(llmod.get_functions())).set_calling_conv(71)  # PTX_Kernel\n    llvm.attach_datalayout(llmod, \"nvptx64-nvidia-cuda\", \"sm_100a\",\n                           get_features(options, 100))\n    llvm.optimize_module(llmod, llvm.OPTIMIZE_O3,\n                         disable_slp_vectorizer=True,\n                         nvptx_compute_capability=100,\n                         enable_nvptx_tti=enabled)\n    Path(f\"{name}.ll\").write_text(str(llmod))\n    metadata = {}\n    ptx = backend.make_ptx(str(llmod), metadata, options, 100)\n    Path(f\"{name}.ptx\").write_text(ptx)\n    cubin_path = Path(f\"{name}.cubin\")\n    cubin_path.write_bytes(backend.make_cubin(ptx, metadata, options, 100))\n    sass = subprocess.check_output(\n        [knobs.nvidia.nvdisasm.path, \"-c\", str(cubin_path)], text=True)\n    Path(f\"{name}.sass\").write_text(sass)\n    del llmod, llvm_context, module, context\n```\n\n</details>\n\nValidation:\n\n- All 168 cases of `test_nvptx_tti_vector_load_scalarization` passed on the candidate build: element types, vector widths, enabled/disabled TTI, empty/NVPTX/AMD triples, and constant/dynamic indices.\n- All eight synthetic compilations completed: two/four accumulators × float/integer loads × generic/custom TTI; PTX, SASS, and resource usage inspected.\n- Pre-commit checks passed for all six changed files.\n",
   "body_excerpt": "LLVM's generic TTI charges for `extractelement` even when an element already occupies a separate register. This can make VectorCombine scalarize an aligned vector load whose elements are all used, obscuring the vector structure needed by later optimizations.\n\nAdd a Triton NVPTX TTI derived from `TargetTransformInfoImplCRTPBase`, the same generic foundation used by `NoTTIImpl`. Its first override makes constant, in-range extracts from fixed vectors with 32- or 64-bit elements free. Sub-word elements, dynamic indices, and other cost queries retain the generic behavior. This provides a place to add individually validated target information without adopting the full NVPTX target-machine cost model.\n\nThe NVIDIA backend enables this analysis. Other backends and pipelines with an explicit target machine keep their existing TTI. The binding retains an opt-out for differential testing.\n\nTwo small synthetic loops illustrate the codegen effect. Each iteration loads an aligned vector and adds each element to a separate loop-carried FP32 accumulator. For example, the two-element loop starts with:\n\n```llvm\n%v = load <2 x float>, ptr addrspace(1) %p, align 8\n%x0 = extractelement <2 x float> %v, i32 0\n%x1 = extractelement <2 x float> %v, i32 1\n%next0 = fadd float %sum0, %x0\n%next1 = fadd float %sum1, %x1\n```\n\nWith generic TTI, VectorCombine splits the load and the arithmetic stays scalar. Preserving the vector load lets the existing NVPTX vectorizer form packed accumulators. Compiling identi",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Adds a Triton NVPTX TargetTransformInfo implementation that keeps aligned vector loads from being scalarized by VectorCombine.",
-  "category": "hardware_specific",
+  "intent": "Add a Triton NVPTX TTI override so LLVM VectorCombine no longer scalarizes aligned vector loads, preserving vector structure.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Target/LLVMIR",
    "python/src",
-   "python/test/unit/runtime",
-   "third_party/nvidia/backend"
+   "third_party/nvidia"
   ],
   "touched_interfaces": [
-   "LLVMPasses.h"
+   "TargetTransformInfoImplCRTPBase",
+   "LLVMIRNVPTXTargetInfo"
   ],
   "skip_reason": null,
-  "ascend_relevance": "none"
+  "version": 4,
+  "ascend_relevance": "potentially"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0004",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T05:34:54Z"
+ "phase1_at": "2026-12-06T10:50:25Z",
+ "card": {
+  "summary": "为 NVIDIA 后端新增保守的 Triton NVPTX TargetTransformInfo，使对齐向量 load 上的常数 extractelement 被视为零开销，避免 VectorCombine 把向量 load 标量化，从而让 NVPTX vectorizer 生成打包算术（如 FADD2）。",
+  "changes": [
+   "新增 LLVMIRNVPTXTargetInfo.cpp，实现 TritonNVPTXTTIImpl（基于 TargetTransformInfoImplCRTPBase）和 createTritonNVPTXTargetIRAnalysis，覆盖 isFreeExtract 使 32/64 位元素的常数 in-range extract 免费。",
+   "在 python/src/llvm.cc 的 optimize_module 中新增 enable_nvptx_tti 参数（默认 false），无 target machine 且为 NVPTX triple 时注册该分析；在 LLVMPasses.h 声明工厂函数。",
+   "third_party/nvidia/backend/compiler.py 中调用 optimize_module 时默认开启 enable_nvptx_tti=True，并在 test_bindings.py 中加测试。"
+  ],
+  "layers": [
+   "nvidia",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

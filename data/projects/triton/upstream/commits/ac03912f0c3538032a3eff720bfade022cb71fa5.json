@@ -67,25 +67,49 @@
  "body_excerpt": "TDM copies addressed their shared memory operand from the start of its\nallocation, so an async_load into a .slice() of a shared memory buffer\nwrote to the wrong LDS location. Stores, gathers, scatters and fused\nloads had the same problem, and column slices also lost their row\nspacing. The verifier accepted all of these, so kernels silently read or\nwrote the wrong data.\n\nTDM copies now access subviews where they live in the allocation. Loads\ninto column slices are supported when the gap between rows fits within\nTDM's LDS padding limits. Subviews that TDM can't access, such as\nmiddle-dimension slices or slices cut across CTAs, are now rejected by\nthe verifier instead of being miscompiled.\n\nThis also fixes a few existing bugs that aren't specific to subviews:\nloads of blocks larger than their destination wrote past the allocation,\nrank-reducing stores were lowered incorrectly, and padding the TDM\ndescriptor can't encode was accepted and then encoded wrong.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Fix TDM copies to and from shared memory subviews",
+  "base": "main",
+  "merge_commit_sha": "ac03912f0c3538032a3eff720bfade022cb71fa5",
   "labels": [],
+  "body": "TDM copies addressed their shared memory operand from the start of its allocation, so an async_load into a .slice() of a shared memory buffer wrote to the wrong LDS location. Stores, gathers, scatters and fused loads had the same problem, and column slices also lost their row spacing. The verifier accepted all of these, so kernels silently read or wrote the wrong data.\n\nTDM copies now access subviews where they live in the allocation. Loads into column slices are supported when the gap between rows fits within TDM's LDS padding limits. Subviews that TDM can't access, such as middle-dimension slices or slices cut across CTAs, are now rejected by the verifier instead of being miscompiled.\n\nThis also fixes a few existing bugs that aren't specific to subviews: loads of blocks larger than their destination wrote past the allocation, rank-reducing stores were lowered incorrectly, and padding the TDM descriptor can't encode was accepted and then encoded wrong.",
   "body_excerpt": "TDM copies addressed their shared memory operand from the start of its allocation, so an async_load into a .slice() of a shared memory buffer wrote to the wrong LDS location. Stores, gathers, scatters and fused loads had the same problem, and column slices also lost their row spacing. The verifier accepted all of these, so kernels silently read or wrote the wrong data.\n\nTDM copies now access subviews where they live in the allocation. Loads into column slices are supported when the gap between rows fits within TDM's LDS padding limits. Subviews that TDM can't access, such as middle-dimension slices or slices cut across CTAs, are now rejected by the verifier instead of being miscompiled.\n\nThis also fixes a few existing bugs that aren't specific to subviews: loads of blocks larger than their destination wrote past the allocation, rank-reducing stores were lowered incorrectly, and padding the TDM descriptor can't encode was accepted and then encoded wrong.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Makes AMD TDM copies address shared-memory subviews correctly so async loads/stores into slices hit the right LDS locations, and tightens the verifier.",
-  "category": "hardware_specific",
+  "intent": "Fixes TDM async copies so they address shared-memory subviews (slices) correctly instead of always writing to the start of the allocation, preventing silent wrong data access on AMD.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
   "touched_interfaces": [
-   "TDM op verifier",
-   "TDMUtility"
+   "TritonAMDGPU TDM lowering",
+   "TDMUtility.h"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "f-triton-v3.9.0..HEAD-0008",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:19:07Z"
+ "phase1_at": "2026-12-06T10:51:59Z",
+ "card": {
+  "summary": "修复 AMD TDM copy 对 shared memory subview（如 .slice() 结果）的寻址错误，之前总是从分配起点访问导致写错 LDS 位置，同时收紧 verifier 拒绝无法支持的 subview。",
+  "changes": [
+   "在 LoadStoreOpToLLVM.cpp 中新增 getTDMSharedMemoryBase，基于 smemObj 的偏移和 padding 计算真实的 LDS 基址",
+   "在 Dialect.cpp 中新增 verifyTDMSharedMemorySubview、verifyTDMBlockFitsSharedMemory 等校验，拒绝中间维度切片、跨 CTA 切片等 TDM 无法访问的 subview",
+   "顺带修复块大于目的地址的 load 越界写、rank-reducing store 错误 lowering 和描述符 padding 被错误编码的问题"
+  ],
+  "layers": [
+   "amd",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

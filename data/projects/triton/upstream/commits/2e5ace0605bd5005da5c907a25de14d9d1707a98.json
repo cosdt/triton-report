@@ -260,30 +260,53 @@
  "body_excerpt": "Extend CLC with automatic warp specialization. Add CLC-aware scf.while\nnormalization/partitioning and an NVWS cancellation path so CLC\nscheduling is correctly duplicated and lowered across partitions.\n \n\n```\n$ python python/tutorials/09-persistent-matmul.py -K512\n..\n├─ 926.196 741.954 matmul_kernel_tma [M=8192, N=8192, K=512]\n├─ 938.895 731.919 matmul_kernel_tma_clc [M=8192, N=8192, K=512]\n├─ 1181.097 581.828 matmul_kernel_tma_clc_ws [M=8192, N=8192, K=512]\n├─ 1062.976 646.482 matmul_kernel_tma_persistent [M=8192, N=8192, K=512]\n├─ 1199.541 572.881 matmul_kernel_tma_persistent_ws [M=8192, N=8192, K=512]\n...\n\n$ python python/tutorials/09-persistent-matmul.py -K512 --prec=fp8\n...\n├─ 1746.232 393.530 matmul_kernel_tma [M=8192, N=8192, K=512]\n├─ 2069.452 332.066 matmul_kernel_tma_clc [M=8192, N=8192, K=512]\n├─ 2449.515 280.543 matmul_kernel_tma_clc_ws [M=8192, N=8192, K=512]\n├─ 2265.628 303.313 matmul_kernel_tma_persistent [M=8192, N=8192, K=512]\n├─ 2506.464 274.169 matmul_kernel_tma_persistent_ws [M=8192, N=8192, K=512]\n...\n\n\n$ python python/tutorials/10-block-scaled-matmul.py -K512\n...\n├─ 1137.712 604.015 block_scaled_matmul_kernel_nvfp4 [M=8192, N=8192, K=512]\n...\n\n$ python python/t",
  "pr_meta": {
   "is_pr": true,
+  "title": " [NVWS][CLC] Add warp-specilaization to CLC",
+  "base": "main",
+  "merge_commit_sha": "2e5ace0605bd5005da5c907a25de14d9d1707a98",
   "labels": [],
+  "body": "Extend CLC with automatic warp specialization. Add CLC-aware scf.while normalization/partitioning and an NVWS cancellation path so CLC scheduling is correctly duplicated and lowered across partitions.\r\n \r\n\r\n```\r\n$ python python/tutorials/09-persistent-matmul.py -K512\r\n..\r\n├─ 926.196 741.954 matmul_kernel_tma [M=8192, N=8192, K=512]\r\n├─ 938.895 731.919 matmul_kernel_tma_clc [M=8192, N=8192, K=512]\r\n├─ 1181.097 581.828 matmul_kernel_tma_clc_ws [M=8192, N=8192, K=512]\r\n├─ 1062.976 646.482 matmul_kernel_tma_persistent [M=8192, N=8192, K=512]\r\n├─ 1199.541 572.881 matmul_kernel_tma_persistent_ws [M=8192, N=8192, K=512]\r\n...\r\n\r\n$ python python/tutorials/09-persistent-matmul.py -K512 --prec=fp8\r\n...\r\n├─ 1746.232 393.530 matmul_kernel_tma [M=8192, N=8192, K=512]\r\n├─ 2069.452 332.066 matmul_kernel_tma_clc [M=8192, N=8192, K=512]\r\n├─ 2449.515 280.543 matmul_kernel_tma_clc_ws [M=8192, N=8192, K=512]\r\n├─ 2265.628 303.313 matmul_kernel_tma_persistent [M=8192, N=8192, K=512]\r\n├─ 2506.464 274.169 matmul_kernel_tma_persistent_ws [M=8192, N=8192, K=512]\r\n...\r\n\r\n\r\n$ python python/tutorials/10-block-scaled-matmul.py -K512\r\n...\r\n├─ 1137.712 604.015 block_scaled_matmul_kernel_nvfp4 [M=8192, N=8192, K=512]\r\n...\r\n\r\n$ python python/tutorials/10-block-scaled-matmul.py -K512 --clc\r\n...\r\n├─ 1285.922 534.399 block_scaled_matmul_kernel_nvfp4 [M=8192, N=8192, K=512]\r\n...\r\n```\r\n\r\n\r\nwith this diff\r\n```\r\n--- a/python/tutorials/10-block-scaled-matmul.py\r\n+++ b/python/tutorials/10-block-scaled-matmul.py\r\n@@ -217,7 +217,7 @@ def block_scaled_matmul_kernel(  #\r\n\r\n     accumulator = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\r\n     for k in tl.range(0, tl.cdiv(K, BLOCK_K), num_stages=NUM_STAGES,\r\n-                      disallow_acc_multi_buffer=disallow_acc_multi_buffer):\r\n+                      disallow_acc_multi_buffer=disallow_acc_multi_buffer, warp_specialize=True):\r\n         a = a_desc.load([offs_am, offs_k_a])\r\n         b = b_desc.load([offs_bn, offs_k_b])\r\n         scale_a = a_scale_desc.load([0, offs_scale_m, offs_scale_k, 0, 0])\r\n\r\n$ python python/tutorials/10-block-scaled-matmul.py -K512\r\n...\r\n├─ 1049.382 654.856 block_scaled_matmul_kernel_nvfp4 [M=8192, N=8192, K=512]\r\n...\r\n\r\n$ python python/tutorials/10-block-scaled-matmul.py -K512 --clc\r\n...\r\n├─ 2145.899 320.236 block_scaled_matmul_kernel_nvfp4 [M=8192, N=8192, K=512]\r\n...\r\n```\r\n",
   "body_excerpt": "Extend CLC with automatic warp specialization. Add CLC-aware scf.while normalization/partitioning and an NVWS cancellation path so CLC scheduling is correctly duplicated and lowered across partitions.\r\n \r\n\r\n```\r\n$ python python/tutorials/09-persistent-matmul.py -K512\r\n..\r\n├─ 926.196 741.954 matmul_kernel_tma [M=8192, N=8192, K=512]\r\n├─ 938.895 731.919 matmul_kernel_tma_clc [M=8192, N=8192, K=512]\r\n├─ 1181.097 581.828 matmul_kernel_tma_clc_ws [M=8192, N=8192, K=512]\r\n├─ 1062.976 646.482 matmul_kernel_tma_persistent [M=8192, N=8192, K=512]\r\n├─ 1199.541 572.881 matmul_kernel_tma_persistent_ws [M=8192, N=8192, K=512]\r\n...\r\n\r\n$ python python/tutorials/09-persistent-matmul.py -K512 --prec=fp8\r\n...\r\n├─ 1746.232 393.530 matmul_kernel_tma [M=8192, N=8192, K=512]\r\n├─ 2069.452 332.066 matmul_kernel_tma_clc [M=8192, N=8192, K=512]\r\n├─ 2449.515 280.543 matmul_kernel_tma_clc_ws [M=8192, N=8192, K=512]\r\n├─ 2265.628 303.313 matmul_kernel_tma_persistent [M=8192, N=8192, K=512]\r\n├─ 2506.464 274.169 matmul_kernel_tma_persistent_ws [M=8192, N=8192, K=512]\r\n...\r\n\r\n\r\n$ python python/tutorials/10-block-scaled-matmul.py -K512\r\n...\r\n├─ 1137.712 604.015 block_scaled_matmul_kernel_nvfp4 [M=8192, N=8192, K=512]\r\n...\r\n\r\n$ python python/tutorials/10-block-scaled-matmul.py -K512 --clc\r\n...\r\n├─ 1285.922 534.399 block_scaled_matmul_kernel_nvfp4 [M=8192, N=8192, K=512]\r\n...\r\n```\r\n\r\n\r\nwith this diff\r\n```\r\n--- a/python/tutorials/10-block-scaled-matmul.py\r\n+++ b/python/tutorials/10-block-scaled-matmul.py\r\n@@ -21",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Extends CLC scheduling with automatic warp specialization, adding CLC-aware scf.while normalization/partitioning and an NVWS cancellation path.",
-  "category": "new_feature",
+  "intent": "Extends CLC with automatic warp specialization, adding CLC-aware while-loop normalization/partitioning and an NVWS cancellation path so scheduling is correctly lowered across partitions.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": false,
   "touched_modules": [
-   "lib/Dialect/TritonGPU",
    "include/triton/Dialect/TritonGPU",
-   "python/test/unit",
-   "third_party/nvidia"
+   "lib/Dialect/TritonGPU"
   ],
   "touched_interfaces": [
-   "AutomaticWarpSpecialization",
    "Partition",
-   "Passes.td",
-   "NormalizeWSWhileLoops"
+   "PartitionSchedulingUtility",
+   "PipeliningUtility",
+   "AutomaticWarpSpecialization",
+   "WarpSpecialization"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0037",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0014",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:31:25Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "为 CLC（cluster launch control）增加自动 warp specialization 支持，使 CLC 的 scf.while 循环可被正确归一化、分区与 lowering。",
+  "changes": [
+   "新增 pass TritonGPUNormalizeWSWhileLoops，将 scf.while 中嵌套的 tt.warp_specialize 提升并把相关循环归一化，接入 AutomaticWarpSpecialization 流程",
+   "将 Partition、partitionLoop、PipeliningUtility 等 warp specialization 基础设施的接口从 scf::ForOp 泛化为 LoopLikeOpInterface，支持 scf::WhileOp 的分区与调度（含 Flags::CLC 与 CLCTryCancelSyncOp 处理）",
+   "在 NVWS 中扩展 NVWSAttrDefs/NVWSOps 及 AssignStagePhase、LowerAref、InsertAref 等 lowering pass，处理跨分区的 CLC 调度复制与取消路径"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

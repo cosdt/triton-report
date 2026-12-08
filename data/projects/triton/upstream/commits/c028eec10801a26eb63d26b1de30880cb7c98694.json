@@ -37,17 +37,27 @@
  "body_excerpt": "`dedup-by-constancy.mlir` and the `simple_matmul_kernel` case in\n`loop-pipeline-hip.mlir` both depend on what `AxisInfo` infers for a\ndivision or remainder with a contiguous dividend and a constant divisor:\n\n- `DivOpAxisInfoVisitor::getConstancy` reports constancy 256 for `%7 =\narith.divsi %4, dense<256>` in `dedup_by_constancy_full` (and 4 in\n`dedup_by_constancy_fp`), which is what lets the pointer arithmetic\ndeduplicate down to the single `llvm.getelementptr` the CHECK lines\nexpect.\n- `RemOpAxisInfoVisitor::getContiguity` reports contiguity 16 for `%5 =\narith.remsi %3, %4` in `simple_matmul_kernel`, which is what makes the\noperand loads wide enough for the pipeliner to emit the vectorized\n`async_copy_global_to_local` the ASYNC checks expect.\n\nBoth inferences are derived for floor division and are shared by the\nsigned and the unsigned op, so they report the same numbers for either.\nThe derivation only holds for a non-negative dividend: signed division\ntruncates toward zero, so the constancy pattern breaks around zero, and\na signed remainder of a negative dividend is negative, so the contiguity\npattern breaks there too. Neither dividend here is non-negative by\nconstruction — they a",
  "pr_meta": {
   "is_pr": true,
+  "title": "[NFC] Use unsigned div/rem in the tests that rely on their alignment inference",
+  "base": "main",
+  "merge_commit_sha": "c028eec10801a26eb63d26b1de30880cb7c98694",
   "labels": [],
+  "body": "`dedup-by-constancy.mlir` and the `simple_matmul_kernel` case in `loop-pipeline-hip.mlir` both depend on what `AxisInfo` infers for a division or remainder with a contiguous dividend and a constant divisor:\n\n- `DivOpAxisInfoVisitor::getConstancy` reports constancy 256 for `%7 = arith.divsi %4, dense<256>` in `dedup_by_constancy_full` (and 4 in `dedup_by_constancy_fp`), which is what lets the pointer arithmetic deduplicate down to the single `llvm.getelementptr` the CHECK lines expect.\n- `RemOpAxisInfoVisitor::getContiguity` reports contiguity 16 for `%5 = arith.remsi %3, %4` in `simple_matmul_kernel`, which is what makes the operand loads wide enough for the pipeliner to emit the vectorized `async_copy_global_to_local` the ASYNC checks expect.\n\nBoth inferences are derived for floor division and are shared by the signed and the unsigned op, so they report the same numbers for either. The derivation only holds for a non-negative dividend: signed division truncates toward zero, so the constancy pattern breaks around zero, and a signed remainder of a negative dividend is negative, so the contiguity pattern breaks there too. Neither dividend here is non-negative by construction — they are `program_id * 1024 + arange(0, 1024)` and `%arg1 * 64 + arange(0, 64)` — so the tests currently cover the inference through the ops it cannot be justified for.\n\nThis PR switches the three operations to `arith.divui`/`arith.remui`, which the derivation does apply to. The inferred constancy and contiguity are unchanged, so the tests keep exercising the same deduplication and pipelining decisions; only the `sdiv`/`udiv` CHECK lines move. That leaves the two tests independent of whether the inference stays enabled for the signed ops, which is a prerequisite for restricting it to the unsigned ones.",
   "body_excerpt": "`dedup-by-constancy.mlir` and the `simple_matmul_kernel` case in `loop-pipeline-hip.mlir` both depend on what `AxisInfo` infers for a division or remainder with a contiguous dividend and a constant divisor:\n\n- `DivOpAxisInfoVisitor::getConstancy` reports constancy 256 for `%7 = arith.divsi %4, dense<256>` in `dedup_by_constancy_full` (and 4 in `dedup_by_constancy_fp`), which is what lets the pointer arithmetic deduplicate down to the single `llvm.getelementptr` the CHECK lines expect.\n- `RemOpAxisInfoVisitor::getContiguity` reports contiguity 16 for `%5 = arith.remsi %3, %4` in `simple_matmul_kernel`, which is what makes the operand loads wide enough for the pipeliner to emit the vectorized `async_copy_global_to_local` the ASYNC checks expect.\n\nBoth inferences are derived for floor division and are shared by the signed and the unsigned op, so they report the same numbers for either. The derivation only holds for a non-negative dividend: signed division truncates toward zero, so the constancy pattern breaks around zero, and a signed remainder of a negative dividend is negative, so the contiguity pattern breaks there too. Neither dividend here is non-negative by construction — they are `program_id * 1024 + arange(0, 1024)` and `%arg1 * 64 + arange(0, 64)` — so the tests currently cover the inference through the ops it cannot be justified for.\n\nThis PR switches the three operations to `arith.divui`/`arith.remui`, which the derivation does apply to. The inferred constancy and con",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
   "intent": "Use unsigned div/rem in the tests that rely on their alignment inference",
-  "category": "infra_docs_tests",
+  "changes_product_code": false,
+  "type": null,
+  "breaking": false,
   "touched_modules": [],
   "touched_interfaces": [],
   "skip_reason": "non_code_paths",
+  "version": 4,
   "ascend_relevance": "none"
  },
  "feature_id": "other-NFC",

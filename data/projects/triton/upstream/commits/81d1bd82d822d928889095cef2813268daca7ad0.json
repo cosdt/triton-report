@@ -68,14 +68,23 @@
  "body_excerpt": "This PR reworks the GFX1250 partitioned-dot WMMA layout derivation so it\ncan produce a WMMA layout\nsized for a sliced dot compute extent while the shared-memory operand\nbuffers still partition the full block.\nIt also adapts several call sites to the new LinearEncodingTrait /\nGenericLinearEncodingAttr split so that\nswizzled (partition-aware) layouts are represented correctly.\n\nChanges:\n\n- make_partitioned_dot_layouts gains slice_m / slice_n params (default\nto block_m / block_n, i.e. unsliced). The returned wmma_layout is now\nsized for slice_m x slice_n, while the two shared layouts continue to\npartition the full block_m / block_n.\n- WMMA warp/register bases are derived from the per-slice\ninstruction-tile counts and a fixed within-partition grouping (2 tiles\nin M, 1 in N), which increases the number of consecutive tiles a wave\ncomputes to reduce TDM transaction splitting and improve cache-line\nlocality on N-contiguous operands.\n- Added a RESOLVE_PARTITION_CONFLICTS flag (kernel arg, test param, and\n--resolve_partition_conflicts CLI option) that switches between the\npartition-aware layouts (calling make_partitioned_dot_layouts with\nslice_m/slice_n = BLOCK / NUM_SUBTILES) and the origi",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Rewrite gluon partition layout derivation",
+  "base": "main",
+  "merge_commit_sha": "81d1bd82d822d928889095cef2813268daca7ad0",
   "labels": [],
+  "body": "This PR reworks the GFX1250 partitioned-dot WMMA layout derivation so it can produce a WMMA layout \r\nsized for a sliced dot compute extent while the shared-memory operand buffers still partition the full block. \r\nIt also adapts several call sites to the new LinearEncodingTrait / GenericLinearEncodingAttr split so that \r\nswizzled (partition-aware) layouts are represented correctly.\r\n\r\nChanges:\r\n\r\n- make_partitioned_dot_layouts gains slice_m / slice_n params (default to block_m / block_n, i.e. unsliced). The returned wmma_layout is now sized for slice_m x slice_n, while the two shared layouts continue to partition the full block_m / block_n.\r\n- WMMA warp/register bases are derived from the per-slice instruction-tile counts and a fixed within-partition grouping (2 tiles in M, 1 in N), which increases the number of consecutive tiles a wave computes to reduce TDM transaction splitting and improve cache-line locality on N-contiguous operands.\r\n- Added a RESOLVE_PARTITION_CONFLICTS flag (kernel arg, test param, and --resolve_partition_conflicts CLI option) that switches between the partition-aware layouts (calling make_partitioned_dot_layouts with slice_m/slice_n = BLOCK / NUM_SUBTILES) and the original padded-shared / get_wmma_layout path.\r\n",
   "body_excerpt": "This PR reworks the GFX1250 partitioned-dot WMMA layout derivation so it can produce a WMMA layout \r\nsized for a sliced dot compute extent while the shared-memory operand buffers still partition the full block. \r\nIt also adapts several call sites to the new LinearEncodingTrait / GenericLinearEncodingAttr split so that \r\nswizzled (partition-aware) layouts are represented correctly.\r\n\r\nChanges:\r\n\r\n- make_partitioned_dot_layouts gains slice_m / slice_n params (default to block_m / block_n, i.e. unsliced). The returned wmma_layout is now sized for slice_m x slice_n, while the two shared layouts continue to partition the full block_m / block_n.\r\n- WMMA warp/register bases are derived from the per-slice instruction-tile counts and a fixed within-partition grouping (2 tiles in M, 1 in N), which increases the number of consecutive tiles a wave computes to reduce TDM transaction splitting and improve cache-line locality on N-contiguous operands.\r\n- Added a RESOLVE_PARTITION_CONFLICTS flag (kernel arg, test param, and --resolve_partition_conflicts CLI option) that switches between the partition-aware layouts (calling make_partitioned_dot_layouts with slice_m/slice_n = BLOCK / NUM_SUBTILES) and the original padded-shared / get_wmma_layout path.\r\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Rewrites AMD gfx1250 gluon partition layout derivation to support WMMA layouts sized for sliced dot extents, adapting to the LinearEncodingTrait/GenericLinearEncodingAttr split.",
-  "category": "hardware_specific",
+  "intent": "Rewrite GFX1250 partitioned-dot WMMA layout derivation so layouts can be sized for sliced dot extents with full-block shared-memory operands.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "lib/Analysis",
    "python/src",
@@ -83,15 +92,27 @@
    "third_party/amd"
   ],
   "touched_interfaces": [
-   "make_partitioned_layout",
-   "LinearEncodingTrait",
-   "GenericLinearEncodingAttr",
-   "Allocation analysis"
+   "make_partition... gluon gfx1250 layout helpers"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "none"
  },
- "feature_id": "other-amd",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0016",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:17Z"
+ "phase1_at": "2026-12-06T10:48:55Z",
+ "card": {
+  "summary": "重写 gfx1250 上 Gluon partitioned-dot 的 WMMA layout 推导，使 WMMA layout 可按切片后的 dot 计算范围定尺寸，并适配 LinearEncodingTrait / GenericLinearEncodingAttr 拆分。",
+  "changes": [
+   "make_partitioned_dot_layouts 增加 slice_m/slice_n 参数（默认为 block_m/block_n），wmma_layout 按 slice 尺寸生成，shared layout 仍覆盖完整 block；并重构 _make_partitioned_dot_operand_layout 等辅助函数。",
+   "适配新 LinearEncodingTrait / GenericLinearEncodingAttr 拆分，涉及 python/src/gluon_ir.cc、lib/Analysis/Allocation.cpp、WMMA.cpp 与 Utility.cpp。",
+   "新增 RESOLVE_PARTITION_CONFLICTS 开关（内核参数、测试参数和 --resolve_partition_conflicts CLI 选项）以切换新 layout 推导与原路径。"
+  ],
+  "layers": [
+   "gluon",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

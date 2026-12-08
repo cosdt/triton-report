@@ -43,22 +43,47 @@
  "body_excerpt": "The AMD membar filter vetoes the barrier between an async load and a\nlocal_load synced via async_wait regardless of which of the two comes\nfirst.\n\nIn the RAW direction (async load, then the synced local_load) the veto\nis safe. The load's token proves its copy was waited for, and Membar\nalready emits a barrier right after that wait, so the copy is visible\nto every thread before the read. A barrier in front of the load adds\nnothing; any copy still in flight at that point is one the kernel chose\nnot to wait for, and a barrier cannot complete it either.\n\nIn the WAR direction (synced local_load, then an async load refilling\nthe same buffer) the veto is wrong. The wait covers the read, not what\nfollows it: other threads may still be reading the buffer when the\nrefill lands, and only a barrier orders that.\n\nMembar passes the pending (earlier) access as op1 and the current access\nas op2, so veto only when the synced local_load is op2. Dropping the\nrule altogether would instead put a barrier before every synced\nlocal_load that has an unrelated copy in flight, which multi-stage\npipelines routinely do.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[AMD] Make the membar async-load filter direction-aware",
+  "base": "main",
+  "merge_commit_sha": "a772561da4d7eceee97b737fe072be45fd08f51a",
   "labels": [],
+  "body": "The AMD membar filter vetoes the barrier between an async load and a\r\nlocal_load synced via async_wait regardless of which of the two comes\r\nfirst.\r\n\r\nIn the RAW direction (async load, then the synced local_load) the veto\r\nis safe. The load's token proves its copy was waited for, and Membar\r\nalready emits a barrier right after that wait, so the copy is visible\r\nto every thread before the read. A barrier in front of the load adds\r\nnothing; any copy still in flight at that point is one the kernel chose\r\nnot to wait for, and a barrier cannot complete it either.\r\n\r\nIn the WAR direction (synced local_load, then an async load refilling\r\nthe same buffer) the veto is wrong. The wait covers the read, not what\r\nfollows it: other threads may still be reading the buffer when the\r\nrefill lands, and only a barrier orders that.\r\n\r\nMembar passes the pending (earlier) access as op1 and the current access\r\nas op2, so veto only when the synced local_load is op2. Dropping the\r\nrule altogether would instead put a barrier before every synced\r\nlocal_load that has an unrelated copy in flight, which multi-stage\r\npipelines routinely do.\r\n",
   "body_excerpt": "The AMD membar filter vetoes the barrier between an async load and a\r\nlocal_load synced via async_wait regardless of which of the two comes\r\nfirst.\r\n\r\nIn the RAW direction (async load, then the synced local_load) the veto\r\nis safe. The load's token proves its copy was waited for, and Membar\r\nalready emits a barrier right after that wait, so the copy is visible\r\nto every thread before the read. A barrier in front of the load adds\r\nnothing; any copy still in flight at that point is one the kernel chose\r\nnot to wait for, and a barrier cannot complete it either.\r\n\r\nIn the WAR direction (synced local_load, then an async load refilling\r\nthe same buffer) the veto is wrong. The wait covers the read, not what\r\nfollows it: other threads may still be reading the buffer when the\r\nrefill lands, and only a barrier orders that.\r\n\r\nMembar passes the pending (earlier) access as op1 and the current access\r\nas op2, so veto only when the synced local_load is op2. Dropping the\r\nrule altogether would instead put a barrier before every synced\r\nlocal_load that has an unrelated copy in flight, which multi-stage\r\npipelines routinely do.\r\n",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Makes the AMD membar async-load filter distinguish read-after-write from write-after-read direction before vetoing a barrier.",
-  "category": "hardware_specific",
+  "intent": "Makes the AMD membar async-load filter direction-aware so it only vetoes barriers when the veto is actually safe, fixing potential over-synchronization.",
+  "changes_product_code": true,
+  "type": "bugfix",
+  "breaking": false,
   "touched_modules": [
    "third_party/amd"
   ],
-  "touched_interfaces": [],
+  "touched_interfaces": [
+   "MembarUtility"
+  ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "none"
  },
- "feature_id": "other-amd",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0005",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:33:41Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "修正 AMD membar 分析中 async-load 过滤规则，使其区分方向，仅在 WAR 方向（op2 为同步 local_load）否决 barrier。",
+  "changes": [
+   "修改 MembarUtility.cpp 中的过滤逻辑，从对 op1 或 op2 的 local_load 都否决，改为仅当 op2 是带 async_wait token 的 local_load 时否决",
+   "更新 test/Conversion/amd/amdgpu_membar.mlir 覆盖该行为"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

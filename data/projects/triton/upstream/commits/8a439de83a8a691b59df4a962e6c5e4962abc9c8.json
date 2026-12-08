@@ -37,24 +37,46 @@
  "body_excerpt": "Triton currently loses known byte alignment information when converting\nbetween an integer and a pointer (through int_to_ptr or ptr_to_int).\n\nSeveral triton kernels in SGLang hit this missed optimization. This PR\nenables wider loads and reduces latency in several of the configurations\nwe tested.\n\n| SGLang test case | Casts involved | PTX loads before -> after | Kernel\nlatency on SM120 |\n| --- | --- | --- | --- |\n| [Engram FP8 gather][engram], 2,048 rows | `int_to_ptr` | `4 ×\nld.global.b8` -> `1 × ld.global.b32` | 1.934 -> 1.872 µs (3.19% lower) |\n| [Qwen4 PLE FP8/BF16 gather][ple], 32,768 rows from pinned host memory\n| `int_to_ptr` | **FP8:** `4 × ld.global.b8` -> `1 ×\nld.global.b32`<br>**BF16:** `4 × ld.global.b16` -> `1 ×\nld.global.v2.b32` | **FP8:** 407.074 -> 399.552 µs (1.85%\nlower)<br>**BF16:** 744.919 -> 720.074 µs (3.34% lower) |\n| [DFLASH QK norm + RoPE][dflash], `D=512`, 1,024 tokens | `ptr_to_int`\n& `int_to_ptr` | `4 × ld.global.b16` -> `2 × ld.global.b32` | 5.575 ->\n5.366 µs (3.75% lower) |\n\n[engram]:\nhttps://github.com/sgl-project/sglang/blob/e00930c5489053f26d86b179cee0d087f846acbb/python/sglang/kernels/ops/embeddings/engram_gather.py#L35-L38\n[ple]:\nhttps://github.com",
  "pr_meta": {
   "is_pr": true,
+  "title": "[Analysis] Preserve alignment through scalar pointer casts",
+  "base": "main",
+  "merge_commit_sha": "8a439de83a8a691b59df4a962e6c5e4962abc9c8",
   "labels": [],
+  "body": "Triton currently loses known byte alignment information when converting between an integer and a pointer (through int_to_ptr or ptr_to_int). \n\nSeveral triton kernels in SGLang hit this missed optimization. This PR enables wider loads and reduces latency in several of the configurations we tested.\n\n| SGLang test case | Casts involved | PTX loads before -> after | Kernel latency on SM120 |\n| --- | --- | --- | --- |\n| [Engram FP8 gather][engram], 2,048 rows | `int_to_ptr` | `4 × ld.global.b8` -> `1 × ld.global.b32` | 1.934 -> 1.872 µs (3.19% lower) |\n| [Qwen4 PLE FP8/BF16 gather][ple], 32,768 rows from pinned host memory | `int_to_ptr` | **FP8:** `4 × ld.global.b8` -> `1 × ld.global.b32`<br>**BF16:** `4 × ld.global.b16` -> `1 × ld.global.v2.b32` | **FP8:** 407.074 -> 399.552 µs (1.85% lower)<br>**BF16:** 744.919 -> 720.074 µs (3.34% lower) |\n| [DFLASH QK norm + RoPE][dflash], `D=512`, 1,024 tokens | `ptr_to_int` & `int_to_ptr` | `4 × ld.global.b16` -> `2 × ld.global.b32` | 5.575 -> 5.366 µs (3.75% lower) |\n\n[engram]: https://github.com/sgl-project/sglang/blob/e00930c5489053f26d86b179cee0d087f846acbb/python/sglang/kernels/ops/embeddings/engram_gather.py#L35-L38\n[ple]: https://github.com/sgl-project/sglang/blob/e00930c5489053f26d86b179cee0d087f846acbb/python/sglang/srt/models/qwen4_exp.py#L770-L778\n[dflash]: https://github.com/sgl-project/sglang/blob/e00930c5489053f26d86b179cee0d087f846acbb/python/sglang/srt/speculative/dflash_utils.py#L1230-L1240\n\nKernel timings were measured on SM120 using SGLang e00930c54890 and Triton 3a43613f97 as the compiler baseline.",
   "body_excerpt": "Triton currently loses known byte alignment information when converting between an integer and a pointer (through int_to_ptr or ptr_to_int). \n\nSeveral triton kernels in SGLang hit this missed optimization. This PR enables wider loads and reduces latency in several of the configurations we tested.\n\n| SGLang test case | Casts involved | PTX loads before -> after | Kernel latency on SM120 |\n| --- | --- | --- | --- |\n| [Engram FP8 gather][engram], 2,048 rows | `int_to_ptr` | `4 × ld.global.b8` -> `1 × ld.global.b32` | 1.934 -> 1.872 µs (3.19% lower) |\n| [Qwen4 PLE FP8/BF16 gather][ple], 32,768 rows from pinned host memory | `int_to_ptr` | **FP8:** `4 × ld.global.b8` -> `1 × ld.global.b32`<br>**BF16:** `4 × ld.global.b16` -> `1 × ld.global.v2.b32` | **FP8:** 407.074 -> 399.552 µs (1.85% lower)<br>**BF16:** 744.919 -> 720.074 µs (3.34% lower) |\n| [DFLASH QK norm + RoPE][dflash], `D=512`, 1,024 tokens | `ptr_to_int` & `int_to_ptr` | `4 × ld.global.b16` -> `2 × ld.global.b32` | 5.575 -> 5.366 µs (3.75% lower) |\n\n[engram]: https://github.com/sgl-project/sglang/blob/e00930c5489053f26d86b179cee0d087f846acbb/python/sglang/kernels/ops/embeddings/engram_gather.py#L35-L38\n[ple]: https://github.com/sgl-project/sglang/blob/e00930c5489053f26d86b179cee0d087f846acbb/python/sglang/srt/models/qwen4_exp.py#L770-L778\n[dflash]: https://github.com/sgl-project/sglang/blob/e00930c5489053f26d86b179cee0d087f846acbb/python/sglang/srt/speculative/dflash_utils.py#L1230-L1240\n\nKernel timings were measured on ",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Preserves known pointer alignment through int_to_ptr and ptr_to_int casts in AxisInfo analysis so downstream passes can use wider aligned loads.",
-  "category": "improvement",
+  "intent": "Preserve known alignment through scalar int/pointer casts in AxisInfo, enabling wider loads and reducing kernel latency.",
+  "changes_product_code": true,
+  "type": "perf",
+  "breaking": false,
   "touched_modules": [
-   "lib/Analysis"
+   "lib"
   ],
   "touched_interfaces": [
-   "AxisInfo analysis"
+   "AxisInfoAnalysis"
   ],
   "skip_reason": null,
+  "version": 4,
   "ascend_relevance": "likely"
  },
  "feature_id": "other-Analysis",
  "first_seen_range": "v3.9.0..HEAD",
- "phase1_at": "2026-11-30T06:19:07Z"
+ "phase1_at": "2026-12-06T10:51:50Z",
+ "card": {
+  "summary": "在 AxisInfo 分析中让对齐（divisibility）信息穿过 `int_to_ptr` 和 `ptr_to_int` 等标量指针转换 op，从而生成更宽的加载指令并降低延迟。",
+  "changes": [
+   "在 lib/Analysis/AxisInfo.cpp 新增 PointerCastOpAxisInfoVisitor 模板访问器，为 `IntToPtrOp`、`PtrToIntOp` 等转换保留操作数的 divisibility。",
+   "新增 test/Analysis/test-alignment.mlir 测试覆盖标量指针转换的对齐传播。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }

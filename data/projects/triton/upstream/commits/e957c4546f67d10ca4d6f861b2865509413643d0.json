@@ -182,31 +182,54 @@
  "body_excerpt": "This changes how GSan models stream synchronization. Each stream\nmaintains a ring buffer of three vector clocks, and each kernel receives\na monotonically increasing `kernel_id`.\n\n- At kernel completion, each CTA publishes its vector clock using an\natomic max on `stream_clock[kernel_id % 3]`.\n- For a normal launch, the kernel initializes its clock from\n`stream_clock[(kernel_id - 1) % 3]`, acquiring the previous kernel’s\naggregated clock.\n- For a PDL launch, the kernel initializes from `stream_clock[(kernel_id\n- 2) % 3]`, acquiring the kernel from two launches ago.\n- When a PDL kernel executes `gdc_wait`, it acquires\n`stream_clock[(kernel_id - 1) % 3]`, synchronizing with its immediate\npredecessor.\n\nThis also completely removes the need for the separate\n`synchronize_launch_stream` function.",
  "pr_meta": {
   "is_pr": true,
+  "title": "[GSan][IR] Make GDC ops IR nodes, and support PDL in GSan",
+  "base": "main",
+  "merge_commit_sha": "e957c4546f67d10ca4d6f861b2865509413643d0",
   "labels": [],
+  "body": "This changes how GSan models stream synchronization. Each stream maintains a ring buffer of three vector clocks, and each kernel receives a monotonically increasing `kernel_id`.\r\n\r\n- At kernel completion, each CTA publishes its vector clock using an atomic max on `stream_clock[kernel_id % 3]`.\r\n- For a normal launch, the kernel initializes its clock from `stream_clock[(kernel_id - 1) % 3]`, acquiring the previous kernel’s aggregated clock.\r\n- For a PDL launch, the kernel initializes from `stream_clock[(kernel_id - 2) % 3]`, acquiring the kernel from two launches ago.\r\n- When a PDL kernel executes `gdc_wait`, it acquires `stream_clock[(kernel_id - 1) % 3]`, synchronizing with its immediate predecessor.\r\n\r\nThis also completely removes the need for the separate `synchronize_launch_stream` function.",
   "body_excerpt": "This changes how GSan models stream synchronization. Each stream maintains a ring buffer of three vector clocks, and each kernel receives a monotonically increasing `kernel_id`.\r\n\r\n- At kernel completion, each CTA publishes its vector clock using an atomic max on `stream_clock[kernel_id % 3]`.\r\n- For a normal launch, the kernel initializes its clock from `stream_clock[(kernel_id - 1) % 3]`, acquiring the previous kernel’s aggregated clock.\r\n- For a PDL launch, the kernel initializes from `stream_clock[(kernel_id - 2) % 3]`, acquiring the kernel from two launches ago.\r\n- When a PDL kernel executes `gdc_wait`, it acquires `stream_clock[(kernel_id - 1) % 3]`, synchronizing with its immediate predecessor.\r\n\r\nThis also completely removes the need for the separate `synchronize_launch_stream` function.",
-  "linked_issues": []
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
  },
  "pr_meta_error": null,
  "phase1": {
-  "intent": "Model GDC operations as IR nodes and add PDL support to GSan with per-stream vector-clock ring buffers and per-kernel ids.",
-  "category": "new_feature",
+  "intent": "Reworks GSan stream synchronization by modeling GDC ops as IR nodes and adding PDL support, using ring-buffer vector clocks per stream.",
+  "changes_product_code": true,
+  "type": "new_feature",
+  "breaking": true,
   "touched_modules": [
-   "include/triton/Dialect",
+   "include/triton/Dialect/TritonInstrument",
+   "lib/Conversion/TritonInstrumentToLLVM",
    "lib/Dialect/TritonInstrument",
-   "lib/Conversion",
-   "python/triton/experimental/gsan",
-   "python/src"
+   "python/triton/experimental/gsan"
   ],
   "touched_interfaces": [
-   "TritonInstrumentOps.td",
-   "TritonOps.td",
-   "GSanLibrary.cu",
-   "stream sync API"
+   "GDC IR ops",
+   "TritonInstrumentOps",
+   "WarpSpecializeUtility"
   ],
   "skip_reason": null,
-  "ascend_relevance": "potentially"
+  "version": 4,
+  "ascend_relevance": "likely"
  },
- "feature_id": "f-triton-v3.8.0..v3.9.0-0006",
+ "feature_id": "f-triton-v3.8.0..v3.9.0-0002",
  "first_seen_range": "v3.8.0..v3.9.0",
- "phase1_at": "2026-11-30T05:30:49Z"
+ "phase1_at": "2026-12-06T10:48:56Z",
+ "card": {
+  "summary": "将 GDC（grid dependency control）相关操作改为 IR 节点（新增 TT_GridDependencyWaitOp 与 TT_GridDependencyLaunchDependentsOp），并让 GSan 通过每个 stream 三个 vector clock 的环形缓冲与单调递增 kernel_id 支持 PDL 启动的同步建模。涉及 IR 定义、GSan 变换与 lowering、运行时库、NVIDIA 后端驱动等 26 个文件。",
+  "changes": [
+   "在 TritonOps.td 新增 TT_GridDependencyWaitOp 与 TT_GridDependencyLaunchDependentsOp，在 TritonInstrumentOps.td 新增 ExperimentalGSanKernelExitOp 与 ExperimentalGSanGridDependencyWaitOp，并在 semantic.py、ir.cc 与 GSanToLLVM.cpp/GlobalSanitizer.cpp 中接入",
+   "重写 GSan 流同步：删除 synchronize_launch_stream 与 warmup_gsan_kernels，改为 kernel_exit 时以 atomic max 发布 vector clock、按 kernel_id 从 stream_clock 环形缓冲获取（PDL 使用 %3 偏移规则），并在 GSan.h/GSanLibrary.cu 中实现 acquireStreamClock 等逻辑",
+   "NVIDIA 后端 compiler.py 设置 tti.gsan_launch_pdl 属性，driver 侧支持 kernel_id/stream clock，symmetric_memory.py 的 rendezvous 增加 _create_barrier 与 barrier_handle 支持，WarpSpecializeUtility 增加 barrier handle op 的 lowering"
+  ],
+  "layers": [
+   "instrument",
+   "ir",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-07T13:12:47Z"
 }
