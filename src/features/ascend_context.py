@@ -43,10 +43,11 @@ SNAPSHOT_DIR = ASCEND_DATA_DIR / "snapshot"
 EXPORTED = ("third_party/ascend", "python/triton/__init__.py")     # what the analysis reads from the Ascend repository
 ROOT: Path | None = None            # tests point this at a fake checkout; otherwise the snapshot is used
 _META: dict | None = None
+_SYMBOLS: dict[str, list] | None = None
 
 DEFAULT_MAP = {
-    "version": "2026-12-08-2",
-    "verified_against": "triton-lang/triton-ascend main 83178052fc (2026-12-07)",
+    "version": "2026-12-08-3",
+    "verified_against": "triton-lang/triton-ascend main bca3862a3a (2026-12-08)",
     "source_repo": "triton-lang/triton-ascend (main)",
     # What the model has to know to judge "does Ascend have to adapt"; every line was read
     # off the Ascend snapshot with grep (counts as of 2026-12-07, upstream 3.6.0 baseline).
@@ -105,7 +106,7 @@ DEFAULT_MAP = {
         {"upstream": "python/triton/runtime/**", "ascend": ["third_party/ascend/backend/driver.py", "third_party/ascend/backend/runtime", "third_party/ascend/backend/knobs.py"], "note": "昇腾 import triton.runtime 的 jit、autotuner、driver、cache、interpreter、errors；autotuner.py / interpreter.py / jit.py / cache.py 被 patch 直接修改"},
         {"upstream": "python/triton/tools/**", "ascend": ["third_party/ascend/patch", "third_party/ascend/tools/npu"], "note": "AOT 工具：compile.py / link.py 被 patch 修改，昇腾另有自己的 tools/npu"},
         {"upstream": "python/triton/__init__.py", "ascend": ["third_party/ascend/backend/knobs.py"], "note": "全局 knobs"},
-        {"upstream": "python/triton/knobs.py", "ascend": ["third_party/ascend/backend/knobs.py"], "note": "昇腾有自己的一份 knobs.py 并 import triton.knobs；上游开关的增删要同步"},
+        {"upstream": "python/triton/knobs.py", "ascend": ["third_party/ascend/backend/knobs.py"], "note": "昇腾的 backend/knobs.py 继承 triton.knobs.base_knobs 并挂载 knobs.ascend，不修改也不复制上游 knobs.py；仅当 base_knobs / env_* / toenv / get_cache_invalidating_env_vars 机制变化，或昇腾共用的通用默认开关（如 language.default_fp_fusion）语义变化时受影响；上游新增 NVIDIA / AMD / Proton 专属开关不需要昇腾同步"},
         {"upstream": "python/triton/_utils.py", "ascend": ["third_party/ascend/patch"], "note": "被 patch 直接修改，昇腾也 import triton._utils"},
     ],
     "ignore_prefixes": ["python/test/", "unittest/", "docs/", ".github/", "cmake/", "python/tutorials/",
@@ -212,7 +213,7 @@ def snapshot() -> dict:
         target = snapshot_dir() / sha[:12]
         if read_json(target / ".snapshot.json") != meta or not (target / EXPORTED[0]).is_dir():
             import shutil
-            shutil.rmtree(target, ignore_errors=True)
+            shutil.rmtree(target, ignore_errors=True)              # with the symbol cache that belonged to it
             target.mkdir(parents=True)
             _export(clone, sha, target)
             write_json(target / ".snapshot.json", meta)          # complete only once the export is
@@ -280,6 +281,44 @@ def check_facts(map_: dict | None = None, at: Path | None = None) -> list[str]:
             failures.append(f"check {i}（{c['text']}）：应为 {c['expect']}，实际 {n}"
                             f"（{under or '.'} 里匹配 /{c['pattern']}/ 的文件数）")
     return failures
+
+
+# ---------------------------------------------------------------- the names the Ascend code uses
+
+_CODE_SUFFIXES = (".py", ".cpp", ".cc", ".c", ".h", ".hpp", ".td")
+_NOT_CALL_SITES = ("third_party/ascend/unittest/", "third_party/ascend/tutorials/")
+_SYMBOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
+
+
+def symbols() -> dict[str, list]:
+    """Every identifier of the Ascend sources (tests and tutorials left out) mapped to
+    ``[file_count, files]``, where ``files`` lists the relative paths under
+    ``third_party/ascend/`` whenever ``file_count <= 3`` (otherwise empty).  Naming the files
+    for rare symbols lets the analysis distinguish a real call site (e.g.
+    ``lib/BlockAuto/Analysis.cpp``) from an unrelated struct field of the same name (e.g.
+    ``costmodel/.../Utils.h``).  Cached next to the snapshot."""
+    global _SYMBOLS
+    if _SYMBOLS is None:
+        cache = None if ROOT is not None else root() / ".symbols_v2.json"
+        _SYMBOLS = read_json(cache) if cache else None
+        if not _SYMBOLS:
+            files_of: dict[str, list[str]] = {}
+            base = root() / "third_party/ascend"
+            for p in sorted(base.rglob("*")) if base.is_dir() else []:
+                if not p.is_file() or p.suffix not in _CODE_SUFFIXES or p.relative_to(root()).as_posix().startswith(_NOT_CALL_SITES):
+                    continue
+                try:
+                    text = p.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                rel = p.relative_to(base).as_posix()
+                for name in set(_SYMBOL.findall(text)):
+                    files_of.setdefault(name, []).append(rel)
+            table = {name: [len(paths), paths if len(paths) <= 3 else []] for name, paths in files_of.items()}
+            if cache:
+                write_json(cache, table)
+            _SYMBOLS = table
+    return _SYMBOLS
 
 
 # ---------------------------------------------------------------- the patch files
