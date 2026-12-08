@@ -1,0 +1,149 @@
+{
+  "date": "2026-12-07",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-08T13:56:36.087122+08:00",
+  "daily_summary": "当日变更全部集中在 AMD 与 NVIDIA 两个平台特定后端及通用 Membar 分析。AMD 侧包含四类工作：允许 TDM load 写入 partitioned buffer 的单个分片（放宽 verifier 并修正 wait count 计算）、将 FpToFpOp lowering 重构为表驱动（NFC，新增 TargetFeatures 特性查询）、为 CDNA3 增加 MXFP4 matmul_ogs 调优配置、修复 pipeliner 中哈希悬垂 cluster 迭代器的 UB，以及重做 WGP 模式下 RDNA acquire 原子的 L0 失效策略（新增 TargetInfoBase::acquireAfterAtomicBarrier 钩子）。通用侧两个 commit 属于 Membar 求解器改进：区分跨 CTA 访问与 completion mbarrier 跟踪，以及将独立 placement 分组求解并对被支配站点剪枝，以消除指数级搜索导致的编译卡顿。整体上以 AMD 性能/正确性修复与 Membar 分析可扩展性为主，未触及后端抽象基类契约。",
+  "ascend_impact_summary": "当日绝大多数变更位于 third_party/amd 与 NVIDIA 专属的 TritonNvidiaGPU 方言/Membar 分析，属于 triton-ascend 明确不使用的路径，因此 Ascend 不受影响。唯一需要关注的是 c98d1a6：它在 include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h 与 Utility.h 中新增了虚函数 acquireAfterAtomicBarrier 及配套的自由函数 acquireAfterAtomicBarrier/insertAtomicOrderingBarriers 调用点——这些位于 TritonGPUToLLVM 通用 lowering 框架，而 Ascend 后端由 bishengir 完成最终 codegen、明确不使用该路径；同时新增虚函数带默认空实现，不会破坏其他 TargetInfo 子类的编译。其余 commit 均为 AMD/NVIDIA 专有或纯测试，对 triton-ascend 无影响。",
+  "commits": [
+    {
+      "sha": "0595365920430d0f96fa4cd0a508605eb0dacc47",
+      "comment": "AMD CDNA5 TDM 修复：此前 verifier 拒绝把 TDM load 写入 partitioned shared buffer 的恰好一个分片（numGroups=1、partitionDim 之外为完整 extent），尽管 lowering 实际已支持（subview lowering 旋转 bases 后 bases[0] 即所选分片）。本 commit 新增 getSinglePieceView() 在 Dialect.cpp 中识别该情形，将其视为普通 buffer 按内层 layout 校验，并额外校验内层 layout 必须 row-major（padded 需 canonical row-major，其它需非单位维 order 降序），因为 lowering 在每个 warp 起始应用 layout、其余按 row-major 写出。同时 verifyPartitionedHintFitsSingleInstruction 对该情形直接放行，并修正 UpdateAsyncWaitCount 按 descriptor 的 per-CTA block shape + layout 计算 TDM 指令数（此前用 partitioned 目标的 distribution 会算出错误数量）。测试覆盖 lit（转换、wait count、非法用例）与 CDNA5 gluon 端到端。实现聚焦且与 lowering 语义一致，风险低。",
+      "tags": [
+        "bugfix",
+        "feature",
+        "test",
+        "low-risk",
+        "amd-backend",
+        "tdm"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更全部位于 third_party/amd（TritonAMDGPU 方言 verifier、UpdateAsyncWaitCount pass）与 AMD 专属 lit/gluon 测试，属于 Ascend 明确不使用的路径。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Allow TDM loads into one piece of a partitioned buffer (#12943)\n\nThe verifier rejected a TDM load into exactly one piece of a partitioned\nshared buffer (numGroups 1, full extent outside partitionDim), although\nthe lowering already handles it: the subview's bases[0] is the selected\npiece. This PR lets one warp fill one piece by relaxing the verifier."
+    },
+    {
+      "sha": "f5070fe9a583a8c93a9fef87ce8010cd903c77c8",
+      "comment": "AMD FpToFpOp lowering 表驱动重构（NFC）。原先约 15 个 ConverterInterface 子类在 getNumElements() 与 convert() 中各自重复 CDNA5/CDNA4/RDNA4/CDNA3/software 的 if 链，新增架构需逐类修改且向量宽度易与所选指令失配。改为：(1) 在 TargetFeatures 中新增 supportsCvtFp8Fnuz/supportsCvtFp8Ocp/supportsCvtPkFp32ToFp16Bf16 等特性方法，lowering 只问特性不看 ISA family；(2) getFpCvtRules() 返回有序 FpCvtRule 表（src/dst/rounding/feature/numElements/needsContiguousElements/impl），selectRule 取第一条目标具备其特性的规则，每条转换最终都有一条 Always 可用的兜底规则。同时把 supportsHwScaledUpcast 的判定改为 supportsCvtPkScalePk2，并相应调整 ScaledUpcastToLLVM 与 upcast8xMxfp4_SW 签名（改为传 TargetInfo 而非 ISAFamily）。附带修正了若干软件路径的组织（fp8→fp32 经 fp16 两步、拆出 Fp32ToBf16rtzPacked 等）。功能上应为等价重构，但改动巨大（约 1300 增 1900 删），核心转换逻辑有重排，存在细微语义偏差的可能，需依赖现有 AMD 转换 lit 测试与 CDNA 数值测试覆盖。",
+      "tags": [
+        "refactor",
+        "medium-risk",
+        "amd-backend",
+        "fp-conversion"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更均为 third_party/amd 下的 AMD 专属 lowering（TritonAMDGPUDialectToLLVM、TritonAMDGPUToLLVM）与 AMD TargetFeatures，Ascend 不使用。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][NFC] Table-driven FpToFpOp lowering (#12814)\n\nEach of the ~15 `FpToFpOp` converter classes repeated the same\nCDNA5/CDNA4/RDNA4/CDNA3/software `if`-chain in both `getNumElements()`\nand `convert()`. Adding an architecture meant editing every class, and\nthe vector width could get out of sync with the chosen instruction. This\nPR replaces them with:\n- **conversion feature methods in `TargetFeatures`** (e.g.\n`supportsCvtFp8Fnuz`, `supportsCvtFp8Ocp`), so the lowering never looks\nat the ISA family;\n- **`getFpCvtRules()`**, an ordered table of `(src, dst, rounding,\nfeature, width, impl)` rules, where the first rule whose feature the\ntarget has is used. Every conversion ends with a rule that is always\navailable."
+    },
+    {
+      "sha": "22b11f57ebdaecabba97857d99b0f8b846e70069",
+      "comment": "为 CDNA3（MI300X/MI325X, gfx942）的 BF16 x MXFP4 matmul_ogs 增加专用 tile 配置：expert 行数 slice_size<=16（decode/小 batch）用 block_m=16, block_n=64, block_k=256, num_warps=4；否则沿用默认 block_m、block_n=128、num_warps=4；两种情况均 split_k=1。配置来自 MI325X 上对 432/216 组合的穷举 tile sweep，作者报告同一 token 下输出与原默认 bitwise 一致，并在 MoE shape 上给出 1.5–1.7x geomean 加速。变更仅 11 行、位于 triton_kernels 的 opt_flags.py，属独立的调优启发式，风险低。",
+      "tags": [
+        "performance",
+        "low-risk",
+        "triton-kernels",
+        "amd-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 python/triton_kernels/triton_kernels/matmul_details/opt_flags.py 的 AMD 默认 flag 逻辑（按 get_cdna_version() 分支），属 NVIDIA/AMD 专用 triton_kernels 调优路径，Ascend 不使用。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][TRITON_KERNELS] Improve MXFP4 matmul_ogs config on CDNA3 (#13066)\n\nAdd CDNA3-specific BF16 x MXFP4 `matmul_ogs` configs (MI300X / MI325X,\ngfx942).\n\nOn CDNA3 the AMD default picks `num_warps = 2` for `m <= 16` and `8`\nabove, `block_n` up to 256 and `block_k = 128`. For MoE expert GEMMs\nwith few rows per expert, this leaves most CUs idle. Following the\nexisting CDNA4 and RDNA paths, add a CDNA3 block:\n\n- an expert gets <= 16 rows (`slice_size <= 16`, the decode /\nsmall-batch case): `block_m = 16`, `block_n = 64`, `block_k = 256`,\n`num_warps = 4`\n- otherwise: default `block_m`, `block_n = 128`, `num_warps = 4`\n- `split_k = 1` in both cases\n\nThe configs come from an exhaustive tile sweep (432 combinations per\nGEMM for small M, 216 for large M) on MI325X over GPT-OSS-120B,\nGPT-OSS-20B and MiniMax-M3.1-Flash MoE shapes; the rule above is the\nsimplest one that matches the per-shape winners. All tiles fit in\ngfx942's 64 KiB LDS.\n\nBenchmark: per-call time of the gate-up (`w13`) and down (`w2`)\n`matmul_ogs` calls with ragged expert routing and BF16 activations x\nMXFP4 weights, captured in a CUDA graph and replayed (so small M\nmeasures GPU time, not launch overhead). `tokens` is the batch before\ntop-k (rows = tokens x top-k). Outputs are bitwise identical to the\ncurrent default on every case below.\n\nMI325X, geomean speedup over tokens 1, 4, 8, 16, 32, 128, 512, 2048,\n8192 (both GEMMs):\n\n| MoE shape (experts, hidden, intermediate per rank, top-k) | geomean |\nmin | max |\n| --- | --- | --- | --- |\n| GPT-OSS-120B, TP2 (128, 2880, 1440, 4) | 1.63x | 1.04x | 5.69x |\n| GPT-OSS-20B, TP1 (32, 2880, 2880, 4) | 1.56x | 0.99x | 5.72x |\n| MiniMax-M3.1-Flash, TP2 (128, 6144, 1536, 4) | 1.75x | 1.09x | 7.58x |\n| MiniMax-M3.1-Flash, TP4 (128, 6144, 768, 4) | 1.67x | 0.95x | 6.44x |\n\nGPT-OSS-120B (TP2), time per call in us:\n\n| tokens | w13 baseline | w13 new | speedup | w2 baseline | w2 new |\nspeedup |\n| --- | --- | --- | --- | --- | --- | --- |\n| 1 | 115.1 | 20.2 | 5.69x | 61.6 | 11.6 | 5.32x |\n| 4 | 121.9 | 43.5 | 2.80x | 65.3 | 23.0 | 2.84x |\n| 8 | 131.6 | 82.2 | 1.60x | 70.3 | 43.6 | 1.61x |\n| 32 | 293.9 | 202.6 | 1.45x | 160.3 | 107.4 | 1.49x |\n| 128 | 397.8 | 302.1 | 1.32x | 223.9 | 163.5 | 1.37x |\n| 512 | 449.9 | 431.3 | 1.04x | 251.2 | 229.0 | 1.10x |\n| 2048 | 632.7 | 570.9 | 1.11x | 348.7 | 322.3 | 1.08x |\n| 8192 | 1797.0 | 1629.6 | 1.10x | 996.3 | 922.7 | 1.08x |\n\nThree cases are at or slightly below 1.0x: MiniMax TP4 `w2` at 512\ntokens (0.95x), GPT-OSS-20B `w13` at 128 tokens and `w2` at 512 tokens\n(0.99x).\n\nEnd to end (SGLang, MiniMax-M3.1-Flash MXFP4, 2x MI325X TP2, speculative\ndecoding, 8192 input / 1024 output tokens, only this change between the\ntwo runs): output throughput +35% at concurrency 1, +25% at 4, +18% at\n16, +5% at 64; GSM8K unchanged (0.964 vs 0.967).\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n- [x] This PR does not need a test because it only changes the default\ntile choice for BF16 x MXFP4 `matmul_ogs` on CDNA3, which the existing\n`mxfloat4_e2m1` cases in `python/triton_kernels/tests/test_matmul.py`\nalready exercise on AMD CI; outputs are bitwise identical to the\nprevious default in the benchmark above. (`test_matmul.py` was not run\nlocally: it needs Triton `main`, and the benchmark machine has Triton\n3.7.0.)\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)"
+    },
+    {
+      "sha": "c41f3884a8520799c26d700b271e0fb1c48f23b0",
+      "comment": "修复 AMD pipeliner SingleDotSchedule::initSchedule 中的未定义行为：原实现 createClusterMap 以 hashCluster(cluster) 为键保存旧 cluster id，随后 schedule.clusters.clear() 销毁这些 std::list 节点，再在 remapClusters 中对 opToStageAndCluster 里仍存的悬垂迭代器调用 hashCluster，其内部 &*it 对被销毁节点取地址，属 UB。Release 下因 &*it 不实际读取、且地址仍匹配而侥幸正确，但 MSVC Debug 与 _GLIBCXX_DEBUG 会 abort。改为在 clear 之前按 op 记录旧 cluster id（DenseMap<Operation*,int>），remap 时用 op 查表，不再触碰失效迭代器，生成 schedule 不变。修复正确、改动局部，风险低。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "amd-backend",
+        "pipeliner"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/LowerLoops.cpp，为 AMD 流水线确定性调度代码，Ascend 不使用。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Avoid hashing stale cluster iterators in initSchedule (#12782)\n\n`SingleDotSchedule::initSchedule` in the AMD pipeliner\n([LowerLoops.cpp#L302-L316](https://github.com/triton-lang/triton/blob/46eccb199bfd3f3559b512c4a15870bd45e6a74d/third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/LowerLoops.cpp#L302-L316))\nrebuilds the cluster list with `schedule.clusters.clear()` and then\ncalls\n[`remapClusters`](https://github.com/triton-lang/triton/blob/46eccb199bfd3f3559b512c4a15870bd45e6a74d/third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/LowerLoops.cpp#L150-L163),\nwhich hashes the `Cluster` iterators still stored in\n`schedule.opToStageAndCluster`:\n\n```cpp\nClusterMap clusterMap = createClusterMap(schedule); // node address -> old id\nschedule.clusters.clear();                           // destroys those nodes\n... newAtBack() x SCHED_SIZE ...\nremapClusters(schedule, clusterMap, clusters);       // hashCluster(stale iterator)\n```\n\n\n[`hashCluster`](https://github.com/triton-lang/triton/blob/46eccb199bfd3f3559b512c4a15870bd45e6a74d/include/triton/Dialect/TritonGPU/Transforms/Schedule.h#L168-L170)\ncopies the iterator and dereferences it (`&*cluster`), so every lookup\ngoes through an iterator into a destroyed `std::list` node. That is\nundefined behavior. Release builds only produce the right schedule\nbecause `&*it` does not load from the node, and the stale address still\nmatches the key recorded before `clear()`. The allocator also reuses the\nfreed nodes for the new clusters, so the stale iterators silently alias\nunrelated new clusters.\n\nChecked-iterator builds abort here:\n- MSVC Debug (`_ITERATOR_DEBUG_LEVEL=2`): \"list iterator not\ndereferenceable\"\n  when compiling a pipelined dot loop for gfx1150 through\n\n[rocmlirTriton](https://github.com/ROCm/rocmlirTriton/blob/32481957048683dc12a1a75f8a502599c0bb844b/cmake/triton.cmake#L22-L25),\n  which builds this code from ROCm/triton.\n- libstdc++ `_GLIBCXX_DEBUG` (what `LLVM_ENABLE_EXPENSIVE_CHECKS`\nenables):\n  \"attempt to copy-construct an iterator from a singular iterator\" in\n  `remapClusters`.\n\nAddressSanitizer does not report it because no memory is actually read.\n\nThis records each op's old cluster id before the clusters are cleared\nand\nremaps from that, so no invalidated iterator is touched. The resulting\nschedule\nis unchanged: the old id is the same `*cluster` value the hash map used\nto\nstore.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n- [x] This PR does not need a test because the generated IR is\nunchanged; the\n    defect is only observable with checked STL iterators (MSVC Debug /\n`_GLIBCXX_DEBUG`), which no CI configuration uses. Existing AMD\npipeliner\n    lit tests cover the code path.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)"
+    },
+    {
+      "sha": "c98d1a679911900a098d948351b57f60487e4b94",
+      "comment": "AMD RDNA WGP 模式 acquire 原子正确性修复。WGP 模式下 workgroup 的 wave 可能跨 WGP 的两个 CU，各有独立 L0；标量/warp 冗余原子只在一个线程执行，其 acquire 只失效发起 wave 的 L0，另一 CU 上的 wave 可能在交接 barrier 之后仍读到陈旧行。此前 #10906 在 RDNA 上放弃 local-tagged barrier lowering、#11911 仅在 CU 模式恢复，导致 WGP 下所有只用 LDS 的 barrier 仍付出 buffer_gl0_inv / gfx12 的 global_inv 代价。本 commit 将代价下沉到真正需要的原子上：在 TargetInfoBase 新增虚函数 acquireAfterAtomicBarrier（默认空实现），在 insertAtomicOrderingBarriers 的尾随 barrier、broadcastScalarResult/broadcastTensorResult 以及 atomic_poll rendezvous 之后调用；AMD TargetInfo 在 WGP 模式下发射 global-only workgroup acquire fence（mmra amdgpu-synchronize-as=global），release 侧在 WGP 下也覆盖 CTA scope；同时从 BarrierOpConversion 移除 WGP 守卫，使 ttg.barrier local 在 RDNA 上重新降为普通 s_barrier。新增 isWgpMode() 谓词。测试用 -split-input-file 重写 barrier_op_to_llvm.mlir，新增 ONE_L0/WGP11/WGP12 前缀覆盖各架构与 CU/WGP 模式，并更新 rdna 测试。测试充分，风险中等（涉及跨后端共享的 barrier/原子排序 lowering 框架）。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "amd-backend",
+        "memory-model",
+        "barrier"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "该 commit 修改了 include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h（新增虚函数 acquireAfterAtomicBarrier，带默认空实现）、include/triton/Conversion/TritonGPUToLLVM/Utility.h（新增自由函数声明）与 lib/Conversion/TritonGPUToLLVM/{Utility.cpp,MemoryOpToLLVM.cpp}（新增 acquireAfterAtomicBarrier 定义及在 insertAtomicOrderingBarriers、broadcastScalarResult、broadcastTensorResult、AtomicPollOpConversion 中调用），这些属于 TritonGPU→LLVM 通用 lowering 框架与 TargetInfoBase 抽象。但按 triton-ascend 架构，Ascend 后端由 bishengir 完成最终 codegen，明确不使用 lib/Conversion/TritonGPUToLLVM 路径，不继承该框架的 TargetInfoBase 作为其 C++ 硬件抽象（其 TargetInfo 实现位于 third_party/ascend/lib 且不走 GPU→LLVM lowering），TritonGPU 方言与 TTIR→TTGIR 转换亦跳过。新增虚函数为默认空实现，不会导致 Ascend 侧任何子类编译失败；Utility.h 中新增的是自由函数而非改动既有签名，insertAtomicOrderingBarriers 等既有签名未变。因此功能上无实际影响，但文件路径命中 architecture context 中『lib/Conversion/TritonGPUToLLVM/』的『绝不影响』条目边界，且 TargetInfoBase 的虚函数新增在接口面被列为 Ascend 核心硬件抽象点（尽管 Ascend 不使用该路径）。综合判断：无功能性影响。",
+        "testing": "无影响。Ascend 测试不覆盖 TritonGPUToLLVM lowering 与 TargetInfoBase 的 AMD 实现。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Make acquire atomics invalidate every wave's L0 in WGP mode (#12992)\n\nOn RDNA in WGP mode a workgroup's waves can run on both CUs of a WGP,\neach with its own L0. A scalar or warp-redundant atomic runs in one\nthread, so its acquire invalidates only the issuing wave's L0; waves on\nthe other CU can keep reading stale lines after the barrier that hands\nout the result. #10906 avoided this by giving up the local-tagged\nbarrier lowering on RDNA, and #11911 brought it back only in CU mode, so\nevery LDS-only barrier in WGP mode still pays for `buffer_gl0_inv` (or\n`global_inv scope:SCOPE_SE` on gfx12) and a store wait.\n\nMove that cost to the atomics that need it instead:\n\n- Add `TargetInfoBase::acquireAfterAtomicBarrier`, the counterpart of\n`releaseBeforeAtomicBarrier`. It runs in every thread after the barrier\nthat follows an acquire atomic or broadcasts its result: the trailing\nbarrier in `insertAtomicOrderingBarriers`, `broadcastScalarResult`,\n`broadcastTensorResult`, and the `atomic_poll` rendezvous. The hook is a\nno-op by default.\n- On AMD in WGP mode, emit a global-only workgroup acquire fence there,\nwhich invalidates the wave's L0. In WGP mode the release hook also\ncovers `cta` scope, since waves on the other CU need their own store\nwait. CDNA and CU mode share one L0 and emit nothing.\n- Drop the WGP-mode guard from `BarrierOpConversion`, so `ttg.barrier\nlocal` lowers to a plain `s_barrier` on RDNA again. User barriers use\n`AddrSpace::All` and keep the full fences.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "bf9219338439b7e8905484820f790b9d28bea72f",
+      "comment": "Membar 分析 Reland #13050（在 #13134 修复编译卡顿之上）。核心变化：不再单独区分 shared 与 tensor memory 的跨 CTA 访问判定与 completion mbarrier 跟踪，而是统一用 mayHaveCrossCTAAccess(op) 覆盖 shared 与 tensor 访问，完成 mbarrier 走自身路由。这使单个 CTA 的 MMA 在仅读自身 accumulator、却通知 peer CTA 的情况下，可以把 accumulator store 的等待推迟到 MMA 真正读取它的位置。实现上删除 hasCrossCTAAsyncSharedAccess 与 hasCrossCTASharedAccess（std::optional 版本），改为返回 bool 的 mayHaveCrossCTAAccess：对 TCGen5Commit/TMEMAlloc/TMEMLoad/TMEMStore/WarpGroupDot/AsyncStoreOpInterface/CLCLoadResult/AsyncCopyGlobalToLocal/LocalDealloc 返回 false，对 MMAv5 用 getTwoCtas()，对 TMEMCopy 用 getModuleTwoCTAs，st.async 用 isCrossCTA，其余未知用户返回 true（保守）。isCrossCTALoadStore/isCrossCTAGatherScatter 增加 numCTAs==1 快速返回。SmemModel 与 InsertRemoteSharedStoreBarriers 相应更新。测试新增 paired MMA 发布 accumulator、multicast commit 保持 LHS local、独立 MMA 保持 accumulator local 三例。属 NVIDIA 专属 Membar 分析，逻辑改动较大，风险中等。",
+      "tags": [
+        "bugfix",
+        "refactor",
+        "medium-risk",
+        "nvidia-backend",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更集中在 include/triton/Dialect/TritonNvidiaGPU/、lib/Dialect/TritonNvidiaGPU/ 与 lib/Analysis/Membar/SmemModel.cpp（含 TTNG 专有 op 判定），属 NVIDIA 专属路径，Ascend 不消费。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Reland separate tracking of cross-CTA accesses and notifications (#13135)\n\nReland #13050 on top of #13134, which fixes the compilation stall that\nprompted #13129.\n\nAn MMA can notify a peer CTA while reading only its own accumulator. Use\nthe same query for shared and tensor memory accesses and track\ncompletion mbarriers separately. This lets a single-CTA MMA defer the\nwait for an accumulator store until the MMA reads it."
+    },
+    {
+      "sha": "62d4c6a4242b52fbed0ec1cb6bb67ef7b2d9f659",
+      "comment": "Membar CutSolver 可扩展性修复。独立 placement 选择的组合会使 refine 指数爆炸（见 #13129 编译卡顿）。本 commit：(1) 新增 solveGroup()，对共享候选站点的 row 分组求最小代价覆盖，贪心解作为上界并 tie-break；(2) refine() 先用 llvm::IntEqClasses 按候选站点把 row 并组，各组独立求解，再用 search() 把合并后的 placement 对全部 demand 校验，未覆盖则把新 cut 触及的组并组重解，直到 placement 稳定；(3) 保留两次 greedy pass 的路径（不再 rows.clear()），以便约束集更完整；(4) 把需要 wait 或 barrier 的路径排在接受任一者的混合路径之前，避免混合 row 重复用两种 credit；(5) 在组内跳过代价不低于已探索站点且不覆盖额外路径的兄弟分支。新增测试 CertifyIntegralOptimumPerLoop（32 个独立 loop，证明分组求解可行）、HandoffJoinsWaitAndBarrierGroups（验证 handoff 触发组并）、PruneEquivalentSitesAfterDiscoveringPaths（验证剪枝后代价 7*pairs+4），并新增 membarb.mlir 的 independent_barriers 用例。属通用 Membar 求解算法，风险中等。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "medium-risk",
+        "analysis",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 lib/Analysis/Membar/Solver.cpp 与 unittest、test/TritonNvidiaGPU/membar.mlir。Membar 分析虽在『可能影响』列表（lib/Analysis、include/triton/Analysis），但本 commit 仅修改 AMD/NVIDIA 通用 GPU 后端的 Membar cut 求解内部算法，Ascend 使用自有分析（TritonMemoryAccess 等），且 Ascend 不走 TritonGPU 路径的 Membar；求解器对外接口 solveMembarCut 签名未变。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Solve independent placement groups separately and prune dominated sites (#13134)\n\nIndependent choices of where to place waits and barriers can make\n`CutSolver::refine` search exponentially many combinations. This caused\nthe compilation stall reported in #13129.\n\nGroup paths that share candidate sites and find the minimum-cost\nplacement for each group. Check the combined placement against all\nsynchronization demands. If a path is still uncovered, merge the groups\nit touches and solve just that group again.\n\nKeep the paths from both greedy passes. Charge paths that require a wait\nor a barrier before those that accept either, so the bound can count\nboth costs. Within each group, skip alternatives that cost at least as\nmuch as an explored site and cover no additional paths."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

@@ -1,0 +1,122 @@
+{
+  "date": "2026-12-07",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-08T13:58:36.557405+08:00",
+  "daily_summary": "当日变更集中在 Ascend 后端的三类工作：(1) libdevice 位码文件的版本回退与修补（libdevice.220.bc 的 A3 remainder 修复被 revert，libdevice.10.bc 修复 A5 SIMT tan），属于纯二进制资源替换；(2) DynamicCVPipeline 中 ssbuffer 多缓冲插入逻辑的两处修正——移除 chunk_fwd_kernel_o 特例 select-disabled 函数列表以统一走 enableOpt 分支，以及修正 tensor iter_arg 握手计数器初值/顺序校验（新增 producer 必须在 consumer 之后运行的检查与回归 lit 测试）；(3) 文档侧补充 min/max 算子 propagate_nan 参数说明并收紧 markdownlint 规则。其中 DynamicCVPipeline 的改动是当日风险最高、最需测试看护的部分。",
+  "test_impact_summary": "当日测试看护重点在 DynamicCVPipeline：commit 2320247 删除了 select-disabled 特例路径，行为面从'特例分支'统一到默认 enableOpt 分支，现有 chunk_fwd_kernel_o 相关 lit 用例已不足以覆盖被删路径的等价性，需要确认既有 DynamicCVPipeline lit 套件是否仍全部通过；commit c044146 明确新增了三个 lit 回归用例（producer-first scf.for、producer-first scf.while、mixed-order scf.while），覆盖了原先未看护的 producer-first 形态，并带有真实设备验证（未修复会 hang），该修复点已有测试锚定。两个 libdevice 位码 commit 为二进制替换，无法通过源码 diff 审阅，仅能依赖端到端算子测试（A3 remainder、A5 tan）间接看护，建议补充/保留对应数值正确性用例。文档 commit 仅改 docs 与 markdownlint 配置，无需功能性测试。整体看，DynamicCVPipeline 的 lit 套件规模在扩大，但 select-disabled 特例移除带来的语义等价性仍需确认。",
+  "commits": [
+    {
+      "sha": "83178052fcc9ff16bddd548aba1f7f7dcf0fbab9",
+      "comment": "Revert 了 e5d1d1f 对 third_party/ascend/backend/lib/libdevice.220.bc 的修改。该文件是 CANN 9.3.0 对应设备（A3/910_93 系列）的 libdevice 位码实现，用于提供设备端数学函数。commit 本身无文本 diff（二进制），确切原因是回退 A3 remainder 修复后可能引入回归或需要与 CANN 版本对齐。风险在于若原修复针对实际 remainder 数值错误，回退会让该缺陷重新暴露；需确认回退与 toolchain 版本匹配。",
+      "tags": [
+        "chore",
+        "low-risk",
+        "ascend-backend"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "二进制位码回退无源码可测试，只能通过端到端数值测试覆盖 remainder 行为；本次回退本身不新增测试需求。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut（A3 remainder 相关算子数值测试）"
+        ]
+      },
+      "message": "Revert \"fix A3 remainder CANN9.3.0B060 (#3715)\" (#3739)\n\nThis reverts commit e5d1d1f08809e110bad070f63b3b8cf2ae1fa1db.\n\nCo-authored-by: lijiarong <lijiarong17@huawei.com>"
+    },
+    {
+      "sha": "e5d1d1f08809e110bad070f63b3b8cf2ae1fa1db",
+      "comment": "修复 A3 remainder 在 CANN 9.3.0B060 下的 libdevice 实现（libdevice.220.bc）。无文本 diff，属外部位码更新。与后续 revert 成对出现，说明该修复在短期内被判定不可用或与版本不一致。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "ascend-backend"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "二进制位码替换无法通过源码测试，依赖端到端数值测试间接覆盖；且该 commit 已被 revert，测试价值已随回退消失。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut（A3 remainder 数值正确性）"
+        ]
+      },
+      "message": "fix A3 remainder CANN9.3.0B060 (#3715)\n\nCo-authored-by: lijiarong <lijiarong17@huawei.com>\n\nStage3-PR: 3715\nStage3-Original: 643129025a723cd1606daeeafcbf88e9ca3b9b07\nStage3-Source-Replay: 476971e4e309f5e4c03e9c5c9ae626f5dfde2e6c\nStage3-Main: ebc2fcd4508a98d1e883b18e1ca4367c98774044"
+    },
+    {
+      "sha": "263197eb3327c31b9853b954255b18eb1bf69c8b",
+      "comment": "修复 A5（Ascend910_95/950 系列）SIMT tan 的 libdevice 实现（libdevice.10.bc）。属于外部位码更新，服务于 A5 上的纯 SIMT 内核数学函数正确性。由于是二进制替换，无法审阅具体实现，需依赖 A5 设备上的 tan 算子数值测试验证；若位码与当前 bishengir 版本 ABI 不匹配，可能出现链接或数值异常。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "ascend-backend"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "SIMT tan 的正确性只能通过端到端数值测试看护，建议在 A5 目标上补充/确认 tan 算子与 libdevice 数学函数的数值对比用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut（A5 SIMT math 算子）",
+          "third_party/ascend/language/cann/libdevice 相关测试"
+        ]
+      },
+      "message": "fix A5_simt_tan (#3711)\n\nCo-authored-by: lijiarong <lijiarong17@huawei.com>\n\nStage3-PR: 3711\nStage3-Original: 12e964dcdba4df7e3654cd38914b1d6a7a0eee83\nStage3-Source-Replay: 5117b93c56db56d2be605cbfafcd6845f206ddec\nStage3-Main: ebc2fcd4508a98d1e883b18e1ca4367c98774044"
+    },
+    {
+      "sha": "2320247a000ad7795cffed1d5b02e288378e4c5d",
+      "comment": "移除 DynamicCVPipeline 中 AddMultiBufferInnerScope.cpp 的 selectDisabledFunc 特例列表（原仅含 chunk_fwd_kernel_o_npu_kernel），删除 insertProducerLogicIfChain 函数及 processDepVal 中针对该内核的 legacy 分支（producer 锚点后移、scf.if 生产逻辑、intra_buffer 标记等），统一走 enableOpt 路径（select 链紧贴 depDefinedOp，materialize_in_destination 移到 block_id 区域末尾）。意图是消除内核名硬编码的特例维护负担，让 chunk_fwd_kernel_o 回落到通用优化路径。潜在风险：被删分支在 chunk_fwd_kernel_o 上原有的“producer 逻辑后移到 block_id 区域末尾”语义由默认 enableOpt 分支是否等价承接需确认；同时新增的 chunk-fwd-kernel-o-main-loop-to-while.mlir 是 AddControlFlowCondition 用例而非本 pass 的 diff 测试，对本 pass 的语义等价性覆盖有限。",
+      "tags": [
+        "refactor",
+        "bugfix",
+        "medium-risk",
+        "dynamic-cv-pipeline",
+        "ssbuffer"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "删除了一条真实内核（chunk_fwd_kernel_o）专用的代码路径，从特例转为通用路径，需要验证输出 IR 在语义上等价或更优；现有 DynamicCVPipeline lit 套件中若有依赖 select-disabled 路径输出的 diff 用例应需更新，并建议为该内核在 AddMultiBufferInnerScope 上补充覆盖用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline（AddMultiBufferInnerScope lit 用例）",
+          "third_party/ascend/unittest/DynamicCVPipeline_ut（acf/pcb/sdf 前缀 MLIR diff 测试）",
+          "third_party/ascend/unittest/pytest_ut（chunk_fwd_kernel_o 端到端）"
+        ]
+      },
+      "message": "[ssbuffer](fix) remove select-disabled func list (#3676)\n\n* [ssbuffer](fix) remove select-disabled func list\n\n* fix: add ut\n\nStage3-PR: 3676\nStage3-Original: 8130e910ac324dace26ffd916fd9135e341a0f86\nStage3-Source-Replay: 97cfbfc4e06350ac9eee7a64ddde71f82e73a92d\nStage3-Main: ebc2fcd4508a98d1e883b18e1ca4367c98774044"
+    },
+    {
+      "sha": "c0441466e8ed01a34fd228fe9d1bd0c90f2b3e7f",
+      "comment": "修正 ssbuffer tensor iter_arg 握手计数器的初值与顺序约束。核心实现：在 UpdateLoopOps.cpp 中新增 collectIfOpOrder（按 main loop body walk 顺序给 ssbuffer.if op 编索引）与 checkTensorIterArgProducerOrder（要求每个 relation 的 producer 在所有 consumer 之后运行），若不满足则 failed=true 并中断，使模块回退到不启用 dynamic CV pipeline 的编译；同时修正原先 fix 中 i32(1) 的初值逻辑——注释中说明 producer 先跑时槽位应为 0、consumer 先跑时为 1，但本 commit 最终只保留顺序校验并在不满足时整体拒绝（commit message 的 'return to preload'）。修复了 producer 先于 consumer 时设备挂死的严重问题。新增三个 lit 用例覆盖 producer-first scf.for、producer-first scf.while、mixed-order scf.while，均有真实设备验证（未修复 timeout/hang）。潜在风险：checkTensorIterArgProducerOrder 对跨 main loop 的 relation 及 while/for 混合场景的判定是否完备，legacy 路径未改动；拒绝策略会让部分 kernel 失去 dynamic CV pipeline 优化（性能回退）。",
+      "tags": [
+        "bugfix",
+        "high-risk",
+        "dynamic-cv-pipeline",
+        "ssbuffer",
+        "test"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "本 commit 自带三个新增 lit 回归用例，已覆盖 producer-first（for/while）与 mixed-order（while）形态，并含真实设备 hang 验证。测试覆盖本身已强化；但拒绝路径（failed=true 回退编译）的边界情况（多 relation、多 consumer 交错、legacy scheme 交互）建议继续补充，且需确认既有 consumer-first 用例（while-update-condition-tensor-iterarg.mlir）仍保持通过。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition（新增的 3 个 mlir 与既有用例）",
+          "third_party/ascend/unittest/DynamicCVPipeline_ut",
+          "third_party/ascend/unittest/pytest_ut（Ascend950 真机端到端）"
+        ]
+      },
+      "message": "[ssbuffer](fix) set the tensor iter arg init value by block order (#3661)\n\n* [ssbuffer](fix) set the tensor iter arg handshake init value by the order\n\nThe normal preload scheme initialises the handshake counter of a tensor\niter arg relation with i32(1). The handshake has one slot: the producer\nwaits for the counter to be zero and adds one, the consumer waits for it\nto be one and takes one away. When the producer block runs before the\nconsumer block in the main loop, the producer never enters, so its round\ncounter never advances and the main loop never exits. The kernel spins\non the device instead of failing.\n\nThe value a counter starts with tells which of the two blocks runs first.\nThe first participant of the loop body reads the raw loop carried value,\nthe later ones read the value the previous participant yielded. So the\nslot is empty when the producer runs first and the counter starts at\nzero, and the slot is full when the consumer runs first and the counter\nstarts at one. The blanket i32(1) is the answer of the consumer first\ncase only.\n\nThe value is decided per consumer and not per relation: every consumer\nowns its own counter and the producer updates all of them, so one\nrelation may have a consumer before the producer and another one after\nit.\n\nThe legacy scheme is left alone. It checks that the producer runs after\nthe consumer and gives up on the module otherwise, so only the consumer\nfirst case reaches it and its i32(1) is right there.\n\nThe new lit case takes the two blocks of the existing consumer first case\nand swaps them, so it is red before the fix and green after it.\n\nVerified on an Ascend950: the unfixed adapter hangs (timeout 240, exit\n124), the fixed one passes (1 passed in 20.32s). The DynamicCVPipeline\nlit suite is 233/233.\n\nCo-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>\n\n* [ssbuffer](test) cover the tensor iter arg handshake init value by the order\n\nThe handshake init value of the tensor iter arg is decided by the order of\nthe producer and the consumer in the loop body. The existing case only\ncovers the consumer first shape, add the producer first shape on the scf.for\nmain loop and a mixed order shape with two consumers around one producer.\n\nCo-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>\n\n* [ssbuffer](fix) return to preload\n\n---------\n\nCo-authored-by: Claude Opus 4.6 <noreply@anthropic.com>\n\nStage3-PR: 3661\nStage3-Original: ea260b8e63a2bdedfd57b387e75666b702be93c8\nStage3-Source-Replay: 68de1b04cbd4b56cf87b5449a30a050d19ced551\nStage3-Main: ebc2fcd4508a98d1e883b18e1ca4367c98774044"
+    },
+    {
+      "sha": "3a03037178ae4902f25a2c4b2a1b52ec28d748d5",
+      "comment": "文档更新：在 docs/zh/python-api/_ascend_constraints.py 的 triton.language.max 条目补充 replace_docstring，详细说明 propagate_nan 参数（默认 tl.PropagateNan.NONE，全 NaN 时可能返回 -inf 中性元，推荐使用 PropagateNan.ALL）以及 axis/keep_dims/return_indices/return_indices_tie_break_left 等参数语义；同时收紧 .github/docs-ci/markdownlint.config.json，把大量 MD 规则从 false 改为默认启用，仅保留 MD013/MD033 关闭。风险：收紧 markdownlint 可能导致既有文档在新的 lint 规则下报错（如 MD004/MD007/MD009 等），需确认 docs CI 全量文档通过。",
+      "tags": [
+        "docs",
+        "ci",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅文档与 markdownlint 配置变更，不涉及运行时行为；建议触发一次文档 CI 全量校验确认新规则下无既有文档报错。",
+        "suggested_test_areas": [
+          ".github/docs-ci（markdownlint 全量文档校验）"
+        ]
+      },
+      "message": "[docs](fix) add the description of the propagate_nan parameter (#3681)\n\n* [docs](fix) add the description of the propagate_nan parameter of the min and max operators\n\n* [docs](fix) add the description of the propagate_nan parameter of the min and max operators\n\n* [docs](fix) enable md rules"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}
