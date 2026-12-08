@@ -1,7 +1,7 @@
 /* Feature dashboard — hash-routed single page, static JSON only.
  * Routes:
  *   #/{project}/{range}                 the range: KPI, two views of one feature list
- *                                       (upstream investment by size / Ascend adaptation by verdict),
+ *                                       (the triton features by size / Ascend adaptation by verdict),
  *                                       and the changes that belong to no feature
  *   #/{project}/{range}/ascend          the same page, Ascend view
  *   #/{project}/{range}/features/{id}   feature detail
@@ -148,7 +148,7 @@
     setHTML(app, `
       <div class="page-head"><h1>${esc(project)} · ${esc(range)}</h1>
         <span class="muted">${dates.length ? `${esc(dates[0])} ~ ${esc(last[last.length - 1] || dates[0])}` : ''}
-          ${triton && index.ascend ? ` · 昇腾基线：triton-ascend main 对应上游 ${esc(index.ascend.baseline)}` : ''}</span></div>
+          ${triton && index.ascend ? ` · 昇腾基线：triton-ascend main${index.ascend.commit_date ? `（${esc(index.ascend.commit_date)} 的代码）` : ''} 对应上游 ${esc(index.ascend.baseline)}` : ''}</span></div>
       <div class="kpi-grid${triton ? ' with-verdict' : ''}">
         <div class="kpi"><div class="label">特性</div><div class="value">${feats.length}</div><div class="sub">最大的特性 ${maxN} 个 PR</div></div>
         <div class="kpi"><div class="label">改了产品代码的 PR</div><div class="value">${inFeatures + withCard}</div><div class="sub">归入特性 ${inFeatures} · 不归属 ${withCard}</div></div>
@@ -160,11 +160,11 @@
       <div class="filters">
         <input type="text" id="f-q" placeholder="搜索名称 / 做了什么 / 结论理由" value="${esc(filters.q)}">
         <select id="f-layer">${opt(layers, filters.layer, '层：全部')}</select>
-        ${triton ? `<span class="view-switch"><a href="${href(project, range)}" class="${st.view !== 'ascend' ? 'active' : ''}">上游投入 · 按规模</a>
+        ${triton ? `<span class="view-switch"><a href="${href(project, range)}" class="${st.view !== 'ascend' ? 'active' : ''}">triton 特性 · 按规模</a>
           <a href="${href(project, range, 'ascend')}" class="${st.view === 'ascend' ? 'active' : ''}">昇腾适配 · 按结论</a></span>` : ''}
         <span class="muted">${rows.length} / ${feats.length} 个特性</span>
       </div>
-      ${st.view === 'ascend' && triton ? ascendView(rows, project, range) : investmentView(rows, maxN, project, range)}
+      ${st.view === 'ascend' && triton ? ascendView(rows, project, range) : featuresView(rows, maxN, project, range)}
       ${otherSection(other, project, range)}
       <div class="note">特性数据生成于 ${esc(index.generated_at || '?')}${index.analysis_updated_at ? `，逐特性分析于 ${esc(index.analysis_updated_at)}` : ''}。</div>`);
     const bind = (id, key) => { const el = document.getElementById(id); if (el) { el.oninput = el.onchange = () => { filters[key] = el.value; renderRange(index, st); }; } };
@@ -183,11 +183,11 @@
       '</div>';
   }
 
-  /** Upstream investment: every feature as a row, the bar's length is its number of PRs. */
-  function investmentView(rows, maxN, project, range) {
+  /** The triton features: every feature as a row, the bar's length is its number of PRs. */
+  function featuresView(rows, maxN, project, range) {
     const sorted = rows.slice().sort((a, b) => (b.commit_count - a.commit_count) || String(a.first_seen).localeCompare(String(b.first_seen)));
     return `<section class="panel">
-      <h2>上游投入 <span class="muted head-note">按规模：条形长度 = 这个特性的 PR 数</span></h2>
+      <h2>triton 特性 <span class="muted head-note">按规模：条形长度 = 这个特性的 PR 数</span></h2>
       <ul class="feat-list">${sorted.map((f) => `
         <li class="feat-row">
           <div class="feat-main"><a class="feat-name" href="${href(project, range, 'features/' + f.id)}">${esc(f.name)}</a>
