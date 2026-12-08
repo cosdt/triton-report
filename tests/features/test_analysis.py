@@ -133,3 +133,21 @@ def test_file_paths_settle_product_code(monkeypatch):
     assert len(calls) == 2 and "changes_product_code is true for all" in calls[1]
     assert out2[src["sha"]]["changes_product_code"] is True and out2[src["sha"]]["breaking"] is True
     assert "breaking_unjudged" not in out2[src["sha"]]
+
+
+def test_a_commit_the_batch_answer_dropped_is_asked_for_again(monkeypatch):
+    """v3.6.0..v3.7.0: one of the eight batch answers dropped a commit; it was left without a
+    breaking flag until phase 1 ran a second time."""
+    a, b = _rec("aaaa0000", ["cmake/external_llvm.cmake"]), _rec("bbbb0000", ["cmake/external_llvm.cmake"])
+    prompts = []
+
+    def fake(messages, model, **kw):
+        prompts.append(messages[-1]["content"])
+        shas = [a["sha"]] if len(prompts) == 1 else [b["sha"]]          # the first answer drops b
+        return ({"commits": [{"sha": s, "changes_product_code": True, "breaking": True} for s in shas]},
+                LLMResult("{}", model, {"prompt_tokens": 1, "completion_tokens": 1}))
+
+    monkeypatch.setattr(analysis, "chat_json", fake)
+    out = analysis.analyze_batch(get_project("triton"), [a, b])
+    assert set(out) == {a["sha"], b["sha"]} and out[b["sha"]]["breaking"] is True
+    assert len(prompts) == 2 and b["sha"][:12] in prompts[1] and a["sha"][:12] not in prompts[1]   # only the dropped one
