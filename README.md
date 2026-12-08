@@ -266,8 +266,13 @@ opencode mcp add triton-report -- python -m src.mcp_server_app \
 
 ```bash
 python serve.py
-# or open site/index.html directly
 ```
+
+- 特性看板（按版本区间看上游做了哪些特性、每个特性对昇腾意味着什么）：<http://127.0.0.1:8765/site/features.html>
+- 逐 commit 视图：<http://127.0.0.1:8765/site/index.html>
+- 在线（GitHub Pages）：<https://cosdt.github.io/triton-report/features.html>、<https://cosdt.github.io/triton-report/>
+
+两套看板都是纯静态页面，直接读仓库里的 `data/`；特性看板的设计见 [docs/design/05-frontend.md](docs/design/05-frontend.md)。
 
 ## AI Agent Integration
 
