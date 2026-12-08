@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> None:
     add("refetch-pr-meta", cmd_refetch_pr_meta, "re-fetch PR metadata (description, closing issues) from GitHub",
         extra=[(["--force"], {"action": "store_true", "help": "refetch records that already carry the GitHub link data"})])
     add("reparse-titles", cmd_reparse_titles, "re-derive title fields of existing records")
-    add("phase1", cmd_phase1, "annotate commits (product-code / type / breaking labels, interfaces)",
+    add("phase1", cmd_phase1, "annotate commits (breaking flag; product code where the file paths do not settle it)",
         extra=[(["--force"], {"action": "store_true", "help": "re-analyse commits that already have phase1"}),
                (["--limit"], {"type": int, "default": None, "help": "analyse at most N commits (smoke test)"})])
     add("ascend-context", cmd_ascend_context, "write ascend map.json and patch_catalog.json", project=None)
