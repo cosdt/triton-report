@@ -28,7 +28,7 @@ from .store import now_iso, read_commit_records, read_json, write_json
 OTHER = "other"                      # feature_id of every commit that belongs to no feature
 ANALYSIS_FIELDS = ("what", "steps", "one_thing", "verdict", "verdict_reason", "impact", "adaptation")
 ANALYSIS_VERSION = 2        # bump when the analysis prompt or its post-processing changes: older answers are made again
-INDEX_FIELDS = ("id", "name", "what", "verdict", "layers", "areas", "first_seen", "last_seen", "confidence", "one_thing")
+INDEX_FIELDS = ("id", "name", "what", "verdict", "verdict_reason", "layers", "areas", "first_seen", "last_seen", "confidence", "one_thing")
 # how much a member's votes are worth for the feature's confidence
 _TRUST = {"3/3": 1.0, "复核补入": 0.8, "2/3": 0.67, "裁定": 0.5}
 

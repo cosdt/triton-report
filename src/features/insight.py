@@ -36,7 +36,7 @@ EFFORTS = ("S", "M", "L")
 RISKS = ("low", "medium", "high")
 KINDS = ("code", "interface", "patch")      # what a needed adaptation mainly is
 PATCH_DIR = "third_party/ascend/patch"
-_PATCH_REASON = "改动了被 Ascend patch 直接修改的上游文件（{files}），合入时要 rebase patch。"
+_PATCH_REASON = "改动了被 Ascend patch 直接修改的上游文件：{files}。合入时要 rebase patch。"
 _REBASE_STEP = {"title": "rebase Ascend patch", "files": [PATCH_DIR],
                 "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"}
 MAX_STEPS = 8
@@ -193,7 +193,8 @@ def patch_verdict(verdict: str | None, reason: str, hits: list[dict]) -> tuple[s
         return verdict, reason, None
     if verdict == "需要适配":
         return verdict, reason, "patch"
-    return "需要适配", ((reason + " ") if reason and not reason.startswith("没有得到") else "") + _patch_reason(hits), "patch"
+    own = f"模型只看改动本身时判的是「{verdict}」：{reason}" if verdict and reason and not reason.startswith("没有得到") else ""
+    return "需要适配", _patch_reason(hits) + ((" " + own) if own else ""), "patch"
 
 
 def settle_patch(out: dict, hits: list[dict]) -> dict:
