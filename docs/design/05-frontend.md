@@ -18,7 +18,7 @@
 └─ commit 详情  #/triton/{range}/commits/{sha}   类别、昇腾结论（小特性与单点变更）、卡片、改动文件
 ```
 
-三级下钻：**区间 → 特性 / 单点 PR → commit**。所有筛选条件、子标签页与展示方式都写入 URL hash（兼容旧路径 `#/triton/{range}/ascend`），可分享、可刷新。页头写明结论是对着哪个版本的昇腾代码做的：triton-ascend main 的日期和它对应的上游版本。
+三级下钻：**区间 → 特性 / 单点 PR → commit**。所有筛选条件、子标签页与展示方式都写入 URL hash（兼容旧路径 `#/triton/{range}/ascend`），可分享、可刷新。页头写明结论是对着哪个版本的昇腾代码做的（triton-ascend main 的日期和它对应的上游版本），并提供当前版本区间的 **导出 Excel (.xlsx)** 一键下载按钮（下载随 `analyze` / `export` 预生成的 `export.xlsx`，含 `Commit 全量明细` 和 `明确特性汇总` 双 Sheet）。
 
 ## 2. 全局栏
 
