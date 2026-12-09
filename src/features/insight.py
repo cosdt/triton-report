@@ -448,6 +448,8 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
                            "commit": m.get("commit"), "commit_date": m.get("commit_date")}
     write_json(rdir / "index.json", index)
     rebuild_all_ranges(cfg)
+    from . import export_xlsx
+    export_xlsx.export_range(cfg, label)
     if stats["failed"]:
         raise LLMError(f"{len(stats['failed'])} not answered: {stats['failed']}")
     return stats

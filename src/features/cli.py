@@ -201,6 +201,13 @@ def cmd_analyze(args) -> None:
         print(_usage())
 
 
+def cmd_export(args) -> None:
+    """Export one analysed range to an Excel workbook (``export.xlsx``; no LLM)."""
+    from . import export_xlsx
+    cfg = get_project(args.project)
+    _print(export_xlsx.export_range(cfg, resolve_range(cfg, args.range)[2], out_path=args.out))
+
+
 # --------------------------------------------------------------------------- the parser
 
 def main(argv: list[str] | None = None) -> None:
@@ -257,6 +264,8 @@ def main(argv: list[str] | None = None) -> None:
     add("analyze", cmd_analyze, "stage 5b: what each feature did, in which steps, and what it means for Ascend", range_=True,
         extra=[(["--workers"], {"type": int, "default": 3, "help": "features analysed at the same time (3 is safe)"}),
                (["--force"], {"action": "store_true", "help": "answer every feature again"})])
+    add("export", cmd_export, "export one range to Excel (.xlsx) next to index.json (no LLM)", range_=True,
+        extra=[(["--out"], {"default": None, "help": "destination .xlsx path (default: <range dir>/export.xlsx)"})])
 
     args = parser.parse_args(argv)
     args.func(args)
