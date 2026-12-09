@@ -3,37 +3,34 @@
  "project": "triton",
  "name": "Gluon/dialect verifier 收紧与布局改进",
  "definition": "收紧 Gluon 与 dialect 的 verifier 并改进错误信息：TMA 相关 op、NVMMASharedEncoding、MMA 布局查找，把 Python 侧校验迁移到 C++ verifier，新增 iisan 运行时插桩；同时包含 TMEM copy/async copy layout 等 lowering 修复与 PaddedShared 多 CTA、TMEM 线性布局打印等布局表示改进。不包含功能性的新 op 与 TMA im2col。",
- "what": "收紧 Gluon/Triton/TritonNvidiaGPU dialect 的 verifier 并改进错误信息，把 Gluon Python 侧的 TMA 校验迁移到 C++ verifier，同时修复几处 TMEM/TMA lowering 的误编译并改进布局表示（LinearEncoding、PaddedShared 多 CTA）。",
+ "what": "收紧 Gluon 与 Triton/TritonGPU/TritonNvidiaGPU dialect 的 verifier（TMA op、NVMMASharedEncoding、LinearEncoding、reduce/scan axis、MemDescType）并把 Python 侧校验迁移到 C++，同时附带 TMA/TMEM lowering 修复和 PaddedShared/TMEM 线性布局表示改进。",
  "steps": [
-  "为 Blackwell TMEM 引入仅打印用的线性布局表示，让 Gluon 的 to_linear_layout 支持 TensorMemory 布局（#8682）",
-  "为 NVIDIA 后端 TMA op 增加编码校验（descriptor/smem 编码兼容、NVMMA 且非转置）（#8886）",
-  "收紧 NVMMASharedEncoding、MMA/tcgen05/wgmma 的 SMEM 布局查找，把布局查找改为可失败的 emitError，并在 Gluon TMA 侧加 Python 断言（#8981）",
-  "修复 TMEMCopyOp lowering 中基地址未对齐导致的 or/add miscompile，把 assert 换成可报告错误，并为 tcgen05_commit 增加 pred/two_ctas 参数（#9018）",
-  "把 #8981 的 Gluon TMA gather/scatter Python 断言迁移到 C++ op verifier，修正过严的 Python 校验（#9033）",
-  "为 Triton dialect 的 reduce/scan op 增加 axis 越界与 rank 一致性 verifier（#9061）",
-  "拆分 CGAEncodingAttr::getDefault 为 get1CTALayout/get1DLayout，新增 MemDescType 布局校验，barrier 分配支持多 CTA（#9040）",
-  "重构 TMA op verifier，并为 Gluon TMA 操作新增 iisan（非法指令）运行时插桩模式（#9112）"
+  "#8682 让 Gluon 的 to_linear_layout 在打印场景支持 TensorMemory 布局",
+  "#8886 为 NVIDIA TMA op 增加 encoding 校验（verifyTMAEncoding）",
+  "#8981 收紧 NVMMASharedEncoding/TMA/MMA 布局查找的 verifier，getTMABlockShape、DotOpMmaSmemLoader 改为可失败接口，并在 Gluon TMA 加 Python 断言",
+  "#9018 修复 TMEMCopyOp lowering 的 miscompile（or→add），TMA swizzle/element 类型检查改为 FailureOr，扩展 tcgen05_commit 参数",
+  "#9033 把 #8981 的 Gluon TMA gather/scatter Python 断言迁移到 C++ verifier（verifyGatherScatterOp）",
+  "#9061 为 Triton dialect 的 reduce/scan op 新增 axis 越界与 rank 一致性 verifier",
+  "#9040 拆分 CGAEncodingAttr::getDefault 为 get1CTALayout/get1DLayout，新增 MemDescType 布局校验并支持多 CTA barrier 分配",
+  "#9112 重构 TMA op verifier，Gluon TMA 新增 iisan 非法指令插桩模式"
  ],
- "one_thing": "是",
+ "one_thing": "是，成员都围绕 dialect/Gluon verifier 收紧及配套的布局表示与 lowering 修复",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "主体是 Gluon/TritonGPU/NVIDIA 后端的 verifier 与 lowering，昇腾用不到；但 #9033/#9061/#9112 改了被 triton-ascend-3.6.0.patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp（新增 reduce/scan axis verifier、gather/scatter 校验），昇腾合入时必须 rebase 该 patch，并确认新增 verifier 不会拒绝昇腾侧合法的 reduce/scan 用法。",
+ "verdict_reason": "改动触及 lib/Dialect/Triton/IR/Ops.cpp（#9033、#9061 新增 gather 错误信息与 reduce/scan verifier），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；且 reduce/scan verifier 作用于昇腾 make_ttir 产出的 ttir op，行为需要验证。其余 TritonGPU/TritonNvidiaGPU/Gluon 改动昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "改动的核心在 Gluon、TritonGPU/NVIDIA dialect verifier 与 lowering，昇腾不运行；但上游多次修改了 Ascend patch 直接覆盖的 lib/Dialect/Triton/IR/Ops.cpp（reduce/scan axis verifier、TMA gather/scatter 校验），合入时要 rebase patch 并验证新 verifier 对昇腾编译的 ttir 是否兼容。",
+  "rationale": "Ops.cpp 被 Ascend patch 修改且本次新增 reduce/scan verifier 与 gather 错误信息，rebase 后还要验证昇腾 ttir 不会被新 verifier 误报",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib/Dialect",
-   "third_party/ascend/lib/TritonControlFlowOpt"
+   "third_party/ascend/backend/compiler.py"
   ],
-  "upstream_interfaces": [
-   "lib/Dialect/Triton/IR/Ops.cpp（ReduceOp/ScanOp verifier）"
-  ],
+  "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend-3.6.0.patch 直接修改 Ops.cpp、Traits.cpp 与 python/src/ir.cc，本特性改动 Ops.cpp 会与 patch 产生冲突。",
+  "context_note": "triton-ascend main 对应上游 3.6.0，升级到 3.7.0 时随 patch 集一起 rebase",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -59,29 +56,27 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch",
+    "title": "rebase triton-ascend patch 到 3.7.0",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "把对 lib/Dialect/Triton/IR/Ops.cpp 的昇腾改动 rebase 到含 #9033/#9061/#9112 的新版本上，解决 reduce/scan verifier 与 gather 错误信息调整带来的上下文冲突。"
+    "detail": "Ops.cpp 中新增的 ReduceOp/ScanOp verifier 和 gather 错误信息可能与 patch 改动冲突，手工合并并保留昇腾 patch 逻辑"
    },
    {
-    "title": "验证新增 verifier 对昇腾 ttir 的影响",
+    "title": "验证新 verifier 对昇腾 ttir 的影响",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/unittest/pytest_ut"
+     "third_party/ascend/backend/compiler.py"
     ],
-    "detail": "跑昇腾教程与单测，确认 reduce/scan axis 越界校验和 TMA gather/scatter 校验不会拒绝昇腾现有合法 kernel；若昇腾 passes 生成过越界 axis（如 fusable 优化中）需要修正。"
+    "detail": "跑 tutorials 与 lit/pytest 单测，确认昇腾 make_ttir 产出的 reduce/scan op 的 axis 与 rank 满足新 verifier（尤其 block_auto/dynamic CV 生成的 op）"
    }
   ],
   "tests": [
-   "third_party/ascend/tutorials 全量",
-   "third_party/ascend/unittest/pytest_ut 中含 reduce/scan 的用例",
-   "python/test/unit/language/test reductions 相关上游测试在昇腾上的等价用例"
+   "third_party/ascend/tutorials 全部示例",
+   "third_party/ascend/unittest 的 lit 测试与 pytest_ut"
   ],
   "risks": [
-   "reduce/scan 的 rank 一致性 verifier 可能让昇腾 passes（TritonControlFlowOpt、DynamicCVPipeline）生成的中间 IR 校验失败",
-   "patch 冲突解决不当会丢失昇腾在 Ops.cpp 上的既有修改"
+   "昇腾 pass 生成的 reduce/scan 若 axis 越界或 rank 不一致，之前不报错现在会编译失败"
   ]
  },
  "range": {
@@ -200,13 +195,13 @@
  ],
  "confidence": 0.95,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "ec171e886578",
-  "analyzed_at": "2026-12-08T09:11:55Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

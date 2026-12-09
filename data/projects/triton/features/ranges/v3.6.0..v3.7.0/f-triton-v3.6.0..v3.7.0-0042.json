@@ -3,28 +3,29 @@
  "project": "triton",
  "name": "前端 fp8 常量支持",
  "definition": "在前端语义层支持创建 fp8 常量，修改 semantic.py 中常量的类型转换逻辑。不包含 fp4 相关改动。",
- "what": "在前端语义层允许创建 fp8 常量（修改 semantic.py 中常量转 fp8 的类型转换逻辑）。",
+ "what": "在前端语义层支持创建 fp8 常量，semantic.py 中新增 fp8 分支（create_fp_trunc 后再 get_fp32 转回）来创建常量。",
  "steps": [
-  "#8882 在 semantic.py 的常量类型转换中新增 fp8 分支：先 create_fp_trunc 得到 fp8 值，再经 get_fp32 转回以创建常量。"
+  "修改 semantic.py 的常量类型转换逻辑，为 fp8 dtype 新增分支，合入 #8882。"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；逻辑上只是新增 fp8 分支，create_fp_trunc / get_fp32 等被昇腾 cann/tla 扩展调用的函数签名未变，无需改昇腾逻辑。",
+ "verdict_reason": "改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时会冲突；fp8 常量创建路径昇腾语言扩展（cann/tla 中用到 create_fp_trunc、is_fp8）也需要验证行为一致。",
  "impact": {
   "level": "medium",
-  "rationale": "semantic.py 是昇腾 patch 直接修改的上游文件，本次在常量类型转换处新增 fp8 分支，昇腾合入后需 rebase patch；昇腾 extension 调用的 create_fp_trunc / get_fp32 / is_fp8 接口未变。",
+  "rationale": "semantic.py 是昇腾 patch 直接修改的上游文件，fp8 常量分支的改动要 rebase patch；该分支本身调用的是已有的 create_fp_trunc / get_fp32，昇腾语言扩展有同路径调用，行为需验证。",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language/cann",
-   "third_party/ascend/language/tla"
+   "third_party/ascend/language"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "patch 中对 semantic.py 的改动若触及常量类型转换函数，rebase 时可能冲突；若只是新增分支则无逻辑冲突。",
+  "upstream_interfaces": [
+   "python/triton/language/semantic.py 常量创建逻辑（含 create_fp_trunc / get_fp32 调用）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -38,21 +39,29 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 并验证 fp8 常量路径",
+    "title": "rebase triton-ascend patch 到含 #8882 的 semantic.py",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/semantic.py"
     ],
-    "detail": "将 patch 重打到含 #8882 的上游源码上，解决 semantic.py 常量转换处的冲突（如有）；确认昇腾 fp8 dtype 语义与上游 create_fp_trunc→get_fp32 的一致性。"
+    "detail": "把 patch 重新应用到修改后的 semantic.py，保留昇腾已有的常量/类型转换改动，同时不破坏新增的 fp8 常量分支。"
+   },
+   {
+    "title": "验证昇腾上 fp8 常量行为",
+    "files": [
+     "third_party/ascend/language/cann/extension/vec_ops.py",
+     "third_party/ascend/language/tla/scalar.py"
+    ],
+    "detail": "确认 create_fp_trunc -> get_fp32 路径产生的 fp8 常量在昇腾编译流程中类型与数值正确。"
    }
   ],
   "tests": [
-   "python/test_language.py 中 fp8 常量相关测试在昇腾上运行",
-   "third_party/ascend/unittest/pytest_ut 中 fp8 / language 相关用例",
-   "tutorial 中含 fp8 的用例（如 04-low-memory-dropout）冒烟"
+   "新增/运行 fp8 常量创建的前端语义测试（tl.full / 常量 dtype=float8e4m3fn 等）",
+   "third_party/ascend 下 language 相关单元测试回归"
   ],
   "risks": [
-   "昇腾 patch 若在 semantic.py 常量转换附近有改动，rebase 时需手工合并",
-   "fp8 常量经 get_fp32 往返后的舍入语义若与昇腾 vec_ops 的 create_fp_trunc 实现不一致，结果可能与 NVIDIA 后端有细微差异"
+   "patch 冲突处理不当会丢失昇腾在 semantic.py 中的自定义逻辑",
+   "fp8 子类型（e4m3/e5m2）在昇腾后端的常量 lowering 路径未覆盖"
   ]
  },
  "range": {
@@ -84,13 +93,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8d242c04899d",
-  "analyzed_at": "2026-12-08T09:13:04Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

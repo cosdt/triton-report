@@ -1,0 +1,277 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0083",
+ "project": "triton",
+ "name": "LLVM 依赖升级",
+ "definition": "多次将内置 LLVM 升级到新 llvm-project commit 并适配上游 API 变化，同时引入 build number 可复现校验、精简构建产物、修复 dev-install-llvm。包含构建脚本与适配改动；不包含 CUDA 工具链升级。",
+ "what": "将内置 LLVM 多次升级到新的 llvm-project commit 并适配随之变化的 MLIR/LLVM API，同时让 LLVM 构建可复现（build number + sha 校验）、精简构建产物、修复 dev-install-llvm。",
+ "steps": [
+  "升级到 49d5bb0ad0cb：适配 RegionBranchPoint→RegionSuccessor、NVVM op 名称（#8766）",
+  "同步 llvm-head 分支改动到 main，仅改构建脚本（#8842）",
+  "升级到 a992f294：RelayoutTritonGPU 设 ConversionConfig（allowPatternRollback=false），AMD compiler.py 移除 ASan named barrier 补丁（#8919）",
+  "升级到 2eb709b95d8f：WarpSpecializeOp 等实现 getSuccessorInputs，适配新 RegionBranchOpInterface，make_scope_exit→scope_exit（#9264）",
+  "升级到 ac5dc54d5091：dataflow 框架新签名（nonSuccessorInputs、visitNonControlFlowArguments），NVVM ReduxKind→ReductionKind，AMD MFMA intrinsic 适配（#9333）",
+  "升级到 979132a：删除 llvm.cc 的 NoInfsFPMath 设置（#9431）",
+  "升级到 27d654c4c4e6：add_mlir_doc 加 -dialect 参数，各 dialect TableGen 移除 usePropertiesForAttributes（#9552）",
+  "升级到 278dba37d0ac：各 Dialect.h 内存空间 getName 加 const final（#9689）"
+ ],
+ "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "LLVM 升级带来的 MLIR API 变化直接命中昇腾代码：昇腾 DynamicCVPipeline 用 RegionBranchOpInterface、BlockAuto/Analysis.cpp 用 AxisInfo/IntegerValueRangeLattice（dataflow 签名在 #9333 改为带 nonSuccessorInputs）、TritonStructuredDialect.td 用 usePropertiesForAttributes（#9552 移除）、TritonAscendOps.cpp 用 OpaqueProperties（#9992 改为 PropertyRef）、TritonMemoryAccess 用 make_scope_exit（#9264 改为 scope_exit）；且 lib/Dialect/Triton/IR/Ops.cpp 和 CMakeLists.txt 被昇腾 patch 直接修改，llvm-hash.txt→llvm-info.json 也影响昇腾构建脚本 setup_patch.py。",
+ "impact": {
+  "level": "high",
+  "rationale": "LLVM/MLIR 版本变化改变了多个昇腾有调用点的接口（RegionBranchOpInterface、dataflow/AxisInfo 签名、OpaqueProperties→PropertyRef、usePropertiesForAttributes 删除、getName const final、make_scope_exit、llvm-hash.txt→llvm-info.json），昇腾的 C++ passes、TableGen 定义、构建脚本都要跟着改；同时被 patch 的 Ops.cpp / CMakeLists.txt 变了要 rebase。",
+  "reason": "deps",
+  "affected_components": [
+   "third_party/ascend/lib/DynamicCVPipeline",
+   "third_party/ascend/lib/BlockAuto",
+   "third_party/ascend/lib/Dialect/TritonAscend",
+   "third_party/ascend/include/Dialect/TritonStructured",
+   "third_party/ascend/lib/TritonMemoryAccess",
+   "third_party/ascend/patch",
+   "third_party/ascend/build"
+  ],
+  "upstream_interfaces": [
+   "RegionBranchOpInterface / getSuccessorInputs",
+   "RegionSuccessor / RegionBranchPoint",
+   "AxisInfo（nonSuccessorInputs 新签名、IntegerValueRangeLattice）",
+   "OpaqueProperties→PropertyRef",
+   "usePropertiesForAttributes（TableGen）",
+   "内存空间 getName() const final",
+   "llvm::make_scope_exit→llvm::scope_exit",
+   "cmake/llvm-hash.txt→cmake/llvm-info.json",
+   "DenseIntOrFPElementsAttr→DenseTypedElementsAttr"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾 patch（triton-ascend-3.6.0.patch）修改了 lib/Dialect/Triton/IR/Ops.cpp 和 CMakeLists.txt，且昇腾有独立的 llvm_patch_*.patch 对 LLVM 打补丁；昇腾跟进这批 PR 意味着要整体升级其内置 LLVM 基线， AscendNPU-IR 子仓库对 LLVM 版本的依赖需一并确认。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "L",
+  "steps": [
+   {
+    "title": "升级内置 LLVM 基线并重放昇腾 LLVM patch",
+    "files": [
+     "third_party/ascend/patch/llvm_patch_*.patch",
+     "third_party/ascend/build/setup_patch.py",
+     "cmake/llvm-info.json"
+    ],
+    "detail": "把昇腾构建改用上游新的 llvm-info.json（build number + sha），llvm_patch_f6ded0b.patch 等在新 LLVM commit 上 rebase，setup_patch.py 里读取 llvm-hash.txt 的逻辑（llvm_hash_path 等）要改为 llvm-info.json。"
+   },
+   {
+    "title": "适配昇腾 C++ passes 的 MLIR API 变化",
+    "files": [
+     "third_party/ascend/lib/DynamicCVPipeline/Common/Utils.cpp",
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+     "third_party/ascend/lib/TritonMemoryAccess/PtrAnalysis.cpp",
+     "third_party/ascend/lib/Dialect/TritonAscend/IR/TritonAscendOps.cpp",
+     "third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td",
+     "third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendOps.td"
+    ],
+    "detail": "RegionBranchOpInterface 的 getSuccessorInputs、RegionSuccessor 语义变化（#9264/#8766）；BlockAuto 用的 AxisInfo dataflow 新签名（#9333）；OpaqueProperties→PropertyRef（#9992）；TableGen 移除 usePropertiesForAttributes 并给 add_mlir_doc 加 -dialect（#9552）；内存空间 getName 加 const final（#9689）；make_scope_exit→scope_exit（#9264）。"
+   },
+   {
+    "title": "rebase 上游源码 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "Ops.cpp 与 CMakeLists.txt 被 patch 修改，上游这两个文件在多次 bump 中变动（OpaqueProperties→PropertyRef、dialect CMake 变化），需要重新生成/调整 patch。"
+   },
+   {
+    "title": "验证 codegen 行为无回归",
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "LLVM 升级还会改变 opt 层行为（如 NoInfsFPMath/NoNaNsFPMath 设置被删除、SLP vectorizer 开关），跑通昇腾 lit 单测、pytest_ut 和教程端到端，确认数值与性能。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 全量 lit 测试",
+   "third_party/ascend/unittest/pytest_ut 与 tutorials 01~10 端到端",
+   "BlockAuto / DynamicCVPipeline 的单元测试（BlockAuto/、DynamicCVPipeline_ut/）",
+   "重建后的编译产物对比（编译不回归）"
+  ],
+  "risks": [
+   "昇腾 AscendNPU-IR 子仓库与新版 LLVM 的兼容性未验证，升级 LLVM 可能牵动设备侧编译链",
+   "FP math 选项删除（#9431/#9746）可能改变昇腾 lowering 出的浮点行为，需数值回归",
+   "patch 集与新 LLVM commit 冲突，rebase 成本高"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-22",
+ "last_seen": "2026-06-18",
+ "commits": [
+  {
+   "sha": "acd81049917c62aa156fff2669ae25664048ac77",
+   "date": "2025-11-22",
+   "title": "[Backend] Bump to llvm/llvm-project@49d5bb0ad0cb (#8766)",
+   "pr": 8766,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0cb385d0930a23002404a6c171c838da239c713d",
+   "date": "2025-11-29",
+   "title": "Merge changes from llvm-head (#8842)",
+   "pr": 8842,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2446c2f91a87b20a84a350fa46ce4435bdcd833f",
+   "date": "2025-12-12",
+   "title": "[Backend] Bump to llvm/llvm-project@a992f294 (#8919)",
+   "pr": 8919,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "054b9dfcba5b58b9a7325ce11cbef3a7441882ef",
+   "date": "2026-01-29",
+   "title": "[Backend] Bump LLVM to 2eb709b95d8f (#9264)",
+   "pr": 9264,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "76e2689732e23734028dc4659e388dfd803cb908",
+   "date": "2026-02-04",
+   "title": "[Backend] Bump to llvm/llvm-project@ac5dc54d5091 (#9333)",
+   "pr": 9333,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "552306fcaf0b533596c7f477e0a275633942327c",
+   "date": "2026-02-12",
+   "title": "[Backend] Bump to llvm/llvm-project@979132a (#9431)",
+   "pr": 9431,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9a39c7c61ce9a3fc2400779aa754646be00d81db",
+   "date": "2026-03-03",
+   "title": "[Backend] Bump to llvm/llvm-project@27d654c4c4e6 (#9552)",
+   "pr": 9552,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3e2b612ba22883c4c72ed56e9f52e4ccb174d460",
+   "date": "2026-03-13",
+   "title": "[Backend] Bump to llvm/llvm-project@278dba37d0ac (#9689)",
+   "pr": 9689,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba295c0218e8e64841a1b0f37d3bbad3023bb019",
+   "date": "2026-03-18",
+   "title": "[Backend] Bump to llvm/llvm-project@7f77ca0dbda4 (#9746)",
+   "pr": 9746,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6ea516a6e4cb1878fb6969d222e23294712b3955",
+   "date": "2026-04-16",
+   "title": "[Backend] Bump to llvm/llvm-project@87717bf9f81f (#9992)",
+   "pr": 9992,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7190a1c3c7264651f99d55b002e6657aba4d3a90",
+   "date": "2026-05-28",
+   "title": "Track each LLVM build separately (#10358)",
+   "pr": 10358,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1ea717dafe82a311a0ba8f979c0d990414f8ff4c",
+   "date": "2026-06-05",
+   "title": "[llvm-build] Trim binaries being built (#10480)",
+   "pr": 10480,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "94c6b6e130e3af86f1b9942bd76f472897be393b",
+   "date": "2026-06-05",
+   "title": "Update LLVM to 7ec6f1771114  (#10503)",
+   "pr": 10503,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0f2b0d6cd86fa75c38764bf9037dab229344bd2f",
+   "date": "2026-06-15",
+   "title": "[llvm-build] Fix LLVM build for `make dev-install-llvm` (#10616)",
+   "pr": 10616,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "33ebe04b4805e8b8903b030f0b7dd8aab2de828c",
+   "date": "2026-06-18",
+   "title": "Fix make dev-install-llvm on macOS without lld (#10636)",
+   "pr": 10636,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "构建与 CI",
+  "AMD 后端",
+  "编译 pass",
+  "IR 定义"
+ ],
+ "areas": [
+  "BACKEND",
+  "LLVM-BUILD"
+ ],
+ "paths": [
+  "cmake",
+  "test/Conversion",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  ".github/workflows",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "python/src",
+  "scripts",
+  "include/triton/Dialect/TritonGPU"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "7f2f8a5d6e1e",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

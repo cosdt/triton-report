@@ -1,0 +1,145 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0005",
+ "project": "triton",
+ "name": "profile/sanitizer global scratch 分配统一",
+ "definition": "把 Proton/FpSan/ConSan 的 global scratch 分配统一到 TritonGPU 的 GlobalScratchAllocOp 与 third_party_allocation 机制。包含分配统一与默认分配器；不包含各 sanitizer 的建模工作。",
+ "what": "把 Proton、FpSan、ConSan 的 global scratch 分配统一到 TritonGPU 的 GlobalScratchAllocOp，并用 third_party_allocation 属性和驱动提供的默认分配器取代 Proton 专用分配 pass。",
+ "steps": [
+  "给 TritonGPU GlobalScratchAllocOp 增加 backend 属性，弃用 Proton 自己的 PTG_GlobalScratchAllocOp，Proton 改用 backend=\"proton\" 复用该 op（#8976）",
+  "scratch 大小为 0 时跳过 getGlobalScratchPtr 的偏移计算，避免多余的 GetNumProgramsOp（#9473）",
+  "用 third_party_allocation 属性取代 backend 属性，删除 Proton 的 AllocateProtonGlobalScratchBufferPass，各后端统一走 add_allocate_global_scratch_memory，并适配 FpSan/Instrument/TMALowering 等调用点（#9536）",
+  "新增驱动提供的默认 profile scratch 分配器 allocate_default_profile_scratch 和 has_profile_allocator，FpSan/ConSan 通过 createThirdPartyScratchAlloc 分配（#9596）",
+  "修复 profile scratch 在 stream 0 上初始化的竞态（#10186）"
+ ],
+ "one_thing": "是",
+ "category": "refactor",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）、third_party/proton/proton/hooks/instrumentation.py（proton_patch.patch）。合入时要 rebase patch。",
+ "impact": {
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/hooks/instrumentation.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   }
+  ],
+  "level": "medium",
+  "reason": "patch",
+  "rationale": "改动落在 TritonGPU 的 GlobalScratchAllocOp 及其 GlobalScratchMemoryAllocation/MemoryOpToLLVM lowering、NVIDIA/AMD 的 driver 和 launcher 专属路径上，昇腾没有 ttgir 阶段、不运行这些 pass，也不接入上游 sanitizer 和 Proton 的分配机制（昇腾用自己的 launcher profile_scratch 和 ProtonToHIVM）；diff 里的 GlobalScratchAllocOp、third_party_allocation、allocate_default_profile_scratch 等符号在昇腾代码中没有调用点，触及的上游文件中只有 instrumentation.py 被 proton patch 修改，但改动内容不影响昇腾的 hook 接口。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）、third_party/proton/proton/hooks/instrumentation.py（proton_patch.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h",
+   "third_party/proton/proton/hooks/instrumentation.py"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch"
+    ],
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+   }
+  ],
+  "tests": [],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-01-07",
+ "last_seen": "2026-05-01",
+ "commits": [
+  {
+   "sha": "34061190a0c8b7b448cacf6a51e7a063a65080ae",
+   "date": "2026-01-07",
+   "title": "[PROTON][TRITONGPU] Deprecate Proton's `GlobalScratchAllocOp` and use TritonGPU's `GlobalScratchAllocOp` with a custom backend instead (#8976)",
+   "pr": 8976,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "34bdc40c411a215d20fcb54ac6045a262fd33146",
+   "date": "2026-02-16",
+   "title": "[Backend] Skip global scratch offset computation when scratch size is zero (#9473)",
+   "pr": 9473,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "526cdf463adc79215157ff2013e631b12de52d26",
+   "date": "2026-02-25",
+   "title": "Unify backend allocations for global_scratch_alloc (#9536)",
+   "pr": 9536,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0585186147aeb2bbaea77f00681b40dab8aa8a4d",
+   "date": "2026-03-03",
+   "title": "Add driver-provided default allocator for profile scratch (#9596)",
+   "pr": 9596,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "5c0e7a077f8a87f302344a8b653402587edcf1da",
+   "date": "2026-05-01",
+   "title": "[RUNTIME] Initialize profile scratch on stream 0 (#10186)",
+   "pr": 10186,
+   "votes": "2/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "Proton",
+  "IR 定义",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "PROTON",
+  "TRITONGPU",
+  "BACKEND",
+  "RUNTIME"
+ ],
+ "paths": [
+  "third_party/proton/Dialect/lib",
+  "test/Proton",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/Proton/amd",
+  "include/triton/Dialect/TritonGPU",
+  "test/Proton/nvidia",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM"
+ ],
+ "confidence": 0.93,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "6f42e5c2f18c",
+  "analyzed_at": "2026-12-09T18:10:07Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

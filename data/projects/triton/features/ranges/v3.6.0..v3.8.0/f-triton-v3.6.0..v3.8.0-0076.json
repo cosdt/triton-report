@@ -1,0 +1,141 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0076",
+ "project": "triton",
+ "name": "AOT HIP 链接支持",
+ "definition": "为 AOT link.py 工具添加 HIP 支持（统一 link.h 前置头、compile.py 传 backend），并修复签名过长导致的文件名过长。仅含 AOT 工具改动；不包含运行时驱动。",
+ "what": "为上游 AOT link.py 工具添加 HIP 链接支持（统一 link.h 前置头、compile.py 传 backend），并修复签名过长导致生成文件名过长的问题。",
+ "steps": [
+  "#8738：compile.py 生成 suffix 时改为按参数索引写 c/d 标记并省略 constexpr 参数，link.py 同步修改后缀解析正则与补齐逻辑，修复文件名过长",
+  "#9084：link.py 解析 tt-linker-backend 标记、校验 kernel 间 backend 一致、用 TT_StreamTy/TT_ResultTy 抽象类型；新增 amd/hip/link.h 与 nvidia/cuda/link.h；compile.py 提取写入 backend_name，AMD 的 compile.cpp 改名为 compile.c 并加 HIP 错误检查"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "python/triton/tools/compile.py 和 link.py 均被 triton-ascend-3.6.0.patch 直接修改，这次两个 PR 恰好都改这两个文件的 suffix 生成/解析和 backend 标记逻辑，昇腾 rebase patch 时要同步调整；且 suffix 格式变化会影响昇腾 tools/npu 的 AOT 产物命名与匹配，需要验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "compile.py 与 link.py 是 Ascend patch 直接修改的上游文件，suffix 生成规则（#8738）和 tt-linker-backend 标记（#9084）都落在被 patch 的逻辑上；昇腾 tools/npu 下的 aot.py / compile.c 依赖生成的 kernel 文件名与 compile.h 中的签名/后缀信息，格式变化后需核对一致。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/tools/npu/aot.py",
+   "third_party/ascend/tools/npu/compile.c",
+   "third_party/ascend/build/setup_patch.py"
+  ],
+  "upstream_interfaces": [
+   "python/triton/tools/compile.py（suffix 生成、backend_name 写入）",
+   "python/triton/tools/link.py（后缀解析正则、tt-linker-backend 标记）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾 main 对应上游 3.6.0，这两个 PR 落在 3.6.0..3.8.0 区间，升级基线时 patch 需 rebase。",
+  "patch_hits": [
+   {
+    "path": "python/triton/tools/compile.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/tools/link.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新的 compile.py / link.py",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "patch 中针对 compile.py / link.py 的改动与 #8738 的 suffix 生成改写、#9084 的 backend_name 提取逻辑冲突，需要在新基线上重做 patch hunks，保留昇腾 backend 分支的同时接受上游新逻辑。"
+   },
+   {
+    "title": "同步昇腾 tools/npu 的文件名与签名匹配",
+    "files": [
+     "third_party/ascend/tools/npu/aot.py",
+     "third_party/ascend/tools/npu/compile.c",
+     "third_party/ascend/tools/npu/compile.h"
+    ],
+    "detail": "核对 suffix 新格式（索引前缀 c/d 标记、省略 constexpr、sizes 不足补 None）与 aot.py 中 full_signature / kernel_name 匹配逻辑，确保昇腾 AOT 产物命名和加载一致；如 link.py 的 backend 校验覆盖昇腾，需确认 'npu' backend 被正确传递。"
+   },
+   {
+    "title": "验证 AOT 端到端流程",
+    "files": [
+     "third_party/ascend/tools/npu",
+     "third_party/ascend/tutorials/07-extern-functions.py"
+    ],
+    "detail": "用长签名（大量 constexpr 参数）kernel 走 compile→link→加载，确认不再出现文件名过长错误且结果正确。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/tools 相关的 AOT 单测在昇腾上跑通（compile + link 往返）",
+   "tools/npu 的 AOT 编译长签名 kernel 用例，核对生成的 stub/文件名",
+   "tutorials 中 extern / AOT 示例的 smoke test"
+  ],
+  "risks": [
+   "suffix 格式变化导致昇腾已缓存的 AOT 产物或复用机制（reuse/）匹配失效",
+   "patch rebase 时误丢昇腾对 compile.py 的自定义 backend 处理",
+   "link.py 新增 backend 一致性校验若不识别 ascend backend 名会直接报错"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-24",
+ "last_seen": "2025-12-22",
+ "commits": [
+  {
+   "sha": "78b1d2522d174321ca12c0e23d1c6090e53fb8da",
+   "date": "2025-11-24",
+   "title": "[AOT] Fix too long filename generation (#8738)",
+   "pr": 8738,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a0e769fc26e4adefca6522598ab3969b089be45c",
+   "date": "2025-12-22",
+   "title": "[TOOLS] Add hip support for link.py (#9084)",
+   "pr": 9084,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "构建与 CI",
+  "运行时与驱动",
+  "AMD 后端",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "AOT",
+  "TOOLS"
+ ],
+ "paths": [
+  "python/triton/tools",
+  "third_party/amd/tools/hip",
+  "third_party/nvidia/tools/cuda",
+  "python/test/unit/tools"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "e589c9c309c7",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

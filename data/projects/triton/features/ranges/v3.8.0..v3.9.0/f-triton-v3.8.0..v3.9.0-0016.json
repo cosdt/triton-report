@@ -3,16 +3,15 @@
  "project": "triton",
  "name": "AMD gfx1250/CDNA5 支持与 TDM",
  "definition": "为 gfx1250（CDNA5）落地持续支持：Gluon cdna5 模块迁移、TDM 融合/拆分加载与流水调度、multicast 拆分、WMMA/MFMA 布局推导、sched_barrier 暴露与各项修复。不含通用 AMD scaled_dot 修复。",
- "what": "为 AMD gfx1250（CDNA5）落地持续的 TDM（tensor descriptor）加载/存储支持：Gluon cdna5 API 迁移、TDM 融合/拆分加载、流水调度与重排、multicast 拆分、WMMA/MFMA 布局推导及多项正确性修复。",
+ "what": "为 AMD gfx1250（CDNA5）落地完整的 TDM（Tensor Descriptor Machine）支持：新增融合/拆分 TDM 加载 op 与 Gluon API、流水调度、multicast 拆分、WMMA/MFMA 布局推导、ds_read_tr4 lowering、sched_barrier 暴露及一系列修复，并把 Gluon 路径迁移到 cdna5。",
  "steps": [
-  "在 pipeliner 中为 TDM 加载新增 LDS 预取调度，并细化 gfx1250 代码生成控制开关（#10763、#10721）",
-  "新增显式融合 TDM copy op（AsyncTDMFusedCopyGlobalToLocalOp）及 Gluon API tdm.async_load_fused、auto-fuse pass 和 LLVM lowering（#10628、#10913、#10870）",
-  "为 TDM descriptor store/scatter 增加循环内软件流水（pipelineTDMStores pass，#10564）",
-  "重写 Gluon partitioned-dot 的 WMMA layout 推导并优化 partitioned shared layout 基址选择、修复转置非对称 WMMA CTA layout（#10809、#10955、#11166）",
-  "重构 ds_read_tr lowering 并启用 ds_read_tr4，修正 local_load_packed_transposed op 名称（#11144、#11145）",
-  "将 Gluon gfx1250 API 迁移/别名为 cdna5 并迁移所有使用方，暴露 sched_barrier（#11152、#11183、#11213、#11932）",
-  "新增 pipeliner 中的 TDM copy 重排调度并默认启用（#11929、#11946）",
-  "一系列 gfx1250 TDM/multicast/编译修复：non-zero padding 报错、multicast 组拆分、rank-reduced verifier、MachineSink fence 移除、prefetch 分支去除、L2 prefetch hint 取反、小 block warp 过度分配、多 CTA OOB、verifier 用 shapePerCTA（#10870、#11077、#11078、#11113、#11155、#11195、#11749、#11833、#11963）"
+  "为 gfx1250 TDM pipeliner 增加 LDS 预取调度，并细化代码生成开关（coexec scheduler knob、waves_per_eu 属性）（#10763, #10721）",
+  "重写 Gluon partitioned-dot 的 WMMA 布局推导，新增显式融合 TDM copy op AsyncTDMFusedCopyGlobalToLocal 与 tdm.async_load_fused API 及 auto-fuse pass、LLVM lowering（#10809, #10628）",
+  "为 TDM descriptor store/scatter 增加循环内软件流水（pipelineTDMStores），对非零 padding 报错（#10564, #10870）",
+  "支持 MXFP GEMM 的 TDM 融合与拆分加载，优化 partitioned shared layout 基址选择，修复大 INNER_DIM 的 rank-reducing TDM verifier，拆分超限 multicast 组（#10913, #10955, #11077, #11078）",
+  "重构 ds_read_tr lowering 并启用 ds_read_tr4（含 op 改名 local_load_packed_transposed），移除 MachineSink fence workaround，将 TDM prefetch 的分支改为地址钳制（#11144, #11145, #11113, #11155）",
+  "在 Gluon 中新增 cdna5 别名并把 gfx1250 API 迁移为 cdna5 规范路径，更新所有使用方；修复转置非对称 WMMA CTA layout 与 L2 prefetch hint 编码（#11152, #11183, #11166, #11195, #11213）",
+  "后续修复与完善：小 block 上 TDM warp 过度分配、多 CTA 下 gather/scatter 越界处理、TDM verifier 改用 shapePerCTA、pipeliner 中 TDM copy 重排并默认启用、暴露 sched_barrier、启用 VA_VDST anti-hints（#11749, #11833, #11929, #11946, #11932, #11963, #11976）"
  ],
  "one_thing": "是",
  "category": "new",
@@ -31,7 +30,7 @@
   ],
   "level": "medium",
   "reason": "patch",
-  "rationale": "全部改动落在 AMD 专属后端（third_party/amd、TritonAMDGPUToLLVM/Transforms、TritonAMDGPU dialect）和 Gluon cdna5/gfx1250 模块中；昇腾不接入 Gluon，也不运行 AMD 的 lowering 和 pass。虽然个别 PR 触及 lib/Analysis/Allocation.cpp 和 TritonGPUToLLVM/Utility.cpp，但被改的符号（LinearLayout、partitionBases 等）不在昇腾调用的 AxisInfo/Utility.h 接口内，昇腾 patch 修改的文件也未被触及。 改动了被 Ascend patch 直接修改的上游文件：python/triton/language/__init__.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "26 个 PR 全部落在 AMD 专属后端（third_party/amd、TritonAMDGPU dialect、TritonAMDGPUToLLVM/Transforms）、Gluon（昇腾不接入）和 AMD 测试/示例；少量触及的 lib/Analysis/Allocation.cpp、Utility.cpp 属于昇腾不运行的 Allocation 分析与 TritonGPUToLLVM lowering，#11946 对 GetEnv.h 的改动只是删除 AMD 专属环境变量。昇腾代码中没有这些符号的调用点，也没有 patch 修改的上游文件。 改动了被 Ascend patch 直接修改的上游文件：python/triton/language/__init__.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -299,13 +298,13 @@
  ],
  "confidence": 0.97,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "79c788f08434",
-  "analyzed_at": "2026-12-08T09:16:11Z",
+  "analyzed_at": "2026-12-09T17:43:15Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

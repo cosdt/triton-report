@@ -1,0 +1,157 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0012",
+ "project": "triton",
+ "name": "AMD warp-pipeline",
+ "definition": "为 AMD（Gluon）引入 warp-pipeline：前端标记 stage 边界，经两阶段 pass lowering 到带条件屏障的代码，实现 warp 间 load/compute/store 交错。包含落地、回退、reland 与后续修复；不包含 warp specialization。",
+ "what": "为 AMD Gluon 引入 warp-pipeline：前端用 warp_pipeline_stage 标记阶段边界，经两个新增 pass 降级到带条件屏障的代码，让不同 warp 交错执行 load/compute/store。",
+ "steps": [
+  "首次落地：新增 Gluon API warp_pipeline_stage、TritonAMDGPUWarpPipeline 与 ConvertWarpPipeline 两个 pass 及 LLVM 降级（#8586）",
+  "因构建问题整体回退（#8975），同日 reland 重新落地（#8980）",
+  "修复与 priority 提示：按架构处理 warp size、新增 priority 参数与 arch 选项、修复异步等待的依赖分析（#9301）",
+  "ConvertWarpPipeline 识别 amdgpu::AsyncWaitOp 作为 barrier 并修正 bars 对齐（#9593）",
+  "为 warp-pipelined Gluon 内核启用 loop_unroll_factor，并下沉纯标量 op 预处理（#9666）",
+  "支持 flat（展开式）pipeline，增加跨 pipeline 的 LDS 依赖分析、消除 back-to-back 冗余 barrier（#9929）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动几乎全在 AMD 后端与 Gluon（昇腾不接入），diff 里的符号昇腾都没有真实调用点；但成员 PR 改动的上游文件 bin/RegisterTritonDialects.h 被 triton-ascend-3.6.0.patch 直接修改，按规则需 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "AMD 专属能力，昇腾不运行这些 pass，也不使用 Gluon API；唯一的适配工作是 RegisterTritonDialects.h 变了，需要 rebase Ascend patch 以保持 Ascend dialect 注册。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把对 bin/RegisterTritonDialects.h 的 Ascend dialect 注册改动 rebase 到含 warp-pipeline 注册的新版本上，确认 setup_patch.py 能干净应用。"
+   }
+  ],
+  "tests": [
+   "执行 third_party/ascend/build/setup_patch.py 确认 patch 应用成功",
+   "构建 triton-ascend 并跑 tutorials/01-vector-add.py 冒烟"
+  ],
+  "risks": [
+   "RegisterTritonDialects.h 中新增的 pass 注册与 patch 上下文相邻可能导致 apply 冲突，需手工合并"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-12",
+ "last_seen": "2026-05-12",
+ "commits": [
+  {
+   "sha": "4899090f2f6d87e981bffc4507da3e20c99d47ab",
+   "date": "2025-12-12",
+   "title": "[AMD] Add Warp-Pipeline Support, Gluon and LLVM lowering. (#8586)",
+   "pr": 8586,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4dd12ebe7841d0a5ff09664edc66ebf43f532a5f",
+   "date": "2025-12-12",
+   "title": "Reland #8586 [AMD] Add Warp-Pipeline Support, Gluon and LLVM lowering. (#8980)",
+   "pr": 8980,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8378f190fac0a15349b9be75b54e332c13297f1c",
+   "date": "2025-12-12",
+   "title": "Revert \"[AMD] Add Warp-Pipeline Support, Gluon and LLVM lowering.\" (#8975)",
+   "pr": 8975,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e7f55aa809b54ca85718b85f450cefd001aa3be4",
+   "date": "2026-01-30",
+   "title": "[AMD][Gluon] Warp-pipeline fixes and priority hint (#9301)",
+   "pr": 9301,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7f9ba28c1acd9f2d94b316d8a0546759f62a02fb",
+   "date": "2026-02-27",
+   "title": "[AMD] ConvertWarpPipeline: recognize AsyncWaitOp and fix bars alignment (#9593)",
+   "pr": 9593,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2ad055bd17f1f8dcae39226214117720aca47352",
+   "date": "2026-04-28",
+   "title": "[AMD] Enable loop unrolling for Gluon warp-pipelined kernels (#9666)",
+   "pr": 9666,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ad911ca1d20922a29d05627ab65c0d8b8d3cb7be",
+   "date": "2026-05-12",
+   "title": "[AMD] Warp-pipeline: back-to-back loop optimization & flat (unrolled) pipeline support (#9929)",
+   "pr": 9929,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "Gluon",
+  "编译 pass"
+ ],
+ "areas": [
+  "AMD",
+  "GLUON"
+ ],
+ "paths": [
+  "test/TritonGPU/amd",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "third_party/amd/include/TritonAMDGPUToLLVM",
+  "python/triton/experimental/gluon",
+  "third_party/amd/backend",
+  "python/src",
+  "third_party/amd/python"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "3b517c28996d",
+  "analyzed_at": "2026-12-09T18:10:33Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

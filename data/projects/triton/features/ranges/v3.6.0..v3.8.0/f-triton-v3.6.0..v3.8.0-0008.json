@@ -1,0 +1,402 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0008",
+ "project": "triton",
+ "name": "Gluon 语言与工具链",
+ "definition": "持续完善 Gluon 前端语言：varargs、layout get_view、异步 API 重命名、shared gather/scatter 与 local atomic RMW、TMEM API、cluster fence、verifier 收紧、文档与示例。包含 Gluon 前端及其 verifier；不包含 triton_to_gluon 翻译器与后端专属 lowering。",
+ "what": "在 v3.6.0..v3.8.0 区间持续完善 Gluon 前端语言：新增 varargs、layout get_view、local gather/scatter 与 local atomic RMW、TMEM/cluster fence/TMA atomic API，重命名 async API，收紧 verifier 并补文档示例。",
+ "steps": [
+  "早期完善布局与类型检查：to_linear_layout 支持 TMEM 打印（#8682）、_semantic 参数默认 None（#8909）",
+  "收紧 TMA/MMA/dialect verifier 并把 Python 侧校验迁入 C++，修复 TMEMCopyOp 地址计算误编译（#8981、#9018、#9033、#9112）",
+  "新增 shared memory 的 local gather/scatter（#8480）、shared_atomic_add 并泛化为 local_atomic_scatter_rmw（#10100、#10183），补操作数广播与 CGA 放宽（#10293、#10296）",
+  "新增布局与前端能力：layout get_view（#9270）、PaddedSharedLayout 改用 CGALayout（#9336）、3d FMA dot（#9501）、tmem_load 自动推断寄存器布局（#9594）、varargs 与 GluonJITFunction（#9863）、TMA atomic 与 async API 重命名（#10040、#10083）",
+  "新增 NVIDIA/AMD 后端专属 API 与修复：cluster fence（#9076）、AMD cluster barrier（#9206）、AMD buffer_store AutoLayout（#9353）、RDNA 测试修复（#9664）、local_store_async（#10357）、AMD local_atomic_scatter_rmw lowering（#10348）、amdg.extract_slice（#10557）",
+  "零散修复与文档：scf.yield 编码传播（#9729）、split auto layout（#9865）、constexpr None/bool 解包（#10179、#10219）、layoutToGluon CGA 修复（#10392）、SharedLinearLayout.shape 修复（#10633）、MoE 示例与 clamp（#10047）、Gluon 文档（#10101）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "大部分改动在 Gluon 前端与 NVIDIA/AMD 后端 lowering（昇腾不接入），但 #9863 改了 code_generator.py 与 jit.py（均为 Ascend patch 直接修改的文件），且 #9033/#9112 改了 lib/Dialect/Triton/IR/Ops.cpp（同样被 patch 修改），需要 rebase；#10219 还改了 semantic.py 中 dot_scaled/associative_scan 的参数解包（也被 patch 修改），昇腾 language 直接 import。",
+ "impact": {
+  "level": "medium",
+  "rationale": "特性中 #9863（varargs）、#9033/#9112（gather/TMA verifier）、#10219（constexpr 解包）触及 code_generator.py、jit.py、lib/Dialect/Triton/IR/Ops.cpp、semantic.py、ir.cc 等 Ascend patch 直接修改的上游文件；Gluon 本身与 NVIDIA/AMD 后端 lowering 昇腾不用，无需实现新 op。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "lib/Dialect/Triton/IR/Ops.cpp 的 gather 行列校验",
+   "code_generator.py 的函数签名解析",
+   "jit.py 的参数名生成",
+   "semantic.py 的 dot_scaled/associative_scan 参数处理"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，升级到 3.8.0 时需整体 rebase triton-ascend-3.6.0.patch；新增的 TTG/TritonNvidiaGPU op 不会影响昇腾，因为昇腾不运行 ttgir 阶段。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "在 code_generator.py、jit.py、semantic.py、lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc 上重新应用昇腾 patch，解决与 #9863、#10219、#9033/#9112 的上下文冲突；varargs 与 constexpr 解包逻辑昇腾无需实现，仅需确认 patch 后行为一致。"
+   }
+  ],
+  "tests": [
+   "跑 third_party/ascend/unittest 全量 lit/pytest",
+   "跑 tutorials 01~10 端到端",
+   "重点回归 dot_scaled 与 associative_scan 相关用例"
+  ],
+  "risks": [
+   "patch 冲突解决不当可能导致昇腾 language 语义与上游 tl 不一致",
+   "jit.py 参数名生成改动可能影响昇腾 launcher 的签名生成，需端到端验证"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-22",
+ "last_seen": "2026-06-16",
+ "commits": [
+  {
+   "sha": "29009f1b136b738d354ffcb4e89c4bd3f2343832",
+   "date": "2025-11-22",
+   "title": "[GLUON] Allow TensorMemory layouts in `to_linear_layout` in the context of printing. (#8682)",
+   "pr": 8682,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "78db6ee373df9366fe3201013636b5794d6a5a55",
+   "date": "2025-12-05",
+   "title": "Default _semantic parameter to None (#8909)",
+   "pr": 8909,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "84214b65456249c92d3fdbe461ae0065f40e79e9",
+   "date": "2025-12-13",
+   "title": "[Gluon][Dialect] Tighten verifiers, add more helpful error messages (#8981)",
+   "pr": 8981,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "8f8064d7715bfb71036eeff65e1e3e0b81324f8a",
+   "date": "2025-12-18",
+   "title": "[Gluon][Dialect] More fixes and verifier improvements (#9018)",
+   "pr": 9018,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "d25ba85aebceb341a9ac7ea00f1985e759287362",
+   "date": "2025-12-18",
+   "title": "Move gluon changes from #8981 into C++ verifiers (#9033)",
+   "pr": 9033,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "218560e29b4e08ae207815472b9caa29bed52f38",
+   "date": "2026-01-07",
+   "title": "[Gluon] Add local scatter/gather for Gluon (#8480)",
+   "pr": 8480,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "eb647a8205ff230d0b2ca76ac7104d36ae9da441",
+   "date": "2026-01-07",
+   "title": "[Gluon] Tigthen + cleanup TMA op verifiers and add \"illegal instruction\" sanitize mode (#9112)",
+   "pr": 9112,
+   "votes": "2/3",
+   "breaking": true
+  },
+  {
+   "sha": "e5122680758899eff52a5b8ab54021e902e40187",
+   "date": "2026-01-09",
+   "title": "[Gluon] Expose finer grained cluster fences (#9076)",
+   "pr": 9076,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "952acbd509abaa4932495c00ad1ee3e1da687058",
+   "date": "2026-01-15",
+   "title": "[AMD] Add fine grained cluster barrier and expose it to Gluon (#9206)",
+   "pr": 9206,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "27cd6bd617c9d7f456e993182ed47bc7c0d5c91a",
+   "date": "2026-01-26",
+   "title": "[GLUON] Add get_view() to Gluon layouts (#9270)",
+   "pr": 9270,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "07a4bff2e92c95c2884922b8e995086bbb222fe7",
+   "date": "2026-02-02",
+   "title": "[Gluon] Refactor multi-CTA support of PaddedSharedLayouts (#9336)",
+   "pr": 9336,
+   "votes": "裁定",
+   "breaking": true
+  },
+  {
+   "sha": "976204890711e356e3902b17a9c8a47cbe7a8e73",
+   "date": "2026-02-03",
+   "title": "[AMD][GLUON] Support AutoLayout for `offsets` and `mask` in `buffer_store` (#9353)",
+   "pr": 9353,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "505cd448221281928d6a144ca0fb3c218142c780",
+   "date": "2026-02-25",
+   "title": "[Gluon] Expose 3d Dot FMA (#9501)",
+   "pr": 9501,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "c72bdad9e7ab1baf3f5a0d87c78062ccc4f8ef86",
+   "date": "2026-02-28",
+   "title": "[GLUON][BC Breaking] Infer automatically the register layout for tmem_load (#9594)",
+   "pr": 9594,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "7cc51ac51ce0c3c09ccc5e47a674a6b9894880bb",
+   "date": "2026-03-06",
+   "title": "[AMD] Fix gluon tests on RDNA (#9664)",
+   "pr": 9664,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8902603028877ed4d4aff0670e1cc5be67ef4024",
+   "date": "2026-03-20",
+   "title": "[Gluon][Backend] Fix encoding propagation through scf.yield to scf.if results (#9729)",
+   "pr": 9729,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1b84cc5e36881278989f0a427fd5ef0aa13c9d1d",
+   "date": "2026-03-26",
+   "title": "[gluon] Varargs and expose GluonJITFunction (#9863)",
+   "pr": 9863,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ab1f0120b93dde6d1f22ba634ac0d4addb32d595",
+   "date": "2026-04-15",
+   "title": "[Gluon] Expose TMA atomic ops (#10040)",
+   "pr": 10040,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "23f4e522de3827cd9959be754b48b7752d4cd76a",
+   "date": "2026-04-17",
+   "title": "[gluon][examples] MoE bmm1 in Gluon (#10047)",
+   "pr": 10047,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ec35f3dea54b370b7687358d0f3882f51895c482",
+   "date": "2026-04-20",
+   "title": "[Gluon] Rename async_copy_... -> async_{load,store} (#10083)",
+   "pr": 10083,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "06179e48e9cd5812798ee6650a5c12ac050e333b",
+   "date": "2026-04-22",
+   "title": "[Docs] Add gluon to rendered docs (#10101)",
+   "pr": 10101,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4b3185e36aa237efe5d74b994fb970f49840bd57",
+   "date": "2026-04-22",
+   "title": "[Gluon] Fix auto layout for split op (#9865)",
+   "pr": 9865,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bd476dfd8d51a27966028b0a2b2365f687548bc7",
+   "date": "2026-04-30",
+   "title": "[Gluon for AMD] unwrap constexpr None in buffer_load/buffer_store/_ve… (#10179)",
+   "pr": 10179,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c394e527ac74e9b115cd2331102df4b947242c85",
+   "date": "2026-04-30",
+   "title": "[GLUON] `shared_atomic_add` implementation (#10100)",
+   "pr": 10100,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2bcd1059393773ddee7d9e76695a3f3606f23ee3",
+   "date": "2026-05-04",
+   "title": "[Gluon] Unwrap constexpr bool in dot_scaled and associative_scan (#10219)",
+   "pr": 10219,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "71b8683863e0297270523a0da9b736f560994907",
+   "date": "2026-05-05",
+   "title": "[GLUON] Generalize `local_atomic_scatter_add` to `local_atomic_scatter_rmw` (#10183)",
+   "pr": 10183,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "12bbea085b5e1e7b88fd324c02033af40af16129",
+   "date": "2026-05-14",
+   "title": "[GLUON] Support broadcasting of shared scatter operations and unify operand checks (#10293)",
+   "pr": 10293,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0bdab22f0ff751016fb5c3ff92a9867d1fb69483",
+   "date": "2026-05-19",
+   "title": "Allow Gluon local_store with mismatched CGA layout (#10296)",
+   "pr": 10296,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "a7512c94399088d66b7a529d97e4d33af48aed80",
+   "date": "2026-05-27",
+   "title": "[AMD] Fix layoutToGluon() handling of PaddedSharedEncodingAttr's CGA-layout (#10392)",
+   "pr": 10392,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "af1bca565164a7f5832ff2ac34c87130904917d1",
+   "date": "2026-05-29",
+   "title": "[Gluon] Add support for nv local_store_async (#10357)",
+   "pr": 10357,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fe4e033a169ae9cae39b3a0dc91f12b59700bb65",
+   "date": "2026-06-02",
+   "title": "[AMD][GLUON] Lower local_atomic_scatter_rmw (#10348)",
+   "pr": 10348,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a94ed3a497d72681e4667b1919d5855aa359cc8f",
+   "date": "2026-06-12",
+   "title": "[AMD][GLUON] Expose amdg.extract_slice (#10557)",
+   "pr": 10557,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "e2fdd9c755b0c1fc94c34ba7b1b50333556e7d41",
+   "date": "2026-06-16",
+   "title": "[Gluon] Fix SharedLinearLayout.shape (#10633)",
+   "pr": 10633,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "Gluon",
+  "IR 定义",
+  "NVIDIA 后端",
+  "编译 pass"
+ ],
+ "areas": [
+  "GLUON",
+  "AMD",
+  "DIALECT",
+  "BC BREAKING",
+  "BACKEND",
+  "EXAMPLES"
+ ],
+ "paths": [
+  "python/triton/experimental/gluon",
+  "python/test/gluon",
+  "python/tutorials/gluon",
+  "python/src",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "docs/gluon/api",
+  "python/examples/gluon",
+  "test/TritonGPU"
+ ],
+ "confidence": 0.89,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "9d7082aeef91",
+  "analyzed_at": "2026-12-09T18:10:12Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

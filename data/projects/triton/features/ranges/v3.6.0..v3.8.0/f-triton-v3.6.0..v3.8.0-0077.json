@@ -1,0 +1,207 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0077",
+ "project": "triton",
+ "name": "前端编译时间优化",
+ "definition": "降低 JIT 编译期的 Python 开销：去掉局部作用域深拷贝、builtin signature 预计算、tuple 类型惰性命名、位置信息构建简化等。仅含前端编译开销改动；不包含运行时代码改动。",
+ "what": "通过去掉 JIT 编译期的一系列 Python 开销（闭包变量手取、撤销作用域深拷贝、builtin signature 预计算、tuple 类型惰性命名、位置信息构建简化、find_paths_if 重构），降低前端编译时间。",
+ "steps": [
+  "在 runtime/jit.py 中用手动遍历 __closure__/co_freevars 替代 inspect.getclosurevars（#8831）",
+  "撤销 code_generator.py 中进入新作用域时的 lscope/local_defs 深拷贝，改回浅拷贝（#8832）",
+  "移除过时的 catch_warnings 块并简化位置信息构建（#8845），该改动被回退（#8879）后又重新落地并改进（#8881）",
+  "把 tuple_type.name 改为 cached_property 惰性计算（#8844）",
+  "用 apply_with_path 替代 find_paths_if 的重复调用，并把名字修饰统一到 ty.mangle() 路径（#8846）",
+  "为 builtin 函数预计算 inspect.signature，code_generator 改用 Signature.bind（#8843）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "这批改动直接修改了被 Ascend patch 覆盖的 code_generator.py、core.py、jit.py 和 _utils.py（删除 _clone_scope/_clone_triton_value、重写 find_paths_if/新增 apply_with_path、builtin 改用缓存的 signature），昇腾的 tla/cann code_generator 还复用了 set_loc/last_loc 等位置信息逻辑，patch 必须同步 rebase 并验证行为一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游改动的四个文件都在 triton-ascend-3.6.0.patch 的修改范围内，patch 上下文失效需要 rebase；同时 builtin 包装改为预计算 signature 并用 Signature.bind 取参、find_paths_if 内部重构，昇腾 language 扩展（cann/tla 的 builtin 与 code_generator）依赖这些公共逻辑，需验证",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language/tla/code_generator.py",
+   "third_party/ascend/language/cann/extension/code_generator.py",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton._utils.find_paths_if / apply_with_path",
+   "triton.language.core.builtin（signature 预计算）",
+   "code_generator.py 位置信息设置逻辑（set_loc/last_loc）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线为 3.6.0，升级到含这批改动的版本时 patch 需整体 rebase",
+  "patch_hits": [
+   {
+    "path": "python/triton/_utils.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "code_generator.py、core.py、jit.py、_utils.py 均被 patch 修改，按 #8831/#8832/#8844/#8846/#8843/#8881 的最终状态重做 patch hunks"
+   },
+   {
+    "title": "同步昇腾 language 扩展的 code generator",
+    "files": [
+     "third_party/ascend/language/tla/code_generator.py",
+     "third_party/ascend/language/cann/extension/code_generator.py"
+    ],
+    "detail": "确认昇腾自己的 code generator 是否复制了被删除的 _clone_scope 深拷贝逻辑或基于 inspect.getcallargs 的 builtin 调用路径，按上游改为缓存的 signature + Signature.bind；检查 set_loc/last_loc 位置信息保存恢复逻辑与新实现一致"
+   },
+   {
+    "title": "验证编译复用与名字修饰",
+    "files": [
+     "third_party/ascend/backend/reuse/dispatch.py",
+     "third_party/ascend/backend/dtype_guard.py"
+    ],
+    "detail": "#8846 重构了 find_paths_if 并新增 apply_with_path，constexpr.mangle 改为优先调用 value.mangle()，检查昇腾 reuse/dtype_guard 中对 find_paths_if 及 mangle 结果（缓存 key）的依赖是否仍正确"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/ 下的 pytest_ut 与 reuse_ut",
+   "tutorials/01~10 全量跑通并比对输出",
+   "对比升级前后 JIT 编译时间与缓存 key 稳定性"
+  ],
+  "risks": [
+   "mangle 路径变化导致编译缓存 key 变化，旧缓存失效",
+   "昇腾 tla/cann code generator 若复制了旧的作用域深拷贝或 getcallargs 逻辑，行为可能与上游不一致",
+   "位置信息构建方式变化影响报错行号与 debug_line_rewriter 的源码映射"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-25",
+ "last_seen": "2025-12-02",
+ "commits": [
+  {
+   "sha": "03a03212278d5a3f635a2e0f0180c760536de2a7",
+   "date": "2025-11-25",
+   "title": "[Frontend] Avoid `inspect.getclosurevars` (#8831)",
+   "pr": 8831,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9b27dff7a8797c336007fd94a646f724349da4cd",
+   "date": "2025-11-25",
+   "title": "[Frontend] Revert deep copy when entering new scope (#8832)",
+   "pr": 8832,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "116f8358322d680f9abe3e6556a86e160dd6aef4",
+   "date": "2025-12-01",
+   "title": "[Frontend] Remove outdated catch_warnings block (#8845)",
+   "pr": 8845,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "79b73d19e6e017cc08565f51f5ac6ac85d1a31e0",
+   "date": "2025-12-01",
+   "title": "[Frontend] Lazily compute tuple_type.name (#8844)",
+   "pr": 8844,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "25f756fe47ad2c37db42c18d5759bedc4b7af955",
+   "date": "2025-12-02",
+   "title": "Revert \"[Frontend] Remove outdated catch_warnings block\" (#8879)",
+   "pr": 8879,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "454ec9eea6cf6deab971ed66dad45d957c561fe4",
+   "date": "2025-12-02",
+   "title": "[Frontend] Avoid using find_paths_if (#8846)",
+   "pr": 8846,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "7a7f5969b0e595c0ca6b9a7a6ee7d78922cf142e",
+   "date": "2025-12-02",
+   "title": "Reland \"[Frontend] Remove outdated catch_warnings block\" (#8881)",
+   "pr": 8881,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8ea50fa4098642ee0a6afc0b932f83a38e37719a",
+   "date": "2025-12-02",
+   "title": "[Frontend] Pre-compute inspect.signature for builtins (#8843)",
+   "pr": 8843,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "运行时与驱动",
+  "Gluon"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/triton/compiler",
+  "python/triton/language",
+  "python/test/unit/language",
+  "python/triton/runtime",
+  "python/triton/experimental/gluon",
+  "python/test/gluon",
+  "python/triton",
+  "third_party/amd/python/test"
+ ],
+ "confidence": 0.96,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "480c4cefa117",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

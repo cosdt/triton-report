@@ -1,0 +1,194 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0057",
+ "project": "triton",
+ "name": "AxisInfo 分析改进",
+ "definition": "改进 AxisInfo 整除性/连续性分析：有符号常量与移位正确性修复、加减法规则、全局可除性、ReshapeOp 支持、SelectOp 修正及第三方扩展接口。包含 AxisInfo 及其消费者；不包含前端改动。",
+ "what": "系统改进 AxisInfo 整除性/连续性分析的正确性与能力（加减法/reshape/select/全局可除性规则、移位与有符号常量修复），并把 AxisInfoAnalysis 暴露为可被第三方后端继承扩展的接口。",
+ "steps": [
+  "修复未访问 operand 的处理并简化 map 填充（#8758、#8800）",
+  "增强加减法整除性推导（#9297）",
+  "新增 ReshapeOp 分析（#9670）",
+  "把 AxisInfoAnalysis 移入头文件、允许第三方后端继承扩展，AMD AxisInfoExt 改为继承实现（#9736）",
+  "canonicalize ptr_to_int->add->int_to_ptr 为 addptr，让 AxisInfo 能跟踪连续性（#9971）",
+  "修复有符号常量与移位正确性（#9613）",
+  "钳制 SelectOp 的 divisibility（#10359）",
+  "引入全局可除性概念并用于 reshape 分析（#10575）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9736 把 AxisInfoAnalysis 从匿名空间移到 AxisInfo.h、删除了原回调机制并改为继承扩展；昇腾 BlockAuto 的 lib/BlockAuto/Analysis.cpp 直接使用 ModuleAxisInfoAnalysis（上下文明确 AxisInfo 接口变化要昇腾跟着改）。另外 #9971 修改了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp 和 TritonOps.td（IntToPtrOp 开启 hasCanonicalizer），patch 需要 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "昇腾 BlockAuto/Analysis.cpp 直接用上游 AxisInfo（ModuleAxisInfoAnalysis、getAxisInfo、getContiguity 等），#9736 改变了类的定义位置与扩展机制；#9971 改了被 patch 修改的 Ops.cpp/TritonOps.td。",
+  "reason": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+   "third_party/ascend/include/BlockAuto/",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "AxisInfoAnalysis（移入 AxisInfo.h，loadDefaultAnalysis，删除原回调机制）",
+   "ModuleAxisInfoAnalysis（构造与扩展方式变化）",
+   "triton::IntToPtrOp canonicalization（Ops.cpp / TritonOps.td 被 patch 修改）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，#9736 为破坏性变更；若昇腾此前通过被删除的回调机制注入自定义 AxisInfo 逻辑（如 AxisInfoAnalysisExt 类似物），需改为继承。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "适配 AxisInfoAnalysis 接口重排",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+     "third_party/ascend/include/BlockAuto/"
+    ],
+    "detail": "合入 #9736 后检查 BlockAuto 对 ModuleAxisInfoAnalysis 的使用方式，若用了被删除的回调机制则改为继承 AxisInfoAnalysis 注入 visitor；同时确认 #8758/#9297/#9613/#10359/#10575 的行为变化（如未访问 operand 跳过、全局可除性、负常量处理）下 BlockAuto 的连续性/整除性结论仍正确。"
+   },
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "#9971 在 Ops.cpp 新增 IntToPtrOp 的 canonicalization 模式并改 TritonOps.td，与 patch 对 Ops.cpp 的修改可能冲突，需要 rebase 并确认昇腾 ttir 阶段的 canonicalize（make_ttir 跑 cse/canonicalize 等）引入 IntToPtrOp 重写后结果正确。"
+   }
+  ],
+  "tests": [
+   "python tutorials 与 unittest 中使用 block pointer / reshape / select 的用例（test-alignment 对应的昇腾 BlockAuto 单测）",
+   "third_party/ascend/unittest/Analysis/、BlockBatching 相关测试",
+   "TritonToLinalg/BlockPtrAnalysis 相关 lit 测试，验证 int_to_ptr canonicalize 后向量化正确"
+  ],
+  "risks": [
+   "AxisInfo 规则变保守或变乐观都会影响 BlockAuto 的切块/自动 blockify 决策，需回归性能与正确性",
+   "IntToPtrOp canonicalization 改变 ttir 形态，昇腾 BlockPtrAnalysis/PtrAnalysis 对 ptr_to_int/int_to_ptr 模式的匹配可能失效"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-20",
+ "last_seen": "2026-06-11",
+ "commits": [
+  {
+   "sha": "31281bcdd769d79519887cd6ba31570e1e2f6ee2",
+   "date": "2025-11-20",
+   "title": "[Reland] Fix handling of unvisited operands in AxisInfoAnalysis (#8758)",
+   "pr": 8758,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "046ab0e218d83388855368242b421dfd802a1141",
+   "date": "2025-11-21",
+   "title": "[NFC] Simplify populating axisinfo map (#8800)",
+   "pr": 8800,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c0491b2d0289de66e64189e61a3de40dd99c1e0e",
+   "date": "2026-01-25",
+   "title": "[ANALYSIS] Enhance divisibility handling in AxisInfo for addition and subtraction operations (#9297)",
+   "pr": 9297,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "68442694b853d825abe6370c227cee92cbccc4d0",
+   "date": "2026-03-09",
+   "title": "[AxisInfo] Add ReshapeOp (#9670)",
+   "pr": 9670,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "58ea7461713f4c84744b6c038df81f6dcf512071",
+   "date": "2026-03-20",
+   "title": "Allow third party backends to extend AxisInfoAnalysis (#9736)",
+   "pr": 9736,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "89d154dea73122786bfdf6e268c03ec1759e8792",
+   "date": "2026-04-10",
+   "title": "[Canonicalize] Transform ptr_to_int->add->int_to_ptr to addptr (#9971)",
+   "pr": 9971,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "243c16a2ef74ddbea453df60adfd194f23a89aed",
+   "date": "2026-04-25",
+   "title": "Fix AxisInfo correctness: signed constants, unknown shift, and shift UB (#9613)",
+   "pr": 9613,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fb2ee67d721273d208ddb32ede557e4dd1b350b9",
+   "date": "2026-05-27",
+   "title": "[Analysis] Clamp SelectOp divisibility when condConstancy reduces output contiguity (#10359)",
+   "pr": 10359,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1859e68dbbfa746c31adc44ddd399975bc03c91b",
+   "date": "2026-06-11",
+   "title": "[AxisAnalysis] Use global divisibility in AxisAnalysis (#10575)",
+   "pr": 10575,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "IR 定义",
+  "Gluon"
+ ],
+ "areas": [
+  "ANALYSIS",
+  "RELAND",
+  "NFC",
+  "AXISINFO",
+  "CANONICALIZE",
+  "AXISANALYSIS"
+ ],
+ "paths": [
+  "lib/Analysis",
+  "test/Analysis",
+  "include/triton/Analysis",
+  "third_party/amd/include/Analysis",
+  "third_party/amd/lib/Analysis",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Gluon/Transforms",
+  "lib/Dialect/Triton/IR"
+ ],
+ "confidence": 0.96,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "295716cce866",
+  "analyzed_at": "2026-12-09T18:13:12Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

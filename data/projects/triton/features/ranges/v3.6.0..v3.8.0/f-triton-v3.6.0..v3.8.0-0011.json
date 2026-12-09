@@ -1,0 +1,220 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0011",
+ "project": "triton",
+ "name": "constexpr 处理统一与增强",
+ "definition": "统一前端 constexpr 处理：解包移到 core.py 层、支持裸注解表达式、修复 tuple constexpr 与标注赋值。包含 code_generator/jit/semantic 的 constexpr 改动；不包含 aggregate 专属处理。",
+ "what": "统一并增强前端 constexpr 处理：支持 jit 函数返回 constexpr、保留 namedtuple、裸注解表达式、tuple constexpr 参数与标注赋值修复，并把 constexpr 解包统一移到 core.py 层。",
+ "steps": [
+  "让 jit 函数可以返回 constexpr：推迟返回类型判定，重构并导出 to_tensor / 新增 to_tensor_type（#8785）",
+  "让 constexpr 函数返回的 namedtuple 保持原类型，_utils 新增 _tuple_create 供 core 与 interpreter 复用（#8876）",
+  "修复 JIT 中给 constexpr 参数设置属性时把编译期值当作属性的问题（#9053）",
+  "把 constexpr 解包统一移到 core.py 层（dot 的 lhs_format/rhs_format/fast_math/out_dtype/k_pack 等），简化 semantic（#10227）",
+  "支持裸注解表达式（pending_annotations、visit_NamedExpr、ast.Tuple 目标）（#10322）",
+  "修复向 constexpr 参数传 tuple 及标注赋值的 constexpr 包装（normalize_value / constexpr_type，jit.py 的 local_names 递归收集）（#10451）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动落在 code_generator.py、core.py、semantic.py、jit.py、_utils.py、interpreter.py、language/__init__.py，全部被 triton-ascend-3.6.0.patch 直接修改；且昇腾的 cann/tla code_generator 继承上游 code_generator，大量调用 _unwrap_if_constexpr、to_tensor、visit_Assign、ret_type 等被改动的符号，constexpr 返回类型与参数包装的默认行为也变了。",
+ "impact": {
+  "level": "medium",
+  "rationale": "昇腾 patch 直接修改了这批改动的 7 个上游文件（code_generator.py、core.py、semantic.py、jit.py、_utils.py、interpreter.py、language/__init__.py），需要 rebase；同时 visit_Assign/visit_NamedExpr/返回类型判定/normalize_value 等行为变化会影响昇腾 language 扩展（cann/tla 的 code_generator 和 extension）中的 constexpr 处理路径。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/language/cann",
+   "third_party/ascend/language/tla",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "code_generator.py 的 visit_Assign / visit_NamedExpr / 返回类型判定（decide_return_type、handle_returns、normalize_value、constexpr_type）",
+   "core.py 的 _unwrap_if_constexpr / to_tensor / to_tensor_type / dot 的 constexpr 参数解包",
+   "jit.py 的 specialization constexpr attr 与 local_names 收集",
+   "_utils.py 的 _tuple_create"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "triton-ascend-3.6.0.patch 对 code_generator.py、core.py、semantic.py、jit.py、_utils.py、interpreter.py 均有修改，本次上游改动区间与这些文件高度重叠，rebase 冲突风险大。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/_utils.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase patch 集",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "把 Ascend patch 重新应用到含 #8785/#8876/#9053/#10227/#10322/#10451 的上游 code_generator.py、core.py、semantic.py、jit.py、_utils.py、interpreter.py、language/__init__.py 上，解决 constexpr 解包与返回类型相关区域的冲突。"
+   },
+   {
+    "title": "同步昇腾 language 扩展的 code_generator 与 constexpr 处理",
+    "files": [
+     "third_party/ascend/language/cann/extension/code_generator.py",
+     "third_party/ascend/language/tla/code_generator.py",
+     "third_party/ascend/language/tla/core.py",
+     "third_party/ascend/language/cann/extension/custom_op.py"
+    ],
+    "detail": "核对继承/复用上游 visit_Assign、call_JitFunction、ret_type、_is_triton_value 的路径，确认裸注解表达式（pending_annotations）和 constexpr 返回值在 cann/tla 扩展中行为一致；dot 的 lhs_format/rhs_format/fast_math/out_dtype/k_pack 已在 core 层解包，tla/cube.py 中的对应调用可去除重复 _unwrap_if_constexpr。"
+   },
+   {
+    "title": "验证 jit/driver 层 constexpr 参数与属性",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/dtype_guard.py",
+     "third_party/ascend/backend/reuse/dsl/source.py"
+    ],
+    "detail": "确认 specialization 中 constexpr 参数 attr 置空后，昇腾 make_ttir、dtype_guard、reuse 的 dsl 解析（依赖 local_names 收集变化）对 tuple constexpr 参数与嵌套 list 目标的行为正确。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language 下 constexpr 相关测试（返回 constexpr、tuple constexpr 参数、裸注解表达式）在昇腾后端运行",
+   "third_party/ascend/unittest/pytest_ut 与 tla_ut 中涉及 constexpr 参数和注解的用例",
+   "third_party/ascend/tutorials 中 07-extern-functions.py、04-low-memory-dropout.py 等使用 constexpr 的示例回归",
+   "reuse_ut / dtype_guard 相关：tuple constexpr 参数的编译复用与守卫"
+  ],
+  "risks": [
+   "patch rebase 冲突集中在 code_generator.py / core.py，解决不当会破坏昇腾对 constexpr 的自定义处理",
+   "jit 返回 constexpr 后，昇腾 runtime 的 dsl_analysis / autoparser 若假设返回值一定是 tensor 会出错",
+   "interpreter.py 改动影响昇腾 ascend_interpreter.py 对 namedtuple constexpr 的处理"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-25",
+ "last_seen": "2026-06-09",
+ "commits": [
+  {
+   "sha": "8e083aa07366f576c3ca9ab51b2239874195b1ad",
+   "date": "2025-11-25",
+   "title": "[Frontend] Support returning constexpr from jit functions (#8785)",
+   "pr": 8785,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "dbfbc1e1e6cca56eeaa853050b7962e7445f0a82",
+   "date": "2025-12-04",
+   "title": "Preserve named tuples in constexpr_functions (#8876)",
+   "pr": 8876,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0fdf6c9a3aaee01ec8f57c1b645a3cfc8d868cf7",
+   "date": "2026-01-02",
+   "title": "[Frontend] Fix setting attr on constexpr argument (#9053)",
+   "pr": 9053,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "321275f3296cf0b0343e46f032f446490b2d4229",
+   "date": "2026-05-05",
+   "title": "[Frontend] Unwrap constexpr before semantic (#10227)",
+   "pr": 10227,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e7c1b664cc2ef9096685ac0246b5542c855a36de",
+   "date": "2026-05-15",
+   "title": "[Frontend] Support bare annotation expressions (#10322)",
+   "pr": 10322,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1c29c70d52e149e9e2a8e71fb863ba7febe69074",
+   "date": "2026-06-09",
+   "title": "[FRONTEND] Fix passing tuples to constexpr kernel arguments (#10451)",
+   "pr": 10451,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "运行时与驱动",
+  "Gluon"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/test/unit/language",
+  "python/triton/experimental/gluon",
+  "python/triton/language",
+  "python/triton/compiler",
+  "python/triton/runtime",
+  "python/triton_kernels/triton_kernels/matmul_details",
+  "python/src",
+  "python/triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "c0e4bbe19410",
+  "analyzed_at": "2026-12-09T18:10:33Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

@@ -1,0 +1,97 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0074",
+ "project": "triton",
+ "name": "TRITON_DEFAULT_BACKEND 环境变量",
+ "definition": "新增 TRITON_DEFAULT_BACKEND 环境变量，允许多后端驱动同时激活时选择默认后端。",
+ "what": "新增 TRITON_DEFAULT_BACKEND 环境变量，让多个后端驱动同时激活时可以选择 driver.active 用哪个后端，而不是报错。",
+ "steps": [
+  "在 driver.active 中加入 TRITON_DEFAULT_BACKEND 的读取与选择逻辑，并更新 README 说明（#9144）。"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动落在 python/triton/runtime/driver.py，昇腾 backend/driver.py 里有对上游 is_active 的调用，且 jit.py/autotuner.py 等 runtime 文件被 Ascend patch 直接修改；昇腾 driver 的激活/选择逻辑要与新默认行为（多驱动激活不再报错而按环境变量选择）同步验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "driver.active 的选择逻辑变了，昇腾有自己的驱动注册（backend_register.py / driver.py），多后端共存场景下要保证 TRITON_DEFAULT_BACKEND=ascend 能正确选中昇腾驱动，并同步 patch 冲突。",
+  "reason": "behavior",
+  "affected_components": [
+   "third_party/ascend/backend/driver.py",
+   "third_party/ascend/backend/backend_register.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "triton.runtime.driver.active / is_active"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend main 基线为上游 3.6.0，合入时需同步 dev/release patch。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "同步 driver 选择逻辑",
+    "files": [
+     "third_party/ascend/backend/driver.py",
+     "third_party/ascend/backend/backend_register.py"
+    ],
+    "detail": "确认昇腾驱动的 is_active 与后端名（ascend）在 TRITON_DEFAULT_BACKEND 下能被 driver.active 正确选中；若昇腾 driver.py 复制了上游 active 逻辑，同步合入该环境变量分支。"
+   },
+   {
+    "title": "验证与文档",
+    "files": [
+     "third_party/ascend/backend/knobs.py"
+    ],
+    "detail": "在昇腾 CI/教程环境验证 TRITON_DEFAULT_BACKEND=ascend 的行为，必要时在昇腾文档中说明。"
+   }
+  ],
+  "tests": [
+   "在同时存在 nvidia 与 ascend 驱动的机器上，设置/不设置 TRITON_DEFAULT_BACKEND 验证 driver.active 选择",
+   "运行 third_party/ascend/tutorials 的 01-vector-add.py 做冒烟验证"
+  ],
+  "risks": [
+   "昇腾 driver 未注册可被环境变量匹配的后端名，导致选择失败",
+   "patch rebase 时 runtime 相关 patch 与 driver.py 改动冲突"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-01-07",
+ "last_seen": "2026-01-07",
+ "commits": [
+  {
+   "sha": "0dbdf4749c70767070f8d8eabb6cb9b21e704d0d",
+   "date": "2026-01-07",
+   "title": "Control `driver.active` with `TRITON_DEFAULT_BACKEND` (#9144)",
+   "pr": 9144,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动",
+  "构建与 CI"
+ ],
+ "areas": [],
+ "paths": [
+  "",
+  "python/triton/runtime"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "041a64f1c141",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

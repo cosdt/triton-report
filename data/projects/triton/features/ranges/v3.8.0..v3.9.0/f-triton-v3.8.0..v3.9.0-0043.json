@@ -3,35 +3,36 @@
  "project": "triton",
  "name": "解释器与 GPU 语义对齐",
  "definition": "让解释器行为与编译版一致：int1 回绕、整数归约/直方图溢出回绕与 bin 边界、原生 FMA、umulhi、位取反、tf32 舍入、while 条件求值、atomic_load/store 参数修复。只含解释器改动。",
- "what": "让 TRITON_INTERPRET=1 解释器在 int1 回绕、整数归约/直方图溢出、FMA、umulhi、位取反、tf32 舍入、while 条件、atomic_load/store 等行为上与编译版一致。",
+ "what": "让 TRITON_INTERPRET=1 的解释器在整数回绕、归约/直方图溢出、FMA、umulhi、位取反、tf32 舍入、while 条件求值和 atomic_load/store 等语义上与 GPU 编译版保持一致。",
  "steps": [
-  "修复 int1 加减按 mod 2 回绕（#10923）",
-  "修复直方图把等于 num_bins 的值计入最后一个 bin（#11194）",
-  "修复 umulhi 有符号操作数与无符号位取反（#11390、#11210）",
-  "修复 while 循环中 tl.condition 未被求值（#11403）",
-  "修复 tl.fma 双重舍入，随后改为 interpreter.cc 原生 FMA（#11424、#11641）",
-  "修复 tl.sum 整数溢出抛 OverflowError、atomic_load/store 参数数量不匹配、descriptor load 遵循 round_f32_to_tf32（#11531、#11676、#11751）"
+  "修复解释器 int1 加减法按 mod 2 回绕，与 GPU 一致（#10923）",
+  "修复直方图把等于 num_bins 的值计入最后一个 bin 的边界错误（#11194）",
+  "修复有符号操作数的 umulhi 计算和无符号整数位取反的处理（#11390、#11210）",
+  "修复 while 循环中 tl.condition 未被求值的问题（#11403）",
+  "修复 tl.fma 双重舍入，先用 Fraction 精确模拟（#11424），随后在 interpreter.cc 中实现原生 float32/float64 FMA 并替换 Fraction 实现（#11641）",
+  "修复整数归约溢出抛 OverflowError，改为回绕（#11531）",
+  "修复 create_atomic_load/create_atomic_store 参数数量不匹配导致的 TypeError（#11676）",
+  "让解释器在 host TensorDescriptor 加载时遵循 round_f32_to_tf32 做 tf32 舍入（#11751）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "这批 PR 几乎全部改 python/triton/runtime/interpreter.py，该文件被 triton-ascend-3.6.0.patch 直接修改，且昇腾的 backend/ascend_interpreter.py 基于上游解释器扩展；#11641 还在 interpreter.cc 新增 fma_array/fma_fp32/fma_fp64，昇腾解释器若同步需有对应行为。主要是 rebase patch。",
+ "verdict_reason": "10 个 PR 的核心改动都落在 python/triton/runtime/interpreter.py（被 triton-ascend-3.6.0.patch 直接修改）和 interpreter.cc（昇腾 C++ 绑定建在其上的 python/src 绑定层）；昇腾的 backend/ascend_interpreter.py 继承上游 InterpreterBuilder/TensorHandle 并使用 _interpreter 模块，patch 需要 rebase 并验证昇腾解释器与上游行为一致。",
  "impact": {
   "level": "medium",
-  "rationale": "上游 interpreter.py 被 10 个 PR 连续修改，而 Ascend patch 直接改了该文件，合入时必然冲突需 rebase；同时确认 ascend_interpreter.py 中继承/复用的 binary_op、umulhi、invert、reduce、create_masked_load/store 调用等路径在新实现下仍正确。",
+  "rationale": "interpreter.py 被 Ascend patch 直接修改，本特性大量改动该文件的 binary_op、histogram、umulhi、reduce、fma、create_atomic_load/store、create_descriptor_load 等实现，需 rebase patch；同时 interpreter.cc 新增 fma_array 绑定，昇腾 ascend_interpreter.py 子类依赖这些上游接口，需验证对齐。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/backend/ascend_interpreter.py"
   ],
   "upstream_interfaces": [
-   "InterpreterBuilder.binary_op / umulhi / invert / to_tensor / create_atomic_load / create_atomic_store",
-   "_interpreter.fma_fp32 / fma_fp64"
+   "triton/runtime/interpreter.py（InterpreterBuilder.binary_op、ReduceScanOpInterface、create_atomic_load/store、create_descriptor_load、TensorDescHandle）",
+   "triton._C.libtriton interpreter 绑定（interpreter.cc 的 fma_array / fma_fp32 / fma_fp64）"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾基线为上游 3.6.0，合入 3.9.0 时 interpreter.py 上累积的 patch 改动需逐个重放。",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，合入 3.9.0 时本特性与 patch 对 interpreter.py 的改动（如 Ascend 自定义 dtype/semantic 扩展）可能在同一函数上冲突。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/interpreter.py",
@@ -42,30 +43,40 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase interpreter.py 的 Ascend patch",
+    "title": "rebase triton-ascend-3.6.0.patch 到包含本特性的 interpreter.py",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/runtime/interpreter.py"
     ],
-    "detail": "把 patch 中针对 interpreter.py 的改动重放到包含本批 10 个 PR 的新版本上，保持 Ascend 解释器扩展不变。"
+    "detail": "逐 hunk 核对 patch 在 interpreter.py 上的改动与本特性的 binary_op/reduce/fma/atomic 改动是否冲突，重新生成 patch。"
    },
    {
-    "title": "核对 ascend_interpreter.py 对上游实现的依赖",
+    "title": "验证 ascend_interpreter.py 与上游新语义一致",
     "files": [
      "third_party/ascend/backend/ascend_interpreter.py"
     ],
-    "detail": "检查其复用的 binary_op（int1 回绕）、TensorHandle、reduce/create_masked_load/store 调用点是否与新上游实现一致；若 ascend 解释器走 numpy 路径，决定是否接入 _interpreter.fma_fp32/fma_fp64（interpreter.cc 新增）或保留旧模拟。"
+    "detail": "该文件继承上游 InterpreterBuilder/TensorHandle，检查其覆写的方法是否仍与上游一致（int1 回绕、整数归约回绕、umulhi、位取反、fma、atomic_load/store 参数、tf32 舍入），必要时同步修正。"
+   },
+   {
+    "title": "同步运行解释器相关单测",
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/",
+     "python/test/unit/language/test_core.py"
+    ],
+    "detail": "在昇腾上跑 TRITON_INTERPRET=1 的 int1_bin_op_wraparound、test_math_fma_op、test_umulhi、test_atomic_load_store、reduce 溢出等用例，确认行为与 GPU 一致。"
    }
   ],
   "tests": [
-   "TRITON_INTERPRET=1 跑上游 test_core.py 的 int1/histogram/umulhi/invert/fma/sum/atomic_load_store 新增用例",
-   "跑昇腾自己的 interpreter 相关单元测试（unittest/pytest_ut 中涉及 ascend_interpreter 的部分）"
+   "TRITON_INTERPRET=1 下跑 test_core.py 中 int1_bin_op_wraparound、test_math_fma_op、test_umulhi、histogram、atomic_load_store、整数 reduce 溢出用例",
+   "third_party/ascend/unittest/pytest_ut 中解释器相关测试"
   ],
   "risks": [
-   "interpreter.cc 新增 FMA 是 C++ 绑定改动，昇腾若不合入会导致解释器与设备端 fma 结果在昇腾上不一致",
-   "patch 重放遗漏会造成解释器在昇腾上行为回归"
+   "patch 与本特性在同一函数上冲突导致 rebase 后行为偏差",
+   "ascend_interpreter.py 覆写的方法未同步上游修复，导致 TRITON_INTERPRET=1 结果与设备端不一致",
+   "fma 绑定迁移到 interpreter.cc 后，若昇腾构建未包含新的绑定层会导致 fma_fp32/fma_fp64 缺失"
   ]
  },
  "range": {
@@ -174,13 +185,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "95cb61b8bbb3",
-  "analyzed_at": "2026-12-08T09:18:01Z",
+  "analyzed_at": "2026-12-09T17:45:12Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

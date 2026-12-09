@@ -1,0 +1,130 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0066",
+ "project": "triton",
+ "name": "OptimizeDescriptorEncoding pass",
+ "definition": "引入统一处理 tensor descriptor shared memory encoding 分配的 OptimizeDescriptorEncoding pass：AMD 先落地，公共逻辑重构供复用，并修复多个 descriptor lowering 问题。包含该 pass 的两端落地；不包含 swizzle-0 TMA+MMA 改动。",
+ "what": "引入统一处理 tensor descriptor shared memory encoding 分配的 OptimizeDescriptorEncoding pass：先把通用逻辑从 NVIDIA 后端重构到公共路径，再在 AMD 后端落地并顺带修复多个 descriptor lowering 问题。",
+ "steps": [
+  "修复 AMD 侧 MakeTensorDescOp lowering 时 findEncodingFromUsers 的崩溃，新增 collectUsers 跨块递归收集使用（#9585）",
+  "把 NVIDIA 后端 OptimizeDescriptorEncoding 的通用逻辑重构到 TritonGPU 公共路径，抽出 AssignDescriptorMemoryLayouts 基类，NVIDIA 改为子类实现（NFC）（#9709）",
+  "为 AMD 后端新增 TritonAMDGPUOptimizeDescriptorEncoding pass，复用公共基类，并迁移/简化旧的编码推断逻辑，修复 rank-reducing descriptor load、kernel 参数传递等问题（#9792）",
+  "为基类 AssignDescriptorMemoryLayouts 补上虚析构函数，修复通过基类指针删除派生类的未定义行为（#9954）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动本体落在 TritonGPU / TritonNvidiaGPU 的 pass 和 AMD lowering 里，昇腾没有 ttgir 阶段用不到；但成员 PR 触及的 bin/RegisterTritonDialects.h 被 triton-ascend-3.6.0.patch 直接修改以注册 Ascend dialect，合入时需要 rebase 该 patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "昇腾不运行 OptimizeDescriptorEncoding 及相关 NVIDIA/AMD pass，diff 里的符号（AssignDescriptorMemoryLayouts、getFallbackSharedEncoding 等）在昇腾代码中没有调用点；唯一的适配点是 bin/RegisterTritonDialects.h 的 patch 冲突风险。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "RegisterTritonDialects.h 因新增 pass / dialect 注册项变动，昇腾 patch 需要重新应用，不改逻辑。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新的 RegisterTritonDialects.h",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "bin/RegisterTritonDialects.h"
+    ],
+    "detail": "上游为 AMD 新增 pass 并调整注册项后，把注册 Ascend dialect 的 patch 重新应用到新版本文件上，确认 Ascend pass 与 dialect 注册不丢。"
+   }
+  ],
+  "tests": [
+   "重新构建 triton-opt / libtriton，确认 Ascend dialect 注册正常",
+   "跑 third_party/ascend/tutorials 下的示例和既有 lit / pytest 单测做回归"
+  ],
+  "risks": [
+   "patch 应用位置漂移导致注册遗漏，表现为 Ascend pass 不可用；重跑既有测试即可覆盖"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-05",
+ "last_seen": "2026-04-08",
+ "commits": [
+  {
+   "sha": "4b986a06e0fdb35e9745262c32714135068466b7",
+   "date": "2026-03-05",
+   "title": "[AMD] Fixed MakeTensorDescOp findEncodingFromUsers crash  (#9585)",
+   "pr": 9585,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "d48908a787293619bb2fe9aab52c696987104421",
+   "date": "2026-03-20",
+   "title": "[Backend] Refactor OptimizeDescriptorEncoding to common path (#9709)",
+   "pr": 9709,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f50c8df8e4c78e237099966b96c752f024833447",
+   "date": "2026-03-30",
+   "title": "[AMD][Backend] Add OptimizeDescriptorEncoding pass for AMDGPU (#9792)",
+   "pr": 9792,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "43badaac0b96e01d2b2f47ab1ba835dbaca5b8fe",
+   "date": "2026-04-08",
+   "title": "Fix missing virtual destructor for base class for AMDGPUAssignDescriptorMemoryLayouts (#9954)",
+   "pr": 9954,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "编译 pass",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "AMD",
+  "BACKEND"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Dialect/TritonGPU/Transforms",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "test/TritonGPU/amd",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "bin"
+ ],
+ "confidence": 0.92,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "a2ae6ebcbd4f",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

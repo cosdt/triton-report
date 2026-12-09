@@ -3,24 +3,24 @@
  "project": "triton",
  "name": "归约 lowering 优化",
  "definition": "优化 reduction 的 lowering：小归约也发 redux.sync、64 位整数归约拆为多条 32 位 redux、三元 min/max 归约树、fabs+min/max 融合、combiner 识别简化。只含 reduction 相关公共与后端 lowering。",
- "what": "优化 reduction 的 lowering：小归约也发 redux.sync、64 位整数归约拆为多条 32 位 redux、三元 min/max 归约树、fabs+min/max 融合、combiner 识别简化。",
+ "what": "优化 reduction 的 lowering：NVIDIA 后端对更小的归约也发 redux.sync（含 64 位整数拆 32 位、三元 min/max 树、fabs 融合），并简化公共 reduction combiner 识别与 lowering 代码。",
  "steps": [
-  "放宽 ReduceOp::getSingleCombiner 对可交换 combiner 的反向操作数映射识别（#10734）",
-  "NVIDIA 后端启用 FP32 warp 归约和三元 min/max 归约树（#11299, #11302）",
-  "融合 fabs 与 redux.min/max（#11537）",
-  "64 位整数 min/max、按位、sum 归约改为多条 32 位 redux.sync（#11788, #11813, #11816）",
-  "小于 32 元素的归约也发 redux，扩展 TargetInfo warpReduce 接口（#11823）",
-  "调整 combiner 识别与 arity 查询顺序，修复向量化/layout 重关联，简化 ReduceOpHelper（#11943, #12011, #12013）"
+  "#10734 让 ReduceOp::getSingleCombiner 对可交换 combiner 也接受操作数与块参数反向映射（合入 #10734）",
+  "#11299、#11302 在 NVIDIA TargetInfo 放宽 FP32 warp reduction 并支持三元 min/max 归约树（合入 #11299、#11302）",
+  "#11537 在 CanonicalizeLLVMIR 中把 fabs 与 redux fmax/fmin 融合（合入 #11537）",
+  "#11788、#11813、#11816 在 NVIDIA TargetInfo 把 64 位整数 min/max/位运算/sum 归约拆为多条 32 位 redux.sync（合入 #11788、#11813、#11816）",
+  "#11823 让小于 32 元素的归约也发 redux，扩展 TargetInfoBase::warpReduce 接口并同步 AMD 与 Gluon（合入 #11823）",
+  "#11943、#12011、#12013 在公共 ReduceOp lowering 与 ReduceOpHelper 中简化 combiner 识别、向量化判断与布局重关联（合入 #11943、#12011、#12013）"
  ],
  "one_thing": "是",
  "category": "perf",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#10734 修改了 lib/Dialect/Triton/IR/Ops.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；其余改动都在 NVIDIA/AMD lowering 和 lib/Conversion、lib/Analysis，昇腾用不到。",
+ "verdict_reason": "主体是昇腾用不到的 TritonGPUToLLVM / NVIDIA / AMD 后端 lowering；但 #10734 修改了 lib/Dialect/Triton/IR/Ops.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。getSingleCombiner 的行为放宽（接受反向映射）对昇腾 TritonToGraph 中调用它的规则是兼容的增强。",
  "impact": {
   "level": "medium",
-  "rationale": "仅 Ops.cpp 的 getSingleCombiner 改动与昇腾 patch 冲突；TritonToGraph 的 CoalescAtomicLockRemovalRule.cpp、SelectedBlockScanMatch.cpp 调用 getSingleCombiner，行为放宽对昇腾有利但无需改代码。",
+  "rationale": "Ops.cpp 被 Ascend patch 修改，#10734 改动其 getSingleCombiner 实现后 patch 需要冲突处理与重放；其余 lowering 变化位于昇腾不运行的路径。",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
@@ -30,8 +30,8 @@
   "upstream_interfaces": [
    "ReduceOp::getSingleCombiner"
   ],
-  "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为 3.6.0，该改动在 v3.8..v3.9 区间，需在升级时同步 rebase patch。",
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾 main 基于上游 3.6.0，跟进时整体升级，Ops.cpp 的 patch 冲突在 rebase 时一并处理。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -45,19 +45,28 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch",
+    "title": "rebase Ops.cpp 上的 Ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把对 lib/Dialect/Triton/IR/Ops.cpp 的 patch 重新应用到含 #10734 改动的版本，解决冲突并保持昇腾自定义逻辑。"
+    "detail": "将 patch 中对 lib/Dialect/Triton/IR/Ops.cpp 的改动重放到包含 #10734（getSingleCombiner 反向映射识别）的新版本上，解决可能的上下文冲突。"
+   },
+   {
+    "title": "验证昇腾调用点行为",
+    "files": [
+     "third_party/ascend/lib/TritonToGraph/Rules/CoalescAtomicLockRemovalRule.cpp",
+     "third_party/ascend/lib/TritonToGraph/Rules/SelectedBlockScanMatch.cpp"
+    ],
+    "detail": "确认 TritonToGraph 规则对 getSingleCombiner 新接受的交换 combiner 情形仍正确，不产生误匹配。"
    }
   ],
   "tests": [
-   "跑 third_party/ascend/unittest 中 TritonToGraph 相关 lit/pytest",
-   "跑 reduction 相关教程与 python/test/gpu/test_core.py 昇腾版"
+   "python/test/unit/language 的 reduction 用例在昇腾上跑通",
+   "third_party/ascend/unittest 中 TritonToGraph 相关 lit/pytest",
+   "tutorial 01/02 中含 tl.sum/tl.max 的用例端到端跑通"
   ],
   "risks": [
-   "Ops.cpp 的 patch 与 #10734/#12013 的简化改动在 getSingleCombiner 附近冲突"
+   "getSingleCombiner 对反向映射的 combiner 返回非空，TritonToGraph 规则匹配到此前不匹配的归约模式，若规则假设参数顺序可能误变换"
   ]
  },
  "range": {
@@ -181,13 +190,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "e8190bed49bf",
-  "analyzed_at": "2026-12-08T09:17:29Z",
+  "analyzed_at": "2026-12-09T17:44:32Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

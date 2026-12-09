@@ -3,19 +3,19 @@
  "project": "triton",
  "name": "运行时缓存损坏容错",
  "definition": "让运行时缓存读取时能处理损坏的缓存组文件而不是抛出异常。不包含缓存机制的其他改动。",
- "what": "让运行时读取缓存组文件遇到损坏时不再抛异常，而是当作未命中返回 None。",
+ "what": "让运行时缓存读取损坏的缓存组（grp）文件时返回 None 而不是抛出异常。",
  "steps": [
-  "在 python/triton/runtime/cache.py 中把 grp 文件的 open + json.load 包进 try/except，出错返回 None（#8923）"
+  "#8923 在 python/triton/runtime/cache.py 中把 grp 组文件的 open+json.load 包进 try/except，出错返回 None。"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/runtime/cache.py，该文件被 triton-ascend-3.6.0.patch 直接修改，昇腾需要 rebase patch；昇腾代码没有 grp_filepath/grp_data 的调用点，逻辑本身无需改动。",
+ "verdict_reason": "改动落在 python/triton/runtime/cache.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；改动涉及的 grp_filepath/grp_data 在昇腾代码中没有调用点，逻辑上无需其他适配。",
  "impact": {
   "level": "medium",
-  "rationale": "仅因上游 cache.py 被 Ascend patch 直接修改而需要 rebase patch；引入的 grp_filepath/grp_data 符号在昇腾代码中没有出现，行为变化（损坏缓存返回 None）昇腾合入即生效。",
+  "rationale": "唯一改动的上游文件 cache.py 被 Ascend patch 直接修改，rebase 时要确认 patch 与新增的 try/except 不冲突；昇腾运行时 import triton.runtime.cache，合入后自动获得该容错行为。",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
@@ -36,19 +36,21 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 中对 cache.py 的改动",
+    "title": "rebase triton-ascend patch 到含 #8923 的 cache.py",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/runtime/cache.py"
     ],
-    "detail": "上游在 get_cache_group 读取 grp 文件处新增 try/except，把 patch 中对 cache.py 的 hunk 重新应用到新的上下文上，保持昇腾原有修改不变。"
+    "detail": "把对 cache.py 的昇腾 patch 重新应用到带 try/except 的新版本上，确认 get_cache_group_file 等改动点无冲突，必要时重新生成 patch 文件。"
    }
   ],
   "tests": [
-   "运行 runtime cache 相关的单元测试（unittest/pytest_ut 中 cache 相关用例）",
-   "验证损坏的 ~/.triton/cache 下 grp 文件时编译仍能正常进行"
+   "运行 runtime/cache 相关的 pytest（test_cache、test_autotuner）",
+   "跑 tutorials/01-vector-add.py 与 02-fused-softmax.py 验证缓存读写正常",
+   "验证昇腾 own 的编译复用（backend/reuse）在缓存文件损坏时不抛异常"
   ],
   "risks": [
-   "patch 与新增 try/except 上下文邻近时可能冲突，需人工核对冲突解决后语义未变"
+   "patch 冲突处理不当可能把昇腾在 cache.py 中的定制覆盖掉，需 diff 核对 rebase 结果"
   ]
  },
  "range": {
@@ -81,13 +83,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "4169358e490e",
-  "analyzed_at": "2026-12-08T09:13:53Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

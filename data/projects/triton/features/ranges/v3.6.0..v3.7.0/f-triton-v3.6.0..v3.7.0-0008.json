@@ -3,23 +3,22 @@
  "project": "triton",
  "name": "triton_kernels 算子库演进",
  "definition": "对 triton_kernels 做破坏性重构并持续优化 matmul/reduce/swiglu 等内核：统一 Tensor/Storage/dtype 表示、重写 matmul 与 opt_flags、mxfp/microscaled 的 scale swizzle 与数值修复、persistent matmul 占用率与 FLATTEN_LOOPS 优化、分布式路径与输出映射调整、基准与可选依赖完善（含回退与重新落地）。不包含 AMD 后端本身和 Proton 的改动。",
- "what": "对 triton_kernels 算子库做破坏性重构并持续优化 matmul/reduce/swiglu 等内核（mxfp scale swizzle、persistent matmul 占用率、分布式路径、基准与依赖），其中两次中途回退，重构最终重新落地。",
+ "what": "对 triton_kernels 算子库做破坏性重构并持续优化 matmul/reduce/swiglu 等内核（统一 Tensor/Storage/dtype 表示、mxfp scale swizzle、persistent 占用率与 FLATTEN_LOOPS、分布式与输出映射、基准完善，含回退后重新落地）。",
  "steps": [
-  "修复 matmul 启发式与 persistent 判断，并为 CDNA4 scale layout 增加 padding/unswizzle（#8791、#8813、#8803）",
-  "对 matmul 做破坏性重构：重写 matmul_details 内核与 opt_flags，引入 PrecisionConfig/OptFlags，改 ragged 接口与 matmul API（#8765）",
-  "优化 swiglu 的 exp 计算（后被部分回退并换方式重新落地）（#8801、#8905、#9164）",
-  "为 Blackwell/Hopper 增加 mxfp x scale swizzle（含 ragged 模式），并修复直接输出 mxfp 的 SMEM 与数值问题、num_stages 与 w_scale mask（#8863、#8897、#8917、#8865、#8773、#8967、#8808、#8974、#9029）",
-  "完善基准与分布式路径：AMD roofline 修复、可选依赖、对称内存释放、bench 公共代码抽取、闭包式输出映射、reduce 元数据与性能（#8875、#8895、#8900、#8866、#8999、#9068、#8052）",
-  "把 symm_mem_pool 改为参数传递并修 launch_metadata，随后被回退（#9092、#9155）",
-  "大范围重构统一 Tensor/dtype/Storage 表示，先回退后重新落地，并补后续修正（#9134、#9140、#9186、#9198、#9178、#9208、#9213）",
-  "后续优化与修补：高占用率 persistent matmul、FLATTEN_LOOPS、descriptor 池修复、reduce 的 unpadded batch/global scale/数值稳定性、topk 与断言修正、整型 dtype（#9248、#9279、#9259、#9331、#9320、#9332、#9372、#9350、#9376、#9121、#9187、#9197）"
+  "修复 matmul/persistent 启发式与 scale 布局 padding：合入 #8791、#8813、#8803",
+  "破坏性重构 matmul 接口与 opt_flags（OptFlags、PrecisionConfig、slice_off/slice_size）：合入 #8765",
+  "swiglu 与 mxfp 数值/性能优化：合入 #8801、#8905（部分回退）、#9164、#8865、#8773、#8808、#8967、#8974",
+  "Blackwell/Hopper 上 x scale swizzle 与 TMA 加载：合入 #8863、#8897、#8917、#9029、#9376",
+  "基准、roofline 与分布式路径完善（symm_mem_pool 传参、Closure 输出映射、reduce 元数据）：合入 #8875、#8895、#8900、#8866、#8999、#9068、#9092（后被 #9155 回退）、#9197",
+  "统一 dtype/Tensor/layout/distributed 的大重构：#9134 合入后被 #9140 回退，再由 #9186 重新落地并修正（#9198），另含 #9178（被 #9208 回退）、#9187、#9213、#9121、#8052",
+  "persistent 占用率与 reduce 增强：合入 #9248、#9259、#9279、#9331、#9320、#9332、#9350、#9372"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "与昇腾无关",
- "verdict_reason": "全部成员 PR 都落在 python/triton_kernels 算子库（matmul_details、tensor_details、bench、tests）及其 pyproject/Makefile，昇腾不接入 triton_kernels；diff 中的符号（PrecisionConfig、StridedLayout、symm_mem_pool 等）在昇腾代码中均无调用点，也未触及被 Ascend patch 修改的上游文件。",
+ "verdict_reason": "全部改动都在 python/triton_kernels 算子库内（matmul_details、tensor、bench、tests），昇腾不接入 triton_kernels；diff 中的 precision_config、opt_flags、StridedLayout 等符号在昇腾代码里没有调用点，同名出现的 block_m、float8_e4m3fn 等只是昇腾自己模块里的同名字段。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -410,13 +409,13 @@
  ],
  "confidence": 0.99,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1e0d642a813b",
-  "analyzed_at": "2026-12-08T09:11:23Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

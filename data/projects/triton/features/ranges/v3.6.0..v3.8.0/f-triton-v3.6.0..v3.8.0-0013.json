@@ -1,0 +1,156 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0013",
+ "project": "triton",
+ "name": "AMD warp specialization",
+ "definition": "为 AMD gfx1250 落地 warp specialization：把 ttg.warp_specialize lower 到 LLVM，公共 WS lowering 工具下沉到 TritonGPUToLLVM。包含落地与后续修复；不包含 NVIDIA NVWS pass 改进。",
+ "what": "为 AMD gfx1250 后端落地 warp specialization（把 ttg.warp_specialize lower 到 LLVM），并把 NVIDIA 侧的公共 WS lowering 工具下沉到通用 TritonGPUToLLVM。",
+ "steps": [
+  "抽取公共工具：把 warp specialization lowering 的公共逻辑从 NVIDIA 后端移到 TritonGPUToLLVM，新增 WarpSpecializeUtility，Gluon 的 worker_num_regs 改为可选（#8914）",
+  "为 AMD 暴露工具：新增 getWarpGroupStartWarpId，把 TritonAMDGPUToLLVMTypeConverter 抽到独立头文件（#8968）",
+  "主体落地：新增 TritonAMDGPUConvertWarpSpecializeToLLVM pass 并接入 AMD 流水线，调整相关 op 的 legal 状态与 BarrierOp lowering（#8947）",
+  "修复 gpu::BarrierOp 在 gfx1250 上的 lowering（#9416）",
+  "修复 TensorDescType capture 的 shared memory 大小计算（#9506）",
+  "用 ROCDL op 替换 LLVM intrinsic 调用（NFC，#10439），并在 make_llir 前无条件 reconcile unrealized casts 修复普通 kernel 崩溃（#10666）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "功能主体在 AMD 后端、TritonGPUToLLVM 和 Gluon，昇腾都不用；但 #8947 新增 pass 时改动了 bin/RegisterTritonDialects.h，这个文件被 triton-ascend-3.6.0.patch 直接修改用于注册 Ascend dialect，升级时要 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "WarpSpecializeOp 等 op 的 legality 设置、AllocateWarpGroups、AMD 转换 pass 都在昇腾不运行的 TritonGPUToLLVM 路径上；python/src/passes.cc 只是新增 add_reconcile_unrealized_casts 包装，昇腾不调用；唯一的适配点是 patch 过的 bin/RegisterTritonDialects.h 随新 pass 注册发生变化。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend-3.6.0.patch 在 RegisterTritonDialects.h 中追加 Ascend dialect 注册；#8947 在同文件新增 AMD warp specialize pass 注册，rebase 时通常只是上下文行冲突。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 部分",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游在 RegisterTritonDialects.h 新增 TritonAMDGPUConvertWarpSpecializeToLLVM 的 pass 注册，昇腾 patch 在同处注册 Ascend dialect；重新生成或调整 patch 的上下文行，保持 Ascend dialect 注册不丢失。"
+   }
+  ],
+  "tests": [
+   "重新应用 patch 后构建 triton-opt / libtriton，确认 Ascend dialect 注册生效",
+   "跑 third_party/ascend/tutorials 基本用例和 unittest 中的 lit 测试做冒烟验证"
+  ],
+  "risks": [
+   "patch 上下文冲突导致 Ascend dialect 注册遗漏，构建通过但运行时找不到 dialect/pass"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-08",
+ "last_seen": "2026-06-18",
+ "commits": [
+  {
+   "sha": "ab36c1f2e197fbf6f0053a84e25f81b02144d387",
+   "date": "2025-12-08",
+   "title": "[NFC]: Extract common warp specialization lowering utilities (#8914)",
+   "pr": 8914,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5784490c92dbf1c82dfe163ac0cdbc6aedab8873",
+   "date": "2025-12-11",
+   "title": "[NFC] Prepare utilities for warp specialization lowering on AMD (#8968)",
+   "pr": 8968,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f17159835574e940d944e163ac1c44cc42c7acda",
+   "date": "2025-12-12",
+   "title": "[AMD] Support warp specialization on gfx1250 (#8947)",
+   "pr": 8947,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e2f9c9b77c854a738acb8e30d2f3b58f59f7349b",
+   "date": "2026-02-09",
+   "title": "[AMD] Fix gpu::BarrierOp lowering for gfx1250 (#9416)",
+   "pr": 9416,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "69d5bc288de6cae5dbec7198ce6c89b28257fb3d",
+   "date": "2026-02-20",
+   "title": "[AMD] Fix TensorDescType shared memory size for WS captures (#9506)",
+   "pr": 9506,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "09500db9f0fe66fd176d1f080e2017b37e7e995d",
+   "date": "2026-06-01",
+   "title": "[AMD][NFC] Replaced llvm intrinsic call with ROCDL (#10439)",
+   "pr": 10439,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bb582d653bdb0a6fdb04424722079278cb331f16",
+   "date": "2026-06-18",
+   "title": "[AMD] Reconcile unrealized casts unconditionally before make_llir (#10666)",
+   "pr": 10666,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "编译 pass",
+  "Gluon",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "AMD",
+  "NFC"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
+  "third_party/amd/include/TritonAMDGPUToLLVM",
+  "python/triton/experimental/gluon",
+  "test/Conversion/amd",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "test/Conversion",
+  "third_party/amd/backend"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8a334ab2e440",
+  "analyzed_at": "2026-12-09T18:10:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

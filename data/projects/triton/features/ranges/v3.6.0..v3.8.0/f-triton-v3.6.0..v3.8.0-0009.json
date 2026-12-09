@@ -1,0 +1,196 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0009",
+ "project": "triton",
+ "name": "triton_to_gluon_translator",
+ "definition": "重构并上游 Triton 到 Gluon 的翻译工具：新包结构、kernel 切片与拓扑排序、更多 tl API 翻译、Hopper 与 AMD（gfx1250/CDNA）支持。包含该翻译工具本身；不包含 Gluon 语言本体改动。",
+ "what": "重构并上游 Triton 到 Gluon 的源码翻译工具 triton_to_gluon_translator，逐步补齐 tl API 翻译、import 处理，并加入 Hopper 与 AMD 后端支持。",
+ "steps": [
+  "用新的包结构替换旧翻译器，加入 kernel 切片、稳定拓扑排序等新模块（#9570）",
+  "清理 helper 的 builtin 使用，改用 gluon.constexpr_function，顺带修复 gluon API（#9751）",
+  "上游一批翻译器修复：import 绑定处理、tl.reduce/max/min 翻译支持（#9878）",
+  "添加 AMD（gfx1250/CDNA）后端支持，引入 TranslatorTarget 枚举（#9717）",
+  "继续上游修复：mask 转 tensor、tl_obj_* helper 修复、参数注解重写钩子（#10069）",
+  "添加 Hopper（sm90）支持，按目标拆分 helpers，修改 code_generator.py 支持 tuple 参数 constexpr（#10089）",
+  "修复 stdlib/site-packages 检测与别名导入处理（#10582、#10652）"
+ ],
+ "one_thing": "是",
+ "category": "tooling",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "主要改动在昇腾不接入的 Gluon 翻译工具，但 #10089 修改了 code_generator.py 的参数规范化（tuple 参数递归 constexpr），#9751/#10069 改了 semantic.py 与 core.py，这些文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch 并验证昇腾前端行为。",
+ "impact": {
+  "level": "medium",
+  "rationale": "被 Ascend patch 直接修改的 code_generator.py、core.py、semantic.py 在这个特性中有改动，patch 需要 rebase；其余翻译器代码与昇腾无关。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "code_generator.py 参数规范化（tuple 参数 constexpr）",
+   "semantic.py mask 转tensor/_broadcast_ptr_val_mask",
+   "core.py _unwrap_if_constexpr"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 基于上游 3.6.0，合入 3.6..3.8 区间时需同步 rebase patch。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到含翻译器改动的上游代码",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "code_generator.py、core.py、semantic.py 的补丁与新改动（tuple 参数 constexpr 递归、mask 转 tensor、_broadcast_ptr_val_mask）可能冲突，需要手工合并并重新生成 patch。"
+   },
+   {
+    "title": "验证昇腾前端语义与编译流程不受影响",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/language/cann/extension/semantic.py",
+     "third_party/ascend/backend/op_dtype_config.py"
+    ],
+    "detail": "semantic 中 mask 统一转 tensor、指针形状校验等行为变化会经 triton.language 传到昇腾 kernel 编译，需跑教程与单测确认 store/atomic 行为一致。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language 与 tutorials 下 01~10 示例",
+   "third_party/ascend/unittest/pytest_ut 相关前端语义测试",
+   "含 atomic_add / masked store 的用例对照语义校验"
+  ],
+  "risks": [
+   "patch 合并冲突导致 core.py/semantic.py 中昇腾扩展点行为偏移",
+   "mask 强制转 tensor 可能使昇腾 cann/tla 扩展中传标量 mask 的路径报错"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-25",
+ "last_seen": "2026-06-17",
+ "commits": [
+  {
+   "sha": "5cae7bca1f169deb3bf9bed9a6db1ee5658bef22",
+   "date": "2026-02-25",
+   "title": "[Tools][Translator] Push new translator (#9570)",
+   "pr": 9570,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0688e7736a4c2f24fe7b1c5466904fa3623b89fb",
+   "date": "2026-03-18",
+   "title": "[translator] Cleanup builtin usage in translator_helpers (#9751)",
+   "pr": 9751,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "27fbac25e125b6acf071023bb5c75b270f49fc02",
+   "date": "2026-03-27",
+   "title": "[gluon][translator] Upstream translator fixes (#9878)",
+   "pr": 9878,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "58816a13df4b5027154d3fb42764fbbb1f70f00c",
+   "date": "2026-04-15",
+   "title": "[Tools][Translator] Add AMD backend support for Triton-to-Gluon translator (#9717)",
+   "pr": 9717,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "043ba3efb43add052f4760e832e6fdafa7a47f1a",
+   "date": "2026-04-17",
+   "title": "[gluon][translator] Upstream some fixes (#10069)",
+   "pr": 10069,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "430fdd52b107805ef39cbb353934c316a6920ae5",
+   "date": "2026-04-22",
+   "title": "[Gluon][Translator] Hopper support (#10089)",
+   "pr": 10089,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d0e8165c7709b7d2dcdd6d602bc0dd936c4a76c2",
+   "date": "2026-06-11",
+   "title": "[Tools] Fix stdlib detection for base site packages (#10582)",
+   "pr": 10582,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d519efd3f51bc260d0d3b55b4b21cb755508e690",
+   "date": "2026-06-17",
+   "title": "[slicer] Fix aliased imports (#10652)",
+   "pr": 10652,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "Gluon",
+  "前端语言",
+  "其他"
+ ],
+ "areas": [
+  "TRANSLATOR",
+  "TOOLS",
+  "GLUON",
+  "SLICER"
+ ],
+ "paths": [
+  "python/triton/tools/triton_to_gluon_translator",
+  "python/test/unit/tools",
+  "python/triton/language",
+  "python/test/gluon",
+  "python/test/unit/language",
+  "python/triton/tools/triton_to_gluon_translater",
+  "python/triton",
+  "python/triton/compiler"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "da524da31176",
+  "analyzed_at": "2026-12-09T18:10:19Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

@@ -3,22 +3,21 @@
  "project": "triton",
  "name": "gfx1250 WMMA 与混合精度 dot 支持",
  "definition": "完善 gfx1250 上的 WMMA 矩阵乘加速：启用 mxfp8/mxfp4 scaled dot，补充 f64 与 i8 WMMA 条目，小 M/N 时跳过 WMMA，修复整数 intrinsic，并把 WMMA layout 泛化为 ctaLayout 线性布局以支持 swizzled warp layout 与多 CTA。不包含 FP8 转换指令与 convert_layout 指令优化。",
- "what": "完善 AMD gfx1250 上的 WMMA 矩阵乘支持：启用 mxfp8/mxfp4 scaled dot、补充 i8 WMMA 条目、小 M/N 跳过 WMMA、修复整数 intrinsic，并把 WMMA layout 泛化为 ctaLayout 线性布局以支持 swizzled warp layout 与多 CTA。",
+ "what": "完善 AMD gfx1250 上的 WMMA 矩阵乘加速：启用 mxfp8/mxfp4 scaled dot、补充 f64/i8 WMMA 条目、小 M/N 跳过 WMMA、修复整数 intrinsic，并把 WMMA layout 泛化为 ctaLayout 线性布局以支持 swizzled warp layout 与多 CTA。",
  "steps": [
-  "将 WMMA v3 的 dot_op kWidth 改为必填，为 wmma_scaled 铺路（#8783）",
-  "在 gfx1250 上启用 mxfp8/mxfp4 混合精度 scaled dot，并修复相关 bitcast 类型错误（#8938、#9075）",
-  "把 AMDWmmaEncodingAttr 的 warpsPerCTA/tilesPerWarp 泛化为 ctaLayout 线性布局，更新 Gluon AMD layout API 并修复 rank 不一致（#8946、#9127）",
-  "改进 mfma/wmma 指令选择失败的错误信息（#9143）",
-  "小 M/N（<16）时跳过 WMMA，简化指令选择（#9232）",
-  "补充 WMMA 数据库条目：i8xi8xi32 v3 保留，f64.16x16x4 加入后被单独回退（#9267、#9271、#9291）",
-  "为 AMDWmmaEncodingAttr 支持多 CTA、放宽 dot verifier，并给 WMMA 整数 intrinsic 补 clamp 操作数（#9340、#9359）"
+  "将 WMMA v3 的 ttg.dot_op kWidth 改为必填，为非硬件视图取值铺路（#8783）",
+  "在 gfx1250 上启用 mxfp8/mxfp4 scaled dot，新增 cvt.scale.pk8.* 上转 pattern 与 DecomposeAMDScaledBlocked（#8938），并修复其中 extract_element 的 bitcast 类型错误（#9075）",
+  "把 AMDWmmaEncodingAttr 的 warpsPerCTA/tilesPerWarp 泛化为 ctaLayout 线性布局，同步更新 AMD lowering 与 Gluon API（#8946），修复 Gluon 中 AMDWMMALayout 的 rank 一致性（#9127）",
+  "改进 mfma/wmma 指令选择失败时的错误信息（#9143），小 M/N 时跳过 WMMA（#9232）",
+  "向 WMMA 数据库补充 i8xi8xi32 v3（#9267）和 f64（#9271，后被 #9291 回退），并为整数 intrinsic 补上 clamp 操作数（#9359）",
+  "为 AMDWmmaEncodingAttr 支持多 CTA，放宽 dot verifier 允许累加器与操作数使用不同 CGALayout（#9340）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "与昇腾无关",
- "verdict_reason": "改动几乎全部落在 third_party/amd 的 AMD 后端 lowering、AccelerateAMDMatmul、WmmaGroup 数据库和 Gluon AMD layout API（昇腾不接入 Gluon）；对 lib/Dialect/TritonGPU/IR 中 AMDWmmaEncodingAttr / dot verifier 的修改属于昇腾用不到的 TritonGPU dialect（昇腾没有 ttgir 阶段，只有 TritonToGraph 的 1 个文件包含该头文件且未用到 WMMA 编码），diff 中的符号均无昇腾调用点。",
+ "verdict_reason": "改动几乎全部在 third_party/amd 的 AMD 后端、Gluon 的 AMD layout API 与 AMD 专属的 AMDWmmaEncodingAttr 上，昇腾不接入 AMD 后端和 Gluon；lib/Dialect/TritonGPU/IR 中的 verifier 改动只涉及 WMMA/scale 编码，昇腾没有 ttgir 阶段，也不使用这些编码。diff 中的符号（tilesPerWarp、ctaLayout、AMDWmmaEncodingAttr 等）在昇腾代码里均无调用点，也没有被 Ascend patch 修改的上游文件。",
  "impact": null,
  "adaptation": null,
  "range": {
@@ -149,13 +148,13 @@
  ],
  "confidence": 0.94,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "532d58f48f5f",
-  "analyzed_at": "2026-12-08T09:10:57Z",
+  "analyzed_at": "2026-12-09T17:36:33Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

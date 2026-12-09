@@ -1,0 +1,160 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0058",
+ "project": "triton",
+ "name": "Reduce/Scan lowering 基于 LinearLayout 重写",
+ "definition": "把 ReduceOp/Scan 的 lowering 重写为基于 LinearLayout 的实现：免费获得 shmem swizzling、支持跨 CTA reduce、线程内树状归约与向量化指令。包含落地、回退与 reland；不包含 AMD 专属归约调优。",
+ "what": "把 tt.reduce / tt.scan 的 lowering 重写为基于 LinearLayout 的实现，并获得线程内树状归约、向量化和跨 CTA reduce 的支持。",
+ "steps": [
+  "先修 tt.scan 的 layout 问题：移除广播 regs（#9185）并补充 linearize 重载与软件 pdep（#9189）",
+  "首次把 ReduceOp lowering 改为 LinearLayout 实现，改 TargetInfo warpReduce 接口与 Allocation 的 scratch 计算（#9192），因影响数值结果被回退（#9214）",
+  "重新落地基于 LinearLayout 的 ReduceOp lowering，warpReduce 接口改为 reduceLaneIdMask（#9219）",
+  "在线程内值上做树状归约并手动生成向量化 combine 指令（#9220）",
+  "重构归约流程并实现跨 CTA tt.reduce 基础，改 scratch 计算与 Allocation 接口（#9221）",
+  "泛化 swizzling 与内存 lowering 支持带 block 维度的 multi-CTA convert_layout（#9317）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "impact": {
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ],
+  "level": "medium",
+  "reason": "patch",
+  "rationale": "改动集中在 lib/Conversion/TritonGPUToLLVM、NVIDIA/AMD 后端 TargetInfo 和 Gluon 测试，昇腾没有 ttgir 阶段、不走这些 lowering；虽然改了 lib/Analysis/Allocation 等分析，但昇腾只用其中的 AxisInfo 和 Analysis/Utility.h，本次 diff 里昇腾出现过的符号（str_attr、alignTo 等）都不是被改的接口；成员 PR 均不触及被 patch 的 core.py。 改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "python/triton/language/core.py"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch"
+    ],
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+   }
+  ],
+  "tests": [],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-01-10",
+ "last_seen": "2026-02-09",
+ "commits": [
+  {
+   "sha": "00d2e9f7037dc3bba6f18b37f49c9aebaaa1c657",
+   "date": "2026-01-10",
+   "title": "[Backend] Fix more tt.scan layout issues (#9189)",
+   "pr": 9189,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "23e4085f7f4d1ac83d01432037c44c9bd9dda345",
+   "date": "2026-01-10",
+   "title": "[BACKEND] Fix tt.scan with a broadcasted layout (#9185)",
+   "pr": 9185,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ebc4992350f24404bd29b3fff202bdb1e6967bea",
+   "date": "2026-01-12",
+   "title": "[BACKEND] Improve and simplify ReduceOp's lowering (#9192)",
+   "pr": 9192,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "64570611296481cb30bae41ce3260d48c59986ba",
+   "date": "2026-01-13",
+   "title": "Revert \"[BACKEND] Improve and simplify ReduceOp's lowering\" (#9214)",
+   "pr": 9214,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "483327f0336aac7feb02a0eed45c2a6e2207ca00",
+   "date": "2026-02-05",
+   "title": "[BACKEND] Improve and simplify ReduceOp's lowering (#9219)",
+   "pr": 9219,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b5e3800aec693eed012da1574c0e95edb20655eb",
+   "date": "2026-02-06",
+   "title": "[BACKEND] Perform tree reductions on in-thread values (#9220)",
+   "pr": 9220,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bb75a870803727d80bb1900a59b26500f18fec16",
+   "date": "2026-02-06",
+   "title": "[BACKEND] Implement support for cross-CTA tt.reduce (#9221)",
+   "pr": 9221,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c155e4a5084cca4e95332a573e1af3284667fd17",
+   "date": "2026-02-09",
+   "title": "[BACKEND] Support generic multi-cta convert_layouts (#9317)",
+   "pr": 9317,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "AMD 后端",
+  "Gluon"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Analysis",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/Conversion",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "include/triton/Analysis",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "python/test/gluon"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "3624c7c9c02a",
+  "analyzed_at": "2026-12-09T18:13:12Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

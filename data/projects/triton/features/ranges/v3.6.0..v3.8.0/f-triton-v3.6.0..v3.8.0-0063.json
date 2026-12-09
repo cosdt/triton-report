@@ -1,0 +1,146 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0063",
+ "project": "triton",
+ "name": "tensordesc 类型重构",
+ "definition": "重构 tt.tensordesc 类型：去掉内部 tensor 包装，直接由 shape/elementType/sharedLayout 组成，模式从 descriptor 类型推断，参数分解生成有意义名字并补充 verifier。包含类型重构及后端适配；不包含 TMA op 语义改动。",
+ "what": "重构 tt.tensordesc 类型：去掉内部 tensor 包装，直接由 shape/elementType/sharedLayout 组成，参数分解生成有意义名字并补 verifier。",
+ "steps": [
+  "#9587：tensor descriptor 参数分解时生成有意义参数名（FuncArgRenamer，RewriteTensorDescriptorToPointer pass）。",
+  "#9851：TensorDescType 去掉内部 tensor 类型，改为 shape/elementType/sharedLayout 直接组成，各处 getBlockType() 改为 getShape()/getElementType()/getSharedLayout()，并更新 ir.cc 绑定与测试。",
+  "#9984：为 TensorDescType 添加 verifier，禁止包裹 RankedTensorType，解析改用 getChecked。"
+ ],
+ "one_thing": "是",
+ "category": "refactor",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "TensorDescType 定义（TritonTypes.td，被 Ascend patch 修改）与 Ops.cpp、python/src/ir.cc 都在本特性中被改；昇腾 TritonToLinalg/DescriptorConverter.cpp 等使用 getBlockType/getSignlessBlockType/TensorDescType，需改为 getShape/getElementType/getSharedLayout 并 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "TensorDescType 的 IR 定义和访问接口变了，昇腾有调用点（DescriptorConverter 等），且 TritonTypes.td/Ops.cpp/ir.cc 被 patch 直接修改。",
+  "reason": "op",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "TensorDescType",
+   "getBlockType/getSignlessBlockType"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "更新昇腾 TensorDescType 使用点",
+    "files": [
+     "lib/TritonToLinalg/DescriptorConverter.cpp",
+     "lib/TritonToLinalg/TritonToLinalgPass.cpp"
+    ],
+    "detail": "把 getBlockType()/嵌套 tensor 用法改为 getShape()/getElementType()/getSharedLayout()，更新 tensordesc 的 parse/print 与 type converter。"
+   },
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "TritonTypes.td、Ops.cpp、ir.cc 均被本特性改动，重放 patch 解决冲突并重新生成绑定。"
+   }
+  ],
+  "tests": [
+   "unittest/Conversion 与 lit 测试中 tensordesc 相关用例",
+   "tutorial 06/09 等使用 tensor descriptor 的端到端用例"
+  ],
+  "risks": [
+   "tensordesc 语法变化导致昇腾 .mlir 测试与 AscendNPU-IR 解析不匹配",
+   "patch 冲突合并时破坏昇腾自定义类型逻辑"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-10",
+ "last_seen": "2026-04-09",
+ "commits": [
+  {
+   "sha": "94da4f32c923f31084a01ed6fd687e894b52275d",
+   "date": "2026-03-10",
+   "title": "[IR] Update names of decomposed tensor descriptor args (#9587)",
+   "pr": 9587,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "354df74d71fa7e176736420ac04c9af5b7548c47",
+   "date": "2026-04-09",
+   "title": "[Backend] Remove inner tensor type inside tensordesc (#9851)",
+   "pr": 9851,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "58bc6763c0d3b84a5ca7537e529055a79fe1999e",
+   "date": "2026-04-09",
+   "title": "[DIALECT] Remove remaining nested tensor annotations in tensordesc and add a verifier (#9984)",
+   "pr": 9984,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [
+  "IR",
+  "BACKEND",
+  "DIALECT"
+ ],
+ "paths": [
+  "test/TritonGPU",
+  "test/TritonGPU/amd",
+  "test/Conversion",
+  "test/TritonNvidiaGPU",
+  "include/triton/Dialect/Triton",
+  "test/Triton",
+  "test/NVWS",
+  "lib/Dialect/Triton/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "62cbcf236b0c",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

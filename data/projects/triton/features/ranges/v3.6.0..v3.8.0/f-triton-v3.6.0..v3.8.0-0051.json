@@ -1,0 +1,138 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0051",
+ "project": "triton",
+ "name": "Combine pass dot 模式",
+ "definition": "修复并扩展 Combine/AccelerateMatmul 中 dot 相关模式：broadcast-reduce+dot 正确性检查、dot_scaled 的 += 累加合并、精度与形状 bug、无效 kWidth 加宽启发式移除。仅含这些 combine 模式；不包含 dot lowering。",
+ "what": "修复并扩展 Combine/AccelerateMatmul 中与 dot 相关的合并模式（dot_scaled 的 += 合并、broadcast-reduce→dot 的精度与形状/正确性检查、移除无效的 JoinOp kWidth 加宽）。",
+ "steps": [
+  "#9616 将 CombineDotAddPattern 泛化为 DotOpType/AddOpType 双模板，支持 tl.dot_scaled 的 += 累加合并。",
+  "#9831 修复 CombineBroadcastMulReducePattern：DotOp 的 InputPrecision 由硬编码 TF32 改为 IEEE，并修正 broadcastRhsShape 取错形状的 bug。",
+  "#10574 为 broadcast-reduce 与 dot 结合的模式新增 isBroadcastAlongAxis 等正确性前置检查（rank==3、axis==1）。",
+  "#10645 修复 AccelerateMatmul 中 JoinOp 的无效 kWidth 加宽启发式，仅当 join 沿最后两维打包时才加宽（#9616, #9831, #10574, #10645）。"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9616/#9831/#10574 都改了 lib/Dialect/Triton/Transforms/Combine.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，且昇腾 make_ttir 会运行上游 combine pass，需 rebase patch 并验证合并后的行为；#10645 的 AccelerateMatmul 属于昇腾用不到的路径。",
+ "impact": {
+  "level": "medium",
+  "rationale": "三个 PR 修改了被 Ascend patch 修改的 Combine.cpp，patch 需要 rebase；合并后的模式变化（InputPrecision=IEEE、broadcast 检查更严、dot_scaled += 合并）会在昇腾实际运行的 combine pass 中生效，需验证不影响昇腾 dot/dot_scaled 路径。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "基线对应上游 3.6.0，这三个 Combine.cpp 改动都要在 rebase triton-ascend-3.6.0.patch 时一并核对。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 到新的 Combine.cpp",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "lib/Dialect/Triton/Transforms/Combine.cpp"
+    ],
+    "detail": "将 #9616 的模板化 CombineDotAddPattern、#9831 的 InputPrecision/形状修复、#10574 的 isBroadcastAlongAxis 检查与昇腾在 Combine.cpp 上的 patch 合并，解决冲突。"
+   },
+   {
+    "title": "验证昇腾 dot/dot_scaled 内核",
+    "files": [
+     "third_party/ascend/tutorials",
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑 matmul、fused-attention、grouped-gemm 等含 tl.dot / dot_scaled 的用例，确认 broadcast-reduce→dot 合并与 += 合并没有引入正确性或精度问题。"
+   }
+  ],
+  "tests": [
+   "tutorials/03-matrix-multiplication.py",
+   "tutorials/06-fused-attention.py",
+   "tutorials/08-grouped-gemm.py",
+   "unittest 中与 dot 相关的 pytest_ut / Conversion 用例"
+  ],
+  "risks": [
+   "Combine.cpp 的 patch 与上游模板化重构冲突，需人工合并",
+   "#9831 将 InputPrecision 改为 IEEE，若昇腾对生成的 DotOp 有精度假设需确认"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-03-03",
+ "last_seen": "2026-06-18",
+ "commits": [
+  {
+   "sha": "12aa288babcfe6103cda24451fd0b9dc6c45ddc6",
+   "date": "2026-03-03",
+   "title": "[BACKEND] Extended combiner regarding dot scaled ops (#9616)",
+   "pr": 9616,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1392823c7686036227ed37fe88634b163ba8c882",
+   "date": "2026-03-24",
+   "title": "[Triton] Fix precision and shape bugs in CombineBroadcastMulReducePattern (#9831)",
+   "pr": 9831,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9d9147894339613f25b09c5abdd438e0fbf851f2",
+   "date": "2026-06-13",
+   "title": "Fix broadcast-reduce dot combine (#10574)",
+   "pr": 10574,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "03c83ada2696a93ff5321cebba552f0b09fa9012",
+   "date": "2026-06-18",
+   "title": "Fix invalid kWidth widening heuristic for JoinOp (#10645)",
+   "pr": 10645,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "BACKEND",
+  "TRITON"
+ ],
+ "paths": [
+  "lib/Dialect/Triton/Transforms",
+  "test/Triton",
+  "lib/Dialect/TritonGPU/Transforms",
+  "python/test/unit/language",
+  "test/TritonGPU"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "dc28820c7d1e",
+  "analyzed_at": "2026-12-09T18:12:46Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

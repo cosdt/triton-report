@@ -1,0 +1,303 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0046",
+ "project": "triton",
+ "name": "Warp specialization（NVWS 与通用框架）",
+ "definition": "持续完善 warp specialization：重写 PartitionScheduling、支持嵌套循环、显式捕获迁移到 PartitionsOp、RegionBranchOpInterface 接入、aref 与分区属性修复。包含通用 TTGIR 与 NVIDIA WS pass；不包含 AMD warp specialization 落地。",
+ "what": "持续完善 NVIDIA Hopper warp specialization（NVWS）：重写分区调度、支持嵌套循环、把显式捕获迁到 WarpSpecializePartitionsOp 并接入 RegionBranchOpInterface，修复 aref/tmem 一系列分区属性问题。",
+ "steps": [
+  "修补 NVWS InsertTmemAref 的 stage/cluster 属性并端到端支持嵌套循环（#8797、#8687）",
+  "让 WarpSpecializePartitionsOp 实现 RegionBranchOpInterface、暴露分区操作数，简化 Allocation/AxisInfo/Membar 等分析（#8799、#9023）",
+  "修复 NVWS aref/tmem 的多缓冲判断、变量命名、asyncOp 按 partition 存储、block-arg 产出值的 stage/cluster 注释、aref.get 过滤与无 WS 时跳过（#8950、#8978、#9007、#8883、#9114、#9212）",
+  "声明 NVWSDialect 依赖、支持 WS 数据分区中的 tt.split/join、修复 AutoWS 混用 TMA 与非 TMA load（#9131、#9147、#9111）",
+  "破坏性变更：显式捕获从 WarpSpecializeOp 迁移到 WarpSpecializePartitionsOp，更新所有下游 pass 与 Gluon 绑定（#9133）",
+  "用基于数据流图与增量合并的新实现重写 PartitionScheduling，并修复 use-after-free、scaled MMA 依赖、内存操作资格检查（#7312、#9457、#10191、#9716）",
+  "调整 NVIDIA 后端 WS/NVGPU lowering 顺序、WS barrier 打标与 invalidate（#9535、#9592）",
+  "把 partition 属性从通用 dialect 移到 WS 专用头并新增验证 pass，修复 if-split 分区元数据与 partition warp 变化后的 local_load relayout（#10058、#10560、#10640）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#8799/#9023/#9133 修改了 include/triton/Dialect/TritonGPU 的 IR 定义（WarpSpecializePartitionsOp 的接口和操作数），其中 #9133 还改了 python/src/gluon_ir.cc 与 lib/Dialect/TritonGPU/IR；而 TritonToGraph 的 TransposePointwiseReorderRule.cpp 包含 TritonGPU dialect 头，上游 TritonGPU op 的 verifier/操作数变化虽不改变昇腾 op 集合，但 #8799 把 Proton 的 ScopeIdAllocation 改为基于 FunctionOpInterface，与昇腾 ProtonToHIVM（lib/ProtonToHIVM/ProtonToHIVM.cpp 使用 ScopeIdAllocation）和 proton_patch.patch 的 37 个 Proton 文件直接相关，需要 rebase 并核对。",
+ "impact": {
+  "level": "medium",
+  "rationale": "这批 PR 主要落在昇腾用不到的 TritonGPU pass / NVIDIA 后端，但 #8799 改动了 Proton 的 ScopeIdAllocation（改为基于 FunctionOpInterface），昇腾的 ProtonToHIVM 和 proton_patch.patch 依赖它；同时 TritonGPU IR 定义变化可能影响包含其头文件的 TritonToGraph 编译。",
+  "reason": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/ProtonToHIVM",
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToGraph"
+  ],
+  "upstream_interfaces": [
+   "ScopeIdAllocation（proton 改为基于 FunctionOpInterface）",
+   "TTG_WarpSpecializePartitionsOp（新增 explicitCaptures 操作数、RegionBranchOpInterface）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基于 3.6.0，proton_patch.patch 修改 37 个 Proton 文件，#8799 对 ScopeIdAllocation 的重构会与之冲突。"
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase proton_patch.patch 到 #8799 之后的 Proton 代码",
+    "files": [
+     "third_party/ascend/patch/proton_patch.patch"
+    ],
+    "detail": "ScopeIdAllocation 改为基于 FunctionOpInterface、virtualBlockList 构造简化后，重做 Proton 相关 patch 的上下文，保持 MSPTI/CANN 插桩 hook 不变。"
+   },
+   {
+    "title": "适配 ProtonToHIVM 对 ScopeIdAllocation 的使用",
+    "files": [
+     "third_party/ascend/lib/ProtonToHIVM/ProtonToHIVM.cpp"
+    ],
+    "detail": "核对新接口签名与语义（FunctionOpInterface 基准），调整调用点并重新编译。"
+   },
+   {
+    "title": "验证 TritonToGraph 中包含 TritonGPU 头文件代码的编译",
+    "files": [
+     "third_party/ascend/lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp"
+    ],
+    "detail": "WarpSpecializePartitionsOp 新增操作数与接口后确认该文件仍可编译；昇腾不走 ttgir 阶段，无需实现 WS 相关逻辑。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend 下 Proton 相关的 lit/pytest 用例（ProtonToHIVM 插桩回归）",
+   "unittest/Conversion、unittest/Analysis 相关 lit 测试",
+   "tutorials 中带 proton profile 的端到端冒烟"
+  ],
+  "risks": [
+   "proton patch rebase 冲突较多，MSPTI hook 挂接点可能与新 ScopeIdAllocation 不匹配导致 profile 数据错乱",
+   "上游 Proton 后续区间内还有其他改动，需一并合并验证"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-21",
+ "last_seen": "2026-06-17",
+ "commits": [
+  {
+   "sha": "4b184cccbb42c3aa5f24e34c39c5358636b3e2bd",
+   "date": "2025-11-21",
+   "title": "patch workaround by correctly setting stage/cluster attrubtes (#8797)",
+   "pr": 8797,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a4b19bdaef726fd587e27988a2d16320409c42f4",
+   "date": "2025-12-02",
+   "title": "[WS] Nested loop support (#8687)",
+   "pr": 8687,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c5489ae4e166478723635ace6fdcc09778ae19d1",
+   "date": "2025-12-10",
+   "title": "Make WarpSpecializePartitionsOp implement RegionBranchInterface (#8799)",
+   "pr": 8799,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "81526ff5a7fcfa2533225f3f9e9e2b8047d9c402",
+   "date": "2025-12-11",
+   "title": "[WS] improve multibuffering acc logic (#8950)",
+   "pr": 8950,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8c204733da9dbf5b8f11fdba48320094cbae9e5b",
+   "date": "2025-12-13",
+   "title": "[WS] Variable naming fix in `LowerAref` (#8978)",
+   "pr": 8978,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cacbe595201343b5ff09d7b7b303a35923596a7d",
+   "date": "2025-12-18",
+   "title": "[WS] store asyncOp per partition (#9007)",
+   "pr": 9007,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f7f4e83d783265bf064bd8f6e179a77eb19ccbc8",
+   "date": "2025-12-20",
+   "title": "[WS] Correctly assign stage / cluster annotation to aref ops for a block-arg producer (#8883)",
+   "pr": 8883,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d3a4c78cb231c69f652a8fbfe6a087908881206f",
+   "date": "2025-12-23",
+   "title": "Properly expose arguments to WS partitions (#9023)",
+   "pr": 9023,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1d5a82737d1fa52bc613a258be3dbe921aa8ff15",
+   "date": "2025-12-28",
+   "title": "[nvws][insert_aref] Modify aref.get creation to filter results not in scheduled loop (#9114)",
+   "pr": 9114,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a0634334c5cd2b40646d7c05756445bee44d5dab",
+   "date": "2026-01-03",
+   "title": "Ensure NVWSDialect is loaded for NVGPUWarpSpecialization (#9131)",
+   "pr": 9131,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "67a90b3f78045febdaa53cef56fcc395997ea8eb",
+   "date": "2026-01-07",
+   "title": "[hopper][WS] Support tt.split/join in data partition (#456) (#9147)",
+   "pr": 9147,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7a0f43c3a45ca4a60bbb06bbc94807ee862748b0",
+   "date": "2026-01-07",
+   "title": "[TritonGPU][AutoWS] Fix autows when mixing TMA and non-TMA loads (#9111)",
+   "pr": 9111,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b6a5590cba0bbe3f411aaf0f095b654ddfeddcb7",
+   "date": "2026-01-07",
+   "title": "Pass explicit captures to WarpSpecializePartitionsOp (#9133)",
+   "pr": 9133,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "0cd582fe4645a146bd7c140806ecaae334fd676b",
+   "date": "2026-01-15",
+   "title": "Skip InsertTmemAref if function does not use WS (#9212)",
+   "pr": 9212,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "14031d221ba1401dc49a73565d3ff933c70a2d55",
+   "date": "2026-01-16",
+   "title": "[WS] Improved partition scheduling pass (#7312)",
+   "pr": 7312,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "35302c4747e1d1c4f9a8a94b1870ebca2d26ed18",
+   "date": "2026-02-13",
+   "title": "Fix use-after-free on deleted op in lowerKernelBarriers (#9457)",
+   "pr": 9457,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "434aecbe933af6a8d49595d4197bfc3df7618748",
+   "date": "2026-02-21",
+   "title": "[BACKEND] Re-order WS lowering and NVGPU lowering (#9535)",
+   "pr": 9535,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "84fe8d76ea02b6cc67e13cdbf05b7347b368d01d",
+   "date": "2026-02-26",
+   "title": "WSSpecialize to invalidate barriers it has initialized (#9592)",
+   "pr": 9592,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f325b9b501fc59e70e108ff5ad4693a26eba1809",
+   "date": "2026-03-17",
+   "title": "[NVIDIA][NVWS] Add eligibility checks for memory operations in partition scheduling (#9716)",
+   "pr": 9716,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3be1a23e2683067376a8b66fcef6de866bd93704",
+   "date": "2026-04-16",
+   "title": "Limit warp specialization partition attrs to WS pass (#10058)",
+   "pr": 10058,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ef0553085258766a9457f52a87b423be2d24cbd5",
+   "date": "2026-05-02",
+   "title": "Fix scaled MMA partition scheduling dependency (#10191)",
+   "pr": 10191,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e0399390bbc6d5ebcc0d5d248d12d5af0c0c9d23",
+   "date": "2026-06-09",
+   "title": "[NVWS] Fix NVWS if-split partition metadata (#10560)",
+   "pr": 10560,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3a9e53347e785ee9aa636fd2c0c5c536b1d37a0d",
+   "date": "2026-06-17",
+   "title": "[BACKEND] Relayout local loads after partition warp changes (#10640)",
+   "pr": 10640,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义",
+  "Proton"
+ ],
+ "areas": [
+  "WS",
+  "NVWS",
+  "BACKEND",
+  "INSERT_AREF",
+  "HOPPER",
+  "TRITONGPU"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/Dialect",
+  "lib/Dialect/TritonGPU/Transforms",
+  "test/TritonGPU",
+  "third_party/nvidia/hopper/lib",
+  "test/NVWS",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Analysis",
+  "lib/Dialect/TritonGPU/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "ac9ad5b644d4",
+  "analyzed_at": "2026-12-09T18:12:33Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

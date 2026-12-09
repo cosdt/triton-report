@@ -1,0 +1,360 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0002",
+ "project": "triton",
+ "name": "ConSan 并发 sanitizer",
+ "definition": "引入并持续完善 ConcurrencySanitizer，检测 kernel 中 barrier、TMA、mbarrier、CLC、多 CTA 等并发交互的死锁与竞态。包含 ConSan pass、multi-CTA/别名建模与编译时间优化；不包含 FpSan/GSan。",
+ "what": "引入并持续完善 ConcurrencySanitizer（ConSan），检测 kernel 中 barrier、TMA、mbarrier、CLC、多 CTA 等并发交互的死锁、竞态与未初始化读取，并大幅优化其插桩编译时间。",
+ "steps": [
+  "基础完善：覆盖所有 tmem 分配（#8787），引入 BufferRegionAnalysis 并重构 FunctionBuilder（#8837），关闭 ConSan 下的溢出检查（#8940），增加缓冲区别名建模（#8939），修复死锁误报（#9046）",
+  "编译时间优化：按需生成 alias matrix（#9240），用 CanonicalizeLLVMIR、全局常量缓存、warp-local 布局等把编译时间从分钟级降到秒级（#9366），ptxas 加 -Ofc mid（#9394），改用 Gluon canonicalizer（#9396）",
+  "语义扩展：检测 barrier 错误重初始化（#9591），重构出 ConSanTargetHooks 厂商钩子（#9658），修复 TMA 访问建模（#9695），为 AMD gfx1250 接入 ConSan（#9692）",
+  "multi-CTA 与 expect/multicast：初始 multi-CTA 支持（#9764），barrier/tcgen05 的 multi-CTA 覆盖（#9843），建模 mbarrier expect 语义（#9958、#9934），CLC 支持（#10052），BufferRegion 处理 memdesc select（#10031），async TMA 变体统一建模（#10015）",
+  "收尾修复：WS 代码死锁检测改用运行时 active mask（#10192、#10217），先读后写检查（#10167，被 #10297 回退并以 NaN 初始化 #10308 替代），i32 偏移溢出修复并抽出公共 PrepareConSanCaptures pass（#10171），multi-CTA 模型 v2（#10212），cluster_barrier 处理修复（#10323），NaN 初始化前加 barrier（#10352），为 assert/print 保留寄存器（#10417）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "ConSan 本体（TritonInstrument dialect、TritonGPUToLLVM lowering、NVIDIA/AMD 后端）昇腾不接入，但 #10171 新增公共 pass TritonInstrumentPrepareConSanCaptures 并在 python/src/passes.cc 注册、触及被 triton-ascend-3.6.0.patch 修改的 bin/RegisterTritonDialects.h（该文件被 patch 改为注册 Ascend dialect），昇腾 rebase 时需要跟随。",
+ "impact": {
+  "level": "medium",
+  "rationale": "特性主体与昇腾无关，唯一适配点是 patch 冲突：bin/RegisterTritonDialects.h 被 Ascend patch 修改以注册 Ascend dialect，本特性（#10171 等）改动了该文件。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线为 3.6.0，rebase 到含本特性的版本时需重新生成 triton-ascend-*.patch 中对 RegisterTritonDialects.h 的 hunk。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 改动",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "bin/RegisterTritonDialects.h"
+    ],
+    "detail": "上游在该文件中注册新 pass（如 TritonInstrumentPrepareConSanCaptures），重新应用昇腾注册 Ascend dialect 的 hunk 并重生成 dev/release patch。"
+   }
+  ],
+  "tests": [
+   "构建通过：triton-opt --help 能看到 Ascend dialect 的 pass 注册",
+   "third_party/ascend/unittest 全量回归"
+  ],
+  "risks": [
+   "patch hunk 上下文行偏移导致应用失败，需手工合并"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-20",
+ "last_seen": "2026-06-04",
+ "commits": [
+  {
+   "sha": "fe7838c57fd13becf4e4c7dc5191864967959874",
+   "date": "2025-11-20",
+   "title": "[consan] Handle all tmem allocations (#8787)",
+   "pr": 8787,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a48e35822c7c16dc4a348ab6d0325796a56141f4",
+   "date": "2025-12-05",
+   "title": "[CONSAN] BufferRegion Analysis (#8837)",
+   "pr": 8837,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "49fd5003c68e2a7fd0f66f89e30843c759777b17",
+   "date": "2025-12-08",
+   "title": "[CONSAN] Disable overflow checks in consan (#8940)",
+   "pr": 8940,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9073370d5979218d1afa44ec895bbd80e7419a8c",
+   "date": "2025-12-11",
+   "title": "[CONSAN] Adding support for aliasing (#8939)",
+   "pr": 8939,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bdf9b5664b89cc1670be614a2c9d7d44f7ff139e",
+   "date": "2025-12-19",
+   "title": "[CONSAN] Fix for false positive deadlock detection (#9046)",
+   "pr": 9046,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bd7c85491c492eb1ed08f3206821af06e33cd6bb",
+   "date": "2026-01-20",
+   "title": "[CONSAN] Optimize compilation time (#9240)",
+   "pr": 9240,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0bc402c968b069a45ab326526b08232e55eb2cee",
+   "date": "2026-02-04",
+   "title": "[ConSan] First pass at improving ConSan compile times (#9366)",
+   "pr": 9366,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "df38505e451a1541555379bcf378be9e8c00545c",
+   "date": "2026-02-06",
+   "title": "[ConSan] Use `-Ofc mid` for ConSan compilation  (#9394)",
+   "pr": 9394,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "80c6222740fb74e87a1ac0ff13829bcec911843d",
+   "date": "2026-02-07",
+   "title": "[TritonGPU] Run Gluon canonicalizer in LLVM lowering when ConSan is on (#9396)",
+   "pr": 9396,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "32a009bc8c697a97108c87319ded469860b7abfd",
+   "date": "2026-02-27",
+   "title": "[CONSAN] Support for detection of incorrect barrier re-initialization (#9591)",
+   "pr": 9591,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "11f28e39f5874619e7206bcea34631420443fe64",
+   "date": "2026-03-09",
+   "title": "[NFC][CONSAN] Refactor Concurrency Sanitizer to use vendor target hooks (#9658)",
+   "pr": 9658,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d2f65d1c288d046d64f0ff969194ea574113dec9",
+   "date": "2026-03-13",
+   "title": "[CONSAN] Fix TMA access modelling (#9695)",
+   "pr": 9695,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f0f1a3a5635e15ea46befe3fe2c3a940f296bce9",
+   "date": "2026-03-19",
+   "title": "[CONSAN] Add initial multicta support (#9764)",
+   "pr": 9764,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1090747a75824dd183f73f861ca4a7996c8dc2cd",
+   "date": "2026-03-26",
+   "title": "[AMD][CONSAN] Add Concurrency Sanitizer Support (#9692)",
+   "pr": 9692,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8f22500b2d08257fac9884af112de55aff2130ff",
+   "date": "2026-04-06",
+   "title": "[ConSan] MultiCTA support for barriers and tcgen05 ops (#9843)",
+   "pr": 9843,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "beee355bcaae87ee256310cf9e40b6c54933051b",
+   "date": "2026-04-08",
+   "title": "[CONSAN] Model ConSan mbarrier expect semantics (#9958)",
+   "pr": 9958,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fc9127f9f4e43b5aa1e6e236781e93e8ccba641f",
+   "date": "2026-04-09",
+   "title": "[CONSAN] Implement expect properly and add TMA + multicast support (#9934)",
+   "pr": 9934,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "12138f436a37969547c44aad00238f46de6b4a0c",
+   "date": "2026-04-15",
+   "title": "[CONSAN] Handle memdesc selects in buffer region analysis (#10031)",
+   "pr": 10031,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e9352e2eeff7885e41898e714cb435796253c74a",
+   "date": "2026-04-16",
+   "title": "[BACKEND] Model async TMA variants in ConSan (#10015)",
+   "pr": 10015,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a303a03be9a4908b825d9d43fd67afe66ce2d504",
+   "date": "2026-04-18",
+   "title": "[Consan] Support CLC (#10052)",
+   "pr": 10052,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "276025260ddf7759dd5e7e4e34a1ad2e8d9d547a",
+   "date": "2026-04-23",
+   "title": "[Sanitizers] Run RemoveLayoutConversions when FPSan or ConSan are on (#10117)",
+   "pr": 10117,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "e570a6381cb17d5646a81bf17f78483eb8d3d8a8",
+   "date": "2026-04-28",
+   "title": "[NFC] Update ConSan docs and move aux-data comments into Utility.h (#10064)",
+   "pr": 10064,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "19ccc01d23da4fc5245cd1516219d6842071d037",
+   "date": "2026-05-02",
+   "title": "[CONSAN] Fix deadlock detection in WS code (#10192)",
+   "pr": 10192,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "195e208a6fa1d67cd2855b5d45199f9899968a0a",
+   "date": "2026-05-04",
+   "title": "[ConSan] Fix missing captureBytes argument in passToWarpSpecialize call (#10217)",
+   "pr": 10217,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4790c35390e62830fed7210d69f5988accf8aeda",
+   "date": "2026-05-04",
+   "title": "[CONSAN] Add read before any write check (#10167)",
+   "pr": 10167,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8d078ffe8be0be7729713343a93c3d8941c08499",
+   "date": "2026-05-04",
+   "title": "[CONSAN] Fix i32 scratch offset overflow (#10171)",
+   "pr": 10171,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d80d28661605c65294585a1cfa52d64fb904848f",
+   "date": "2026-05-08",
+   "title": "[CONSAN] Multi CTA model v2 (#10212)",
+   "pr": 10212,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d3156632257bc363a12716facc7f92f55428815f",
+   "date": "2026-05-13",
+   "title": "Revert \"[CONSAN] Add read before any write check (#10167)\" (#10297)",
+   "pr": 10297,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d930eb61fd796d4c558176dd17975967e5f87bc1",
+   "date": "2026-05-15",
+   "title": "[CONSAN] Add smem and tmem initialization to NaN (#10308)",
+   "pr": 10308,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8b2e898154e7367ef03dcc7b0ab3a3d9a860d705",
+   "date": "2026-05-19",
+   "title": "[CONSAN] Fix cluster_barrier handling (#10323)",
+   "pr": 10323,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e283e0150581139e02f7a2d9b39db5d58b9d3f21",
+   "date": "2026-05-22",
+   "title": "[CONSAN] Add barrier before NaN init (#10352)",
+   "pr": 10352,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "27b5f06e6a5d2c86c9450cd17ea118c43d5faf6e",
+   "date": "2026-06-04",
+   "title": "[BACKEND] Reserve registers for assert and print (#10417)",
+   "pr": 10417,
+   "votes": "2/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "插桩与 sanitizer",
+  "NVIDIA 后端",
+  "编译 pass",
+  "IR 定义"
+ ],
+ "areas": [
+  "CONSAN",
+  "NFC",
+  "BACKEND",
+  "TRITONGPU",
+  "AMD",
+  "SANITIZERS"
+ ],
+ "paths": [
+  "include/triton/Dialect/TritonInstrument",
+  "lib/Dialect/TritonInstrument/IR",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "test/TritonGPU",
+  "python/test/gluon",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM"
+ ],
+ "confidence": 0.98,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "f98b7fb3733a",
+  "analyzed_at": "2026-12-09T18:09:46Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

@@ -1,0 +1,257 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0047",
+ "project": "triton",
+ "name": "Membar 与 barrier 插入分析改进",
+ "definition": "改进 Membar 及 barrier 插入分析：考虑 memdesc subslice 与被调函数偏移、支持 cluster 多 CTA、携带 bufferId 过滤、内存等待 op 统一为 trait，并新增带可见性声明的 ttg.barrier op。包含 Membar/ClusterBarrier/TTG barrier 相关公共 pass；不限于 NVIDIA。",
+ "what": "改进 Membar 与 barrier 插入分析：考虑 memdesc subslice 与被调函数偏移、支持 cluster 多 CTA、携带 bufferId 过滤、内存等待 op 统一为 trait，并新增带可见性声明的 ttg.barrier op。",
+ "steps": [
+  "先让 Membar 分析考虑 memdesc subslice，收紧访问范围、减少 local_barrier，并修掉一个悬垂 ArrayRef（#8755、#9088）",
+  "用 MemWaitOpTrait 统一各 dialect 的内存等待 op 识别，移除 AMD workaround（#8798）",
+  "新增带地址空间可见性声明的 ttg.barrier，删除 ttg.local_barrier 并迁移 Membar、pipeliner、lowering 与 AMD/NVIDIA 后端（#9025）",
+  "让 membar 过滤回调携带 Allocation/bufferID，修复 buffer 复用导致的数据竞争；修复被调函数 smem offset 未平移的问题（#9265、#9327）",
+  "为 cluster 多 CTA 增加 ClusterBarrierInsertion、全 warp 执行的 ClusterBarrierOp、multiCTA mbarrier 的自动 fence/relaxed barrier，并避免不必要的 cluster barrier（#9318、#9413、#9456、#9615、#9778）",
+  "全面改用 MBarrierOpInterface/MMAv5OpInterface，mbarrier arrive 前无条件 bar sync，支持 warp_specialize 区域内 lower cluster_barrier，并减少连续内存等待间的冗余 CTA barrier（#9856、#10035、#10440、#10675）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9025 删除了 TTG_LocalBarrierOp（ttg.local_barrier）并改为带地址空间枚举的 ttg.barrier，昇腾在 ttir 层由 TritonToLLVM / Ascend IR 转换处理前端 debug_barrier 产生的 local_barrier op，op 被删会让昇腾编译失败或需要迁移；同时 #9025 改动了被 Ascend patch 修改的 python/src/ir.cc。其余 Membar/ClusterBarrier/TTNG 改动在昇腾不运行的 Analysis 与 NVIDIA/AMD lowering 里，不传到昇腾。",
+ "impact": {
+  "level": "medium",
+  "rationale": "ttg.local_barrier 被删除并由新 op ttg.barrier（带 AddrSpace 属性）替代，昇腾的 TritonToLLVM / AscendIR 转换若匹配 LocalBarrierOp 会编译失败；ir.cc 被 patch 修改，barrier 创建接口变化要 rebase。",
+  "reason": "op",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "TTG_LocalBarrierOp（删除）",
+   "TTG_BarrierOp 与 TTG_AddrSpace（新增）",
+   "python/src/ir.cc 的 barrier 创建接口"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾无 ttgir 阶段，Membar/ClusterBarrier/MemWaitOpTrait 等 pass 改动不需要移植；只需迁移 local_barrier op 的处理。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "迁移 local_barrier 处理到 ttg.barrier",
+    "files": [
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/TritonToLinalg",
+     "AscendNPU-IR 相关转换"
+    ],
+    "detail": "在昇腾的 op 转换/分类（含 DynamicCVPipeline 中引用 BarrierOp 的 OpClassifier、Utils 等）里把对 TTG_LocalBarrierOp 的匹配改为 TTG_BarrierOp，并按 AddrSpace 属性（None/Local/GlobalRead 等）决定生成 Ascend IR 的同步语义；DebugBarrier 的 ttir→ttg 转换如依赖上游也需确认。"
+   },
+   {
+    "title": "rebase Ascend patch 中 ir.cc 与 RegisterTritonDialects.h",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/ascend_ir.cc",
+     "third_party/ascend/triton_ascend.cc"
+    ],
+    "detail": "ir.cc 中 barrier 创建接口签名变了，patch 冲突需手工合并；确认昇腾自己的绑定 ascend_ir.cc 不依赖被删除的 local_barrier 创建接口。"
+   },
+   {
+    "title": "验证 sync 语义与 AxisInfo 无关",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+     "third_party/ascend/lib/DynamicCVPipeline"
+    ],
+    "detail": "确认本批 Membar/Utility.cpp 改动不影响昇腾使用的 AxisInfo 接口；回归 DynamicCVPipeline 中同步点判定行为。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test-core.py 中 debug_barrier 相关用例",
+   "third_party/ascend/unittest 的 Conversion、DynamicCVPipeline_ut、pytest_ut",
+   "tutorials 01-vector-add、06-fused-attention 端到端跑通并比对结果"
+  ],
+  "risks": [
+   "ttg.barrier 的 AddrSpace 语义在昇腾上若无对应表示，可能退化为全量同步，性能轻微下降",
+   "ir.cc patch rebase 时若昇腾 patch 依赖旧 local_barrier 创建接口，需同步改 ascend_ir.cc 绑定"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-21",
+ "last_seen": "2026-06-19",
+ "commits": [
+  {
+   "sha": "4cf9906efe3dcd77eac1561c8b7e55140cfb7da1",
+   "date": "2025-11-21",
+   "title": "[AMD] Extended membar analysis with third_party ops using a trait (#8798)",
+   "pr": 8798,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "af6b560cb244cb0633d5916a76798f430351fee1",
+   "date": "2025-12-12",
+   "title": "[Backend] Consider memdesc_slice in the Membar analysis (#8755)",
+   "pr": 8755,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a04108bd36b1a7566a9093e4967a9b2c0d08a02c",
+   "date": "2025-12-23",
+   "title": "Fix address sanitizer stack-use-after-scope (#9088)",
+   "pr": 9088,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "945095b1c72a5aba063925be672d39ef2702fbde",
+   "date": "2026-01-16",
+   "title": "[Backend] Add a new TritionGPU barrier (#9025)",
+   "pr": 9025,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0d6a0508d431ddb09dca76e1a2b97566d5bf9058",
+   "date": "2026-01-22",
+   "title": "[Backend][AMD] Change membarFilter to take bufferIDs into account (#9265)",
+   "pr": 9265,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "03d956b49fc7df83254aebd9848bd1697d6351ec",
+   "date": "2026-02-09",
+   "title": "[Membar] Fix non-trivial function smem offsets (#9327)",
+   "pr": 9327,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "05fc47ffacf0523ad043e81d77198ab21fd23f23",
+   "date": "2026-02-09",
+   "title": "[Membar] Membar pass for clusters (#9318)",
+   "pr": 9318,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3324fe69db08931745bb438493cba8530cfd50b7",
+   "date": "2026-02-10",
+   "title": "[Cluster Membar] Add a cross-cta barrier at the end of the kernel (#9413)",
+   "pr": 9413,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "df2a9d164b7599638dbdeb43ec621b8ce38ac5de",
+   "date": "2026-02-20",
+   "title": "[BACKEND] Make cluster barriers be executed by all the threads (#9456)",
+   "pr": 9456,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c8b7c194c640fc33b559d0b0061abf1971d88492",
+   "date": "2026-03-03",
+   "title": "[MultiCTA][Membar] Add fence + cluster relaxed automatically (#9615)",
+   "pr": 9615,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "c1733daf6917e799fb72d34160b6a449a7e37c68",
+   "date": "2026-03-20",
+   "title": "[BACKEND] Don't emit cluster barriers unnecessarily (#9778)",
+   "pr": 9778,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "62589a291777844ddb979241b23110ee02a540fb",
+   "date": "2026-03-26",
+   "title": "[BE] Use new mbarrier interface across triton (#9856)",
+   "pr": 9856,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7430fe9adc69a8d70d4e357bb0abc7fb43d0cfee",
+   "date": "2026-04-15",
+   "title": "[nvidia] Always insert bar sync before all mbarrier arrives (#10035)",
+   "pr": 10035,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d987700511be2f9fd34486e03416627ca16ac8a7",
+   "date": "2026-06-05",
+   "title": "[BACKEND] Allow to lower a cluster_barrier within a warp_specialized region (#10440)",
+   "pr": 10440,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "74afeb1fc170c4ebcba78464ff066e89d31b91d8",
+   "date": "2026-06-19",
+   "title": "[BACKEND][MEMBAR] Avoid redundant CTA barriers for back-to-back memory waits (#10675)",
+   "pr": 10675,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义",
+  "AMD 后端"
+ ],
+ "areas": [
+  "BACKEND",
+  "MEMBAR",
+  "AMD",
+  "CLUSTER MEMBAR",
+  "MULTICTA",
+  "BE"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "lib/Analysis",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/TritonNvidiaGPU",
+  "include/triton/Dialect/TritonGPU"
+ ],
+ "confidence": 0.93,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "8325cfa1f850",
+  "analyzed_at": "2026-12-09T18:12:42Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

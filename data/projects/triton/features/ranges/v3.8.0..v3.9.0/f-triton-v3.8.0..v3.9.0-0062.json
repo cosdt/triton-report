@@ -3,26 +3,27 @@
  "project": "triton",
  "name": "移除宿主架构 LLVM target 链接依赖",
  "definition": "移除 Triton 对宿主架构 LLVM target 库的链接依赖，只初始化 NVPTX 与 AMDGPU 两个目标，使新 CPU 架构上的构建可行。只含该构建系统变更。",
- "what": "让 Triton 不再链接宿主架构的 LLVM target 库，只初始化 NVPTX 与 AMDGPU，使新 CPU 架构上的构建可行。",
+ "what": "移除 Triton 对宿主架构 LLVM target 库的链接依赖，只初始化 NVPTX 与 AMDGPU 两个目标，使新 CPU 架构上的构建可行。",
  "steps": [
-  "移除对宿主 target 库的链接依赖与基于 CMAKE_SYSTEM_PROCESSOR 的 switch，并在 llvm.cc 中改为只显式初始化 NVPTX/AMDGPU 目标（#10732）"
+  "#10732：在 python/src/llvm.cc 中用 LLVMInitializeNVPTX*/LLVMInitializeAMDGPU* 替换 InitializeAllTargets 等全量初始化，并从 CMakeLists.txt 删除宿主 target 库的显式链接依赖及基于 CMAKE_SYSTEM_PROCESSOR 的 switch。"
  ],
  "one_thing": "是",
  "category": "build",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "该 PR 修改了顶层 CMakeLists.txt 中 LLVM target 的链接依赖，而该文件被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标）；python/src/llvm.cc 中涉及的符号昇腾均无调用点，不影响编译。",
+ "verdict_reason": "改动的 CMakeLists.txt 被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），上游删除宿主 target 链接依赖和 processor switch 后需 rebase patch；llvm.cc 中的 InitializeAll* 符号昇腾无调用点。",
  "impact": {
   "level": "medium",
-  "rationale": "仅因 patch 修改过的上游文件 CMakeLists.txt 变了，需要 rebase patch，不改逻辑。",
+  "rationale": "仅因 patch 冲突：CMakeLists.txt 是 Ascend patch 修改的上游文件，需把加入 Ascend 目标的改动重新应用；逻辑上昇腾不受影响。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，合入 3.9.0 时需确认 Ascend 目标的链接段与新的 target 初始化方式不冲突",
+  "context_note": "triton-ascend 基于 3.6.0，升级到 3.8/3.9 时 patch 需整体 rebase",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -38,16 +39,16 @@
    {
     "title": "rebase CMakeLists.txt 上的 Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-*.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把加入 Ascend 目标的 patch 重新应用到删除了宿主 target 依赖的 CMakeLists.txt 上，确认昇腾自身链接不再依赖被删除的宿主 target 库。"
+    "detail": "在删除了宿主 target 链接依赖和 CMAKE_SYSTEM_PROCESSOR switch 的新 CMakeLists.txt 上重新应用 Ascend 目标定义，确认 Ascend 编译目标仍能链接到所需 LLVM 库（昇腾设备侧编译若依赖宿主 target 初始化需自行保留）。"
    }
   ],
   "tests": [
-   "完整构建 triton-ascend（setup_patch.py 应用 patch 后 cmake/make）"
+   "完整构建 triton-ascend 并跑 unittest 与 tutorials 冒烟"
   ],
   "risks": [
-   "若 Ascend 构建链曾间接依赖被删除的宿主 target 库，链接阶段会失败，需显式补链接"
+   "若昇腾后端设备侧编译流程隐式依赖宿主架构 target（如 x86/AArch64）的初始化或库，删除全量初始化/链接后可能链接失败或运行时缺失 target，需在 triton_ascend.cc 中自行初始化所需 target"
   ]
  },
  "range": {
@@ -80,13 +81,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "7afddab84e7e",
-  "analyzed_at": "2026-12-08T09:19:15Z",
+  "analyzed_at": "2026-12-09T17:46:20Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

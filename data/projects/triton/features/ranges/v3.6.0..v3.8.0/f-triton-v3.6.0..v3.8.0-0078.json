@@ -1,0 +1,132 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0078",
+ "project": "triton",
+ "name": "tl.dot 默认行为调整",
+ "definition": "调整 tl.dot 默认行为：32 位浮点 input_precision 改 tf32x3 后回退为 tf32，out_dtype 默认改为 None（跟随 acc dtype）。包含默认值变更及回退；不包含其他 tl 接口新增。",
+ "what": "调整 tl.dot 的默认行为：先把 32 位浮点 input_precision 默认改为 tf32x3 后回退为 tf32，再把 out_dtype 默认从 float32 改为 None（跟随 acc dtype）。",
+ "steps": [
+  "#9080 将 32 位浮点 dot 的默认 input_precision 从 tf32 改为 tf32x3，并同步修改解释器默认值（#9080）",
+  "#9090 回退该改动，默认恢复为 tf32，避免 tmem 分配回归（#9090）",
+  "#10353 将 tl.dot 的 out_dtype 默认值改为 None，未指定时使用 acc 的元素类型（#10353）"
+ ],
+ "one_thing": "是：都是围绕 tl.dot 默认行为（input_precision 默认与 out_dtype 默认）的调整",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#10353 改了 core.py 和 semantic.py 中 tl.dot 的签名与类型检查（out_dtype 默认 None），这两个文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；昇腾 backend/compiler.py 和 reuse 中也引用了 input_precision / max_num_imprecise_acc 等相关符号，需验证 tl.dot 行为一致。#9080 的改动已被 #9090 全部回退，不构成净变化。",
+ "impact": {
+  "level": "medium",
+  "rationale": "tl.dot 签名与 semantic.dot 的类型检查逻辑变了，而 core.py / semantic.py / interpreter.py 都被 Ascend patch 直接修改；昇腾复用 patch 后需 rebase，并确认 tf32 默认与 out_dtype=None 的行为在昇腾后端一致。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.core.dot",
+   "triton.language.semantic.dot"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，#10353 落在 3.6.0 之后，需在升级上游基线或 rebase patch 时带上",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase patch 并验证 tl.dot 新默认行为",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "把对 core.py / semantic.py 的 Ascend patch 重打到含 #10353 的上游代码上；确认昇腾编译器对 out_dtype=None 的 dot 处理与上游一致（跟随 acc dtype），并跑相关 matmul/precision 测试。"
+   }
+  ],
+  "tests": [
+   "python/triton/language 的 tl.dot 单测（test_frontend.py 中新增的 out_dtype 用例）",
+   "third_party/ascend/tutorials/03-matrix-multiplication.py、09-persistent-matmul.py",
+   "tl.dot 带 float16 acc 的用例（原 AssertionError 场景）"
+  ],
+  "risks": [
+   "patch 冲突导致语义合并出错，昇腾 dot 的 out_dtype 推断与上游不一致",
+   "昇腾 reuse / op_dtype_config 中对 dot 输出 dtype 的假设（默认 float32）可能失效"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-22",
+ "last_seen": "2026-05-27",
+ "commits": [
+  {
+   "sha": "63b387ce02dd7789d18482dc15e58912c30234fc",
+   "date": "2025-12-22",
+   "title": "[LANGUAGE] change default 32-bit dot precision to TF32x3 (#9080)",
+   "pr": 9080,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "606eebc1d464a16f716579c50c8f43328cbe97a8",
+   "date": "2025-12-23",
+   "title": "Revert \"[LANGUAGE] change default 32-bit dot precision to TF32x3\" (#9090)",
+   "pr": 9090,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2c873e5c7a74da3866d515a29add5981b3061f95",
+   "date": "2026-05-27",
+   "title": "Use `acc` dtype if `out_dtype` is not specified for `tl.dot` (#10353)",
+   "pr": 10353,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "LANGUAGE"
+ ],
+ "paths": [
+  "python/triton/language",
+  "python/triton/runtime",
+  "python/test/unit/language"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "9ca5ba0c9909",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

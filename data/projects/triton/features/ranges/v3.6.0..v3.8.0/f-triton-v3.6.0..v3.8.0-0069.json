@@ -1,0 +1,187 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0069",
+ "project": "triton",
+ "name": "JIT 缓存与预加载",
+ "definition": "改进 JIT 缓存与 preload：目标校验、constexpr/JITFunction 参数支持、缓存 key 确定性哈希、损坏缓存组容错与签名一致性修复。包含运行时 JIT 缓存逻辑；不包含异步编译与 autotune。",
+ "what": "完善 JIT 缓存与 preload：目标校验、constexpr/JITFunction 参数序列化、确定性缓存 key、损坏/不完整缓存组容错",
+ "steps": [
+  "让缓存读取容忍损坏的缓存组文件，出错返回 None（#8923）",
+  "为 preload 增加可选 device 参数后随即回退（#8951、#8952）",
+  "让 preload 支持 constexpr 中的 JITFunction 与 dtype 参数，新增 _decode_constant 与 _triton_jit_function_registry（#8794）",
+  "preload 序列化加入 target 校验，jit_cache_hook / jit_post_compile_hook 签名新增 target 参数（#9234）",
+  "修复元组 constexpr 的 preload 签名不一致（#9571）",
+  "不完整缓存组视为未命中（#10411），并使 JIT 依赖缓存 key 确定性哈希（#10494）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "jit.py、cache.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；且 #9234 给 jit_cache_hook / jit_post_compile_hook 签名加了 target 参数，昇腾 third_party/ascend/backend/reuse/context.py 直接实现了这两个 hook。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游 jit.py/cache.py 变化与 Ascend patch 冲突需 rebase；同时昇腾 reuse 模块实现的 jit_cache_hook / jit_post_compile_hook 调用点签名变了，必须同步修改，否则 preload/编译复用路径报 TypeError。",
+  "reason": "interface",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/reuse/context.py",
+   "third_party/ascend/backend/reuse/"
+  ],
+  "upstream_interfaces": [
+   "jit_cache_hook(target,...)",
+   "jit_post_compile_hook(target,...)",
+   "serialize_specialization_data(target,...)"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 基于 3.6.0，jit.py/cache.py 的 patch 需随这批运行时改动一起 rebase",
+  "patch_hits": [
+   {
+    "path": "python/triton/runtime/cache.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "将针对 python/triton/runtime/jit.py、cache.py 的 Ascend patch 重新应用到含本特性改动的上游代码上，核对 preload、_decode_constant、get_group 等改动区域。"
+   },
+   {
+    "title": "同步 hook 签名",
+    "files": [
+     "third_party/ascend/backend/reuse/context.py"
+    ],
+    "detail": "按 #9234 给昇腾实现的 jit_cache_hook / jit_post_compile_hook 增加 target 参数，并保证序列化/反序列化 specialization_data 时含 target.__dict__ 以通过目标校验。"
+   },
+   {
+    "title": "验证缓存确定性与容错",
+    "files": [
+     "third_party/ascend/backend/reuse/",
+     "third_party/ascend/unittest/reuse_ut/"
+    ],
+    "detail": "确认昇腾编译复用路径在缓存组损坏/不完整时正确回退为 miss，缓存 key 与 #10494 的确定性哈希一致。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/runtime/test_cache.py（含 preload / cache group 用例）",
+   "test_cache_determinism.py",
+   "third_party/ascend/unittest/reuse_ut/ 下的复用测试",
+   "tutorials 基本用例的二次加载（preload）冒烟测试"
+  ],
+  "risks": [
+   "hook 签名未同步会导致 preload/编译复用直接 TypeError",
+   "patch rebase 时 constexpr 序列化格式变化（#8794）可能使旧缓存条目反序列化行为变化，需清理缓存验证",
+   "目标校验引入后，昇腾 target.__dict__ 若含不可序列化对象会导致序列化失败"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-06",
+ "last_seen": "2026-06-05",
+ "commits": [
+  {
+   "sha": "2b9c24e4307530dec84ea148379c43d0642cfdc7",
+   "date": "2025-12-06",
+   "title": "[CACHE] Handle corrupted cache (#8923)",
+   "pr": 8923,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2b4df273da5dea4d34f1f4cc0d38b2bb5aeb02a0",
+   "date": "2025-12-09",
+   "title": "Revert \"[FRONTEND] Add optional device arg to preload\" (#8952)",
+   "pr": 8952,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b9e6768541c07bf1060d1d014f3fa0be02e7b78b",
+   "date": "2025-12-09",
+   "title": "[FRONTEND] Add optional device arg to preload (#8951)",
+   "pr": 8951,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9713827b476fbe107abc4630506c9439d8d05498",
+   "date": "2026-01-05",
+   "title": "Support JITFunction in preload (#8794)",
+   "pr": 8794,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "42270451990532c67e69d753fbd026f28fcc4840",
+   "date": "2026-01-15",
+   "title": "[FRONTEND] Add guardrails for preload on different target (#9234)",
+   "pr": 9234,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "03e3acefb0bd5438ce37d736c34169e9cae329bf",
+   "date": "2026-02-25",
+   "title": "[FRONTEND] Fix mismatch in preload signature when there are tuples constexpr (#9571)",
+   "pr": 9571,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "83adb20b1192cb271054f065b38aa5b53367f847",
+   "date": "2026-05-29",
+   "title": "Treat incomplete cache groups as misses (#10411)",
+   "pr": 10411,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "55d07700ccbee79d9e52605376abf6bc99affb13",
+   "date": "2026-06-05",
+   "title": "[FRONTEND] Make JIT dependency cache keys deterministic (#10494)",
+   "pr": 10494,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动"
+ ],
+ "areas": [
+  "FRONTEND",
+  "CACHE"
+ ],
+ "paths": [
+  "python/triton/runtime",
+  "python/test/unit/runtime",
+  "backends/nvidia"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "92fbf35d498f",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

@@ -1,0 +1,207 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0079",
+ "project": "triton",
+ "name": "前端零散新能力与默认行为变更",
+ "definition": "若干独立的前端新能力：fp8 常量创建、tl.squeeze/unsqueeze、topk descending 参数、load/store cache modifier CS/CV（含 AMD 传播）、TensorDescriptor round_f32_to_tf32。每项为独立接口变化，合为一条；不包含 tl.dot 默认行为与 constexpr 处理。",
+ "what": "在前端陆续新增了 fp8 常量创建、tl.squeeze/unsqueeze、topk descending、TensorDescriptor round_f32_to_tf32、load 的 .cs/.cv cache modifier 等独立小能力，并在 AMD 后端传播 RDNA3 的 cache modifier。",
+ "steps": [
+  "在 semantic.py 支持 fp8 常量创建（#8882）",
+  "在 language/standard.py 新增 tl.squeeze / tl.unsqueeze 并导出（#8924）",
+  "为 TensorDescriptor 增加 round_f32_to_tf32：RewriteTensorDescriptorToPointer 打包 i1 字段，tools/gluon/interpreter/NVIDIA、AMD driver 传参（#9295）",
+  "为 tl.topk 增加 descending 参数（#9355）",
+  "AMD 后端在 RDNA3 上传播 buffer cache modifier（#9777）",
+  "NVIDIA 后端与前端启用 load 的 .cs/.cv cache modifier（#9936）"
+ ],
+ "one_thing": "不是一件事：混了多个互不相关的前端小特性（fp8 常量、squeeze/unsqueeze、topk descending、descriptor tf32 舍入、cache modifier）和纯 AMD/NVIDIA 后端改动，只是同属一个版本区间的零散新能力。",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "semantic.py、standard.py、language/__init__.py、interpreter.py 都被 triton-ascend-3.6.0.patch 直接修改，rebase 必然冲突；且 RewriteTensorDescriptorToPointer（昇腾 make_ttir 运行）给 descriptor 打包新增 roundF32ToTF32 字段，昇腾 lib/TritonToLinalg/DescriptorConverter.cpp 里的 generatePtr/getBlockType 等解包逻辑要同步。",
+ "impact": {
+  "level": "medium",
+  "rationale": "被 patch 修改的 language 四个文件和 interpreter.py 变了要 rebase；同时 descriptor IR 多了 roundF32ToTF32 字段，昇腾 TritonToLinalg 的 DescriptorConverter 需要跟进，topk 的 sort_impl 签名在 language/cann/extension/vec_ops.py 有同名调用点需核对。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+   "third_party/ascend/language/cann/extension/vec_ops.py",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "sort_impl",
+   "RewriteTensorDescriptorToPointer descriptor packing（roundF32ToTF32 字段）",
+   "tl.squeeze / tl.unsqueeze / tl.topk(descending)",
+   "cache_modifier .cs / CACHE_MODIFIER.CS"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线对应上游 3.6.0，这批改动落在 3.6.0..3.8.0，rebase patch 到 3.8 时一并处理。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/standard.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 到含本批改动的上游",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py",
+     "python/triton/language/standard.py",
+     "python/triton/language/__init__.py",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "解决 semantic.py fp8 常量分支、cache_modifier 新增 .cs 校验、standard.py squeeze/unsqueeze/topk descending 与昇腾 patch 的冲突，保留昇腾 cann/tla 注册逻辑。"
+   },
+   {
+    "title": "同步 TensorDescriptor 解包逻辑",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "上游 descriptor 打包新增 i1 roundF32ToTF32 字段，核对昇腾 generatePtr/getBlockType/getSignlessBlockType 等解包的偏移是否受影响，Ascend 不支持 tf32 则忽略或报错。"
+   },
+   {
+    "title": "核对 topk/sort_impl 调用点与新语言特性",
+    "files": [
+     "third_party/ascend/language/cann/extension/vec_ops.py",
+     "third_party/ascend/language/tla/simd.py"
+    ],
+    "detail": "确认 sort_impl 新增 descending 参数后昇腾自定义实现签名一致；评估 tl.squeeze/unsqueeze、.cs cache modifier 在昇腾后端的行为（reshape 走原有路径，cache modifier 昇腾不实现则确认被安全忽略）。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_standard.py（squeeze/unsqueeze/topk descending）",
+   "third_party/ascend/unittest 中 DescriptorConverter / TensorDescriptor 相关 lit 测试",
+   "tutorials 02-fused-softmax、09-persistent-matmul 冒烟",
+   "fp8 常量创建的 Ascend 单测"
+  ],
+  "risks": [
+   "descriptor 字段偏移不同步导致 ptr 描述符解包错位、结果错误",
+   "semantic.py 冲突解决时误丢昇腾 patch 的 dtype guard / 自定义分支",
+   "sort_impl 签名不一致使 topk 在昇腾上运行时报错"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-02",
+ "last_seen": "2026-04-20",
+ "commits": [
+  {
+   "sha": "024d809a2044f02c7fb2a26570e20b4df07300b4",
+   "date": "2025-12-02",
+   "title": "[FRONTEND] Support creating fp8 constants (#8882)",
+   "pr": 8882,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "343052b23b40051ff16a9a7cb28366bc2bdae35b",
+   "date": "2025-12-06",
+   "title": "[language][standard] added tl.squeeze / tl.unsqueeze (#8924)",
+   "pr": 8924,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "71e28c4178e7f495b4100ca835beb24dff2a6e8b",
+   "date": "2026-01-30",
+   "title": "[FRONTEND] Add option to round f32 to tf32 in descriptor (#9295)",
+   "pr": 9295,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "743f17865afa35360348d809c69bd7c146032107",
+   "date": "2026-02-09",
+   "title": "Add descending flag to topk (#9355)",
+   "pr": 9355,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a357e1a77bbeb16b5b179942b7d8707e4d2ff985",
+   "date": "2026-03-21",
+   "title": "[AMD] Propagate buffer cache modifiers to LLVM IR for RDNA3 (#9777)",
+   "pr": 9777,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "88e8e52c1d27833a62bed70fdac3f4b329f8509a",
+   "date": "2026-04-20",
+   "title": "Improve cache modifiers support for loads (#9936)",
+   "pr": 9936,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "NVIDIA 后端",
+  "编译 pass",
+  "AMD 后端"
+ ],
+ "areas": [
+  "FRONTEND",
+  "LANGUAGE",
+  "STANDARD",
+  "AMD"
+ ],
+ "paths": [
+  "python/triton/language",
+  "python/test/unit/language",
+  "lib/Dialect/Triton/Transforms",
+  "python/test/gluon",
+  "python/test/unit/cuda",
+  "python/triton/experimental/gluon",
+  "python/triton/runtime",
+  "python/triton/tools"
+ ],
+ "confidence": 0.97,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "474de0b66ffb",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

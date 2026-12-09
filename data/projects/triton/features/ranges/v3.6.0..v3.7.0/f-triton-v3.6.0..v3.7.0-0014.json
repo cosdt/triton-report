@@ -3,20 +3,34 @@
  "project": "triton",
  "name": "TMA im2col 模式",
  "definition": "为 NVIDIA TMA 引入 im2col 模式：dialect 侧新增 im2col tensor descriptor 类型与 AsyncTMACopyGlobalToLocalOp 支持，driver 支持创建 im2col descriptor，并统一从 descriptor 类型推断 TMA 模式。不包含其他 TMA 模式。",
- "what": "为 NVIDIA TMA 引入 im2col 模式：新增 im2col tensor descriptor 类型与 AsyncTMACopyGlobalToLocalOp 支持，driver 支持创建 im2col descriptor。",
+ "what": "为 NVIDIA TMA 引入 im2col 模式：新增 im2col tensor descriptor 类型并让 AsyncTMACopyGlobalToLocalOp 支持它，模式改为从 descriptor 类型推断，driver 支持创建 im2col descriptor。",
  "steps": [
-  "在 TritonNvidiaGPU dialect 为 AsyncTMACopyGlobalToLocalOp 引入 im2col 模式（TensorModeAttr、offsets、校验）（#9202）",
-  "新增通用 TensorDescInterface 和 TTNG_TensorDescIm2ColType 类型（#9225）",
-  "删除 TensorModeAttr，改为从 descriptor 类型推断 TMA 模式，校验改为基于 TensorDescInterface（#9303）",
-  "NVIDIA driver 支持 cuTensorMapEncodeIm2col，拆分 fillTMADescriptor 为 tiled / im2col（#9305）"
+  "#9202 在 TritonNvidiaGPU dialect 为 AsyncTMACopyGlobalToLocalOp 引入 TMA 模式属性（TensorModeAttr，TILED/IM2COL）、offsets 参数与校验",
+  "#9225 在 Triton dialect 新增通用接口 TT_TensorDescInterface 与 TT_AnyTensorDescType，并在 TritonNvidiaGPU 新增 TTNG_TensorDescIm2ColType（blockType 限 rank-2）",
+  "#9303 修正设计：删除 TensorModeAttr，把 desc 参数改为 TT_AnyTensorDescType，改为从 descriptor 类型推断 TMA 模式并据此校验",
+  "#9305 NVIDIA driver 拆分 fillTMADescriptor 为 tiled/im2col 两路，动态加载 cuTensorMapEncodeIm2col，driver.py 暴露对应接口"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：include/triton/Dialect/Triton/IR/TritonTypes.td（triton-ascend-3.6.0.patch）、lib/Dialect/Triton/IR/Ops.cpp（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "改动主体在 TritonNvidiaGPU 和 NVIDIA driver，昇腾不运行；但 #9225/#9303 修改了 include/triton/Dialect/Triton/IR/TritonTypes.td（新增 TT_TensorDescInterface、TT_AnyTensorDescType）等被 triton-ascend-3.6.0.patch 直接修改的上游文件，需要 rebase patch；TensorDescType 本身语义未变，DescriptorConverter 无需改逻辑。",
  "impact": {
+  "level": "medium",
+  "rationale": "被 Ascend patch 直接修改的 TritonTypes.td / Ops.cpp 在此特性中变动，patch 需 rebase；op/接口新增对昇腾 C++ 只是附加内容，不需实现。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp"
+  ],
+  "upstream_interfaces": [
+   "TT_TensorDescInterface",
+   "TT_AnyTensorDescType",
+   "TT_TensorDescType"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应上游 3.6.0，合入 3.7.0 时随版本一并 rebase patch",
   "patch_hits": [
    {
     "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
@@ -30,33 +44,28 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "改动集中在 TritonNvidiaGPU dialect、AsyncTMACopyGlobalToLocalOp 和 NVIDIA driver.c/driver.py 的 TMA descriptor 编码；昇腾不接入 NVIDIA 后端和 TritonNvidiaGPU dialect。TT_TensorDescInterface / TT_AnyTensorDescType 虽定义在 Triton dialect，但昇腾的 DescriptorConverter 只用 getDesc/getBlockType/TensorDescType，这些符号的定义未被这次改动破坏，昇腾不实现 AsyncTMACopyGlobalToLocalOp，diff 触及的 Ops.cpp / TritonTypes.td patch 冲突属其他成员 PR 范畴之外的可 rebase 项，但此处无接口性影响。 改动了被 Ascend patch 直接修改的上游文件：include/triton/Dialect/Triton/IR/TritonTypes.td（triton-ascend-3.6.0.patch）、lib/Dialect/Triton/IR/Ops.cpp（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "include/triton/Dialect/Triton/IR/TritonTypes.td",
-   "lib/Dialect/Triton/IR/Ops.cpp"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "rebase triton-ascend patch 到含 im2col 改动的 TritonTypes.td / Ops.cpp",
     "files": [
-     "third_party/ascend/patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "应用上游后重新生成 patch，确认对 TritonTypes.td 的昇腾修改与新增的 TT_TensorDescInterface / TT_AnyTensorDescType 不冲突；检查 DescriptorConverter.cpp 中 getDesc/getBlockType/TensorDescType 的使用在新接口下仍编译通过（签名未变，预期无需改逻辑）。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "third_party/ascend/unittest 下 lit/pytest 全量回归",
+   "python/test 侧 Ascend 的 tutorials（01~10）端到端跑通",
+   "含 tensor descriptor 的 TritonToLinalg 单测"
+  ],
+  "risks": [
+   "若昇腾 patch 在 TritonTypes.td 中改动了 TensorDescType 附近定义，rebase 可能产生语义冲突（低风险）"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -118,13 +127,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1c4530c3d398",
-  "analyzed_at": "2026-12-08T09:11:47Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

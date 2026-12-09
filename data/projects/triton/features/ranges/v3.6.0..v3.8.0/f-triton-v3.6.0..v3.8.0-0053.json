@@ -1,0 +1,123 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0053",
+ "project": "triton",
+ "name": "PredicatedOpInterface",
+ "definition": "引入统一的谓词（mask）操作接口 PredicatedOpInterface，使流水线谓词合并可复用于第三方 dialect，并在 AMD 通过接口给 AsyncTDM 追加谓词。仅含该接口及其 AMD 应用；不包含 TMA interface。",
+ "what": "在 Triton 层引入统一的谓词操作接口 PredicatedOpInterface，让软件流水里的谓词合并可对任意实现该接口的 op 通用处理，并在 AMD 侧通过该接口给 AsyncTDM op 追加谓词。",
+ "steps": [
+  "新增 PredicatedOpInterface（get/setPredicateOperand 等方法），为 LoadOp、StoreOp、AtomicRMWOp、AsyncCopyGlobalToLocalOp 及多个 NVIDIA barrier/tmem op 实现，并把 PipeliningUtility 的特判改为走接口（#9940）",
+  "为 AMD 的 BufferLoad/BufferAtomicRMW 等 op 声明并实现该接口，Pipeline.cpp 中通过接口给 AsyncTDMCopyGlobalToLocalOp / AsyncTDMGatherOp 合并 mask（#9956）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9940 为 LoadOp/StoreOp/AtomicRMWOp 实现接口，改动落在被 triton-ascend-3.6.0.patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp 上，patch 需 rebase；接口本身是新增，昇腾代码没有调用点，流水线合并在昇腾不运行的 TritonGPU pass 和 AMD 后端里。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 新增 PredicatedOpInterface 的实现（LoadOp/StoreOp/AtomicRMWOp 等），而该文件被 Ascend patch 修改，需要 rebase；可选地为昇腾自己的带 mask op 实现该接口不是必需的，因为昇腾不运行上游 TritonGPU 流水线。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/TritonToStructured"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应 3.6.0，此改动在 3.6.0 之后，升级基线时 patch 中对 Ops.cpp 的修改需要重新应用。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "重新应用对 lib/Dialect/Triton/IR/Ops.cpp 的修改，确认与新增的 PredicatedOpInterface 实现（getPredicateOperand/setPredicateOperand）不冲突。"
+   },
+   {
+    "title": "验证 Triton op 相关编译与行为",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLLVM"
+    ],
+    "detail": "接口是 TableGen 新增，不改变现有 accessor 签名；重新编译昇腾 C++，跑现有单元测试确认 LoadOp/StoreOp/AtomicRMWOp 路径不受影响。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下 Conversion / lit 测试",
+   "tutorials 中 01-vector-add、04-low-memory-dropout（含 mask 的 load/store）"
+  ],
+  "risks": [
+   "patch 与 Ops.cpp 新增代码上下文重叠导致应用失败或冲突解决时漏改",
+   "TableGen 重新生成后接口方法名与昇腾 Dialect 内同名方法无冲突，但需确认构建通过"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-04-07",
+ "last_seen": "2026-04-14",
+ "commits": [
+  {
+   "sha": "a45fe34035809bf082999ee769937a34068e138e",
+   "date": "2026-04-07",
+   "title": "[DIALECT] Add `PredicatedOpInterface` interface (#9940)",
+   "pr": 9940,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0ff064ba95873ca9c076912c650145c237d558ba",
+   "date": "2026-04-14",
+   "title": "[AMD] Add PredicatedOpInterface to eligible AMD ops (#9956)",
+   "pr": 9956,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [
+  "DIALECT",
+  "AMD"
+ ],
+ "paths": [
+  "include/triton/Dialect/Triton",
+  "include/triton/Dialect/TritonGPU",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "lib/Dialect/Triton/IR",
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Dialect/TritonGPU/Transforms",
+  "lib/Dialect/TritonNvidiaGPU/IR",
+  "third_party/amd/include/Dialect"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "57a90f346236",
+  "analyzed_at": "2026-12-09T18:12:56Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

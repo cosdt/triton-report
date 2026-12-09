@@ -3,31 +3,31 @@
  "project": "triton",
  "name": "前端切片索引语义收紧",
  "definition": "收紧切片索引语义（BC-breaking）：所有维度已索引后再出现全切片时报 too many indices，None/newaxis 只增加输出维度，expand_dims 增加越界检查。不含其他前端修复。",
- "what": "收紧前端切片索引语义：所有维度已索引后再出现全切片报 too many indices，None/newaxis 只增加输出维度，expand_dims 增加越界检查（破坏性变更）。",
+ "what": "收紧前端切片索引语义：所有维度已索引后再出现全切片报 too many indices，None/newaxis 只增加输出维度，expand_dims 增加越界检查（BC-breaking）。",
  "steps": [
-  "#10429 在 core.py 中追踪已索引的源维度数并对过多索引抛 ValueError，让 None/unsqueeze 只增加输出维度，同时给 semantic.expand_dims 加越界检查并补回归测试。"
+  "一步完成：#10429 在 core.py 追踪已索引维度并抛 too many indices，None 只增加输出维度，semantic.expand_dims 对越界 axis 抛 ValueError，并补回归测试。"
  ],
  "one_thing": "是",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/language/core.py 和 semantic.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；同时默认行为变了（越界从静默变报错），昇腾的 language 扩展（cann/tla 直接 import core/semantic）要验证。",
+ "verdict_reason": "core.py 和 semantic.py 都被 triton-ascend-3.6.0.patch 直接修改，rebase 时必然冲突；此外是前端默认语义变更，昇腾合入后行为随之变化，需验证现有 kernel 没有依赖旧的越界静默行为。",
  "impact": {
   "level": "medium",
-  "rationale": "core.py / semantic.py 被 Ascend patch 直接修改，rebase 是必需的；语义收紧属 BC-breaking，还需验证昇腾扩展与教程是否依赖旧的宽松行为。",
+  "rationale": "被 Ascend patch 直接修改的 core.py/semantic.py 上游有语义改动（新增 ValueError 分支、expand_dims 越界检查），patch 必须重新 rebase；同时前端语义变化会传导到昇腾编译路径。",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language",
+   "third_party/ascend/language/cann",
    "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "python/triton/language/core.py（切片索引逻辑）",
-   "python/triton/language/semantic.py（expand_dims）"
+   "triton.language.core 切片索引逻辑",
+   "triton.language.semantic.expand_dims"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，合并该 PR 需同步更新 patch 集并重新核对 language 相关 hunk。",
+  "context_note": "昇腾基线为 3.6.0，本改动在 3.8.0 之后，升级基线时随 patch 重做一起处理。",
   "patch_hits": [
    {
     "path": "python/triton/language/core.py",
@@ -47,28 +47,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase language patch",
+    "title": "rebase language patch 并同步语义变更",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 patch 中 core.py / semantic.py 的 hunk 重新应用到含 #10429 的上游代码上，解决切片索引与 expand_dims 处的冲突。"
+    "detail": "在升级上游基线时，将打在 core.py/semantic.py 上的 Ascend patch 重新应用到包含 #10429 的版本，保留 too many indices 和 expand_dims 越界检查逻辑。"
    },
    {
-    "title": "验证昇腾扩展与教程",
+    "title": "验证昇腾 kernel 与测试",
     "files": [
-     "third_party/ascend/language/cann",
-     "third_party/ascend/language/tla",
-     "third_party/ascend/tutorials"
+     "third_party/ascend/tutorials",
+     "third_party/ascend/unittest",
+     "third_party/ascend/language"
     ],
-    "detail": "跑 language 层单测与教程，确认没有依赖过多切片索引被静默忽略、expand_dims 越界被静默追加的旧行为；如有则修正调用方。"
+    "detail": "跑 tutorials 和 pytest_ut，确认没有代码依赖旧的越界静默行为；若有，按新语义改写索引（None 只增加输出维度、expand_dims axis 不越界）。"
    }
   ],
   "tests": [
-   "python/test/unit/language 切片/expand_dims 相关用例",
-   "third_party/ascend/unUnitTest pytest_ut 与 tutorials 冒烟"
+   "python tutorials 01~10",
+   "third_party/ascend/unittest/pytest_ut 下的 language/semantic 相关测试",
+   "新增上游 #10429 的回归测试在昇腾上的对应用例"
   ],
   "risks": [
-   "用户 kernel 中原本被容忍的多余索引或越界 unsqueeze 现在报错，属预期 BC-breaking，需在发布说明中标注"
+   "现有昇腾 kernel 或 tla/cann 扩展若依赖旧语义会在编译期报 ValueError，需人工排查",
+   "patch 与上游切片追踪逻辑冲突，rebase 时可能漏掉昇腾原有的修改"
   ]
  },
  "range": {
@@ -101,13 +103,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8ee594e4ad1c",
-  "analyzed_at": "2026-12-08T09:17:01Z",
+  "analyzed_at": "2026-12-09T17:44:03Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

@@ -3,36 +3,37 @@
  "project": "triton",
  "name": "ExpandDims 向 Reshape 迁移",
  "definition": "引入 expand-dims reshape（仅插入 size-1 维度的 ReshapeOp）概念，把编译器内部创建 ExpandDimsOp 的地方改写为 ReshapeOp，含 slice encoding 推断的回退与受限重落地。不含通用 layout conversion 重物化。",
- "what": "引入“expand-dims reshape”概念（只插入 size-1 维度的 ReshapeOp），把编译器内部创建 ExpandDimsOp 的地方改为 ReshapeOp，并让 reshape 的 layout 推断在 legacy 编码下保留 slice encoding。",
+ "what": "引入“expand-dims reshape”概念（只插入 size-1 维的 ReshapeOp），把编译器内部创建 ExpandDimsOp 的地方改写为 ReshapeOp，并为 legacy 编码的 reshape 补上 slice encoding 推断。",
  "steps": [
-  "引入 expand-dims reshape 概念：给 ReshapeOp 加 getExpandDimsAxis，并在 Gluon/AMD 相关 pass 中支持它（#10516）",
-  "把编译器内部（RewriteTensorDescriptorToPointer、DecomposeScaledBlocked、FpSanitizer、AMD matmul）创建 ExpandDimsOp 的地方改写为 ReshapeOp（#10555）",
-  "让 reshape 推断保留 slice encoding（#10796）",
-  "因对 Gluon linear layout 不向后兼容而回退 slice encoding 推断（#11658）",
-  "重新落地：仅在 legacy 编码路径下为 reshape 推断 slice encoding（#11799）"
+  "引入 expand-dims reshape 概念：ReshapeOp 新增 getExpandDimsAxis，多个 pass 的 canonicalization / RemoveLayoutConversions / PlanCTA / AMD CanonicalizePointers 识别并处理它（#10516）",
+  "把编译器内部创建 ExpandDimsOp 的地方改写为 ReshapeOp：RewriteTensorDescriptorToPointer、DecomposeScaledBlocked、FpSanitizer、AMD AccelerateAMDMatmul（#10555）",
+  "为 reshape 推断 slice encoding，避免增删 size-1 维时丢失布局（#10796）",
+  "因对 Gluon linear layout 不向后兼容，回退 slice encoding 推断（#11658）",
+  "受限重落地：仅在 legacy 编码路径下为 reshape 推断 slice encoding，LinearEncoding 路径保持不变（#11799）"
  ],
  "one_thing": "是",
  "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#10555 改了昇腾 make_ttir 实际运行的 RewriteTensorDescriptorToPointer（offsets 的扩展由 ExpandDimsOp 改为 ReshapeOp），昇腾后续的 TritonToStructured/Linalg/PtrAnalysis 等 pass 会看到 ReshapeOp 而非 ExpandDimsOp；且该特性触及被 patch 修改的 lib/Dialect/Triton/IR/Ops.cpp（ReshapeOp 新增 getExpandDimsAxis）。TritonGPU 侧的 encoding 推断昇腾用不到。",
+ "verdict_reason": "#10555 改了 RewriteTensorDescriptorToPointer——昇腾 make_ttir 直接运行的 ttir pass——现在会产出只插入 size-1 维的 ReshapeOp 而不是 ExpandDimsOp，昇腾下游的 TritonToLinalg / TritonToStructured / TritonToUnstructure 等 converter 要能处理这种 ReshapeOp；另外被 patch 修改的 ReorderBroadcast.cpp 和 Ops.cpp 在 #10516 中也变了，需要 rebase patch。slice encoding 推断部分（#10796/#11658/#11799）在 TritonGPU，昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾直接运行的 RewriteTensorDescriptorToPointer 行为变了（ExpandDimsOp → ReshapeOp），下游转换必须能处理只插入 size-1 维度的 ReshapeOp；Ops.cpp 被 triton-ascend-3.6.0.patch 修改，需要 rebase。",
+  "rationale": "昇腾复用的 RewriteTensorDescriptorToPointer 行为变了（ExpandDimsOp → ReshapeOp），昇腾自己的 ttir 层 passes 要接受并 lowering 这类 reshape；同时 patch 过的 ReorderBroadcast.cpp / Ops.cpp 变了要 rebase。",
   "reason": "behavior",
   "affected_components": [
-   "third_party/ascend/lib/TritonToStructured",
    "third_party/ascend/lib/TritonToLinalg",
-   "third_party/ascend/lib/TritonMemoryAccess",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToUnstructure",
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
-   "RewriteTensorDescriptorToPointer pass",
-   "triton::ReshapeOp::getExpandDimsAxis"
+   "RewriteTensorDescriptorToPointer（产出 IR 从 ExpandDimsOp 变为 ReshapeOp）",
+   "ReorderBroadcast.cpp（patch 过，需 rebase）",
+   "Ops.cpp（patch 过，需 rebase）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，合入 3.9 时该 pass 的 IR 输出与 3.6 基线不同",
+  "context_note": "昇腾基线对应上游 3.6.0，合入时该 pass 变化会与现有 triton-ascend-3.6.0.patch 一并 rebase。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -52,32 +53,31 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 中 Ops.cpp 相关 hunk",
+    "title": "验证昇腾各 converter 对 expand-dims ReshapeOp 的处理",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "lib/Dialect/Triton/IR/Ops.cpp"
-    ],
-    "detail": "ReshapeOp 定义新增 getExpandDimsAxis 等方法，解决 patch 冲突并保持昇腾对 Ops.cpp 的修改"
-   },
-   {
-    "title": "让下游 pass 处理 expand-dims ReshapeOp",
-    "files": [
-     "third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp",
      "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
-     "third_party/ascend/lib/TritonMemoryAccess/PtrAnalysis.cpp",
+     "third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp",
      "third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp"
     ],
-    "detail": "RewriteTensorDescriptorToPointer 现在对 tensor descriptor 的 offsets 生成 ReshapeOp 而非 ExpandDimsOp，检查各转换/分析对 ReshapeOp（尤其插入 size-1 维度）的处理是否与原来对 ExpandDimsOp 等价，必要时借助 getExpandDimsAxis 简化"
+    "detail": "RewriteTensorDescriptorToPointer 现在对 offsets 产出单个 ReshapeOp；检查 TritonOpConverter、OffsetAnalysis、PtrAnalysis 等是否正确处理纯插入 size-1 维的 ReshapeOp，必要时补 pattern 或在昇腾 ttir 层加一个 expand-dims reshape → ExpandDimsOp 的规范化。"
+   },
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "Ops.cpp 与 ReorderBroadcast.cpp 在 #10516 中变更（ReshapeOp canonicalization 接入 ReorderBroadcast），重新生成对应版本的 patch 并确认 setup_patch 能干净应用。"
    }
   ],
   "tests": [
-   "third_party/ascend/tutorials 下带 tensor descriptor 的用例（01-vector-add 等）",
-   "unittest 中 TritonToStructured / TritonMemoryAccess 相关 lit 与单测",
-   "python/test/unit/language 中 tensor descriptor / reshape 相关测试"
+   "python/test/unit/language 中的 tensor descriptor / reshape 相关用例在昇腾上回归",
+   "third_party/ascend/unittest 的 Conversion、Utils 相关 lit 测试",
+   "tutorials/07-extern-functions.py 等用到 descriptor 的教程端到端跑通"
   ],
   "risks": [
-   "昇腾某些 pass 只模式匹配 ExpandDimsOp，收到 ReshapeOp 后走到更慢或错误的通用路径",
-   "rebase Ops.cpp patch 时 hunk 语义漂移，需人工核对"
+   "昇腾某条 lowering 路径未覆盖 ReshapeOp，编译失败或静默产生错误 shape",
+   "patch 冲突处理不当导致 ReorderBroadcast 的昇腾定制行为丢失"
   ]
  },
  "range": {
@@ -149,13 +149,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "c3cbfdac784e",
-  "analyzed_at": "2026-12-08T09:18:41Z",
+  "analyzed_at": "2026-12-09T17:45:47Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

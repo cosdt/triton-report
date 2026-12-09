@@ -1,0 +1,112 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0075",
+ "project": "triton",
+ "name": "kernel module 显式卸载",
+ "definition": "允许 CompiledKernel 被 GC 回收时显式卸载 CUDA/HIP module，修复 module 耗尽错误。",
+ "what": "让 CompiledKernel 被 Python GC 回收时显式卸载 CUDA/HIP module，修复 HIP module 耗尽错误（Code 209）。",
+ "steps": [
+  "一步完成：compiler.py 给 CompiledKernel 新增 __del__ 触发卸载，knobs.py 新增 module_unload_hook，NVIDIA/AMD 驱动新增 unload_module（#9444）。"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "python/triton/compiler/compiler.py 被 triton-ascend-3.6.0.patch 直接修改，rebase 时需处理新增的 __del__；且 __del__ 会调用 driver.active.utils.unload_module，昇腾驱动没有该接口，需确认 __del__ 在昇腾下不报错。",
+ "impact": {
+  "level": "medium",
+  "rationale": "compiler.py 是 Ascend patch 直接修改的文件；同时 __del__ 依赖各后端 driver 实现 unload_module，昇腾 driver.py 未实现，__del__ 里调 module_unload_hook/unload_module 可能抛 AttributeError（被 GC 吞掉但产生噪音）。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/backend/driver.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "CompiledKernel.__del__",
+   "driver.active.utils.unload_module",
+   "knobs.runtime.module_unload_hook"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "compiler.py 被 triton-ascend-3.6.0.patch 直接修改，rebase 到含 #9444 的版本时 patch 上下文变化。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase compiler.py 的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/compiler/compiler.py"
+    ],
+    "detail": "把 patch 中对 compiler.py 的改动重新应用到含 __del__ 的上游版本，确认 __del__ 保留且昇腾 CompiledKernel 字段（module）语义兼容。"
+   },
+   {
+    "title": "决定是否实现 ascend 侧 unload_module",
+    "files": [
+     "third_party/ascend/backend/driver.py"
+    ],
+    "detail": "昇腾 driver 的 utils 没有 unload_module；要么实现一个 no-op/真实卸载的 unload_module，要么确认 __del__ 在 module 为空时直接返回、昇腾路径不会触发该调用，避免 GC 时抛异常噪音。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/runtime 中 module 卸载相关测试（上游 test_module_unload 类用例在昇腾上跑或跳过）",
+   "跑 tutorials 01-vector-add 等冒烟，确认 kernel GC 无异常日志"
+  ],
+  "risks": [
+   "__del__ 在昇腾 driver 上抛 AttributeError 被忽略，长期产生运行时警告噪音",
+   "若昇腾 CompiledKernel 的 module 属性含义不同，可能误触发卸载逻辑"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-17",
+ "last_seen": "2026-02-17",
+ "commits": [
+  {
+   "sha": "946e151bf0b76c204664f1382752bcfc95fb6519",
+   "date": "2026-02-17",
+   "title": "[runtime] Allow explicit unload compiled kernel module (#9444)",
+   "pr": 9444,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [
+  "RUNTIME"
+ ],
+ "paths": [
+  "third_party/amd/backend",
+  "third_party/nvidia/backend",
+  "python/test/unit/runtime",
+  "python/triton/compiler",
+  "python/triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "13ab9c97d3b8",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

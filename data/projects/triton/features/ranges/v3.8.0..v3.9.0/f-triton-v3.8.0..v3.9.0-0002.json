@@ -3,31 +3,40 @@
  "project": "triton",
  "name": "GSan 竞争检测器增强",
  "definition": "持续增强 GSan：建模 atomic release、mbarrier、多 CTA cluster barrier、PDL/GDC 与 CUDA graph 依赖，新增 write-once 分配与矩形 TMA 访问描述并降低插桩开销。包含 GSan 变换与运行库；不包含 ConSan/FpSan。",
- "what": "持续增强上游 GSan 竞争检测器：建模 atomic release 链、cluster barrier/mbarrier、PDL/GDC 与 CUDA graph 依赖，新增 write-once 分配与矩形 TMA 访问描述并降低插桩开销。",
+ "what": "持续增强 GSan（上游 CUDA 竞争检测器）：补齐 atomic release、cluster barrier/mbarrier、PDL/GDC 与 CUDA graph 依赖的建模，新增 write-once 分配与矩形 TMA 访问描述并降低插桩开销。",
  "steps": [
-  "改进 atomic release 建模并加固运行时：链式 release、越界读取放宽、暴露 kernel warmup（#10677、#10642）",
-  "修复 multi-CTA 下 atomic lowering：引入 AtomicOpInterface 统一 atomic 判断与 cluster barrier 逻辑（#10944）",
-  "把 GDC 操作改为 IR 节点并在 GSan 中支持 PDL 启动同步（#11020）",
-  "降低插桩开销与修 bug：每张量访问只取一次读锁、去重广播寄存器访问、修复 gdc_wait 竞态（#11187、#11172、#11199）",
-  "建模多 CTA cluster barrier 与 mbarrier，修复并弱化 mbarrier 相位/语义，新增 gsan.reset()（#11135、#11303、#11351、#11342）",
-  "用矩形访问描述符降低 TMA 插桩开销，新增 write-once 分配、fabric 能力查询，支持 CUDA graph 内核依赖图（#11297、#11774、#11919、#12023）"
+  "改进 atomic release 的链式累积建模并加固运行时、暴露 kernel warmup 接口（#10677、#10642）",
+  "引入 AtomicOpInterface 修复 GSan 下 atomic op 的 multi-CTA lowering（#10944）",
+  "把 GDC 操作改为 IR 节点（TT_GridDependencyWaitOp / LaunchDependentsOp），用 stream clock 环形缓冲 + kernel_id 支持 PDL 同步建模（#11020）",
+  "降低开销与修竞态：每次张量访问只加一次读锁、去重广播寄存器值、修复 gdc_wait 处理的初始化竞态（#11187、#11172、#11199）",
+  "建模 cluster barrier / mbarrier 并修正相位与弱化其 acquire-release 语义（#11135、#11303、#11351）",
+  "TMA 访问改用矩形访问描述符，避免物化完整指针张量，大幅降低插桩开销（#11297）",
+  "新增 gsan.reset()、write-once 分配类型，并在不支持 fabric handle 的设备上跳过对应测试（#11342、#11774、#11919）",
+  "用 launch table + launch index 支持显式 CUDA graph 的内核依赖图，替换基于流顺序的隐式前驱推断（#12023）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "GSan 本体（python/triton/experimental/gsan、TritonInstrumentToLLVM、GSanLibrary.cu、NVIDIA 后端）昇腾不接入；但 #11020 改了被 Ascend patch 直接修改的 python/triton/language/semantic.py 和 python/src/ir.cc（新增 GDC op 的 semantic 与 IR 绑定），合入后需 rebase patch。其余新增 op/接口（TT_GridDependencyWaitOp、AtomicOpInterface 等）昇腾无调用点，不会导致编译失败。",
+ "verdict_reason": "GSan 本身昇腾不接入，但 #11020 改动了被 Ascend patch 直接修改的 python/triton/language/semantic.py 和 python/src/ir.cc（接入 TT_GridDependencyWaitOp / LaunchDependentsOp），patch 需 rebase；此外 #10944/#11020 在 TritonOps.td 新增 op 与 AtomicOpInterface，昇腾大量 C++ 包含 Triton Dialect.h，需确认编译与自己的 atomic lowering 不受影响。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾不运行 GSan，插桩与运行库改动与昇腾无关；但 #11020 在 semantic.py 和 ir.cc 这两个被 triton-ascend-3.6.0.patch 直接修改的文件里新增 GDC op 的绑定与语义，patch 需 rebase；TritonOps.td 新增 op 只需确认昇腾各 pass 对未知/新 op 的默认处理，无逻辑改动。",
+  "rationale": "主要是 patch rebase：semantic.py、ir.cc 被 triton-ascend-3.6.0.patch 修改，上游在同一文件接入新 GDC op 会产生冲突；同时 Triton dialect 新增 op/接口，昇腾含 Dialect.h 的 136 个文件需重新编译验证。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch"
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/language"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "triton-ascend-3.6.0.patch 基于 3.6.0，升到 3.9.0 时 semantic.py / ir.cc 上的 patch 上下文会因本特性及同区间其他改动漂移",
+  "upstream_interfaces": [
+   "python/triton/language/semantic.py（patch 修改）",
+   "python/src/ir.cc（patch 修改）",
+   "TritonOps.td 新增 TT_GridDependencyWaitOp / TT_GridDependencyLaunchDependentsOp",
+   "TritonOpInterfaces.td 新增 AtomicOpInterface"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，合入 3.8~3.9 区间时需整体升级 patch（triton-ascend-3.6.0.patch）以匹配 semantic.py / ir.cc 的新上下文。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -59,25 +68,26 @@
      "python/triton/language/semantic.py",
      "python/src/ir.cc"
     ],
-    "detail": "重新应用对 semantic.py 与 ir.cc 的 Ascend patch，解决因新增 TT_GridDependencyWaitOp / TT_GridDependencyLaunchDependentsOp 及 gsan 相关绑定引起的上下文冲突，不改变 patch 逻辑。"
+    "detail": "在 #11020 引入 GDC op 的 semantic.py / ir.cc 上下文上重新应用昇腾 patch，保持 Ascend dialect 注册与语义扩展不被破坏。"
    },
    {
-    "title": "确认新 op 不影响昇腾编译流程",
+    "title": "验证新 op / 接口不影响昇腾编译",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/lib"
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/TritonToStructured",
+     "include/triton/Dialect/Triton/**/*.td"
     ],
-    "detail": "验证上游 combine/canonicalize 等公共 pass 及昇腾各 pass 对新增 GDC op（正常 kernel 不会生成）与 AtomicOpInterface 无崩溃；无需实现。"
+    "detail": "确认 TT_GridDependencyWaitOp / LaunchDependentsOp 与 AtomicOpInterface 加入后，昇腾所有包含 Triton Dialect.h 的转换 pass 仍能编译；GDC op 只在 NVIDIA PDL 路径产生，昇腾无需实现，但要有默认拒绝或忽略策略。"
    }
   ],
   "tests": [
-   "昇腾 tutorials 01-10 全量回归",
-   "python/test/unit 与 third_party/ascend/unittest 的 lit 测试",
-   "确认 setup_patch.py 干净应用 patch"
+   "python/test ascend tutorials 全量跑通",
+   "third_party/ascend/unittest lit 测试",
+   "包含 atomic（tl.atomic_add/rmw）的用例确认 lowering 未受 AtomicOpInterface 影响"
   ],
   "risks": [
-   "patch 上下文漂移导致 rebase 冲突，属机械性工作",
-   "若后续昇腾想支持 PDL 类语义，需另行考虑 GDC op 的 lowering，本区间不涉及"
+   "patch 冲突解决时误伤昇腾在 semantic.py / ir.cc 的扩展",
+   "新 op 若在昇腾 ttir 路径被意外产生（如未来复用上游 pass）会命中未实现的 lowering"
   ]
  },
  "range": {
@@ -232,13 +242,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "41fc021c7692",
-  "analyzed_at": "2026-12-08T09:14:48Z",
+  "analyzed_at": "2026-12-09T17:42:13Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

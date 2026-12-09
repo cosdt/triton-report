@@ -3,28 +3,29 @@
  "project": "triton",
  "name": "树外插件机制",
  "definition": "支持从外部库加载 Triton dialect 插件，以及通过 TRITON_PASS_PLUGIN_PATH 加载树外 TTIR/TTGIR MLIR pass 插件，使 triton-opt 与 Python runtime 均可注册树外扩展。不包含树内 pass 的改动。",
- "what": "支持通过 TRITON_PASS_PLUGIN_PATH 从外部动态库加载树外 Triton dialect 插件和 TTIR/TTGIR MLIR pass 插件，triton-opt 与 Python runtime 均可注册这些树外扩展。",
+ "what": "让 Triton 支持通过 TRITON_PASS_PLUGIN_PATH 从外部动态库加载树外的 TTIR/TTGIR pass 插件和自定义 dialect 插件，triton-opt 与 Python 运行时都能注册这些树外扩展。",
  "steps": [
-  "#8401 新增树外 TTIR/TTGIR pass 插件机制：lib/Plugins 下的 TritonPlugin/PluginUtils、RegisterTritonDialects.h 和 passes.cc 按 TRITON_PASS_PLUGIN_PATH 加载并暴露给 Python，compiler.py/jit.py 把自定义 pipeline hash 纳入缓存键（#8401）",
-  "#8523 扩展到 dialect 插件：新增 tritonEnumeratePluginDialects / tritonGetDialectPluginInfo C API，RegisterTritonDialects.h 与 ir.cc 加载并注册树外 dialect，附 examples/plugins 示例（#8523）"
+  "新增树外 TTIR/TTGIR pass 插件机制：TritonPlugin/PluginUtils、lib/Plugins 示例 pass，接入 RegisterTritonDialects.h 与 passes.cc，并把自定义 pipeline 的 hash 纳入缓存键（#8401）",
+  "新增树外 dialect 插件机制：tritonEnumeratePluginDialects / tritonGetDialectPluginInfo C API、PluginUtils 封装、RegisterTritonDialects.h 与 ir.cc 注册 dialect，及 examples/plugins 示例（#8523）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动直接修改了被 Ascend patch 修改的上游文件：bin/RegisterTritonDialects.h（昇腾 patch 在此注册 Ascend dialect）、python/src/ir.cc（patch 直接修改）、python/triton/compiler/compiler.py 和 runtime/jit.py（均被 patch 修改）、顶层 CMakeLists.txt（加入 Ascend 目标），升级到 3.7.0 时这些 patch 需要 rebase。",
+ "verdict_reason": "改动落在被 triton-ascend-3.6.0.patch 直接修改的 bin/RegisterTritonDialects.h、python/src/ir.cc、python/triton/compiler/compiler.py、python/triton/runtime/jit.py 上（插件加载逻辑与昇腾注册 Ascend dialect 的 patch 位置重叠），需要 rebase patch；插件机制本身是环境变量触发的可选能力，不强制昇腾实现。",
  "impact": {
   "level": "medium",
-  "rationale": "该特性改动的 CMakeLists.txt、bin/RegisterTritonDialects.h、python/src/ir.cc、compiler.py、jit.py 都被 triton-ascend-3.6.0.patch 直接修改；新增的插件符号（TritonPlugin、PluginUtils 等）昇腾没有调用点，不需要实现，只需 rebase patch 并确认插件加载逻辑不打断 Ascend dialect 的注册。",
+  "rationale": "#8401/#8523 修改了 RegisterTritonDialects.h（插件 dialect 注册）、ir.cc（enumeratePluginDialects 等 C API）、compiler.py 与 jit.py（add_stages_inspection_hook / 缓存键），这四个文件都被 Ascend patch 直接改过；昇腾合入时 patch 会冲突，需要 rebase 并确认 Ascend dialect 注册逻辑与新插件加载逻辑共存。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch",
-   "third_party/ascend/build/setup_patch.py"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/driver.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend 当前基于 3.6.0，升级基线到 3.7.0 时需同步重做 patch；RegisterTritonDialects.h 中昇腾插入的 Ascend dialect 注册代码与新增的插件加载逻辑在同一文件，需确认共存。",
+  "context_note": "RegisterTritonDialects.h 的昇腾 patch 在同一注册入口添加 Ascend dialect，与上游新增的插件加载代码相邻，冲突概率高但逻辑独立。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -62,26 +63,28 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到含插件机制的上游文件",
+    "title": "rebase triton-ascend patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "bin/RegisterTritonDialects.h",
-     "python/src/ir.cc",
-     "python/triton/compiler/compiler.py",
-     "python/triton/runtime/jit.py",
-     "CMakeLists.txt"
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "把 Ascend dialect 注册、ir.cc 绑定、compiler.py/jit.py 的昇腾改动重新应用到带 TritonPlugin 加载逻辑的新版本上，确认 RegisterTritonDialects.h 中插件加载与 Ascend dialect 注册顺序正确。"
+    "detail": "在升级到 3.7.0 时重新生成/调整对 RegisterTritonDialects.h、ir.cc、compiler.py、jit.py 的 patch，使 Ascend dialect 注册与上游 TRITON_PASS_PLUGIN_PATH 加载逻辑同时保留。"
+   },
+   {
+    "title": "验证昇腾编译流程不受影响",
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认不设置 TRITON_PASS_PLUGIN_PATH 时加载路径为空操作，昇腾 make_ttir 与缓存键计算行为不变。"
    }
   ],
   "tests": [
-   "构建通过并跑 third_party/ascend/tutorials 下示例",
-   "unittest（lit/pytest_ut）确认 Ascend dialect 注册与编译流程不受插件加载影响",
-   "不设置 TRITON_PASS_PLUGIN_PATH 时行为与升级前一致"
+   "unittest/pytest_ut 下的基础编译与缓存测试（编译结果 hash 稳定）",
+   "tutorials 下 01-vector-add / 02-fused-softmax 端到端运行"
   ],
   "risks": [
-   "RegisterTritonDialects.h 中插件加载顺序可能影响 Ascend dialect 的注册时机",
-   "compiler.py/jit.py 中缓存键 hash 逻辑与昇腾 patch 的交织"
+   "RegisterTritonDialects.h 中插件加载与 Ascend dialect 注册顺序冲突可能导致注册遗漏",
+   "compiler.py 中 add_stages_inspection_hook 相关缓存键逻辑与昇腾 patch 的叠加可能改变 cache key，引起缓存失效"
   ]
  },
  "range": {
@@ -131,13 +134,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "cf0592f15cd7",
-  "analyzed_at": "2026-12-08T09:12:25Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

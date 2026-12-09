@@ -1,0 +1,272 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0044",
+ "project": "triton",
+ "name": "NVIDIA multiCTA/2-CTA 支持",
+ "definition": "为 NVIDIA 后端与 Gluon 建立多 CTA 能力：TMA/mbarrier multicast、CTALayout twoCTADim、multi-CTA convert_layout/gather/scatter、cross-CTA reduce 等。包含 IR、lowering 与 Gluon API；不包含 ConSan 对多 CTA 的建模与 CLC。",
+ "what": "为 NVIDIA 后端与 Gluon 建立完整的 multi-CTA（含 2-CTA MMA、TMA multicast、跨 CTA reduce/gather/scatter、mbarrier 广播语义）支持。",
+ "steps": [
+  "#8684 为 Gluon 增加 multicta/2-CTA 基础：CTALayout twoCTADim、MMAv5 lowering 泛化",
+  "#8986 移除 2CTA MMA lowering 里的 cluster 同步 workaround，Gluon 提供显式 cluster barrier（#8986）",
+  "#9040 拆分 CGAEncodingAttr::getDefault 为 get1CTALayout/get1DLayout，新增 MemDescType 布局校验，barrier 分配支持多 CTA",
+  "#9005、#9475、#9510 实现 TMA multicast 与 mbarrier 的多 CTA 到达/expect/broadcast 语义并修复 cluster barrier 判定",
+  "#9125、#8922、#9460、#9584 支持 M=64 2CTA 模式与 tcgen05.cp 2CTA Block Scale MMA，并简化 getClusterCTAId",
+  "#9663、#9941、#9977 修正 cross-CTA reduction 启发式，收紧 TMA multicast verifier，为 TMA gather/scatter 增加 multicast 支持",
+  "#10168、#10196、#10319、#10324 简化 mbarrier.expect lowering，修复 tcgen05_mma_scaled 的 barrier 计数，允许广播 memdesc subslice 与 2CTA kernel 内单 CTA barrier",
+  "#10477、#10472、#10647 修复 multicta atomicCAS，为 local_gather/scatter 增加多 CTA 支持并重构 block-local 地址计算"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "该特性几乎全部落在昇腾用不到的 NVIDIA 后端、Gluon 与 TritonGPU/TritonNvidiaGPU IR 及 lowering，昇腾代码里也没有 CGAEncodingAttr、getTwoCtas 等调用点；但 #9040 等改动了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp 与 Traits.cpp，需要 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动的上游文件中 lib/Dialect/Triton/IR/Ops.cpp、Traits.cpp 被 triton-ascend-3.6.0.patch 直接修改，合并后需要 rebase；逻辑上昇腾不使用多 CTA 能力。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 当前基于上游 3.6.0，合并到 3.8.0 时该 patch 需整体 rebase",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Traits.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 中对 Ops.cpp / Traits.cpp 的修改",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把 patch 中针对 lib/Dialect/Triton/IR/Ops.cpp、Traits.cpp 的 hunk 重新应用到含 #9040 等 multi-CTA 改动的上游版本上，解决上下文冲突；不需要实现任何 multi-CTA 逻辑。"
+   }
+  ],
+  "tests": [
+   "重新构建 triton-ascend 并跑 tutorials/ 下的示例",
+   "跑 unittest/ 中受 Ops.cpp/Traits.cpp patch 影响的 lit 测试"
+  ],
+  "risks": [
+   "patch 冲突解决时可能误丢昇腾对 Triton op/trait 的自定义修改，导致 ttir 阶段行为变化"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-02",
+ "last_seen": "2026-06-18",
+ "commits": [
+  {
+   "sha": "902df7e1702a49637da7af5f01a61ffc74f23430",
+   "date": "2025-12-02",
+   "title": "[BACKEND] Gluon multicta + 2cta support (#8684)",
+   "pr": 8684,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b447ef0d1166b55c30a87669d9711976a68341f6",
+   "date": "2025-12-18",
+   "title": "[BACKEND] Remove synchronisation in 2CTA mma (#8986)",
+   "pr": 8986,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "61b6b57fe8e7a1f8ed296ef978ac7bc13b29848b",
+   "date": "2025-12-19",
+   "title": "[BACKEND] Fix uses of CGAEncodingAttr::getDefault (#9040)",
+   "pr": 9040,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "1f238120a0552cd89ec712fc42e6228beae8c2e9",
+   "date": "2025-12-20",
+   "title": "[BACKEND] Add support for TMA with multicast (#9005)",
+   "pr": 9005,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "04af4e3bed63453cb893729e0e67e576fbbe8826",
+   "date": "2025-12-31",
+   "title": "[Backend][NFC] Change getClusterCTAId to return 0 for 1 CTA (#9125)",
+   "pr": 9125,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "e22060c05c059bf623bfb1e1e75b3793040fc43e",
+   "date": "2026-01-19",
+   "title": "[BACKEND] Support M=64 2CTA mode (#8922)",
+   "pr": 8922,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b814e57be9fd2b3b8282f9ab4705f50346c1abab",
+   "date": "2026-02-16",
+   "title": "[MultiCTA] Implement broadcast semantics in mbarrier.arrive (#9475)",
+   "pr": 9475,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4b680e0cd8d378b4cf244a823094b7996d57485a",
+   "date": "2026-02-19",
+   "title": "Fix cluster barrier logic in Async TMA lowering (#9510)",
+   "pr": 9510,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "7b2682dee0d4289d62db540a20fc484ef2201ca3",
+   "date": "2026-02-23",
+   "title": "2CTA Block Scale MMA with tcgen05.cp (#9460)",
+   "pr": 9460,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "756afc06923f4f66bfbabf7dc52407e5794aebe5",
+   "date": "2026-03-03",
+   "title": "[Examples] Add M=64 and multicta support in the test (#9584)",
+   "pr": 9584,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "3d93cf429598311abe07eabb0cc7a8b1821f7fa2",
+   "date": "2026-03-06",
+   "title": "[BACKEND] Fix cross-CTA reductions heuristics in Triton (#9663)",
+   "pr": 9663,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "76fbef9dbbcf6215399a0ea71650ab3a3d1c360c",
+   "date": "2026-04-10",
+   "title": "[BACKEND][EZ] Tighten TMA multicta verifier (#9941)",
+   "pr": 9941,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "eb5efe2bc243d395287ab8c3765ba48fa9ee1acc",
+   "date": "2026-04-16",
+   "title": "[BACKEND] Implement multiCTA support for TMA gather/scatter (#9977)",
+   "pr": 9977,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "fe44788cfedc08c40ed83bdcefdeb60dfa90a7e0",
+   "date": "2026-04-29",
+   "title": "[BACKEND] Simplify mbarrier.expect lowering (#10168)",
+   "pr": 10168,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "e77dbcdf592c2ee428bbf556219b5d7350210aac",
+   "date": "2026-05-04",
+   "title": "[MULTICTA] Fix multicast pattern for tcgen05_mma_scaled (#10196)",
+   "pr": 10196,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "33a08e38a077cffa323155cb0d3a98ab0b890ced",
+   "date": "2026-05-15",
+   "title": "[BACKEND] Allow broadcasted CTA memdesc subslices (#10319)",
+   "pr": 10319,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7c29da18fb07869cce1f6464fa9769caeb279580",
+   "date": "2026-05-15",
+   "title": "[BACKEND] Allow two_ctas=False barriers in TMA ops in a 2CTA kernel (#10324)",
+   "pr": 10324,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6693e7c65a090b983d2ba88cdef60351c364c2a9",
+   "date": "2026-06-06",
+   "title": "[BACKEND] Fix multicta atomicCAS (#10477)",
+   "pr": 10477,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bb67bbd54ab9a011e10bfd66ad67dd74900153d6",
+   "date": "2026-06-08",
+   "title": "[NVIDIA] Support multi-CTA local gather and scatter (#10472)",
+   "pr": 10472,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f842bb6f85a5088a022ad35ecc696c86002661c0",
+   "date": "2026-06-18",
+   "title": "[BACKEND] Avoid crossing CTAs in local_{load,store,gather,scatter}s and convert_layouts in the presence of broadcasting (#10647)",
+   "pr": 10647,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "Gluon",
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [
+  "BACKEND",
+  "MULTICTA",
+  "NFC",
+  "EXAMPLES",
+  "EZ",
+  "NVIDIA"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "python/test/gluon",
+  "test/Conversion",
+  "python/triton/experimental/gluon",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "test/TritonGPU",
+  "test/TritonNvidiaGPU",
+  "lib/Dialect/TritonGPU/IR"
+ ],
+ "confidence": 0.9,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "302bfb343d6e",
+  "analyzed_at": "2026-12-09T18:12:20Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

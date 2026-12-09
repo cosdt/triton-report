@@ -1,0 +1,201 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0081",
+ "project": "triton",
+ "name": "解释器补齐与修复",
+ "definition": "解释器的功能补齐与正确性修复：实现 tl.dot_scaled、修复 maximum/minimum/clamp/argmax 的 NaN 语义与 JIT 对齐、fp8 类型、bool 隐式转换与移位 dtype 修复。仅含解释器改动；不包含 JIT 路径。",
+ "what": "让上游解释器的行为与 JIT 对齐并补齐缺失功能：实现 tl.dot_scaled，修复 maximum/minimum/clamp/argmax/argmin 的 NaN 语义、fp8 变体类型、bool 隐式转换、移位操作数被篡改等问题，并做类型标注与 numpy 2.4 适配等清理。",
+ "steps": [
+  "先做类型标注与效率清理，统一 typing、复用指针数据（#9072），并适配 numpy 2.4.0 的 __index__ 标量要求（#9172）",
+  "修复 _implicit_cvt 中 Python bool 走 int 路径的问题，补上 fp8e5b16/fp8e4b8 在 _new_to_ir 中的分派（#9565、#9643）",
+  "在解释器中实现 tl.dot_scaled，并把 deduceScaleFactor 重构为基于 shape 数组的独立函数，ir.cc 与 semantic.py 改为传 shape（#10311）",
+  "把 argmax/argmin 与 maximum/minimum/clamp 的 NaN 语义改为与 JIT 一致，含 tie_break_left=False 的路径（#10298、#10333、#10699）",
+  "修复算术移位就地修改操作数 dtype 的问题（#10509）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "昇腾的 ascend_interpreter.py 建在上游 interpreter.py 之上（InterpreterBuilder、ReduceOps.apply_impl 等），上游 NaN 语义与 dot_scaled 的行为变化需要昇腾同步；且 interpreter.py、semantic.py、Ops.cpp、ir.cc 都被 triton-ascend-3.6.0.patch 直接修改，#10311 还改了 Dialect.h 里 dot_scaled 相关接口，patch 必然要 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "四个被 patch 修改的上游文件在本特性中都有改动，升级基线后 patch 必然冲突；同时解释器行为变化（NaN、dot_scaled、移位）需要验证 ascend_interpreter.py 与上游保持一致。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/ascend_interpreter.py"
+  ],
+  "upstream_interfaces": [
+   "InterpreterBuilder / interpreter.py（被 patch 修改）",
+   "semantic.py（被 patch 修改）",
+   "ir.cc、Ops.cpp 中的 deduceScaleFactor（被 patch 修改）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "deduceScaleFactor 改为基于 shape 数组后，若昇腾 patch 在 Ops.cpp/ir.cc 附近有改动需按新签名 rebase；昇腾代码没有直接调用 deduceScaleFactor。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase triton-ascend-3.6.0.patch 到新基线",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "interpreter.py、semantic.py、Ops.cpp、ir.cc 均有上游改动，需解决冲突并确认 deduceScaleFactor 重构后 patch 中的对应位置仍然成立。"
+   },
+   {
+    "title": "对齐 ascend_interpreter.py 的语义",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "昇腾解释器复用/覆盖了 apply_impl、argmin/argmax combine、min_max 等路径，需同步 NaN-skipping 语义（nanargmin/nanargmax、fmax/fmin、clamp 按 propagate_nan 分派）和算术移位不再就地修改操作数的行为；评估是否需要补 tl.dot_scaled 的解释器支持。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中 interpreter 标记的 test_propagate_nan、test_argmax_argmin_with_nan、test_argmax_argmin_tie_break_fast_with_nan",
+   "test_fp8_new_variants_interpreter 与 dot_scaled 的解释器测试在 NPU 解释器下的对应版本",
+   "third_party/ascend 下的 pytest_ut / device_ut 回归"
+  ],
+  "risks": [
+   "patch 在 interpreter.py 与 Ops.cpp 上冲突较多，rebase 时容易把昇腾自己的解释器扩展改丢",
+   "昇腾解释器若不同步 NaN 语义，同一 kernel 在解释器与 NPU JIT 下结果会不一致"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-21",
+ "last_seen": "2026-06-22",
+ "commits": [
+  {
+   "sha": "93624a65b24c1709151a830b17e2dcfd7e1fada3",
+   "date": "2025-12-21",
+   "title": "[INTERPRETER] A few typing and efficiency cleanups (#9072)",
+   "pr": 9072,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "5d28d6ebac86f4ec7c424da8016cf86c5be4271b",
+   "date": "2026-01-20",
+   "title": "Explicitly convert numpy array into scalar because it is required by numpy 2.4.0 (#9172)",
+   "pr": 9172,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e2f77aefaa3c38acf7a398c1c18970a2c19846ff",
+   "date": "2026-02-25",
+   "title": "[interpreter] Fix Python bool argument conversion in _implicit_cvt (#9565)",
+   "pr": 9565,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "60db4a50e3afb63e4968839f02bf7b99b2b55ce4",
+   "date": "2026-03-05",
+   "title": "[INTERPRETER]: add missing fp8e5b16 and fp8e4b8 cases in _new_to_ir (#9643)",
+   "pr": 9643,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "44c91e5324206c54eb10c11581491a01599ebce1",
+   "date": "2026-05-14",
+   "title": "[INTERPRETER] Implement tl.dot_scaled for the interpreter (#10311)",
+   "pr": 10311,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4768da5e8228dfbda8e0b7a61101f87d953341bd",
+   "date": "2026-05-16",
+   "title": "[Interpreter] Fix argmax/argmin NaN handling to match JIT semantics (#10298)",
+   "pr": 10298,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "839fde37a44cc5a28569c936ff8cd70626cdf1e9",
+   "date": "2026-05-18",
+   "title": "[Interpreter] Fix maximum/minimum/clamp NaN handling to match JIT semantics (#10333)",
+   "pr": 10333,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b3fd227cdddad1a312048076ca208c45e4c900cf",
+   "date": "2026-06-06",
+   "title": "[INTERPRETER] Fix interpreter arithmetic shift operand mutation (#10509)",
+   "pr": 10509,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "726c31b7a7fab4ee4c13948ae99cfd3cf896d143",
+   "date": "2026-06-22",
+   "title": "[interpreter] fix NaN handling in argmin/argmax with tie_break_left=False (#10699)",
+   "pr": 10699,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动",
+  "IR 定义",
+  "前端语言"
+ ],
+ "areas": [
+  "INTERPRETER"
+ ],
+ "paths": [
+  "python/triton/runtime",
+  "python/test/unit/language",
+  "python/test/unit/runtime",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Triton/IR",
+  "python/src",
+  "python/triton/language"
+ ],
+ "confidence": 0.96,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "24cc7667ba0d",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

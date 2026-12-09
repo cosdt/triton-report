@@ -1,0 +1,436 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0017",
+ "project": "triton",
+ "name": "AMD WMMA/MFMA 矩阵乘加速（含 scaled dot）",
+ "definition": "持续改进 AMD 矩阵乘加速：scaled dot 的 scaleFactor 与新 dtype 组合、gfx1250 scaled WMMA（FP4、32x16、转置）、f64 与 i8 WMMA 数据库、CGA layout 与 kWidth 修复。包含 AccelerateAMDMatmul 与 WMMA/MFMA lowering；不包含 TDM 与 buffer op 工作。",
+ "what": "持续改进 AMD gfx1250/gfx942 上 WMMA/MFMA 矩阵乘加速：scaled dot 的 scaleFactor/dtype 组合、FP4/32x16/转置 scaled WMMA、CGA layout 与 kWidth 修复、失败信息改进。",
+ "steps": [
+  "WMMA v3 kWidth 改为必填、gfx1250 启用混合精度 scaled dot、WMMA layout 用 ctaLayout 泛化并修 Gluon rank、改进指令选择失败信息（#8783、#8938、#8946、#9127、#9143）",
+  "gfx1250 指令数据库扩展与选型修复：小 M/N 跳过 WMMA、i8 v3、f64 加入后又回退、多 CTA、clamp 操作数、小 K 修复、CGA layout 引入 scale（#9232、#9271、#9267、#9291、#9340、#9359、#9358、#9381、#9380、#9490、#9519）",
+  "batched scaled WMMA 布局、混合 FP8 修复、DotScaledOp 支持 scaleFactor=16 与 E4M3 scale（含 semantic/ir 接口）、Gluon 标量 scale 崩溃修复（#9545、#9581、#9567、#9561、#9788）",
+  "WMMA dot operand CGA layout 重构、gfx942 scaled dot 统一走公共 scaled_upcast 路径（删除 TTG_UpcastMXFPOp）、AccelerateAMDMatmul 失败信息与 CGALayout/shapePerCTA 修复（#9694、#9715、#9646、#9742）",
+  "非 scaled dot bitcast、小 M/N、fp4 scale 常量、小 BLOCK_K、f32 WMMA、fp64 mfma 忽略 tf32 等正确性修复（#9753、#9825、#9876、#9875、#9886、#10216）",
+  "新增 FP4 32x16 scaled WMMA 及其转置支持、Gluon 暴露 scaled_upcast、chain-dot 跨迭代检测、MFMA 小 N 与 kPack 修复、batched CGA 校验修复（#10082、#10111、#10222、#10200、#10305、#10290、#10637）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "绝大部分改动在 AMD 后端与 TritonGPU（昇腾用不到），但 #9561 在 DotScaledOp 的 TritonOps.td/Ops.cpp 新增 deduceScaleFactor、ir.cc 新增 deduce_scale_factor 绑定、semantic.py 新增 deduce_scale_factor/verify_scaled_shape(scale_factor)，这三个文件都被 triton-ascend-3.6.0.patch 直接修改，patch 必须 rebase；且 dot_scaled 的 scale shape 校验行为变化会作用于昇腾的 tl.dot_scaled 前端路径。",
+ "impact": {
+  "level": "medium",
+  "rationale": "被 Ascend patch 修改的 Ops.cpp、ir.cc、semantic.py 在 #9561 中新增了 DotScaledOp::deduceScaleFactor 及 scale_factor 校验逻辑，rebase patch 时昇腾对这些文件的改动可能冲突，且昇腾 TritonOpConverter 的 dot_scaled lowering 要与新的 scaleFactor 推断语义一致。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "DotScaledOp::deduceScaleFactor",
+   "semantic.deduce_scale_factor",
+   "semantic.verify_scaled_shape(scale_factor)"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线对应上游 3.6.0，这批改动来自 3.6.0..3.8.0，需随整体升级一并 rebase",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase 三个被 patch 的上游文件",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "对齐 Ops.cpp（DotScaledOp::deduceScaleFactor 与 scale shape 校验）、python/src/ir.cc（deduce_scale_factor 绑定）、semantic.py（deduce_scale_factor/verify_scaled_shape）的新增逻辑，保留昇腾 patch 的原有改动。"
+   },
+   {
+    "title": "核对昇腾 dot_scaled 的 scaleFactor 语义",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/language/tla/cpp/tla_builder.cc"
+    ],
+    "detail": "确认昇腾 lowering 对 scale_factor=16、E4M3 scale 的处理与上游新的 deduceScaleFactor 结果一致，scale 的 KPack/shape 计算不因 scaleFactor 变化而出错。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中 dot_scaled 相关用例",
+   "昇腾 tla_ut 与 TritonToLinalg 相关 lit 测试",
+   "scaleFactor=16 / e4m3 scale 的 dot_scaled 端到端用例"
+  ],
+  "risks": [
+   "patch 在 semantic.py 的 scale 推断处与上游改动相邻，rebase 时语义冲突可能导致 scale 校验对昇腾路径过严或过松",
+   "昇腾 dot_scaled 若隐式假定 scaleFactor 只由 scale dtype 推断，新语义下可能选错 scale KPack"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-20",
+ "last_seen": "2026-06-16",
+ "commits": [
+  {
+   "sha": "89a3c6e5115e11110a8cfb245a0e6ab45e1bea74",
+   "date": "2025-11-20",
+   "title": "[AMD] Make kWidth to mandatory for WMMA v3 (#8783)",
+   "pr": 8783,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "3530aab8bc75791d68fa1ff6ff3ce3ed65f336df",
+   "date": "2025-12-09",
+   "title": "[AMD][gfx1250] Enable mixed precision (scaled) dot support in Triton  (#8938)",
+   "pr": 8938,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ec7836e1f6a5bd00ec93395fce4febc0c88397e7",
+   "date": "2025-12-30",
+   "title": "[AMD] Generalize CTA layout fields in WMMA layout (#8946)",
+   "pr": 8946,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "0b40125f056c60a61d41198550537c39b1f7f2cb",
+   "date": "2026-01-02",
+   "title": "[AMD][gfx1250] Fix Gluon AMDWMMALayout rank consistency (#9127)",
+   "pr": 9127,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2dcd7d611fe2e3c354a00df1df8943b95908d08a",
+   "date": "2026-01-06",
+   "title": "[AMD] Emit detailed error when failing to choose mfma/wmma instruction (#9143)",
+   "pr": 9143,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b88619916219d69d254cac120e04659b64d86da1",
+   "date": "2026-01-15",
+   "title": "[AMD][gfx1250] Skip WMMA for smaller M/N (#9232)",
+   "pr": 9232,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "53b0eafd76debe074965a5d751dd21c593097eb2",
+   "date": "2026-01-21",
+   "title": "[AMD][gfx1250] Added missing f64.16x16x4.f64 to wmma database (#9271)",
+   "pr": 9271,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bd1d86344e86fe5e0dd983b990275f14e4c840a6",
+   "date": "2026-01-21",
+   "title": "[AMD] Added i8xi8xi32 v3 to wmma database (#9267)",
+   "pr": 9267,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c07ef8aff778d973c0d327068d1abbf617e778bf",
+   "date": "2026-01-24",
+   "title": "Revert \"[AMD][gfx1250] Added missing f64.16x16x4.f64 to wmma database\" (#9291)",
+   "pr": 9291,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "aea73fd74913af694961648dc5b220cd52fe9ef1",
+   "date": "2026-02-02",
+   "title": "[AMD][BACKEND] Support multi-CTA for `AMDWmmaEncodingAttr` (#9340)",
+   "pr": 9340,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "480bdd4964e389f0b1d61471d32b8a90581ac866",
+   "date": "2026-02-03",
+   "title": "[AMD][gfx1250] Add clamp operand to WMMA int intrinsic (#9359)",
+   "pr": 9359,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "480462720579259264e7738bdb4005dd59f924fa",
+   "date": "2026-02-05",
+   "title": "[AMD][gfx1250] test_dot fix for small K (#9358)",
+   "pr": 9358,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6463db8b99c13274243f1b999b46306e8a3e838f",
+   "date": "2026-02-05",
+   "title": "[AMD][GLUON] Add CGA Layout to wmma scale (#9381)",
+   "pr": 9381,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f238064ca190f820ba62b3aa69013d9883cd7c5f",
+   "date": "2026-02-05",
+   "title": "[AMD][GFX1250] Roll up some minor changes (#9380)",
+   "pr": 9380,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "42950311a189e03e3ef53c0d740b6c98b8cf9a44",
+   "date": "2026-02-17",
+   "title": "[AMD] Fix a bug about CGA layout in AccelerateAMDMatmul  (#9490)",
+   "pr": 9490,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f2070b3c13b75a1e1242ab3cc14155f0a5ce4bbe",
+   "date": "2026-02-20",
+   "title": "[AMD][NFC] Fix error message for wmma scale (#9519)",
+   "pr": 9519,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2868f7a90ac515627c098c47138c76e239ec2dd8",
+   "date": "2026-02-23",
+   "title": "[AMD] Fix scale layouts for batched WMMA scaled  (#9545)",
+   "pr": 9545,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "32b7b208d48d2d06c8af2cbf1b45d8c4c70d7f1f",
+   "date": "2026-02-27",
+   "title": "[AMD][BACKEND] Fix mixed FP8 types promotion for WMMA (#9581)",
+   "pr": 9581,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "eaaa75cf5daf498a4aab29f135fa07977e318fb6",
+   "date": "2026-02-27",
+   "title": "[AMD][BACKEND] Fix mixed types MFMA fp8 instruction selection (#9567)",
+   "pr": 9567,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b0f23b60743e1e56e62cb659f757e208525de526",
+   "date": "2026-03-10",
+   "title": "[AMD]Support ScaleFactor=16 and E4M3 Scale for DotScaledOp (#9561)",
+   "pr": 9561,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "863602691e86ef080f35ecee7b9dec89ed734068",
+   "date": "2026-03-11",
+   "title": "[AMD] Fix WMMA dot operand's CGA layout bugs (#9694)",
+   "pr": 9694,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "62236ae262e519cb34201f113a50f98b417b5d8b",
+   "date": "2026-03-13",
+   "title": "[AMD] Improved failure messages in `AccelerateAMDMatmul.cpp` (#9715)",
+   "pr": 9715,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "e1c37ca25feedffb78f855e05a01087830d6e2fd",
+   "date": "2026-03-13",
+   "title": "[AMD] Use common path for gfx942 scaled dot emulation (#9646)",
+   "pr": 9646,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "6e7db54ce95c2c07138f931ae125769a1de3305a",
+   "date": "2026-03-16",
+   "title": "[AMD] Fix CGALayout and shapePerCTA in AccelerateAMDMatmul (#9742)",
+   "pr": 9742,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "98713652c72a23656ec1000bb5e1123134bc2274",
+   "date": "2026-03-18",
+   "title": "[AMD] Fix operand bitcast for non-scaled dot on WMMA (#9753)",
+   "pr": 9753,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "44358bc76cda7aca2d3d21da80ca8863b9ffa44b",
+   "date": "2026-03-20",
+   "title": "[AMD][GLUON] Fix deduce scale factor when using scalar value (#9788)",
+   "pr": 9788,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1299a3b8ebb2fc2282405c8bd0c389138c78cf89",
+   "date": "2026-03-24",
+   "title": "[AMD][BACKEND] Allow small M/N block sizes for scaled wmma (#9825)",
+   "pr": 9825,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3f0a0085acb76cf2a01750a1c628a70305482eab",
+   "date": "2026-03-27",
+   "title": "[AMD][WMMA] Proper constant for fp4 mxfp scale (#9876)",
+   "pr": 9876,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "851353d3e3cfedcdf6cba6a60a6f59d9e8326911",
+   "date": "2026-03-27",
+   "title": "[AMD][gfx1250] Fix small BLOCK_K support for WMMA (#9875)",
+   "pr": 9875,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2c7ce4925d37802dd84dfde1f6458cae19485617",
+   "date": "2026-04-20",
+   "title": "[AMD][gfx1250] Add Scaled WMMA 32x16 Shape for FP4 (#10082)",
+   "pr": 10082,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "af267504b3ef41763de98c5e1ffd3d17d5b9ae8f",
+   "date": "2026-04-22",
+   "title": "[AMD][GLUON] Expose AMD scaled_upcast ops in Gluon (#10111)",
+   "pr": 10111,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "9282d7190452c5f173c7fe9f1052bdd6ed5b67a9",
+   "date": "2026-05-04",
+   "title": "[AMD][gfx1250] Add transposed support for 32x16 scaled WMMA (#10222)",
+   "pr": 10222,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3499593824a18756ba25d3e17eedf6e2946dce29",
+   "date": "2026-05-07",
+   "title": "[AMD][gfx1250] Enable f32 WMMA for AccelerateMatmul (#9886)",
+   "pr": 9886,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bc28f1b38f50f813686700688e9c6edc6c07ecdf",
+   "date": "2026-05-07",
+   "title": "[AMD] Ignore tf32 precision for fp64 mfma dots (#10216)",
+   "pr": 10216,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "521c2e378febcebc7cf0c1e41d7c6679e144bd50",
+   "date": "2026-05-09",
+   "title": "[AMD] Extend chain-dot detection across loop iteration boundaries (#10200)",
+   "pr": 10200,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7de28f0b5b0706533d943a4922cae3133126ff85",
+   "date": "2026-05-14",
+   "title": "[AMD] Guard MFMA store layout for small N dimensions (#10305)",
+   "pr": 10305,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3b5446d4a84e3ca8d9548093f005dae9190a9875",
+   "date": "2026-06-02",
+   "title": "[AMD] Fix incorrect kWidth selection for MFMA with kPack > 1 (#10290)",
+   "pr": 10290,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c9a39af69cf34d01925ad8de27f37be8e3f4cce8",
+   "date": "2026-06-16",
+   "title": "[AMD] Fix WMMA CGA-layout verify for batched dots (#10637)",
+   "pr": 10637,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "IR 定义",
+  "Gluon",
+  "编译 pass"
+ ],
+ "areas": [
+  "AMD",
+  "GFX1250",
+  "BACKEND",
+  "GLUON",
+  "NFC",
+  "WMMA"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "test/TritonGPU/amd",
+  "lib/Dialect/TritonGPU/IR",
+  "python/triton/experimental/gluon",
+  "test/Conversion/amd",
+  "third_party/amd/python/test",
+  "include/triton/Dialect/TritonGPU"
+ ],
+ "confidence": 0.98,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "9ef745c81326",
+  "analyzed_at": "2026-12-09T18:11:06Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

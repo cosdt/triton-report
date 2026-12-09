@@ -3,29 +3,20 @@
  "project": "triton",
  "name": "AMD 独立 codegen 共享库",
  "definition": "把 AMDGCN 代码生成与 ELF 组装打包成独立 LLVM pin 的 triton_amd_codegen 共享库，使 AMD 后端可独立于核心 LLVM 更新，并配套 subarch triple 与 MIR 调度 DAG 生成改进。只含该拆分及配套。",
- "what": "把 AMDGCN 代码生成与 ELF 组装拆成独立 LLVM pin 的 triton_amd_codegen 共享库，并配套 subarch triple、CodeGen LLVM 升级和 MIR 调度 DAG 生成改进。",
+ "what": "把 AMDGCN 代码生成与 ELF 组装拆成独立 LLVM pin 的 triton_amd_codegen 共享库，并配套 subarch triple、LLVM 更新与 MIR 调度 DAG 生成改进。",
  "steps": [
-  "AMD 后端改用带 subarch 的 amdgcn target triple（#11532）",
-  "新增独立 LLVM pin 的 triton_amd_codegen 共享库，核心 LLVM 以 bitcode 传递，新增 codegen_path knob 与 CI（#11485）",
-  "把 AMD CodeGen LLVM 升级到 d26ff26e，改用 enableFPContraction 与 named barrier 地址空间升级（#11916）",
-  "改进 translate_to_mir 流程，用 MIRDAG DAGBuilder 从已 dump 的 MIR 生成调度 DAG，替代 dump_sched_dag（#11251）"
+  "#11532：AMD 后端改用带 subarch 的 amdgcn target triple，新增 getAMDTargetTriple / attach_target_triple 接口并适配测试",
+  "#11485：新增 amdgpu_codegen.cc 共享库与 triton_amd_codegen 打包，compiler.py 改用 ctypes 加载，新增 knobs.amd.codegen_path、LLVM 版本信息与 CI 工作流",
+  "#11916：AMD CodeGen 的 LLVM 更新到 d26ff26e，改用 enableFPContraction 控制 FP 融合，named barrier 地址空间升级到 addrspace(15)",
+  "#11251：新增 MIRDAG/DAGBuilder 以 MachineFunctionPass 生成调度 DAG 并追加到 MIR dump，删除旧的 dump_sched_dag 接口"
  ],
  "one_thing": "是",
  "category": "build",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "特性改动了顶层 CMakeLists.txt（新增 amdgpu_codegen 目标），该文件被 triton-ascend-3.6.0.patch 直接修改，需 rebase patch；其余改动（AMD 后端、third_party/amd、llvm.cc 的 AMD 接口、knobs.amd）昇腾不使用。",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：CMakeLists.txt（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "level": "medium",
-  "rationale": "CMakeLists.txt 被 Ascend patch 修改，上游在其上新增 AMD codegen 共库目标，patch 需 rebase；triton_knobs 仅新增 AMD 专属 knob，不影响昇腾 knobs.py。",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend-3.6.0.patch 基于旧 CMakeLists.txt，同步到 3.9.0 时需重新应用到新增 AMD 目标后的 CMake。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -33,27 +24,32 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ]
+  ],
+  "level": "medium",
+  "reason": "patch",
+  "rationale": "改动全部落在 AMD 后端（third_party/amd/**、python/src 中的 AMD 专属 C ABI 如 to_bitcode/dumpSchedulingDAG/enableFPContraction）和 AMD 的 CI、knobs.amd 开关上；昇腾没有这些符号的调用点，diff 中昇腾出现过的名字（POINTER、get_base_dir、LLVM_SYSPATH 等）只是各自模块内的同名字段或无关构建变量，被 patch 修改的 CMakeLists.txt 也只是加入 Ascend 目标的 rebase 风险而非行为依赖。 改动了被 Ascend patch 直接修改的上游文件：CMakeLists.txt（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "CMakeLists.txt"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 的 CMakeLists.txt 部分",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-*.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch"
     ],
-    "detail": "在合并本批上游改动后，把加入 Ascend 目标的 CMake 改动重新应用到含 amdgpu_codegen 目标的新 CMakeLists.txt 上，确认 patch 能干净应用。"
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
-  "tests": [
-   "setup_patch.py 应用 patch 成功",
-   "昇腾全量构建与既有 pytest_ut / lit 测试通过"
-  ],
-  "risks": [
-   "CMake 目标新增位置与 Ascend 目标相邻，patch 上下文行冲突需手工合并"
-  ]
+  "tests": [],
+  "risks": []
  },
  "range": {
   "from": "v3.8.0",
@@ -118,13 +114,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "cd878bd3e81a",
-  "analyzed_at": "2026-12-08T09:16:30Z",
+  "analyzed_at": "2026-12-09T17:43:34Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

@@ -3,28 +3,27 @@
  "project": "triton",
  "name": "新增 ttg.barrier op",
  "definition": "新增 ttg.barrier op，可在 CTA 内同步并按地址空间声明 barrier 完成后的内存可见性，替代 ttg.local_barrier 与 gpu::BarrierOp 的既有用法，并事先为 async op 补充语义说明。不包含 cluster 级 barrier。",
- "what": "在 TritonGPU dialect 中新增带地址空间可见性声明的 ttg.barrier op，并让各后端 lowering、Membar 分析与 pipeliner 统一改用它替代 ttg.local_barrier 和 gpu::BarrierOp。",
+ "what": "新增 ttg.barrier op，按地址空间声明 barrier 完成后的内存可见性，替代 ttg.local_barrier 与 gpu::BarrierOp 的既有用法。",
  "steps": [
-  "先为 async_copy_global_to_local、async_commit_group、async_wait 等 async op 在 TritonGPUOps.td 中补齐语义说明，为改 barrier 语义做准备（#8966）",
-  "新增 TTG_BarrierOp 与 TTG_AddrSpace 枚举、删除 TTG_LocalBarrierOp，更新 Membar 分析、pipeliner、TritonGPUToLLVM / InstrumentationToLLVM lowering 及 AMD、NVIDIA 后端与 python/src/ir.cc 的 barrier 接口（#9025）"
+  "在 TritonGPUOps.td 中为 async_copy_global_to_local、async_commit_group、async_wait 补充明确的语义说明，为改进 local_barrier 语义做准备（#8966）",
+  "新增 TTG_BarrierOp 和 TTG_AddrSpace 枚举、删除 TTG_LocalBarrierOp，更新 Membar 分析、pipeliner、TritonGPUToLLVM 等多处 lowering 以及 AMD/NVIDIA 后端和 python/src/ir.cc 的 barrier 创建接口（#9025）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动主体在 lib/Dialect/TritonGPU、lib/Conversion/TritonGPUToLLVM 和 AMD/NVIDIA 后端，昇腾没有 ttgir 阶段，用不到；昇腾代码里的 BarrierOp / addrSpace 是自己 dialect 和 DynamicCVPipeline 内部的同名符号，与 TTG_BarrierOp 无关。但 #9025 修改的 python/src/ir.cc 被 triton-ascend-3.6.0.patch 直接修改，rebase 时 patch 在 barrier 相关区域有冲突风险，按规则算需要适配。",
+ "verdict_reason": "#9025 改了 python/src/ir.cc 中的 barrier 创建接口，而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；ttg.barrier 本身落在昇腾不走的 TritonGPU dialect 和 TritonGPUToLLVM lowering 里，昇腾 C++ 没有这些 op 的调用点。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一落到昇腾头上的工作是：#9025 改了 python/src/ir.cc 中 barrier 的创建/解析接口（local_barrier 改为带 AddrSpace 的 barrier），而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；昇腾后端不运行任何受影响的 TritonGPU pass 或 lowering，无需实现新 op。",
+  "rationale": "唯一冲突点是上游 python/src/ir.cc 变动，该文件被昇腾 patch 修改；TritonGPU op 与 Membar/pipeliner 改动昇腾不运行，昇腾代码里未出现 LocalBarrierOp、warpSync 等符号。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/build/setup_patch.py"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾 main 对应上游 3.6.0；合入 3.7.0 时需重新生成对应版本的 triton-ascend patch。",
+  "context_note": "triton-ascend-3.6.0.patch 与 dev patch 都需同步 rebase",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -38,27 +37,21 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase python/src/ir.cc 上的 Ascend patch",
+    "title": "rebase ir.cc 相关 patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "在升级到上游 3.7.0 时重新应用 patch 到 #9025 之后的 ir.cc，处理 barrier 相关改动处（TTG_LocalBarrierOp 删除、新增带 AddrSpace 的 barrier builder/parser）的上下文冲突；昇腾自己不调用 local_barrier 的 Python 绑定，只需保证 patch 能干净应用、ir.cc 编译通过。"
-   },
-   {
-    "title": "验证昇腾编译流程不受影响",
-    "files": [
-     "third_party/ascend/backend/compiler.py"
-    ],
-    "detail": "确认 make_ttir 的上游 ttir 层 pass 和昇腾自有 passes 不引用 TTG_LocalBarrierOp / TTG_BarrierOp；若 TritonToGraph 的 TransposePointwiseReorderRule.cpp 因包含 TritonGPU dialect 头文件而间接受影响，按需调整。"
+    "detail": "上游 ir.cc 中 local_barrier 创建接口被 ttg.barrier 替代，重新应用昇腾对 ir.cc 的修改并解决冲突，昇腾自己的 AscendNPU-IR / DynamicCVPipeline 中的 BarrierOp 不受影响。"
    }
   ],
   "tests": [
-   "运行 third_party/ascend/unittest 下的 lit 与 pytest_ut",
-   "跑 third_party/ascend/tutorials 中的示例与 test_core 相关的昇腾 e2e 测试"
+   "patch 应用验证（setup_patch.py 全量应用）",
+   "third_party/ascend/unittest 的 lit 与 pytest 测试",
+   "tutorials 01~10 端到端跑通"
   ],
   "risks": [
-   "TritonToGraph 的 TransposePointwiseReorderRule.cpp 包含 TritonGPU dialect 头文件，op 增删可能导致编译失败，需要确认并修补",
-   "dev 版 patch 与发布版 patch 都改 ir.cc，升级时要两套同步"
+   "patch 冲突处理时误删昇腾在 ir.cc 中的绑定修改，导致 triton_ascend.cc 编译失败或运行时缺符号"
   ]
  },
  "range": {
@@ -107,13 +100,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "df6fa1928f53",
-  "analyzed_at": "2026-12-08T09:12:21Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

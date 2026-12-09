@@ -3,27 +3,27 @@
  "project": "triton",
  "name": "tl.squeeze / tl.unsqueeze",
  "definition": "在 Triton 标准库新增 tl.squeeze 与 tl.unsqueeze 两个张量维度操作函数并补充单元测试。不包含其他标准库新增。",
- "what": "在 Triton 标准库新增 tl.squeeze / tl.unsqueeze 两个基于 reshape 的张量维度操作函数，并补充单元测试。",
+ "what": "在 Triton 标准库新增 tl.squeeze 与 tl.unsqueeze 两个基于 reshape 的张量维度操作函数并补充单元测试。",
  "steps": [
-  "新增 squeeze / unsqueeze 到 standard.py（squeeze 用 static_assert 校验维度为 1），在 __init__.py 导出，并补充 test_standard.py 单元测试（#8924）"
+  "一步完成：在 standard.py 新增 squeeze/unsqueeze（squeeze 用 static_assert 校验 dim 长度为 1），在 language/__init__.py 导出，并补 test_standard.py 单测，合入 #8924"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/language/standard.py 和 __init__.py，这两个文件被 triton-ascend-3.6.0.patch 直接修改，合入时 patch 需 rebase；函数本身基于 reshape 实现，昇腾后端无需逻辑改动。",
+ "verdict_reason": "改动本身是纯新增、昇腾语言扩展可直接使用，但 #8924 修改的 python/triton/language/standard.py 和 __init__.py 都被 triton-ascend-3.6.0.patch 直接修改，patch 需要随之 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "standard.py 和 __init__.py 均是 Ascend patch 直接修改的上游文件，rebase patch 后即可用；squeeze/unsqueeze 只依赖 reshape 和 static_assert，昇腾 language 扩展直接 import triton.language，合入后自然可用。",
+  "rationale": "上游在被 Ascend patch 直接修改的 standard.py / __init__.py 中新增 squeeze/unsqueeze 及导出，昇腾合入后 setup_patch.py 应用 triton-ascend-3.6.0.patch 时上下文变化，需 rebase patch；逻辑上无需改动（squeeze 内的 static_assert 是 tl 内置，昇腾代码中的 static_assert 同名调用不受影响）。",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language"
+   "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为 3.6.0，升级到 3.7.0 时需重新生成/应用 dev patch。",
+  "context_note": "triton-ascend main 基线对应上游 3.6.0，本 PR 落在 3.6.0..3.7.0，升级到 3.7.0 时需同步 rebase 该 patch。",
   "patch_hits": [
    {
     "path": "python/triton/language/__init__.py",
@@ -43,26 +43,23 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到 3.7.0",
+    "title": "rebase triton-ascend-3.6.0.patch 到含 #8924 的上游",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "python/triton/language/standard.py",
+     "python/triton/language/__init__.py"
     ],
-    "detail": "standard.py 新增 squeeze/unsqueeze、__init__.py 新增导出，检查 patch 中对这两个文件的改动是否仍能干净应用。"
-   },
-   {
-    "title": "在昇腾上验证 squeeze/unsqueeze",
-    "files": [
-     "third_party/ascend/unittest"
-    ],
-    "detail": "运行上游 test_standard.py 中新增的 squeeze/unsqueeze 用例，确认在 NPU 上 reshape 路径行为一致。"
+    "detail": "standard.py 新增 squeeze/unsqueeze 函数、__init__.py 新增两行导出，均为纯追加，patch 上下文行偏移后重新生成 patch 即可，不改昇腾逻辑。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_standard.py 中 squeeze/unsqueeze 相关用例"
+   "python/test/unit/language/test_standard.py 中 squeeze/unsqueeze 单测",
+   "third_party/ascend/tutorials 冒烟（确认 patch 应用后 language 导入正常）",
+   "third_party/ascend/unittest 中的 language 相关 pytest_ut"
   ],
   "risks": [
-   "若 patch 与 standard.py/__init__.py 的改动区域重叠，可能产生冲突，需手工合并导出列表。"
+   "patch 应用失败导致构建中断（纯新增，概率低）",
+   "squeeze 的 static_assert 在昇腾 semantic 路径下行为需验证（基于 reshape，风险很低）"
   ]
  },
  "range": {
@@ -96,13 +93,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "43cb9d0c6506",
-  "analyzed_at": "2026-12-08T09:13:11Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

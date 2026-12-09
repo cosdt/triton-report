@@ -1,0 +1,128 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0070",
+ "project": "triton",
+ "name": "异步编译模式",
+ "definition": "改进异步编译：提前向 kernel_cache 放入 FutureKernel 占位避免重复编译，修复出错后 active_mode 未重置与 fork 子进程 SIGABRT。仅含 AsyncCompileMode 相关改动；不包含同步缓存逻辑。",
+ "what": "完善异步编译模式（AsyncCompileMode）：提前向 kernel_cache 放入 FutureKernel 占位避免重复编译，修复出错后 active_mode 未重置，以及 fork 子进程中编译时间歇性 SIGABRT。",
+ "steps": [
+  "提前在 kernel_cache 写入 FutureKernel 占位符，避免异步编译未完成时重复触发编译（#9251）",
+  "修复 AsyncCompileMode 出错时 active_mode 未重置的问题，退出路径无条件先置 None（#9491）",
+  "通过将 LLVM 线程池设为单线程（llvm::parallel::strategy = hardware_concurrency(1)），修复 fork 子进程编译时间歇性 SIGABRT（#9721）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9251 修改了 python/triton/runtime/jit.py 的 kernel_cache 填充逻辑，而 jit.py 被 triton-ascend-3.6.0.patch 直接修改，昇腾合入后必须 rebase 该 patch；#9491 的 active_mode 改动只改了 _async_compile.py 内部退出路径，昇腾 runtime/autotuner.py 与 reuse/bridge.py 对 active_mode 的读取不受接口影响，只需验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "jit.py 是昇腾 patch 直接修改的上游文件，#9251 改了 kernel_cache 的写入时机（编译进行中即放入 FutureKernel 占位），昇腾对 jit.py 的 patch 需 rebase 并确认昇腾自己的缓存/复用路径（backend/reuse、runtime/cache）与新的占位语义一致；#9721 把 llvm.cc 的 LLVM 线程池改为单线程，影响昇腾共用的编译启动 C++ 路径，需验证 fork 场景与编译性能。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/reuse/",
+   "third_party/ascend/backend/runtime/"
+  ],
+  "upstream_interfaces": [
+   "python/triton/runtime/jit.py 的 kernel_cache 填充逻辑"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾 backend/reuse/bridge.py 与 runtime/autotuner.py 引用了 active_mode，#9491 仅改 _async_compile.py 内部行为，无接口变化；#9721 影响 python/src/llvm.cc，昇腾的 C++ 绑定建在上游 C++ API 之上但该文件未被 patch 修改，仅行为验证。",
+  "patch_hits": [
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase jit.py 上的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游 jit.py 的 kernel_cache 现在在编译进行中即写入 FutureKernel 占位项；昇腾 patch 改动同一文件，需要在新基线上重新应用并解决冲突，确保昇腾的编译复用（reuse）与 autotuner 路径能正确处理占位符（遇 FutureKernel 时等待/取结果）。"
+   },
+   {
+    "title": "验证异步编译与 fork 场景",
+    "files": [
+     "third_party/ascend/backend/runtime/autotuner.py",
+     "third_party/ascend/backend/reuse/bridge.py"
+    ],
+    "detail": "确认 active_mode 在出错后被置 None 后，昇腾读取 active_mode 的逻辑行为一致；在昇腾驱动/运行时下验证 AsyncCompileMode 正常路径与异常路径，以及 fork 子进程编译不再 SIGABRT（LLVM 单线程策略对昇腾编译耗时的影响也要评估）。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/runtime 中 AsyncCompileMode 相关测试在昇腾后端上重跑",
+   "昇腾 reuse_ut（third_party/ascend/unittest/reuse_ut/）与 autotune_ut 回归",
+   "fork 子进程编译的稳定性验证（多次运行确认无 SIGABRT）"
+  ],
+  "risks": [
+   "昇腾 reuse/bridge.py 对 gluon 函数跳过复用的逻辑可能与 FutureKernel 占位项交互不当",
+   "LLVM 并行被强制单线程可能拖慢昇腾编译耗时",
+   "jit.py patch 冲突解决不当会破坏昇腾已有的 cache 定制逻辑"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-01-20",
+ "last_seen": "2026-03-16",
+ "commits": [
+  {
+   "sha": "ea11b31ed1e26d00e314ad98b96daa2e1bf47f87",
+   "date": "2026-01-20",
+   "title": "[feat] add sentinel when async compile (#9251)",
+   "pr": 9251,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "738a6060e53d574b65fe47f22cc86afadb74f458",
+   "date": "2026-02-24",
+   "title": "AsyncCompileMode: Ensure active_mode is set to None on error (#9491)",
+   "pr": 9491,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4aa9574d37d2f6fd11594b84990ce1336e4a72fc",
+   "date": "2026-03-16",
+   "title": "[Backend] Fix intermittent SIGABRT in forked subprocess compilation (#9721)",
+   "pr": 9721,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动"
+ ],
+ "areas": [
+  "FEAT",
+  "BACKEND"
+ ],
+ "paths": [
+  "python/test/unit/runtime",
+  "python/triton/runtime",
+  "python/src"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "b6c90b4943a0",
+  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

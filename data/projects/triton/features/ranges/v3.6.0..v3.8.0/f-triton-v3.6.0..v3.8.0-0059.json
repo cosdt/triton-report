@@ -1,0 +1,137 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0059",
+ "project": "triton",
+ "name": "tl.cat 确定化重写（reland 与回退）",
+ "definition": "把 tl.cat 改为 permute+reshape+join 的确定实现并删除 CatOp，提供 can_reorder=False 路径，含中途回退与 reland。",
+ "what": "尝试把 tl.cat 改为 permute+reshape+join 的确定实现并删除 CatOp，中途回退后仅落地了 tl.cat(can_reorder=False) 的新路径。",
+ "steps": [
+  "#8854 重新提交（reland）：把 tl.cat 改为 permute+reshape+join，删除 CatOp 及各层实现（IR 定义、lowering、AMD range analysis）",
+  "#8878 全部回退 #8854：恢复 CatOp、create_cat、can_reorder 及 AMD 分析",
+  "#9312 改为温和方案：新增 tl.cat(can_reorder=False) 路径，加 dim 参数并校验，CatOp 保留"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9312 改了 python/triton/language/semantic.py 和 core.py（均被 triton-ascend-3.6.0.patch 直接修改），且 tl.cat 新增 dim 参数、can_reorder=False 走 permute+join+reshape，昇腾的 language 扩展直接 import triton.language 的 core/semantic，patch 需 rebase 并验证 join/permute 在昇腾后端可用。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#9312 修改了被 Ascend patch 直接修改的 core.py / semantic.py（patch），且 tl.cat 语义扩展（dim 参数、can_reorder=False 的 permute+join+reshape 路径）需要昇腾验证 join/permute/reshape 在自己的 TritonToStructured/TritonToLinalg 链路上的正确性（behavior）。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language/cann",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.cat（新增 dim 参数与 can_reorder=False 路径）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线为 3.6.0，core.py / semantic.py / ir.cc 均有 patch；CatOp 在最终版本保留，昇腾无需补 op。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase language patch 并验证 can_reorder=False 路径",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/language/cann/extension/semantic.py"
+    ],
+    "detail": "把 core.py / semantic.py 上的昇腾 patch rebase 到含 #9312 的版本；tl.cat(can_reorder=False) 依赖 permute/join/reshape，跑通昇腾后端确认 lowering 正确。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中 tl.cat 相关用例",
+   "昇腾 pytest_ut / tutorials 中含 tl.cat 的用例"
+  ],
+  "risks": [
+   "permute+join+reshape 组合在昇腾 TritonToStructured/TritonToLinalg 路径上可能有未覆盖的 lowering 缺口"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-01",
+ "last_seen": "2026-01-28",
+ "commits": [
+  {
+   "sha": "20f5bc6ae9e06da35dfe0b7bdb322452c19d7217",
+   "date": "2025-12-01",
+   "title": "[RELAND][Triton] Make `tl.cat` deterministic by using permute+reshape+join and remove `CatOp` (#8854)",
+   "pr": 8854,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "36e8f65b731f0379ca1ea095ae33415ce0662878",
+   "date": "2025-12-02",
+   "title": "Revert \"[RELAND][Triton] Make `tl.cat` deterministic by using permute+reshape+join and remove `CatOp`\" (#8878)",
+   "pr": 8878,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "4278d7fa2f5d005a99d8a42c59dac4242d2715b0",
+   "date": "2026-01-28",
+   "title": "[triton] Add `tl.cat(can_reorder=False)` implementation (#9312)",
+   "pr": 9312,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [
+  "TRITON",
+  "RELAND"
+ ],
+ "paths": [
+  "python/triton/language",
+  "test/TritonGPU/amd",
+  "lib/Dialect/TritonGPU/IR",
+  "python/src",
+  "include/triton/Dialect/Triton",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Conversion/TritonToTritonGPU"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "2e4baa2e2e9b",
+  "analyzed_at": "2026-12-09T18:13:16Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

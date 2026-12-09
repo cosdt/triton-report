@@ -3,31 +3,32 @@
  "project": "triton",
  "name": "jit 函数直接返回 constexpr",
  "definition": "让 jit 函数可以直接返回 constexpr：处理完整个函数后若所有返回路径返回同一 constexpr 则返回 constexpr，否则自动提升为 tensor。不包含其他类型系统改动。",
- "what": "让 jit 函数可以直接返回 constexpr：处理完整个函数后再判定返回类型，所有路径返回同一 constexpr 则返回 constexpr，否则提升为 tensor。",
+ "what": "让 jit 函数可以直接返回 constexpr：处理完整个函数后，若所有返回路径返回同一 constexpr 则返回 constexpr，否则自动提升为 tensor。",
  "steps": [
-  "#8785 在 code_generator.py 中新增 decide_return_type / handle_returns / common_type，推迟 constexpr 返回类型判定；重构并导出 semantic.to_tensor、新增 to_tensor_type；调整 gluon _semantic.py 与 triton_kernels 的 constexpr 标注。"
+  "新增 decide_return_type / handle_returns / common_type 逻辑推迟 constexpr 返回类型判定，重构并导出 semantic.to_tensor、新增 to_tensor_type，同时调整 gluon 与 triton_kernels 的适配（#8785）"
  ],
  "one_thing": "是",
- "category": "new",
+ "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动直接落在 Ascend patch 修改过的三个上游文件上：python/triton/compiler/code_generator.py、python/triton/language/semantic.py、python/triton/language/__init__.py；昇腾的 language/cann/extension/code_generator.py 与 language/tla/code_generator.py 继承/复用上游 CodeGenerator 的返回值处理（ret_types、has_terminator、flatten_values_to_ir 等），rebase patch 时要同步 handle_returns / decide_return_type 的新逻辑。",
+ "verdict_reason": "改动直接修改了被 Ascend patch 覆盖的 code_generator.py、semantic.py 和 language/__init__.py，patch 需要 rebase；昇腾自己的 cann/extension/code_generator.py 与 tla/code_generator.py 派生自上游 code_generator，涉及 ret_types、_get_insertion_point_and_loc 等返回值处理逻辑，返回类型判定推迟后（破坏性变更）需要验证昇腾的派生 code generator 行为是否一致。",
  "impact": {
   "level": "medium",
-  "rationale": "上游改了被 triton-ascend-3.6.0.patch 直接修改的 code_generator.py、semantic.py、language/__init__.py，且昇腾自己的 cann/tla code_generator 依赖上游返回值处理与 to_tensor 语义，rebase 后需确认 constexpr 返回在昇腾后端可用。",
+  "rationale": "code_generator.py / semantic.py / language/__init__.py 都在 triton-ascend-3.6.0.patch 修改范围内，且昇腾 tla、cann 的 code_generator 基于上游 code_generator 实现返回值处理，语义变化会传导。",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language/cann/extension/code_generator.py",
-   "third_party/ascend/language/tla/code_generator.py"
+   "third_party/ascend/language/tla/code_generator.py",
+   "third_party/ascend/language/cann/extension/code_generator.py"
   ],
   "upstream_interfaces": [
-   "triton/compiler/code_generator.py CodeGenerator 返回值处理（handle_returns/decide_return_type）",
-   "triton.language.semantic.to_tensor / to_tensor_type"
+   "triton/compiler/code_generator.py 的返回值处理（handle_returns / decide_return_type）",
+   "triton.language.semantic.to_tensor",
+   "triton.language.to_tensor_type"
   ],
-  "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 基线对应上游 3.6.0，升级到 3.7.0 时 patch 需整体 rebase。",
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线对应上游 3.6.0，该 PR 落在 3.7.0，升级基线时 patch 必然冲突需人工合并。",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -59,23 +60,38 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase patch 并同步返回类型判定",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/language/cann/extension/code_generator.py",
-     "third_party/ascend/language/tla/code_generator.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 patch 中对 code_generator.py / semantic.py / language/__init__.py 的改动 rebase 到含 #8785 的版本；检查昇腾 cann/tla code_generator 对 ret_types、has_terminator、flatten_values_to_ir、to_tensor 的复用是否与新的 handle_returns / decide_return_type / to_tensor_type 一致。"
+    "detail": "把对 code_generator.py、semantic.py、language/__init__.py 的 patch 变基到新的 handle_returns / decide_return_type 结构上，保留昇腾的自定义改动。"
+   },
+   {
+    "title": "对齐昇腾派生 code generator 的返回处理",
+    "files": [
+     "third_party/ascend/language/tla/code_generator.py",
+     "third_party/ascend/language/cann/extension/code_generator.py"
+    ],
+    "detail": "检查昇腾 code generator 中 ret_types / 返回值提升逻辑是否沿用上游旧的即时提升方式，若是则同步推迟判定，使 jit 函数返回 constexpr 的行为与上游一致。"
+   },
+   {
+    "title": "回归验证",
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "运行 tla_ut、pytest_ut 与 tutorials，并补一条 NPU 上 jit 函数返回 constexpr 的测试。"
    }
   ],
   "tests": [
-   "上游 python/test/unit/language 中 constexpr 返回相关用例在昇腾上跑通",
-   "tla_ut / cann 扩展的 code_generator 相关单元测试",
-   "tutorials 01~10 回归"
+   "third_party/ascend/unittest/tla_ut",
+   "third_party/ascend/unittest/pytest_ut",
+   "tutorials 全部示例",
+   "新增：jit 函数返回 constexpr / 混合 constexpr 与 tensor 返回的用例"
   ],
   "risks": [
-   "昇腾子类生成器若未接入 handle_returns，constexpr 返回可能仍被提前提升为 tensor，行为与上游不一致",
-   "to_tensor 重构后昇腾 language 扩展中对 to_tensor 的 35 处调用语义漂移"
+   "昇腾 tla/cann 扩展的 code generator 若未同步，同一 kernel 在 NPU 上返回类型与上游不一致",
+   "patch 变基时语义冲突（handle_returns 新增逻辑与昇腾 patch 位置重叠）"
   ]
  },
  "range": {
@@ -113,13 +129,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "77a334e774f8",
-  "analyzed_at": "2026-12-08T09:13:27Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

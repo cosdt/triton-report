@@ -1,0 +1,215 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0025",
+ "project": "triton",
+ "name": "AMD 指令选择与浮点转换优化",
+ "definition": "优化 AMD 代码生成：fp8/fp4/bf16 等浮点格式转换的落地与修复、v_pk 打包、FpCastOp lowering 重构、tree reduction 按 arity 分组等。包含指令选择与数值转换改动；不包含 shuffle/convert_layout。",
+ "what": "在 AMD 后端优化浮点格式转换（fp8/fp4/bf16/fp16）的 lowering 与修复、打包 f32/bf16 算术到 v_pk_* 指令、按 arity 分组 tree reduction 等 AMD 代码生成优化。",
+ "steps": [
+  "替换 copysign intrinsic 并为 gfx1250 增加扩展 FP8 downcast/upcast 转换及 RTZ 修复（#8789, #8821, #8965, #9075, #9449, #9841）",
+  "新增 ClampF 的 v_med3 lowering，并在 TargetInfo 启用 bitwidth16/32 elementwise、把 f32 向量化 reduction 扩展到 CDNA2-4（#9256, #9509, #9724）",
+  "把 tree reduction 泛化为按 arity 分组，使 max/min 用三元指令（#9897）",
+  "在 gfx1250 把 f32/bf16 算术打包为 v_pk_* 指令并修复 sqrt denorm、fnuz fp8 转换（#9899, #10178, #10193）",
+  "把 FP 转换 lowering 抽到专门的 ConvertFpCastOpToLLVM，修复无 fnuz 硬件架构的 fp8 路径，重构为 ConverterInterface 层次并修复标量 fp_to_fp 崩溃、用 v_perm_b32 打包 fp32->bf16 RTZ（#10441, #10458, #10501, #10534, #10592, #10703）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "全部改动落在 third_party/amd/lib/TritonAMDGPUToLLVM、lib/Conversion/TritonGPUToLLVM 及 NVIDIA 的 Fp4 lowering，这些 lowering 昇腾不走；#9897 新增的 TargetInfoBase::getReductionTreeArity 是 TritonGPUToLLVM 层的虚函数，昇腾用自己在 ttir 层的 TritonToLLVM，无调用点。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-21",
+ "last_seen": "2026-06-23",
+ "commits": [
+  {
+   "sha": "96bba6b92f37a2b583d8f0003aa017a64f9d854f",
+   "date": "2025-11-21",
+   "title": "[AMD] Replace usage of llvm copysign intrinsic (#8789)",
+   "pr": 8789,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "6feef10b62a4db4ce30b4b484de711d26ca44fff",
+   "date": "2025-11-25",
+   "title": "[AMD] Extended FP conversion for gfx1250 (#8821)",
+   "pr": 8821,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7cd4e29567a73f2ed6e0973abd0598926f423237",
+   "date": "2025-12-11",
+   "title": "[AMD] Fixed FP convesion with RTZ rounding for GFX1250 (#8965)",
+   "pr": 8965,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7288cc465a9077a4f40299775f94aedb84f48f64",
+   "date": "2025-12-22",
+   "title": "[AMD] Add missing bitcast to fix extract_element type error (#9075)",
+   "pr": 9075,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "571d07b84ffbaee4b873c2918208e2c640057768",
+   "date": "2026-01-20",
+   "title": "[AMD] Add clampf lowering via v_med3 (#9256)",
+   "pr": 9256,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f95bb15970d2ee36d86b836911af04973eeb1851",
+   "date": "2026-02-16",
+   "title": "[AMD] Added hw FP upcast conversions for gfx1250 (#9449)",
+   "pr": 9449,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "169ef1ab5a1677323666c4ef31e2a727357af597",
+   "date": "2026-02-19",
+   "title": "[AMD] Enable supportBitwidth{16|32}Elementwise in TargetInfo (#9509)",
+   "pr": 9509,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "2a995a8ae0382364e41606b8a5504dd47409984d",
+   "date": "2026-03-13",
+   "title": "[AMD] Enable f32 vectorized reduction path for CDNA2-4 (#9724)",
+   "pr": 9724,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "b7c27577d45a9d95bb4cfd528ec895d1bccc0a0b",
+   "date": "2026-03-25",
+   "title": "[AMD][gfx1250] Fix OpScale for upcasts from fp8 (#9841)",
+   "pr": 9841,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bc791297ebb5d56f71fd84e09cc7bc81bc592f85",
+   "date": "2026-04-03",
+   "title": "[AMD] Generalize in-thread tree reduction to support ternary grouping for max/min (#9897)",
+   "pr": 9897,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d42e028c6732112a534f6f035b1d4e85e625a428",
+   "date": "2026-04-03",
+   "title": "[AMD][gfx1250] Pack f32 arith ops to use v_pk_* intrinsics (#9899)",
+   "pr": 9899,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cc9dbecc742676af8f5307f95a827103b9c22fea",
+   "date": "2026-04-30",
+   "title": "[AMD][gfx1250] Fix f32 to fp8*fnuz conversion and test skips (#10178)",
+   "pr": 10178,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e42e0a0223e975312e41d2e16d64bbf18ae638aa",
+   "date": "2026-05-01",
+   "title": "[AMD][gfx1250] Add v_pk_*_bf16 conversion and fix sqrt denorm (#10193)",
+   "pr": 10193,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "150e02d74bfca8f532b6e2c41178f2f651f13417",
+   "date": "2026-06-01",
+   "title": "[AMD][NFC][Refactor] Moved FP conversion to a dedicated place (#10441)",
+   "pr": 10441,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bb5acbe59153a49b1fb4d00b9cf1f4c6a1729e43",
+   "date": "2026-06-03",
+   "title": "[AMD] Fix fp8 conversions on architectures not natively supporting fnuz (#10458)",
+   "pr": 10458,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cd0c2336dfe898aa0b583d9793cd85bd74bcccf6",
+   "date": "2026-06-08",
+   "title": "Refactor FP4 upcast lowering into shared helper (#10501)",
+   "pr": 10501,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "28dcae8c85acbe6db15e760eb173a7c96e1f105b",
+   "date": "2026-06-15",
+   "title": "[AMD] Pack fp32->bf16 RTZ with v_perm_b32 to relieve VGPR pressure (#10592)",
+   "pr": 10592,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e67f710f51a59853b91c214fedb12005897160be",
+   "date": "2026-06-22",
+   "title": "[AMD] NFC: Refactor FP cast conversion driver for AMD GPUs (#10534)",
+   "pr": 10534,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "66f648efcb7f4cab11366e1e9c94e27b23b4f11a",
+   "date": "2026-06-23",
+   "title": "[AMD] Fix conversion crash for scalar fp_to_fp (#10703)",
+   "pr": 10703,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "编译 pass",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "AMD",
+  "GFX1250",
+  "NFC",
+  "REFACTOR"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "test/Conversion/amd",
+  "python/test/unit/language",
+  "lib/Conversion/TritonGPUToLLVM",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "third_party/amd/python/test",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM"
+ ],
+ "confidence": 0.9,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "2251e6b85823",
+  "analyzed_at": "2026-12-09T18:11:29Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

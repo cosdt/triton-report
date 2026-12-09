@@ -3,34 +3,36 @@
  "project": "triton",
  "name": "Histogram 优化与修复",
  "definition": "为小规模 histogram 新增 warp ballot + popcount 实现路径，修复重复计数、multi-CTA 合并、RangeAnalysis 推断与解释器边界/溢出计数等问题，并限制 32 位整数输入。只含 histogram 相关。",
- "what": "为 tl.histogram 修复重复计数、multi-CTA 合并、范围推断、解释器溢出等问题，新增小规模 histogram 的 warp ballot 实现路径，并强制 32 位整数输入。",
+ "what": "围绕 tl.histogram 的一系列修复与优化：修复解释器计数溢出、前端强制 32 位整数输入、AMD RangeAnalysis 空范围、GPU lowering 重复计数与 multi-CTA 合并，并新增 warp ballot + popcount 的小规模 histogram 快速路径。",
  "steps": [
-  "修复解释器中 histogram 计数溢出，权重固定为 int32（#11139）",
-  "前端语义检查强制 tl.histogram 只接受 32 位整数输入（#10891）",
-  "修复 AMD RangeAnalysis 中 HistogramOp 的空范围推断（#11246）",
-  "修复 GPU histogram lowering 的输入重复计数（#11767）",
-  "修复 multi-CTA（cluster）下 histogram 的 lowering（#11775）",
-  "新增小规模 histogram 的 warp ballot + popcount 路径（#11820）"
+  "修复解释器 histogram 计数溢出，权重固定为 int32（#11139）",
+  "前端强制 tl.histogram 只接受 32 位整数输入，属破坏性变更（#10891）",
+  "修复 AMD RangeAnalysis 中 HistogramOp 空范围推断（#11246）",
+  "修复 GPU lowering 中每个输入被重复计数的问题（#11767）",
+  "修复 multi-CTA（cluster）布局下的 histogram 合并（#11775）",
+  "新增 warp ballot + popcount 的小规模 histogram 快速路径（#11820）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "semantic.py 和 interpreter.py 被 Ascend patch 直接修改（#10891 改 semantic.py 的 histogram 检查，#11139 改 interpreter.py 的 dummy_weights），需要 rebase patch；另外 32 位整数输入检查是昇腾共用的前端语义行为变化，需验证 tl.histogram 相关行为；GPU lowering / Allocation / RangeAnalysis 改动昇腾不运行。",
+ "verdict_reason": "semantic.py 被 Ascend patch 直接修改（#10891 改了 semantic.py 中的 histogram 类型检查），interpreter.py 也在 patch 清单内（#11139 改了 interpreter.py 的 histogram 权重 dtype），昇腾 rebase patch 时这两处必冲突；其余 lowering / AMD / Allocation 改动昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "上游在 python/triton/language/semantic.py 改了 histogram 的类型检查、在 python/triton/runtime/interpreter.py 改了 dummy_weights 的 dtype，这两个文件都被 triton-ascend-3.6.0.patch 直接修改；其余改动（HistogramOpToLLVM、Allocation/Utility、AMD RangeAnalysis）昇腾不运行。",
+  "rationale": "上游在 semantic.py 和 interpreter.py 上有改动，而这两个文件都被 triton-ascend-3.6.0.patch 直接修改；语义上 32 位整数限制的行为变更也需昇腾同步验证（昇腾自己的 histogram lowering 要接受同一契约）。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/ascend_interpreter.py"
   ],
   "upstream_interfaces": [
-   "triton.language.semantic histogram 检查",
-   "triton.runtime.interpreter dummy_weights"
+   "python/triton/language/semantic.py histogram 类型检查",
+   "python/triton/runtime/interpreter.py histogram 权重 dtype"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，本特性在 3.8.0..3.9.0 区间，rebase patch 时需注意版本差",
+  "context_note": "triton-ascend main 当前对应上游 3.6.0，同步到 3.9.0 时这两个 patch hunk 需要手工合并。",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -50,21 +52,22 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "rebase triton-ascend-3.6.0.patch 中的 semantic.py 与 interpreter.py hunk",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/language/semantic.py",
      "python/triton/runtime/interpreter.py"
     ],
-    "detail": "把 patch 应用到含本特性后的上游源码上，解决 semantic.py histogram 检查和 interpreter.py dummy_weights 处的冲突，保持昇腾自身改动不丢失"
+    "detail": "把昇腾 patch 应用到含 #10891（32 位整数检查）和 #11139（int32 权重）的上游版本上，手工合并冲突；顺带确认昇腾自己的 interpreter（ascend_interpreter.py）与 histogram lowering 也遵守 int32-only 契约。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 histogram 相关用例（含 int8/int16 溢出）",
-   "test_compile_errors.py 中 histogram 非 32 位输入报错用例"
+   "python/test/unit/language/test_core.py 中 histogram 相关用例（含 int8/int16 溢出回归用例）",
+   "test_compile_errors.py 中 histogram 非 32 位整数的报错用例",
+   "昇腾自己的 ascend_interpreter histogram 用例"
   ],
   "risks": [
-   "patch 冲突处理不当可能丢失昇腾在 semantic.py / interpreter.py 上的定制逻辑"
+   "昇腾若曾支持非 32 位整数的 histogram 输入，上游新契约会使其变成编译期报错，需确认与预期一致"
   ]
  },
  "range": {
@@ -150,13 +153,13 @@
  ],
  "confidence": 0.94,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "08298f0eb40b",
-  "analyzed_at": "2026-12-08T09:17:23Z",
+  "analyzed_at": "2026-12-09T17:44:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

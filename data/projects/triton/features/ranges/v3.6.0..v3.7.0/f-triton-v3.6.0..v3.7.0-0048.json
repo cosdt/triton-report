@@ -5,27 +5,31 @@
  "definition": "改进 AOT 工具链：为 link.py 添加 HIP 支持（统一 link.h 前置头、compile.py 传递 backend 信息），并修复签名过长导致生成文件名过长的问题。不包含 AOT 之外的构建改动。",
  "what": "改进 AOT 工具链：修复签名过长导致生成文件名过长的问题，并为 link.py 添加 HIP 支持（统一 link.h 前置头、compile.py 传递 backend 信息）。",
  "steps": [
-  "#8738 修复 compile.py 生成 suffix 过长的问题：跳过 constexpr 参数、按索引写 c/d 标记，link.py 同步修改解析逻辑。",
-  "#9084 为 link.py 添加 HIP 支持：新增 amd/hip 与 nvidia/cuda 各自的 link.h，link.py 解析 tt-linker-backend 标记并检测 backend 不一致，compile.py 写入 backend_name，AMD 侧 compile.cpp 改为 compile.c 并加 HIP 错误检查宏。"
+  "修复 AOT 编译时签名过长导致生成文件名过长的问题：compile.py 改为紧邻参数索引写 c/d 标记并跳过常量参数，link.py 同步修改后缀解析正则与逻辑（#8738）",
+  "为 link.py 添加 HIP 支持：解析 tt-linker-backend 标记并校验 backend 一致，新增 amd/hip 与 nvidia/cuda 的 link.h，compile.py 提取写入 backend_name，AMD 的 compile.cpp 重命名为 compile.c（#9084）"
  ],
  "one_thing": "是",
  "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "compile.py 和 link.py 都被 triton-ascend-3.6.0.patch 直接修改，两步改动（suffix 生成/解析逻辑、tt-linker-backend 标记与 backend_name 传递）都落在这两个被 patch 的文件里，昇腾需要 rebase patch；另外昇腾自己的 tools/npu/aot.py 与 compile.c 若要和上游工具产出保持一致，需对照调整 suffix 与 backend 标记的处理。",
+ "verdict_reason": "python/triton/tools/compile.py 和 link.py 都被 triton-ascend-3.6.0.patch 直接修改，这次两个 PR 改了这两个文件（后缀生成/解析逻辑、backend_name 提取、link.h 抽象类型），昇腾 patch 必须 rebase；另外 #8738 改变了 AOT 文件名后缀的生成格式，昇腾自己的 tools/npu（aot.py、compile.c/h 引用 full_signature、algo_info、CUstream 等）要与新的后缀格式和统一 link.h 保持一致。",
  "impact": {
   "level": "medium",
-  "rationale": "compile.py 与 link.py 被 Ascend patch 直接修改，本次两个 PR 都改动了这两个文件的文件名生成和链接前置头逻辑，patch 必须 rebase；tools/npu 是从上游工具派生的独立副本，可选择性同步 backend 标记与后缀规则以保持一致。",
+  "rationale": "上游 compile.py/link.py 被 Ascend patch 修改，且昇腾 tools/npu 的 AOT 工具与上游共享文件名后缀和 link.h 约定；#8738 改后缀格式、#9084 改 link.h 结构和 backend 标记，昇腾需要 rebase patch 并同步 tools/npu 的解析与头文件。",
   "reason": "patch",
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/tools/npu/aot.py",
    "third_party/ascend/tools/npu/compile.c"
   ],
-  "upstream_interfaces": [],
+  "upstream_interfaces": [
+   "python/triton/tools/compile.py",
+   "python/triton/tools/link.py",
+   "third_party/nvidia/tools/cuda/link.h（CUstream/CUresult 抽象为 TT_StreamTy/TT_ResultTy）"
+  ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend 基线对应上游 3.6.0，这两个 PR 属于 3.7.0 区间，合入时 patch 需按新代码重新生成。",
+  "context_note": "昇腾基线对应 3.6.0，triton-ascend-3.6.0.patch 正是基于这两个文件做的修改，升级到 3.7.0 时这两处 patch 大概率冲突。",
   "patch_hits": [
    {
     "path": "python/triton/tools/compile.py",
@@ -42,33 +46,35 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase AOT patch",
+    "title": "rebase triton-ascend patch 到新的 compile.py/link.py",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/tools/compile.py",
      "python/triton/tools/link.py"
     ],
-    "detail": "在合入 #8738/#9084 后的上游 compile.py、link.py 上重新应用昇腾 patch，解决 suffix 生成与 link.h 引入处的冲突。"
+    "detail": "把昇腾对 compile.py/link.py 的修改重新套到 #8738/#9084 之后的版本上，确认 backend_name 提取、tt-linker-backend 标记和新的后缀生成逻辑与昇腾 patch 兼容。"
    },
    {
-    "title": "同步 tools/npu 的 backend 与后缀处理",
+    "title": "同步昇腾 AOT 工具到新的后缀格式和 link.h 约定",
     "files": [
      "third_party/ascend/tools/npu/aot.py",
-     "third_party/ascend/tools/npu/compile.c"
+     "third_party/ascend/tools/npu/compile.c",
+     "third_party/ascend/tools/npu/compile.h"
     ],
-    "detail": "对照上游，决定是否在昇腾 AOT 产物中写入 tt-linker-backend 标记并采用缩短后的 constexpr 省略后缀规则，保持与上游工具行为一致。"
+    "detail": "tools/npu 的 aot.py/compile.c 若解析或生成 kernel 文件名后缀，需按 #8738 的新格式（索引前缀 c/d 标记、跳过常量参数）对齐；若使用 link.h 中的类型，确认与 TT_StreamTy/TT_ResultTy 抽象一致，必要时提供昇腾自己的 link.h。"
    }
   ],
   "tests": [
-   "python/test/unit/tools 相关测试在昇腾环境跑通",
-   "用 tools/npu/aot.py 编译 tutorial kernel，检查生成文件名与产物可被 launcher 正确加载"
+   "运行昇腾 AOT 工具链端到端编译与加载（tutorials 中 kernel 的 AOT 编译）",
+   "对照上游 python/test/unit/tools 中的 compile/link 相关单测做适配验证",
+   "验证带多个 constexpr 参数的 kernel 生成的文件名可被正确解析与加载"
   ],
   "risks": [
-   "patch rebase 后 suffix 规则变化可能使已有昇腾 AOT 产物文件名变化，缓存失效",
-   "若不同步 backend 标记，昇腾 AOT 产物与上游工具链（如 link.py）不兼容"
+   "后缀格式变更若未同步，昇腾 AOT 生成的文件名与运行时加载端不匹配，导致找不到 kernel",
+   "patch rebase 时昇腾对 compile.py 的自有扩展可能与 backend_name 提取逻辑冲突"
   ]
  },
  "range": {
@@ -115,13 +121,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "e589c9c309c7",
-  "analyzed_at": "2026-12-08T09:13:40Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

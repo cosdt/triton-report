@@ -3,24 +3,36 @@
  "project": "triton",
  "name": "跨 CTA cluster barrier 与 proxy fence 插入",
  "definition": "完善多 CTA kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：CTA/cluster 作用域区分、mbarrier release/acquire、双缓冲与 allocate 预留、from_cta arrive/expect 语义及若干正确性修复。包含 NVIDIA 多 CTA 同步插入相关改动；不包含 ConSan 对 barrier 的建模。",
- "what": "完善 NVIDIA 多 CTA kernel 的 ClusterBarrierInsertion / ProxyFenceInsertion：cluster 作用域 fence、mbarrier 双缓冲与预留、from_cta 语义及一批跨 CTA 同步正确性修复",
+ "what": "完善 NVIDIA 多 CTA kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：区分 CTA/cluster 作用域、双缓冲合成 mbarrier、为 arrive/expect 增加 from_cta、追踪别名共享内存副作用，并修复一批跨 CTA 同步的正确性问题。",
  "steps": [
-  "放宽 memdesc_subslice 沿 CTA 维切分并支持 local_gather 消费多 CTA subslice（#10559）",
-  "为 warp-specialized cluster mbarrier 做双缓冲，并在退出前插入终止 cluster barrier、ConSan 建拟 cluster barrier（#10669、#10656）",
-  "ProxyFenceInsertion 区分 CTA/cluster 作用域，为 peer-CTA 异步操作插入 cluster 级 fence（#10843）",
-  "为原子操作预留 WS mbarrier；尝试给所有 mbarrier 加 .release/.acquire.cluster（#10914、#10922）",
-  "因多 CTA attention 性能回退回退 #10922，随后恢复其正确性部分（leaderPred 修复、跨 CTA 判定）（#10972、#10975）",
-  "arrive/expect 新增 from_cta 参数（cta_mask 更名 multicast_cta），Gluon、ConSan、lowering 同步处理（#10926）",
-  "重写 ProxyFenceInsertion 为细粒度别名分析的单 pass，新增 mbarrier 生命周期提升 pass，删除 ClusterArrive/ClusterWait op（#11128、#10727、#11051）",
-  "后续正确性修复：cluster_barrier phase 竞争、scratch buffer 与别名 shared memory 的 membar 建模、relaxed barrier 状态保留、跨 CTA load/store 判定（#11334、#11396、#11411、#11401、#11462、#11479）"
+  "支持 ttg.local_gather 消费多 CTA memdesc subslice，并在 NVIDIA/AMD lowering 中传递 affine 的 block 分量（#10559）",
+  "对 warp-specialized 合成 cluster mbarrier 做双缓冲，并为 release/acquire 语义的原子操作预留 mbarrier（#10669、#10914）",
+  "为多 CTA kernel 在退出处插入终止 cluster barrier，ConSan 将其纳入死锁检测（#10656）",
+  "ProxyFenceInsertion 区分 CTA 与 cluster 两种作用域分别插入 fence（#10843）",
+  "为所有 mbarrier 发出 .release/.acquire.cluster（#10922），因性能回退被回滚（#10972），随后恢复跨 CTA 判定并修复 lowering 谓词处理（#10975）",
+  "为 ArriveBarrierOp/BarrierExpectOp 增加 from_cta，原 cta_mask 更名 multicast_cta，Gluon 前端与 ConSan 同步更新（#10926）",
+  "重写 ProxyFenceInsertion 为单一 pass，引入基于 BufferRegionAnalysis 的细粒度别名分析（#11128）",
+  "新增 pass 把跨 CTA mbarrier 的 init/invalidation 提升出循环，并抽取共享 MBarrierUtilities（#10727）"
  ],
  "one_thing": "是",
- "category": "new",
+ "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "改动几乎全部落在昇腾用不到的 TritonNvidiaGPU passes、NVIDIA lowering、Gluon 与 ConSan；但 #11128 改了被 Ascend patch 直接修改的 python/triton/compiler/compiler.py（按 PID 缓存 module），需要 rebase patch。",
  "impact": {
+  "level": "medium",
+  "rationale": "唯一与昇腾相关的适配点是上游 compiler.py 的改动与 triton-ascend-3.6.0.patch 冲突，需要 rebase；TritonNvidiaGPU dialect 与 pass 的变化昇腾不使用，from_cta/cta_mask 改名、ClusterArrive/ClusterWait 删除都不影响昇腾编译。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.compiler.compiler（#11128 中按 PID 缓存 module 的改动）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend main 对应上游 3.6.0，本区间为 3.8.0..3.9.0，同步时需先跨过 3.6→3.8 的差异再 rebase。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/compiler.py",
@@ -28,32 +40,28 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "全部改动落在 lib/Dialect/TritonNvidiaGPU、TritonNvidiaGPUToLLVM lowering、Membar/Allocation 分析、ConSan 与 Gluon，这些都在昇腾不运行的路径里（昇腾无 ttgir 阶段、不接入 Gluon/sanitizer）；TritonNvidiaGPU dialect 的 op 增删（ClusterArrive/Wait 删除、from_cta 新增）昇腾代码不引用，脚本对照中昇腾出现的符号均为同名内部字段而非上游调用点。 改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "python/triton/compiler/compiler.py"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "rebase Ascend patch 到新 compiler.py",
     "files": [
-     "third_party/ascend/patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/compiler/compiler.py"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "把 patch 中对 compiler.py 的修改重新应用到含 #11128 module 缓存改动的上游版本，确认昇腾 make_ttir 流程与缓存逻辑不冲突。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "python/test/unit/language/test_core.py 等基础编译用例",
+   "third_party/ascend/tutorials 下示例编译运行",
+   "unittest/pytest_ut 的编译复用（reuse）相关测试"
+  ],
+  "risks": [
+   "compiler.py 的 module 缓存行为变化可能与昇腾 patch 中的编译编排逻辑叠加产生细微差异，需要跑一轮编译复用测试确认。"
+  ]
  },
  "range": {
   "from": "v3.8.0",
@@ -235,13 +243,13 @@
  ],
  "confidence": 0.93,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "5d06660f5261",
-  "analyzed_at": "2026-12-08T09:15:16Z",
+  "analyzed_at": "2026-12-09T17:42:30Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

@@ -3,35 +3,32 @@
  "project": "triton",
  "name": "TensorDescriptor round_f32_to_tf32 选项",
  "definition": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，加载时把 float32 输入即时舍入为 tf32，并在 triton_kernels matmul 中对 fp32 输入使用以匹配 TF32 精度语义。不包含 tl.dot 默认精度变更。",
- "what": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，加载时把 float32 即时舍入为 tf32，并在 triton_kernels matmul 中对 fp32 输入启用以匹配 TF32 语义。",
+ "what": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，在 TMA 加载前把 fp32 即时舍入为 tf32，并在 triton_kernels matmul 的 fp32 输入上使用。",
  "steps": [
-  "在 RewriteTensorDescriptorToPointer pass 中为 descriptor 打包新增 i1 的 roundF32ToTF32 字段并在 IR 中传递；同时在 tl.tools.tensor_descriptor 和 gluon hopper 的 from_tensor 等 API 中新增 round_f32_to_tf32 参数，更新 interpreter 与 NVIDIA/AMD 后端 driver.py 的 launcher 参数签名（#9295）",
-  "在 triton_kernels matmul 中对 fp32 输入在 TMA 加载前通过 inline_asm_elementwise 做 cvt.rna.tf32.f32 取整，并在 TMA 路径上设置 round_f32_to_tf32 标志（#9296）"
+  "#9295：RewriteTensorDescriptorToPointer pass 中 descriptor 打包新增 i1 的 roundF32ToTF32 字段，TensorDescriptor/tensor_descriptor/from_tensor API 新增 round_f32_to_tf32 参数，更新 interpreter 与 NVIDIA/AMD driver launcher 签名（NVIDIA 侧设置 TMA_TF32 元素类型）。",
+  "#9296：triton_kernels matmul 对 fp32 输入通过 inline_asm cvt.rna.tf32.f32 做 TF32 取整，并在 TMA 路径设置 round_f32_to_tf32 标志。"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9295 改了昇腾 make_ttir 实际运行的 rewrite_tensor_descriptor_to_pointer pass，descriptor 打包新增 i1 字段会改变下游（third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp 的 descTy/generatePtr 解包和 launcher 参数）看到的布局；且该 PR 修改的 python/triton/language/core.py 与 python/triton/runtime/interpreter.py 均被 triton-ascend-3.6.0.patch 直接修改，需要 rebase。",
+ "verdict_reason": "#9295 修改了被 Ascend patch 直接修改的 python/triton/language/core.py（TensorDescriptor 新增 round_f32_to_tf32 参数）和 python/triton/runtime/interpreter.py；此外昇腾 make_ttir 会跑上游 rewrite_tensor_descriptor_to_pointer pass，descriptor 打包新增 i1 字段后，昇腾后端 TritonToLinalg 的 DescriptorConverter 解包 descriptor 需要对应处理新字段（忽略或报错）。",
  "impact": {
   "level": "medium",
-  "rationale": "descriptor IR 打包布局新增 roundF32ToTF32 字段，昇腾自己解包 descriptor 的 TritonToLinalg/DescriptorConverter 与 launcher 可能因字段偏移变化读错数据；core.py、interpreter.py 的改动与昇腾 patch 冲突需 rebase。",
-  "reason": "behavior",
+  "rationale": "核心是 patch 冲突（core.py、interpreter.py 被昇腾 patch 修改），加上昇腾调用的上游 rewrite_tensor_descriptor_to_pointer pass 让 descriptor 新增了 roundF32ToTF32 字段，昇腾解包 descriptor 的转换代码需确认对齐。",
+  "reason": "patch",
   "affected_components": [
-   "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
-   "third_party/ascend/backend/launcher.py",
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
    "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "RewriteTensorDescriptorToPointer 的 descriptor 打包布局",
-   "TensorDescriptor/tl.tools.tensor_descriptor 的 round_f32_to_tf32 参数",
-   "triton.language.core（tensor descriptor 相关）",
-   "triton.runtime.interpreter"
+   "TensorDescriptor.round_f32_to_tf32 参数",
+   "rewrite_tensor_descriptor_to_pointer pass 的 descriptor 打包布局"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，合入 3.7.0 时需同步更新 triton-ascend-3.6.0.patch 中对 core.py、interpreter.py 的修改。",
+  "context_note": "NVIDIA 的 TMA_TF32 元素类型与 triton_kernels 改动昇腾用不到；昇腾只需 rebase patch 并确认 descriptor 解包对新增 i1 字段的兼容性。",
   "patch_hits": [
    {
     "path": "python/triton/language/core.py",
@@ -48,41 +45,34 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "核对 descriptor 解包布局",
+    "title": "rebase language/core.py 与 runtime/interpreter.py 的 patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/core.py",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "TensorDescriptor 构造函数和 interpreter 的描述符处理新增 round_f32_to_tf32 参数，重新应用昇腾 patch 并保证昇腾 tensor descriptor 路径（cann/tla）默认值不受影响。"
+   },
+   {
+    "title": "检查 descriptor 解包对新 i1 字段的兼容性",
     "files": [
      "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
-     "third_party/ascend/lib/TritonToStructured/CannonicalizerConverter.cpp"
-    ],
-    "detail": "检查 descTy/generatePtr 等按位置读取 descriptor 字段的代码，确认新增的 i1 roundF32ToTF32 字段插入位置，必要时调整字段索引或选择忽略该字段。"
-   },
-   {
-    "title": "同步 launcher 与 API 参数",
-    "files": [
-     "third_party/ascend/backend/launcher.py",
      "third_party/ascend/backend/compiler.py"
     ],
-    "detail": "确认昇腾 launcher 传参是否受 tensor_descriptor 新增参数影响；昇腾不支持 tf32 取整时，对该参数显式报错或忽略并给出明确行为。"
-   },
-   {
-    "title": "rebase 昇腾 patch",
-    "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
-    ],
-    "detail": "把 patch 中对 python/triton/language/core.py 和 python/triton/runtime/interpreter.py 的修改 rebase 到包含 #9295 改动的上游代码上。"
+    "detail": "rewrite_tensor_descriptor_to_pointer 打包的 struct 末尾多了 roundF32ToTF32 的 i1；确认昇腾解包按字段顺序/偏移取值的代码在带新字段的 IR 上不越界或取错字段，如需要则忽略或显式拒绝该选项（NPU 无 TMA tf32 语义）。"
    }
   ],
   "tests": [
-   "third_party/ascend/tutorials 下使用 tensor descriptor 的用例（如 03-matrix-multiplication）回归",
-   "unittest 中 TritonToLinalg / DescriptorConverter 相关 lit 测试",
-   "新增 API 参数在昇腾后端的行为验证（不传参时行为不变）"
+   "python/test/unit/language 的 tensor descriptor 相关测试在昇腾上回归",
+   "third_party/ascend/unittest 中 DescriptorConverter / TritonToLinalg 相关 lit 测试",
+   "tutorials 中使用 tensor descriptor 的示例（如 09-persistent-matmul）编译运行通过"
   ],
   "risks": [
-   "descriptor 结构字段偏移错位导致昇腾加载读到错误地址（静默数据错误）",
-   "interpreter.py 的 patch 与上游 interpreter 对 descriptor 参数的处理冲突",
-   "round_f32_to_tf32 在昇腾无对应硬件能力，需明确降级/报错策略"
+   "昇腾用户若显式传 round_f32_to_tf32=True，NPU 侧没有对应 tf32 舍入语义，可能静默忽略导致精度与 CUDA 不一致",
+   "descriptor struct 布局变化若昇腾解包按硬编码偏移取字段会误编译"
   ]
  },
  "range": {
@@ -132,13 +122,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f97ea0d8379a",
-  "analyzed_at": "2026-12-08T09:13:26Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

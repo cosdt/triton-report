@@ -3,59 +3,49 @@
  "project": "triton",
  "name": "默认关闭隐式浮点融合",
  "definition": "把隐式 FP 融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 强制禁用。这是一个默认行为变更，不含其他前端语义改动。",
- "what": "把隐式浮点融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 强制禁用。",
+ "what": "把隐式浮点融合（enable_fp_fusion）的默认值从开启改为关闭，并提供 TRITON_DEFAULT_FP_FUSION / TRITON_FORCE_DISABLE_FP_FUSION 环境变量控制。",
  "steps": [
-  "默认关闭隐式 FP 融合：knobs.py 把 default_fp_fusion 默认值改为 False 并新增 fp_fusion_enabled 与 TRITON_FORCE_DISABLE_FP_FUSION；NVIDIA/AMD 后端 compiler.py 的 enable_fp_fusion 默认改为 False；triton_kernels 显式开启 enable_fp_fusion=True 保持数值行为（#11270）"
+  "单步完成：knobs.py 将 language.default_fp_fusion 默认改为 False 并新增 fp_fusion_enabled 与强制禁用环境变量，NVIDIA/AMD 的 compiler.py 改为经 knobs 解析 enable_fp_fusion 默认值，triton_kernels 显式设置 enable_fp_fusion=True 保持数值行为（#11270）"
  ],
  "one_thing": "是",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "这是上游共用的默认行为变更：昇腾 backend/compiler.py 里出现 enable_fp_fusion，若不同步把昇腾后端的默认值改为 False 并接入 knobs.language.fp_fusion_enabled，昇腾与上游在默认数值行为上会不一致。",
+ "verdict_reason": "昇腾 backend/compiler.py 中有 enable_fp_fusion 调用点（作为 kernel 编译选项），上游把默认值改为经 knobs.language.fp_fusion_enabled 解析（默认 False）；昇腾若不同步改默认值，合入后行为会与上游不一致（昇腾仍默认开启融合），且用不到新的 TRITON_FORCE_DISABLE_FP_FUSION 控制。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾后端 compiler.py 直接解析 enable_fp_fusion 选项，需要跟随上游把默认改为 False 并支持 fp_fusion_enabled / TRITON_FORCE_DISABLE_FP_FUSION 的解析，否则昇腾默认行为与上游不一致。",
+  "rationale": "默认行为变更落在昇腾共用的 knobs.language.default_fp_fusion 上，昇腾 compiler.py 中的 enable_fp_fusion 默认值需跟随改为经 knobs.language.fp_fusion_enabled 解析，才能与上游语义一致；knobs.py 昇腾不复制，无需 rebase。",
   "reason": "behavior",
   "affected_components": [
-   "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/backend/knobs.py"
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "knobs.language.default_fp_fusion",
-   "knobs.language.fp_fusion_enabled",
-   "编译选项 enable_fp_fusion"
+   "knobs.language.default_fp_fusion / fp_fusion_enabled",
+   "enable_fp_fusion 编译选项默认值"
   ],
   "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为上游 3.6.0，该行为变更在 3.9.0；昇腾 knobs.py 继承 base_knobs，机制未变，仅新增方法可直接复用"
+  "context_note": "昇腾基线对应上游 3.6.0，此变更在 3.8→3.9 区间，升级时随 knobs.py 一并引入。"
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "同步 enable_fp_fusion 默认值与解析逻辑",
+    "title": "同步 enable_fp_fusion 默认值到昇腾后端",
     "files": [
      "third_party/ascend/backend/compiler.py"
     ],
-    "detail": "把昇腾后端的 enable_fp_fusion 默认值改为 False，并通过 knobs.language.fp_fusion_enabled 解析，支持 TRITON_DEFAULT_FP_FUSION 与 TRITON_FORCE_DISABLE_FP_FUSION。"
-   },
-   {
-    "title": "同步受影响的测试与教程",
-    "files": [
-     "third_party/ascend/tutorials/",
-     "third_party/ascend/unittest/"
-    ],
-    "detail": "对依赖 FP 融合数值行为的测试/教程显式设置 enable_fp_fusion=True 或更新期望值。"
+    "detail": "将 enable_fp_fusion 的默认值从 True 改为 False，或改为引用 knobs.language.fp_fusion_enabled()，与 NVIDIA/AMD 后端一致；若昇腾后端有依赖融合默认开启的调优/数值基线，需评估是否显式置 True。"
    }
   ],
   "tests": [
-   "昇腾后端编译选项相关单元测试",
-   "tutorials 中数值敏感的示例（softmax、matmul、layer-norm 等）",
-   "验证 TRITON_FORCE_DISABLE_FP_FUSION / TRITON_DEFAULT_FP_FUSION 生效"
+   "python/test/unit/language 中与 enable_fp_fusion 相关的用例在昇腾上的对应适配",
+   "验证 TRITON_DEFAULT_FP_FUSION=1 与 TRITON_FORCE_DISABLE_FP_FUSION=1 在昇腾 kernel 上生效",
+   "tutorial 03-matrix-multiplication / 05-layer-norm 数值结果回归"
   ],
   "risks": [
-   "默认关闭融合可能改变昇腾上依赖融合的数值精度期望",
-   "昇腾若选择暂不跟随默认变更，会与上游语义分叉"
+   "昇腾既有 kernel 的数值基线在默认关闭融合后变化，依赖隐式融合性能的用例可能回退",
+   "若昇腾代码以 enable_fp_fusion=True 作为默认前提做过优化，行为可能与预期不一致"
   ]
  },
  "range": {
@@ -94,13 +84,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a32270d06b50",
-  "analyzed_at": "2026-12-08T09:16:14Z",
+  "analyzed_at": "2026-12-09T17:43:25Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

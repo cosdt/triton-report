@@ -1,0 +1,246 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0056",
+ "project": "triton",
+ "name": "RemoveLayoutConversions 改进",
+ "definition": "持续改进 RemoveLayoutConversions pass：remat 代价模型、backward/forward 传播重构、slice 与提升冲突修复、清理阶段收敛性与误编译修复。包含该 pass 及重物化改动；不包含 AxisInfo。",
+ "what": "持续改进上游 TritonGPU 的 RemoveLayoutConversions pass：重物化代价模型、前向传播重构、slice/提升冲突与误编译修复，并顺带完成 allowReorder reshape 的编码推断与验证（#9926 回退后 reland）。",
+ "steps": [
+  "重构 ext slice 重物化与条件分支提升的冲突处理（#9019、#9083）",
+  "简化 getConvertBackwardSlice 跳过已有转换，并持久化 slice 创建时的 remat 集合（#8291、#9020）",
+  "引入 remat 成本估计并改进单用途判定，处理区域控制流（#9194、#9245、#9201）",
+  "重构前向 layout 传播为原地改写，并立即清理 backward remat 产生的死操作（#9463、#9511）",
+  "allowReorder reshape 始终推断 src/dst 编码并基于 efficientLayout 判定 remat，修复 encoding 冲突；中途被 #9983 回退后又 reland，并在 Ops.cpp 中加入验证（#9926、#9953、#9983、#9997、#9998）",
+  "拆分清理阶段规范化并容忍 SCF 不收敛，完善代价模型（纯寄存器重排免费、按每线程元素数放大），修复过期 remat 复用导致的误编译（#10132、#10128、#10129、#10646）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "特性主体在 lib/Dialect/TritonGPU 的 RemoveLayoutConversions（昇腾无 ttgir 阶段，用不到），但 #9998 修改了 lib/Dialect/Triton/IR/Ops.cpp 的 reshape verifier，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；inferReshapeOpEncoding 等符号昇腾无调用点。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#9998 改动了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp（reshape verifier 改为即使 allowReorder 也走编码推断与验证），patch 需 rebase；其余改动都在昇腾不运行的 TritonGPU pass 里。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "reshape verifier 在 ttir 层无 encoding 时应跳过验证逻辑，但 rebase 后需确认昇腾的 allowReorder 用法（MemOpConverter、PtrAnalysis 等）不被新 verifier 误拒。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase triton-ascend patch 到含 #9998 的 Ops.cpp",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "重生成对 lib/Dialect/Triton/IR/Ops.cpp 的 patch，保持昇腾对 reshape/allowReorder 的既有修改与新 verifier 共存。"
+   }
+  ],
+  "tests": [
+   "unittest 中涉及 allowReorder reshape 的 lit/pytest 用例",
+   "tutorials 与 tla_ut 回归，确认 ttgir-free 流程下 reshape 不被新 verifier 拒绝"
+  ],
+  "risks": [
+   "新 verifier 在某些带 encoding 的昇腾中间态上误报 allowReorder reshape 非法，需验证或本地放宽"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-23",
+ "last_seen": "2026-06-23",
+ "commits": [
+  {
+   "sha": "280c4ad4a5b15c6204aa3c7757d5e927ec3858d7",
+   "date": "2025-12-23",
+   "title": "[NFC] Improve robustness of ext slice rematerialization (#9019)",
+   "pr": 9019,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d3a7dc30b8fda6f2d1d6a2fdee65adae4ed1b234",
+   "date": "2025-12-29",
+   "title": "Fix handling conflicting layouts when hoisting convert into conditionals (#9083)",
+   "pr": 9083,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6c3950bc6c51592eb029d16ef24f847640de9053",
+   "date": "2025-12-30",
+   "title": "Skip values with existing conversions in getConvertBackwardSlice (#8291)",
+   "pr": 8291,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a9cdb41e47f1a9832df15ff635083cd8686e5577",
+   "date": "2026-02-04",
+   "title": "Consider rematerialisation cost when hoisting over ext (#9194)",
+   "pr": 9194,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c3b8d7ca83f16898bad9a19e75c90d5a2c6f2cb4",
+   "date": "2026-02-16",
+   "title": "Iteratively determine ops that are only used in backward remat slice (#9245)",
+   "pr": 9245,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c682b31cb3c7b7a81f326e1ab09217cdae355061",
+   "date": "2026-02-17",
+   "title": "[BACKEND] Refactor forward layout propagation  (#9463)",
+   "pr": 9463,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ec77306bca6d4a4b157e979a363df7fe610e0363",
+   "date": "2026-03-09",
+   "title": "[Reland] Persist valid rematerialisations from slice creation (#9020)",
+   "pr": 9020,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "df14b75338e6f9b697856bbb2fb72e2a5095a27c",
+   "date": "2026-03-10",
+   "title": "Clean up dead operations immediately after backward remat (#9511)",
+   "pr": 9511,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5f968786f493a89686794d188b0f8599781a9b24",
+   "date": "2026-04-06",
+   "title": "Infer src/dst of allowReorder reshapes (#9926)",
+   "pr": 9926,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "52c0ce55c188ec8deee9c82e584fb79a1b180d1f",
+   "date": "2026-04-09",
+   "title": "Handle conflicts with existing type during backward remat (#9953)",
+   "pr": 9953,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c84e9d4ceaedf1578a4ed4953840c3ee10b15b7a",
+   "date": "2026-04-09",
+   "title": "Revert \"Infer src/dst of allowReorder reshapes (#9926)\"  and Revert \"Verify allowReorder reshapes (#9905)\"  (#9983)",
+   "pr": 9983,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "441faacc7bf15b85eeb522e2b8c6b7ed5c74e217",
+   "date": "2026-04-15",
+   "title": "[RELAND] Infer src/dst of allowReorder reshape (#9997)",
+   "pr": 9997,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba1ed62e3b3ea09e8021a316ee82d51fa40617d6",
+   "date": "2026-04-15",
+   "title": "[RELAND] Verify allowReorder reshapes (#9998)",
+   "pr": 9998,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "ca21b1b95798f632c03dfaeb8ad4c9a78506860c",
+   "date": "2026-04-29",
+   "title": "[TritonGPU] Split RemoveLayoutConversions cleanup; tolerate SCF non-convergence (#10132)",
+   "pr": 10132,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0a00f22e1034088ff9be60b8e7c30eea84084b89",
+   "date": "2026-04-30",
+   "title": "Treat pure register reorder as free in backward remat (#10128)",
+   "pr": 10128,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dc57615ac79806b8e5970237b54d1128e2ccaca3",
+   "date": "2026-05-09",
+   "title": "Account for duplicated elementwise ops in backward remat cost (#10129)",
+   "pr": 10129,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "25d2d2dbf7cea6b5bb1f4ffa98e857b0237b025d",
+   "date": "2026-05-11",
+   "title": "Handle region control flow in remat cost calculation (#9201)",
+   "pr": 9201,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+   "date": "2026-06-23",
+   "title": "Fix stale remat value reuse in RemoveLayoutConversions (#10646)",
+   "pr": 10646,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义",
+  "Gluon"
+ ],
+ "areas": [
+  "RELAND",
+  "NFC",
+  "BACKEND",
+  "TRITONGPU"
+ ],
+ "paths": [
+  "lib/Dialect/TritonGPU/Transforms",
+  "test/TritonGPU",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/Triton/IR",
+  "lib/Dialect/TritonGPU/IR",
+  "test/TritonGPU/amd",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Gluon/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "7df5530107f0",
+  "analyzed_at": "2026-12-09T18:13:09Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

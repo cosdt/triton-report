@@ -3,32 +3,34 @@
  "project": "triton",
  "name": "tl.cat 确定化实现",
  "definition": "把 tl.cat 改为通过 permute+reshape+join 实现并彻底删除 CatOp 及各层实现（含中途回退与重新落地），新增 can_reorder=False 路径使语义与 torch.cat 等价，并在 lowering 中支持 broadcast layout。不包含其他前端语义改动。",
- "what": "让 tl.cat 结果确定并与 torch.cat 语义等价：先尝试用 permute+reshape+join 替换并删除 CatOp，中途整体回退，最后保留 CatOp 并新增 can_reorder=False/dim 路径。",
+ "what": "把 tl.cat 改为可用 permute+reshape+join 的确定化路径（先删 CatOp 又回退），并新增 can_reorder=False/dim 使语义与 torch.cat 等价。",
  "steps": [
-  "#8854 重新落地把 tl.cat 改为 permute+reshape+join 并删除 CatOp 及各层实现（#8854）",
-  "#8878 整体回退上一步，恢复 CatOp、create_cat 绑定、前端语义和 AMD range analysis（#8878）",
-  "#9163 在 TritonGPUToLLVM 的 cat lowering 中支持 broadcast layout（#9163）",
-  "#9312 在前端新增 tl.cat(can_reorder=False, dim=…) 实现 torch.cat 等价语义（#9312）"
+  "删除 CatOp 并把 tl.cat 改为 permute+reshape+join 的确定化实现（#8854）",
+  "整体回退上述改动，恢复 CatOp 及各层实现（#8878）",
+  "在 cat 的 TritonGPUToLLVM lowering 中支持 broadcast layout（#9163）",
+  "新增 tl.cat(can_reorder=False) 与 dim 参数路径，语义与 torch.cat 等价（#9312）"
  ],
  "one_thing": "是",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9312 改了 python/triton/language/semantic.py 中 tl.cat 的实现（新增 dim 参数与 can_reorder=False 路径），而 semantic.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；CatOp 的删除已被 #8878 回退，昇腾对 CatOp 的调用点不受影响；#9163 只改 TritonGPUToLLVM lowering，昇腾用不到。",
+ "verdict_reason": "#9312 修改了被 Ascend patch 直接修改的 python/triton/language/semantic.py（tl.cat 新增 dim 参数和 can_reorder=False 路径）；#9163 只改 TritonGPUToLLVM 的 cat lowering，昇腾不走，CatOp 最终也被恢复，昇腾自己的 CatOp 处理不受影响。",
  "impact": {
   "level": "medium",
-  "rationale": "最终落地的改动是 semantic.py 中 tl.cat 新增 dim/can_reorder=False 路径及 permute 报错信息；semantic.py 是 Ascend patch 直接修改的文件，需 rebase；并验证昇腾 language 扩展（cann/extension/semantic.py）对 tl.cat 的使用行为一致。",
+  "rationale": "主要是 semantic.py 被 patch 修改，需要 rebase；另外合入后昇腾要用新路径验证 tl.cat(can_reorder=False) 在昇腾后端能正确编译（走 permute/join/reshape，昇腾有 JoinOp/permute 处理）。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language/cann/extension/semantic.py"
+   "third_party/ascend/patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "tl.cat（semantic.py，新增 dim 与 can_reorder=False 路径）"
+   "triton.language.semantic.cat",
+   "tl.cat(can_reorder=False, dim=...)"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 基于 3.6.0，CatOp 在最终版本中保留，昇腾对 CatOp 的现有处理无需改动。",
+  "context_note": "triton-ascend-3.6.0.patch 直接修改 semantic.py，#9312 也改同一区域。",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -54,29 +56,28 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到含 #9312 的 semantic.py",
+    "title": "rebase triton-ascend patch 到含 #9312 的上游",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "python/triton/language/semantic.py"
+     "third_party/ascend/patch/*-dev-*.patch"
     ],
-    "detail": "patch 直接修改 semantic.py，上游 tl.cat 函数体变化后重新生成/调整 patch，确保昇腾对 semantic 的定制不覆盖新增的 can_reorder=False/dim 逻辑。"
+    "detail": "解决 semantic.py 中 tl.cat 相关改动的冲突，保留昇腾 patch 的扩展同时接受新的 dim 参数与 can_reorder=False 路径。"
    },
    {
-    "title": "验证 tl.cat 新路径在昇腾后端的行为",
+    "title": "验证 can_reorder=False 路径在昇腾后端可编译",
     "files": [
-     "third_party/ascend/language/cann/extension/semantic.py"
+     "third_party/ascend/unittest"
     ],
-    "detail": "确认昇腾 language 扩展调用 triton.language semantic 的 cat 时新参数透传正常，can_reorder=False 走 permute+join+reshape 后昇腾 ttgir-less 流水线能正确编译。"
+    "detail": "该路径只由 permute+join+reshape 组成，无新 op；跑 tl.cat 相关测试确认昇腾的 JoinOp/permute lowering 覆盖各 dim 与形状校验。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 tl.cat 相关用例在 NPU 上跑通",
-   "昇腾 dev 构建的 patch 应用（setup_patch.py）无冲突",
-   "针对 can_reorder=False 路径补一个 NPU 上的 tl.cat 结果正确性测试"
+   "python/test/unit/language/test_core.py 中 tl.cat 相关用例",
+   "昇腾 unittest/pytest_ut 中 cat / join / permute 相关测试"
   ],
   "risks": [
-   "can_reorder=False 路径依赖 permute/join/reshape 组合，昇腾 ttir 层 passes 对该组合的编译正确性未验证",
-   "patch 冲突解决时可能误丢上游新增的 dim 校验逻辑"
+   "semantic.py 冲突解错导致 can_reorder=True 默认路径行为与上游不一致",
+   "昇腾对 permute 的高维 dim 组合支持不全，can_reorder=False 路径可能 lowering 失败"
   ]
  },
  "range": {
@@ -142,13 +143,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:10:28Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:48Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a40854c77aea",
-  "analyzed_at": "2026-12-08T09:12:03Z",
+  "analyzed_at": "2026-12-09T17:41:28Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

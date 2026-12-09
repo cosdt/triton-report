@@ -1,0 +1,188 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0031",
+ "project": "triton",
+ "name": "AMD LDS padding 与 bank conflict 启发式",
+ "definition": "调整共享内存 padding/padded layout 启发式：wrap-around padding、padInterval 扩展、分块 padding 偏移拆分，减少 bank conflict 与 LDS 浪费。仅含 padding 启发式改动；不包含 InThreadTranspose。",
+ "what": "重构并改进 AMD 共享内存 padding / padded layout 启发式（删除过时的 OptimizeLDSUsage、拆分 padding 偏移计算、按硬件调整 padding 与 padInterval、修复 padded layout getter 的 shape），并在 Gluon 中暴露 CDNA4 的 padded layout 推导。",
+ "steps": [
+  "删除过时的 OptimizeLDSUsage pass 及其相关 LDS 用量优化和依赖 padding 的 ConvertLayout 模式（#8282）",
+  "把 padding 偏移计算拆成独立的加性 shifts（getPaddedSharedShifts/applyPadding），公共 TritonGPUToLLVM 与 AMD/NVIDIA 后端调用点统一改用 paddingShifts（#9286）",
+  "修复 TritonGPU 中 padded shared layout getter 使用整个 block shape 而非 shapePerCTA 的问题（#9632）",
+  "放宽并扩展 AMD padded layout 选择启发式：利用 wrap-around 支持更小 block、支持 GFX9 AsyncCopy 的 1 字节 dtype 与 ds_read bank conflict 模式（#9074、#9544）",
+  "改进并统一 gfx1250 的 TDM / async copy padding 启发式，合并为单个 composePaddedLayout 按 ISA family 分派（#9741、#9747）",
+  "调整 padInterval：扩大到 bank-wrap 边界，并按 TDM 上限 clamp 修复静默截断的误编译（#9780、#10097）",
+  "对 bitwise disjoint affine offset 单独应用 padding（#10159），并把 CDNA4 padded layout 推导逻辑通过 pybind 暴露给 Gluon（#10302）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "impact": {
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ],
+  "level": "medium",
+  "reason": "patch",
+  "rationale": "改动集中在 third_party/amd 的 padding 启发式、lib/Conversion/TritonGPUToLLVM 的 padding 偏移计算、TritonGPU 的 PaddedSharedEncodingAttr 以及 Gluon Python API；昇腾没有 ttgir 阶段，不走 TritonGPUToLLVM lowering，也不接入 Gluon。#8282 对 bin/RegisterTritonDialects.h 只是移除 AMD pass 注册，昇腾 patch 只是追加 Ascend dialect 注册，rebase 无逻辑冲突；diff 中的符号在昇腾代码里都没有作为上游接口的调用点。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": ""
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "files": [
+     "third_party/ascend/patch"
+    ],
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+   }
+  ],
+  "tests": [],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-12-01",
+ "last_seen": "2026-05-21",
+ "commits": [
+  {
+   "sha": "7614d59dfc4ef7383b03df7a39cb0c6e030974f2",
+   "date": "2025-12-01",
+   "title": "[AMD] Remove OptimizeLDSUsage pass (#8282)",
+   "pr": 8282,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "8b032cd9ec93acea92ac708dbc88fbac71601145",
+   "date": "2026-01-13",
+   "title": "[AMD] relax padded layout heuristics to smaller block size (#9074)",
+   "pr": 9074,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "88c622b38388f49b49444af361bd0ae507f8496a",
+   "date": "2026-01-24",
+   "title": "[Backend] Separate out additive kReg smem padding contribution calculation (#9286)",
+   "pr": 9286,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6915ba72d92fd660293ea76827262692de501b80",
+   "date": "2026-03-03",
+   "title": "[Backend] Fix padded shared layout getter shape (#9632)",
+   "pr": 9632,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "4a89477a857f2d9685a8ee01f3f132014a1467f8",
+   "date": "2026-03-09",
+   "title": "[AMD][BACKEND] Extend padded layout selection for AsyncCopy on GFX9 (#9544)",
+   "pr": 9544,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f0dc44a17b4dc851726f87fa8f99ab5621a04376",
+   "date": "2026-03-16",
+   "title": "[AMD] Improve LDS padding heuristic for gfx1250 TDM dot operand loads (#9741)",
+   "pr": 9741,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9791c2a72958f899ed0aeb8d003d4c744ab10be0",
+   "date": "2026-03-17",
+   "title": "[AMD] Unify padded layout heuristic for gfx1250 async copy and TDM paths (#9747)",
+   "pr": 9747,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3c3f48beaea14b2b58dcaf6aab5768f0ab0a5827",
+   "date": "2026-03-19",
+   "title": "[AMD] Widen LDS pad interval to bank-wrap boundary (#9780)",
+   "pr": 9780,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b103a651160a090d9fc343ac5b4d516f3e4be41d",
+   "date": "2026-04-21",
+   "title": "[AMD][gfx1250] Clamp padInterval based on TDM limits (#10097)",
+   "pr": 10097,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "54581af3c250a700924531256212a5e7803dcd72",
+   "date": "2026-04-29",
+   "title": "[AMD][Backend] Apply bitwise disjoint affine offset padding separately (#10159)",
+   "pr": 10159,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "2c72e747f2c402a561133b092bf1563b9c232787",
+   "date": "2026-05-21",
+   "title": "[AMD][GLUON] Expose padd layout deduction logic to Python (#10302)",
+   "pr": 10302,
+   "votes": "2/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义"
+ ],
+ "areas": [
+  "AMD",
+  "BACKEND",
+  "GFX1250",
+  "GLUON"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "test/TritonGPU/amd",
+  "test/Conversion/amd",
+  "lib/Conversion/TritonGPUToLLVM",
+  "third_party/amd/include/TritonAMDGPUToLLVM",
+  "third_party/amd/unittest/Conversion",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM"
+ ],
+ "confidence": 0.88,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "1c61d13426d1",
+  "analyzed_at": "2026-12-09T18:11:43Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

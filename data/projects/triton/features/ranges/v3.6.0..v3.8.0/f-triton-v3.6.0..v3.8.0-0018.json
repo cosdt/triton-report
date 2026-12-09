@@ -1,0 +1,287 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0018",
+ "project": "triton",
+ "name": "AMD buffer op 与指针优化",
+ "definition": "围绕 ConvertToBufferOps/CanonicalizePointers 的持续工作：wave-uniform 偏移拆分到 soffset（含安全性分析与越界修复）、64 位偏移、RDNA4/gfx1250 buffer atomic 启用、OptimizeBufferOpPtr 与多个误编译修复。包含这三个 pass 的改动；不包含异步拷贝路径。",
+ "what": "在 AMD 后端持续完善 ConvertToBufferOps / CanonicalizePointers：为 RDNA4/gfx1250 启用 buffer atomic，新增 OptimizeBufferOpPtr 与 soffset 拆分（含安全性分析），并修复一批偏移处理误编译。",
+ "steps": [
+  "为 RDNA4 启用 buffer atomic 并移除规避 llc bug 的 hack（#8778、#8907）",
+  "修复 CanonicalizePointers 的一系列问题：uniformSum 为空崩溃、arith.select/fat pointer 处理、MakeTensorDescOp 支持（#8991、#9228、#8779）",
+  "引入 buffer op 的 contiguity 提示，并新增 OptimizeBufferOpPtr pass 把循环内地址增量前移到 base pointer（#9089、#8464）",
+  "补 TargetInfo 能力查询、i64 偏移支持、buffer_load_to_local 校验、分支间 FatPtrAttrs 合并（#9512、#9619、#9541、#9727、#9744）",
+  "修复 LLVM lowering 侧缺陷：分配分析函数用错、i64 偏移 SSA dominance、float atomic intrinsic 名、多前驱块重复转换（#9811、#9912、#10340、#10369）",
+  "把 wave-uniform 偏移拆分到 SGPR soffset，并连续收紧 AnnotateBufferOpSplitSafety 的非负性分析修复越界误编译（#10362、#10450、#10498、#10673、#10690、#10535、#10109）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "全部逻辑在 third_party/amd 的 TritonAMDGPUTransforms / TritonAMDGPUToLLVM，昇腾不运行；但 #10362 在 bin/RegisterTritonDialects.h 注册新 pass TritonAMDGPUAnnotateBufferOpSplitSafety，而该文件被 triton-ascend-3.6.0.patch 直接修改。",
+ "impact": {
+  "level": "medium",
+  "rationale": "唯一冲突点是 RegisterTritonDialects.h 被 Ascend patch 修改以注册 Ascend dialect，上游又在此文件新增 AMD pass 注册，需 rebase patch；昇腾代码里出现的 ModuleAxisInfoAnalysis、DataFlowSolver 等符号在这次改动中接口未变。",
+  "reason": "patch",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "基线为上游 3.6.0，triton-ascend-3.6.0.patch 修改了 bin/RegisterTritonDialects.h；同步到 3.8.0 时该处大概率是纯文本冲突，保留双方注册即可。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase RegisterTritonDialects.h 上的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "bin/RegisterTritonDialects.h"
+    ],
+    "detail": "把 Ascend dialect 的注册保留在新版 RegisterTritonDialects.h 上，同时不丢掉上游新增的 TritonAMDGPUAnnotateBufferOpSplitSafety pass 注册；重新生成发布 patch。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/build/setup_patch.py 应用 patch 干净通过",
+   "triton-opt 启动可注册全部 dialect（bin/TritonOpt 表单检查）",
+   "跑 third_party/ascend/unittest 的 lit 与 tutorials 01–03 冒烟"
+  ],
+  "risks": [
+   "仅文本冲突风险，低；若 patch 上下文行因上游改动偏移需手工对齐"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2025-11-20",
+ "last_seen": "2026-06-23",
+ "commits": [
+  {
+   "sha": "2e1a036c220d007b0e356534bea8b2795ee4d153",
+   "date": "2025-11-20",
+   "title": "[AMD] Enabling Buffer Atomic for RDNA4 (#8778)",
+   "pr": 8778,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e3793aba2560d4624b270d852e7393280a96d853",
+   "date": "2025-12-04",
+   "title": "[AMD] Remove BufferOp hack after LLVM fix (#8907)",
+   "pr": 8907,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "555d04f90770d38723afcb505923e0a14a8c3d21",
+   "date": "2025-12-18",
+   "title": "[AMD] Fix null uniformSum crash in CanonicalizePointers (#8991)",
+   "pr": 8991,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7abb0be809e0b2c4fe734b1840750008bd590c7c",
+   "date": "2025-12-23",
+   "title": "[AMD] Use contiguity hint for buffer ops (#9089)",
+   "pr": 9089,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9287ef51f93b0bc53a11bc4e21f008d9c2b27bc8",
+   "date": "2026-01-15",
+   "title": "[AMD][BACKEND] Support `MakeTensorDescOp` in `CanonicalizePointers` (#9228)",
+   "pr": 9228,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c287ebb538c481ba311fbf0df652bd92f02f429d",
+   "date": "2026-02-19",
+   "title": "[AMD] Optimize address increments for buffer loads in loops (#8464)",
+   "pr": 8464,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bf6ff76a77ec2764f69ca078019018b4c165e214",
+   "date": "2026-02-20",
+   "title": "[AMD][NFC] Emit error for buffer_load_to_local on gfx1250 (#9512)",
+   "pr": 9512,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3d0e00c1ba1fc0abe6a9021ddc7e9df6ebd1b3d7",
+   "date": "2026-03-06",
+   "title": "[AMD] Enable buffer ops for i64 offsets in ConvertToBufferOps (#9619)",
+   "pr": 9619,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dd998b61abbcfc94c0404a80f7eb9dbb92a0854e",
+   "date": "2026-03-13",
+   "title": "[AMD] CanonicalizePointers: Handle different base pointers and offsets (#9541)",
+   "pr": 9541,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3516d522fced4935c3ac023d680f69a3b7581c5f",
+   "date": "2026-03-16",
+   "title": "[AMD] Refactor ConvertToBufferOps to use TargetInfo for feature checks (#9727)",
+   "pr": 9727,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "68f6dca13245191d3c0069f20b358193c3672239",
+   "date": "2026-03-16",
+   "title": "[AMD] Enable buffer atomics for gfx1250 (#9744)",
+   "pr": 9744,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "44294a9e94d25d0cf909482495a9d3a4135c7734",
+   "date": "2026-03-23",
+   "title": "[AMD] Fix allocation function mismatch in llvm conversion (#9811)",
+   "pr": 9811,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "4c69c79347acbaceabaa91710684cb438294cb70",
+   "date": "2026-04-01",
+   "title": "[AMD] Make arith.select handling in canonicalize pointers more Robust (#8779)",
+   "pr": 8779,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "23aecad95971c719bfb07af40283d8667e1ccbee",
+   "date": "2026-04-13",
+   "title": "[AMD] Fix SSA dominance violation in ConvertToBufferOps with i64 offsets (#9912)",
+   "pr": 9912,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "feade2ca09942856edb77a602649ab2fce422869",
+   "date": "2026-04-23",
+   "title": "[AMD][GFX12] Cache modifiers for buffer and async ops (#10109)",
+   "pr": 10109,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "57a214fda2d58312c6e76e3c9baadd01e4f6ee18",
+   "date": "2026-05-20",
+   "title": "[AMD] Fix invalid LLVM intrinsic name for float buffer atomic max/min (#10340)",
+   "pr": 10340,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "28c73277042f3140a7c8c448913416d24fb57e61",
+   "date": "2026-05-29",
+   "title": "[AMD] Fix CanonicalizePointers for blocks with multiple predecessor (#10369)",
+   "pr": 10369,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7f032dd5d0d6bb42562eaa4fcc4714f9fb488fa9",
+   "date": "2026-05-30",
+   "title": "[AMD] Split uniform buffer offsets into soffset during lowering (#10362)",
+   "pr": 10362,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4c3e0d3ca7cf38a976834df39277aaac9b7fc1dd",
+   "date": "2026-06-03",
+   "title": "[AMD] Fix add leaf nodes in AnnotateBufferOpSplitSafety (#10450)",
+   "pr": 10450,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8b4aaf9e479993a84028d1c76f4b27d6280544a1",
+   "date": "2026-06-10",
+   "title": "[AMD] CanonicalizePointers: Handle select of pointers under tensor condition (#10535)",
+   "pr": 10535,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0cf3eebd047d3d76a40a26f42cf29c50371ac922",
+   "date": "2026-06-12",
+   "title": "[AMD] Fix buffer-op offset split for shape ops (#10498)",
+   "pr": 10498,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba1f2062e2c6af0a809836e8c67597b931b65ee3",
+   "date": "2026-06-19",
+   "title": "[AMD] Compensate split soffset in masked buffer OOB sentinel (#10673)",
+   "pr": 10673,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "17736268609b3c1853f6201f6f52e81edba7cf03",
+   "date": "2026-06-23",
+   "title": "[AMD] Prevent unsafe buffer soffset splits (#10690)",
+   "pr": 10690,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "编译 pass",
+  "IR 定义"
+ ],
+ "areas": [
+  "AMD",
+  "BACKEND",
+  "NFC",
+  "GFX12"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "test/TritonGPU/amd",
+  "test/Conversion/amd",
+  "third_party/amd/include/Dialect",
+  "bin",
+  "third_party/amd/backend",
+  "third_party/amd/include/TritonAMDGPUTransforms"
+ ],
+ "confidence": 0.96,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "d6671c10c5dd",
+  "analyzed_at": "2026-12-09T18:11:06Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

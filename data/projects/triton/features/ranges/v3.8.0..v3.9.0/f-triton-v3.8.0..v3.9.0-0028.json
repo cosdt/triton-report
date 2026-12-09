@@ -3,26 +3,30 @@
  "project": "triton",
  "name": "前端链式比较支持",
  "definition": "前端支持 Python 风格链式比较（如 0 <= x <= 8），逐对比较相邻操作数并逐元素逻辑 AND 合并，Triton 与 Gluon 均适用。单个新语言能力。",
- "what": "前端支持 Python 风格链式比较（如 0 <= x <= 8），逐对比较并逐元素逻辑 AND 合并，Triton 与 Gluon 均适用。",
+ "what": "让 Triton 前端和 Gluon 支持 Python 风格的链式比较（如 0 <= x <= 8），逐对比较相邻操作数并用逐元素逻辑 AND 合并结果，解释器语义同步。",
  "steps": [
-  "在一个 PR 里完成：修改 code_generator.py 的 visit_Compare 实现链式比较，interpreter.py 新增 _InterpreterComparison 与 visit_Compare 保持解释器语义一致，并更新文档与测试（#12002）。"
+  "#12002 一揽子完成：修改 code_generator.py 的 visit_Compare 实现逐对比较 + 逻辑 AND 合并并保留编译期短路；在 interpreter.py 新增 _InterpreterComparison 和 visit_Compare 提供一致的链式比较语义；更新 triton-semantics 文档并补充 test_core / test_frontend / gluon test_frontend 测试。合入 #12002"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动直接落在 python/triton/compiler/code_generator.py 和 python/triton/runtime/interpreter.py，两者都被 triton-ascend-3.6.0.patch 直接修改，合入时需 rebase patch；新增的符号（visit_Compare、_InterpreterComparison 等）昇腾代码没有调用点，逻辑上无需改动。",
+ "verdict_reason": "改动落在 code_generator.py 的 visit_Compare 和 interpreter.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，rebase patch 时需要处理；且昇腾自己的 ascend_interpreter.py 与 cann/extension/code_generator.py 复用上游解释器/前端的比较语义，合入后行为需同步验证。",
  "impact": {
   "level": "medium",
-  "rationale": "code_generator.py 与 interpreter.py 均被 Ascend patch 直接修改，visit_Compare 的改动会与 patch 冲突，需要 rebase；功能本身昇腾合入后即可用。",
+  "rationale": "code_generator.py 和 interpreter.py 均是昇腾 patch 直接修改的上游文件，这次 visit_Compare 的重写和 _InterpreterComparison 的引入会与 patch 冲突，需要 rebase patch 并确认昇腾 ascand_interpreter.py 的逻辑 AND（logical_and 已在昇腾代码中出现）路径一致。",
   "reason": "patch",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/ascend_interpreter.py"
   ],
-  "upstream_interfaces": [],
+  "upstream_interfaces": [
+   "code_generator.py visit_Compare",
+   "interpreter.py _InterpreterComparison"
+  ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.9.0 时需重新生成/调整 dev patch。",
+  "context_note": "triton-ascend main 基于上游 3.6.0，该 PR 属 3.9.0，升级基线时随整体 rebase 一起处理。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -42,21 +46,29 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新的 code_generator.py 与 interpreter.py",
+    "title": "rebase 昇腾 patch 到新 visit_Compare 实现",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/compiler/code_generator.py",
      "python/triton/runtime/interpreter.py"
     ],
-    "detail": "把 patch 中对 visit_Compare 附近及 interpreter 的改动重新应用到含 #12002 的上游版本，确保 patch 仍能干净应用；用 setup_patch.py 验证。"
+    "detail": "合并 #12002 后，检查昇腾 patch 在 code_generator.py / interpreter.py 上的改动是否与新 visit_Compare、_InterpreterComparison 冲突并解决。"
+   },
+   {
+    "title": "验证昇腾解释器链式比较语义",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "确认昇腾 interpreter 复用上游 visit_Compare 后链式比较在 NPU 解释执行下结果正确，必要时在 ascend_interpreter.py 中同步。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py、test_frontend.py 中的链式比较用例在昇腾上跑通",
-   "ascend_interpreter.py 相关的解释器单测（backend/ascend_interpreter.py 路径）"
+   "运行上游 test_core.py / test_frontend.py 中新增的链式比较用例（昇腾 pytest_ut）",
+   "在 NPU 上运行含 0 <= x <= 8 的 kernel 的编译与解释执行（ascend_interpreter）"
   ],
   "risks": [
-   "昇腾自己的 ascender interpreter（ascend_interpreter.py）如独立实现了 visit_Compare 而未跟进，会导致解释执行与编译结果不一致，需核对"
+   "patch 与 visit_Compare 改动冲突解决不当，可能破坏昇腾对前端 constexpr 求值的修改",
+   "解释器侧逻辑 AND 合并与编译侧行为不一致导致解释执行结果偏差"
   ]
  },
  "range": {
@@ -93,13 +105,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "865db7455796",
-  "analyzed_at": "2026-12-08T09:17:04Z",
+  "analyzed_at": "2026-12-09T17:44:15Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

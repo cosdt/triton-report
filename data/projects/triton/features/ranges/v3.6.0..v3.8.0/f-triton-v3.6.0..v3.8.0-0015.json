@@ -1,0 +1,144 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0015",
+ "project": "triton",
+ "name": "PartitionedSharedEncodingAttr（分区共享内存）",
+ "definition": "引入分区共享内存编码：把张量沿某一维拆分为多个独立 shared 分配以减少 LDS 分区冲突，并完成 AMD lowering 与 subslice/TDM 配套支持。包含引入、回退、reland 及修复；不包含普通 shared padding 启发式。",
+ "what": "为 AMD gfx1250 引入分区共享内存编码 PartitionedSharedEncodingAttr，把张量沿某一维拆到多个独立 LDS 分配以消解分区冲突，并完成分配分析、LLVM lowering、TDM、memdesc_subslice 等全链路支持。",
+ "steps": [
+  "引入 PartitionedSharedEncodingAttr 定义与分配逻辑（#9314），因 fence insertion 回归被回退（#9367），修复 buffer ID API 后重新落地（#9374）",
+  "实现该编码到 LLVM 的 lowering，扩展 SharedMemoryObject 多 base 指针、线性布局转换，并在 Gluon 增加 PartitionedSharedLayout（#9362）",
+  "为 TDM load/store 支持分区张量并重构为线性布局地址计算（#9595），进一步按分区边界拆分 TDM 指令（#9844）",
+  "让 ds_read_tr* local load 支持 PartitionedSharedEncodingAttr（#10062），修复分区按源 lane 选择的 lowering（#10334）",
+  "Gluon 增加 make_partitioned_dot_layouts 等，端到端打通 gfx1250 GEMM 的 LDS 分区冲突消解（#10145）；memdesc_subslice lowering 支持分区编码（#10099）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动集中在 TritonGPU dialect 新增属性、Allocation/Membar 分析、TritonGPUToLLVM/AMD lowering 和 Gluon gfx1250 布局，昇腾没有 ttgir 阶段、不走这些 pass 和 lowering，也不接入 Gluon；新增属性是纯增量，inferTransOpEncoding 等只是扩展支持新属性，签名不变，昇腾无需改动即可编译。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-02-02",
+ "last_seen": "2026-06-01",
+ "commits": [
+  {
+   "sha": "7505c8c1c33c280124aedb6623180e9db6698c89",
+   "date": "2026-02-02",
+   "title": "[AMD] Introduce PartitionedSharedEncodingAttr (#9314)",
+   "pr": 9314,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f9dc962f73acb0fa8ee31a055d827190a4fbdf1a",
+   "date": "2026-02-03",
+   "title": "Revert \"[AMD] Introduce PartitionedSharedEncodingAttr\" (#9367)",
+   "pr": 9367,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dca670e8c45b0f6dd756c6d6a556e9662b557fcc",
+   "date": "2026-02-04",
+   "title": "Reapply \"[AMD] Introduce PartitionedSharedEncodingAttr\" (#9367) (#9374)",
+   "pr": 9374,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3c995fc5d50fb025948b550f788cc7bdf0254829",
+   "date": "2026-02-11",
+   "title": "[AMD][Backend] Lower PartitionedSharedEncodingAttr to LLVM (#9362)",
+   "pr": 9362,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "37f6dc8b711f71d54bd176e1ad395e1c783a5886",
+   "date": "2026-03-09",
+   "title": "[AMD] Add support for partitioned tensors in TDM (#9595)",
+   "pr": 9595,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "565c08520dcdee3a949476395fbceb340e57b4ba",
+   "date": "2026-03-28",
+   "title": "[AMD] Partition-aware TDM split into multiple intrinsics (#9844)",
+   "pr": 9844,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ee5bc2617089f0e6069ef14f563422ef17ebe997",
+   "date": "2026-04-20",
+   "title": "[AMD] Enable ds_read_tr* lowering for PartitionedSharedEncodingAttr (#10062)",
+   "pr": 10062,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "799916e5b96425350c65464b12069336df3c2964",
+   "date": "2026-04-29",
+   "title": "[AMD][gfx1250] Enable resolve GEMM LDS partition conflicts e2e (#10145)",
+   "pr": 10145,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e9618a671e74b1559ddb599cb09b9b05878d2698",
+   "date": "2026-04-29",
+   "title": "Enable PartitionedSharedEncodingAttr in the memdesc_subslice lowering  (#10099)",
+   "pr": 10099,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f24145511b28c0cb6b6c68dc95258e83e6d0bca9",
+   "date": "2026-06-01",
+   "title": "[AMD][gfx1250] Fix partitioned layout by remapping lanes through transpose (#10334)",
+   "pr": 10334,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "IR 定义",
+  "编译 pass",
+  "Gluon"
+ ],
+ "areas": [
+  "AMD",
+  "GFX1250",
+  "BACKEND"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Dialect/TritonGPU/IR",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Analysis",
+  "test/Analysis",
+  "python/triton/experimental/gluon",
+  "include/triton/Conversion/TritonGPUToLLVM"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "112e6a789921",
+  "analyzed_at": "2026-12-09T18:10:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

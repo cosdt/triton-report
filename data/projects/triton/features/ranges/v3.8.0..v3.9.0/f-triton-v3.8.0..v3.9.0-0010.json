@@ -3,38 +3,36 @@
  "project": "triton",
  "name": "atomic_load / atomic_store 新操作",
  "definition": "新增专用 atomic_load 与 atomic_store 操作替代 atomic_rmw 表达原子读写，贯通前端、IR、lowering、sanitizer 与解释器，lowering 改为 inline asm 并支持 128 位向量化。不含 atomic_poll。",
- "what": "新增专用的 tl.atomic_load / tl.atomic_store 操作（替代用 atomic_rmw 表达原子读写），贯通前端、Triton IR、TritonGPUToLLVM/AMD/NVIDIA lowering（改为 inline asm 并支持 128 位向量化）、sanitizer 与解释器。",
+ "what": "新增专用的 tl.atomic_load / tl.atomic_store 操作（替代 atomic_rmw 表达原子读写），贯通前端、IR 定义、lowering（改为 inline ptx 并支持 128 位向量化）、sanitizer 与解释器。",
  "steps": [
-  "新增 TT_AtomicLoadOp / TT_AtomicStoreOp 及 AtomicOpInterface，前端加入 tl.atomic_load/atomic_store 与语义检查，并在 TritonGPUToLLVM、GSanToLLVM、AMD/NVIDIA 后端补上转换，更新 Allocation/Pipeliner 等分析（#11591）",
-  "修正 atomic_load 在 TritonGPUToLLVM lowering 中 fence 的插入位置，insertAtomicOrderingBarriers 改为返回 void（#11650）",
-  "把 atomic_load/store 的 lowering 改为 inline ptx，TargetInfoBase 新增 loadRelaxed/storeRelaxed 和工厂机制，支持最多 128 位向量化（#11821）"
+  "在 Triton dialect 中新增 TT_AtomicLoadOp / TT_AtomicStoreOp 及 AtomicOpInterface，前端加入 tl.atomic_load / tl.atomic_store 与语义检查，解释器与 Gluon 同步支持，并在 NVIDIA / AMD / GSan lowering 中新增转换（#11591）",
+  "修正 atomic_load 在 TritonGPUToLLVM 中 fence 的插入位置，insertAtomicOrderingBarriers 改为返回 void（#11650）",
+  "把 atomic_load / atomic_store 的 lowering 改为 inline asm（inline ptx），修复挂起 miscompile 并支持最多 128 位向量化，TargetInfoBase 新增 loadRelaxed / storeRelaxed / getMaxAtomicLoadStoreVectorSize 接口（#11821）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "在 include/triton/Dialect/Triton/IR/TritonOps.td 新增了 TT_AtomicLoadOp/TT_AtomicStoreOp 和 AtomicOpInterface，并在 python/triton/language/core.py、semantic.py（均为 Ascend patch 直接修改的文件）加入 tl.atomic_load/atomic_store；昇腾合入后前端会生成这两个新 op，而昇腾自己的 TritonToStructured/TritonToLinalg（LoadStoreConverter 只处理 atomicRMW）没有对应转换，用户一旦使用就会编译失败，同时要 rebase language 侧的 patch。",
+ "verdict_reason": "#11591 在 TritonOps.td 新增了 TT_AtomicLoadOp / TT_AtomicStoreOp 和 AtomicOpInterface，并在被 patch 修改的 core.py / semantic.py / language/__init__.py / interpreter.py 中加入 tl.atomic_load / atomic_store；昇腾 C++ 在 136 个文件里包含 Triton Dialect.h，昇腾自己的 TritonToStructured / TritonToLLVM / Linalg 转换没有这两个新 op 的处理，用户在昇腾上调用 tl.atomic_load 会编译失败；同时 patch 过的上游文件变了要 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "上游新增了 Triton op（TT_AtomicLoadOp/TT_AtomicStoreOp、AtomicOpInterface）并暴露 tl.atomic_load/atomic_store；昇腾的 IR lowering 没有这两个 op 的处理，且 core.py/semantic.py/__init__.py 被 patch 修改，合入后必须 rebase 并补 lowering，否则昇腾上对应测试与上游行为不一致。",
+  "rationale": "新增 op 定义和前端 API 落在昇腾直接依赖的 Triton dialect 与被 patch 的 language 文件上；昇腾自己的 ttir 层 lowering 需要补 AtomicLoadOp / AtomicStoreOp 的转换，或者明确拒绝并给出报错。",
   "reason": "op",
   "affected_components": [
    "third_party/ascend/lib/TritonToStructured",
    "third_party/ascend/lib/TritonToLinalg",
-   "third_party/ascend/language",
-   "third_party/ascend/patch",
-   "third_party/ascend/backend/op_dtype_config.py"
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/language/cann",
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
-   "TT_AtomicLoadOp",
-   "TT_AtomicStoreOp",
-   "AtomicOpInterface",
-   "tl.atomic_load",
-   "tl.atomic_store"
+   "TT_AtomicLoadOp / TT_AtomicStoreOp / AtomicOpInterface（TritonOps.td）",
+   "tl.atomic_load / tl.atomic_store（python/triton/language/core.py、semantic.py、__init__.py）",
+   "triton/runtime/interpreter.py 的 atomic_load / atomic_store 支持"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend 当前基于上游 3.6.0，本特性来自 v3.8.0..v3.9.0；昇腾 patch 直接修改 python/triton/language/core.py、semantic.py、__init__.py，rebase 时与新增 atomic_load/atomic_store 前端代码冲突概率高。",
+  "context_note": "昇腾基线对应上游 3.6.0，这批改动落在 3.8~3.9 区间，合入时还要和区间内其他改动一起 rebase triton-ascend-3.6.0.patch。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -84,41 +82,42 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase language 侧 patch",
+    "title": "rebase patch",
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/language/core.py",
      "python/triton/language/semantic.py",
-     "python/triton/language/__init__.py"
+     "python/triton/language/__init__.py",
+     "python/triton/runtime/interpreter.py"
     ],
-    "detail": "把 Ascend 对 core.py/semantic.py/__init__.py 的 patch 重放到包含 tl.atomic_load/atomic_store 的新版本上，确认昇腾的 cann/tla 扩展注册不受影响。"
+    "detail": "core.py / semantic.py / __init__.py / interpreter.py 都被 patch 直接修改，且这次都在 atomic_load / atomic_store 处有改动，需要重新应用并解决冲突。"
    },
    {
-    "title": "为 atomic_load/atomic_store 补昇腾侧 lowering",
+    "title": "在昇腾 ttir 层 lowering 中补 AtomicLoadOp / AtomicStoreOp 处理",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLinalg/LoadStoreConverter.cpp",
+     "third_party/ascend/lib/TritonToLLVM"
+    ],
+    "detail": "昇腾不走上游 TritonGPUToLLVM，新 op 不会自动被转换；需要在 TritonToStructured / LoadStoreConverter 中把 AtomicLoadOp / AtomicStoreOp 转成昇腾的原子读写（可先映射到与 atomic_rmw load/store 语义等价的路径），或在转换失败时给出明确诊断。"
+   },
+   {
+    "title": "验证 atomic_rmw 现有路径不受影响",
     "files": [
      "third_party/ascend/lib/TritonToLinalg/LoadStoreConverter.cpp",
-     "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/language/cann"
+     "third_party/ascend/backend/op_dtype_config.py"
     ],
-    "detail": "在 TritonToStructured/TritonToLinalg 中为 TT_AtomicLoadOp/TT_AtomicStoreOp 增加转换（可参照 atomicRMW 的处理），或在语义层将 atomic_load/store 映射为昇腾已支持的原子读写；同时在 op_dtype_config.py 中登记新 op 的 dtype 支持。"
-   },
-   {
-    "title": "验证与补测试",
-    "files": [
-     "third_party/ascend/unittest",
-     "third_party/ascend/tutorials"
-    ],
-    "detail": "新增 atomic_load/atomic_store 的昇腾端到端测试和 lit 测试，验证与上游语义一致（内存序、mask、向量宽度）。"
+    "detail": "确认现有 tl.atomic_add / atomic_cas 行为不变，前端语义检查变化（semantic.py）不影响昇腾 cann / tla 扩展里对 atomic_ 的调用。"
    }
   ],
   "tests": [
-   "新增 test_core atomic_load/atomic_store 的昇腾适配测试",
-   "third_party/ascend/unittest 下补 TritonToStructured/TritonToLinalg 的 lit 测试",
-   "tutorials 回归跑通，确认 patch rebase 后 language 扩展正常"
+   "在昇腾上跑 tl.atomic_load / atomic_store 的功能用例，覆盖 fp16 / fp32 / int32 与向量形状",
+   "回归现有 atomic 测试（test_core 中的 atomic_rmw 相关用例，映射到昇腾 unittest）",
+   "确认 interpreter 路径（ascend_interpreter.py）对新 API 的行为与设备一致"
   ],
   "risks": [
-   "昇腾 NPU 侧 128 位向量化原子读写能力与 NVIDIA/AMD 不同，直接照搬 inline asm 方案不可行，需按 Ascend 原子指令语义实现",
-   "若暂不实现 lowering 而前端已暴露 tl.atomic_load，用户调用会得到未支持的 op 错误，行为与上游不一致"
+   "昇腾设备侧对原子操作的支持范围与 NVIDIA 不同（如 128 位向量化原子读写），直接暴露 tl.atomic_load 可能需要 dtype / shape 限制，参考 op_dtype_config.py 加限制",
+   "若选择暂不支持，未加诊断时用户会遇到晦涩的转换失败"
   ]
  },
  "range": {
@@ -177,13 +176,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8d29f0742655",
-  "analyzed_at": "2026-12-08T09:15:38Z",
+  "analyzed_at": "2026-12-09T17:42:51Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

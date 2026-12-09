@@ -3,14 +3,15 @@
  "project": "triton",
  "name": "FpSan 浮点 sanitizer 增强",
  "definition": "持续改进 FpSanitizer：支持 inline assembly 与 tl.clampf、修正 payload 窄化/宽化语义、优化 MMA 仿真与 scratch 布局，并向 Gluon 暴露 embed/unembed。包含 FpSan 相关回退与重落地；不包含其他 sanitizer。",
- "what": "持续增强上游 FpSanitizer：支持 tt.clampf 与 inline assembly 插桩、修正 payload 窄化/宽化与常量哈希语义、优化 Blackwell MMA 仿真与 scratch 布局，并向 Gluon 暴露 fpsan embed/unembed。",
+ "what": "持续增强上游 FpSan 浮点 sanitizer（clamp 与 inline assembly 插桩、payload 窄化语义、MMA 仿真与 scratch 优化、Gluon embed/unembed），并含两次回退与重落地。",
  "steps": [
-  "修正 payload 语义：窄化不再丢弃高位并引入 castFloatPayloadToType（#10627），支持 tt.clampf 的带符号 payload 改写（#10707）",
-  "为 inline assembly 增加插桩（#10857），因 payload 不稳定被回退（#10904），随后重新落地（#10908）",
-  "增加 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关以支持同态窄化（#11005），并改进被丢弃位的混合方式与常量哈希常数（#11083、#11101）",
-  "优化 Blackwell MMA 仿真：去掉多余 TMEM scratch 往返（#11159），多 CTA 共享 scratch（#11627），修复 warp-specialized 下 shadow 指针作用域（#11665），重算向量化 scratch layout（#11974）",
-  "向 Gluon 暴露 gl.fpsan.embed/unembed 及 triton_kernels.fpsan 辅助（#11170），统一 E8M0 inline assembly 的通用 fingerprint（#11716）",
-  "工程整理：清理 dead helper、假定已跑 symbol DCE 并诊断需内联调用（#11489）；fpsan 下跳过 Blackwell loop fusion/warp specialization（#11722）后又被回滚（#11827）"
+  "支持 tt.clampf 的 payload 语义并修正 payload 窄化/宽化语义（#10707, #10627）",
+  "为纯 inline assembly 增加插桩（#10857），因 payload 不稳定被回退（#10904），随后重新落地（#10908）",
+  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关并改进 downcast 丢弃位混合、常量 payload 哈希（#11005, #11083, #11101）",
+  "优化 Blackwell MMA 仿真与 scratch：去 TMEM 往返、多 CTA 共享 scratch、修复 shadow 指针作用域、向量化 scratch 布局（#11159, #11627, #11665, #11974）",
+  "向 Gluon 暴露 fpsan embed/unembed 并在 triton_kernels 提供辅助函数（#11170）",
+  "清理死代码并诊断需内联的调用，在 NVIDIA/AMD 管线加 symbol DCE；移除 E8M0 特例改用通用 fingerprint（#11489, #11716）",
+  "fpsan 时禁用 Blackwell loop fusion 与 warp specialization（#11722），后被回退（#11827）"
  ],
  "one_thing": "是",
  "category": "new",
@@ -29,7 +30,7 @@
   ],
   "level": "medium",
   "reason": "patch",
-  "rationale": "改动集中在 TritonInstrument 的 FpSanitizer pass、FpSanToLLVM lowering、NVIDIA Blackwell TMEM 路径、Gluon fpsan 模块和 triton_kernels，昇腾不接入上游 sanitizer（ConSan/GSan/FpSan）、Gluon 和算子库，也不走 TritonGPUToLLVM/InstrumentToLLVM；#11005 新增的 fpsan_homomorphic_casts 是 NVIDIA/AMD 后端专属开关，#11489 的 add_symbol_dce 只改 NVIDIA/AMD compiler.py，昇腾自己的 backend/compiler.py 已有 add_symbol_dce 调用，均无需同步。 改动了被 Ascend patch 直接修改的上游文件：python/triton/runtime/jit.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "全部改动落在 lib/Dialect/TritonInstrument、lib/Conversion/TritonInstrumentToLLVM、Gluon（python/triton/experimental）、triton_kernels 和 NVIDIA/AMD 后端 compiler.py，昇腾不接入上游 FPSan、Gluon 和算子库；新增的 knobs（fpsan_homomorphic_casts）为 sanitizer 专属开关，昇腾不消费。虽然 #11005 改了 python/src/passes.cc 的 add_fp_sanitizer 签名，但昇腾没有调用点。 改动了被 Ascend patch 直接修改的上游文件：python/triton/runtime/jit.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -221,13 +222,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "865ab2637488",
-  "analyzed_at": "2026-12-08T09:14:48Z",
+  "analyzed_at": "2026-12-09T17:42:13Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }

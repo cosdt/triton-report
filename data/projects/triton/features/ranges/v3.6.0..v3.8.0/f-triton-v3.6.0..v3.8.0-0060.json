@@ -1,0 +1,142 @@
+{
+ "id": "f-triton-v3.6.0..v3.8.0-0060",
+ "project": "triton",
+ "name": "CatOp lowering 与合法性修复",
+ "definition": "回退后对保留的 CatOp 做修复：支持 broadcast layout lowering、修正 isExpensiveCat 约束、添加 verifier。",
+ "what": "为 tt.cat 补齐 broadcast layout 的 lowering、修正合法性判断（isLegalCatEncoding）并添加 CatOp verifier。",
+ "steps": [
+  "先在 TritonGPUToLLVM lowering 中支持 broadcast layout 的 cat，用 LinearLayout 去除被广播的寄存器再拼接（#9163）",
+  "把 isExpensiveCat 重命名为 isLegalCatEncoding，按非广播寄存器数量重写合法性判断，并更新 fold/remat 的调用点（#9995）",
+  "给 CatOp 加 verifier（hasVerifier + CatOp::verify），在 DialectInferLayoutInterface 新增纯虚函数 verifyCatOpEncodingCompatibility，并简化 lowering 中的检查（#9996）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9996 在 TritonOps.td 给 CatOp 开启 hasVerifier、在 Ops.cpp 实现 CatOp::verify，并在 DialectInferLayoutInterface 新增纯虚函数 verifyCatOpEncodingCompatibility——昇腾的 lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp 用到 DialectInferLayoutInterface，若实现了该接口必须补这个纯虚函数；且 lib/Dialect/Triton/IR/Ops.cpp 被 triton-ascend-3.6.0.patch 修改，需 rebase patch。lowering 侧的 broadcast 支持在 TritonGPUToLLVM，昇腾用不到。",
+ "impact": {
+  "level": "medium",
+  "rationale": "CatOp verifier 与 DialectInferLayoutInterface 新增纯虚函数是 IR 定义层面的接口变化；Ops.cpp 又被 Ascend patch 直接修改。",
+  "reason": "interface",
+  "affected_components": [
+   "third_party/ascend/lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/include/Dialect",
+   "third_party/ascend/lib/TritonToStructured"
+  ],
+  "upstream_interfaces": [
+   "DialectInferLayoutInterface::verifyCatOpEncodingCompatibility",
+   "CatOp::verify / hasVerifier",
+   "isExpensiveCat → isLegalCatEncoding（lib/Dialect/TritonGPU，昇腾不调用）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基于 3.6.0，Ops.cpp 上的 patch 与 #9996 的 CatOp::verify 改动可能冲突，需要 rebase。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ops.cpp 的 Ascend patch",
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "lib/Dialect/Triton/IR/Ops.cpp"
+    ],
+    "detail": "上游在 Ops.cpp 新增 CatOp::verify，重新生成 3.6.0 对应的 patch，保证 patch 能干净应用且不覆盖新 verifier。"
+   },
+   {
+    "title": "补齐 verifyCatOpEncodingCompatibility 实现",
+    "files": [
+     "third_party/ascend/lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp",
+     "third_party/ascend/include/Dialect"
+    ],
+    "detail": "检查昇腾侧对 DialectInferLayoutInterface 的实现/使用；若有实现类，按上游签名补 verifyCatOpEncodingCompatibility（昇腾无 ttgir encoding，可直接 return success()）。"
+   },
+   {
+    "title": "验证 tt.cat 在昇腾后端的编译行为",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg",
+     "third_party/ascend/lib/TritonToStructured"
+    ],
+    "detail": "CatOp 新 verifier 会在 ttir 层校验元素数量与 encoding；跑昇腾的 cat 相关用例确认不被新 verifier 误拒。"
+   }
+  ],
+  "tests": [
+   "昇腾 tla/language 中使用 cat 的教程与单测（tutorials、unittest/tla_ut）",
+   "lit 测试（third_party/ascend/unittest）全量回归",
+   "编译含 tt.cat 的端到端用例验证无 verifier 报错"
+  ],
+  "risks": [
+   "昇腾若有自己的 DialectInferLayoutInterface 特化而漏补纯虚函数，C++ 编译失败",
+   "新 CatOp verifier 对昇腾自定义 encoding 的 tt.cat 误报错误"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.8.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462"
+ },
+ "first_seen": "2026-01-07",
+ "last_seen": "2026-04-15",
+ "commits": [
+  {
+   "sha": "3a1b2713d95c87b18a693506ec671bbae58c37e3",
+   "date": "2026-01-07",
+   "title": "Broadcast support in cat (#9163)",
+   "pr": 9163,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8324fad495375c41ef8d0efc034a36e3a3492fc8",
+   "date": "2026-04-15",
+   "title": "Fix constraints in isExpensiveCat (#9995)",
+   "pr": 9995,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e700f460bfdeac0b56e11d23a3a16bcdc75ba1b3",
+   "date": "2026-04-15",
+   "title": "Add a verifier for CatOp (#9996)",
+   "pr": 9996,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义"
+ ],
+ "areas": [],
+ "paths": [
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/TritonGPU",
+  "include/triton/Dialect/Triton",
+  "test/TritonGPU/amd",
+  "test/Conversion",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/TritonGPU/Transforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-09T18:09:07Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "bfe74939115b",
+  "analyzed_at": "2026-12-09T18:13:30Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 3
+ }
+}

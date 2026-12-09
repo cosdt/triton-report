@@ -3,34 +3,32 @@
  "project": "triton",
  "name": "移除 block pointer 前端支持",
  "definition": "移除已废弃的 block pointer 前端支持（tl.advance、_block_ptr 及配套 boundary_check 逻辑），是 BC-breaking 清理。不含其他前端 API 清理。",
- "what": "移除已废弃的 block pointer 前端支持（tl.advance、_block_ptr 及 load/store 的 boundary_check/padding_option 参数），属破坏性清理。",
+ "what": "移除已废弃的 block pointer 前端支持（tl.advance、_block_ptr 类及配套的 boundary_check/padding_option 参数），是破坏性清理。",
  "steps": [
-  "单步完成：删除 core.py 中 _block_ptr、advance、_is_block_ptr 及规范化辅助函数，semantic.py 中 load/store 去掉 boundary_check/padding_option 参数，并更新 __init__.py 导出、测试与文档（#10833）。"
+  "单步完成：删除 core.py 的 _block_ptr、advance 及 _canonicalize_block_ptr_* 辅助函数，semantic.py 的 load/store 去掉 boundary_check/padding_option 参数，并更新测试与文档（#10833）。"
  ],
  "one_thing": "是",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "core.py、semantic.py、language/__init__.py 被 Ascend patch 直接修改，需 rebase；且 tl.make_block_ptr 仍导出但 load/store 不再接受 boundary_check/padding_option，昇腾 backend/reuse/operations.py、op_dtype_config.py、tla/dma.py 等处出现 boundary_check、padding_option、cache_modifier 的调用需同步核对。",
+ "verdict_reason": "core.py、semantic.py、language/__init__.py 都被 triton-ascend-3.6.0.patch 直接修改，必须 rebase；另外昇腾 language/cann 扩展和 backend/reuse/operations.py 中调用了 load/store 的 boundary_check、padding_option、make_block_ptr 相关接口，参数被删除后昇腾自己的 wrapper/扩展若签名绑定上游需要同步。",
  "impact": {
   "level": "medium",
-  "rationale": "上游 load/store 签名变化且改动了被 patch 修改的 core.py/semantic.py/__init__.py，昇腾 language 扩展（cann/tla）与 reuse/operations.py、op_dtype_config.py 中带 boundary_check/padding_option 的调用需要同步。",
-  "reason": "interface",
+  "rationale": "三个被改的上游文件（language/__init__.py、core.py、semantic.py）均在 Ascend patch 直接修改清单内，需 rebase；同时 load/store 签名删除 boundary_check/padding_option，昇腾 reuse/operations.py、language 扩展中的相关调用点需核对。",
+  "reason": "patch",
   "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/backend/reuse/operations.py",
-   "third_party/ascend/backend/op_dtype_config.py",
-   "third_party/ascend/language/tla/dma.py",
-   "third_party/ascend/language/cann/extension/vec_ops.py",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/language"
   ],
   "upstream_interfaces": [
-   "triton.language.core.load/store（boundary_check、padding_option 参数被移除）",
-   "triton.language.core.make_block_ptr（保留但不再有配套 advance/_block_ptr）",
-   "triton.language.__init__ 导出列表（advance 被移除）"
+   "tensor.load/store 的 boundary_check、padding_option 参数",
+   "tl.advance",
+   "tl._block_ptr"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0，rebase 到 3.9.0 时 triton-ascend-3.6.0.patch 中对 core.py/semantic.py/__init__.py 的 hunk 需重新整理",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，此为 3.9 的破坏性清理，rebase 时需决定昇腾扩展是否仍暴露 block pointer 用法。",
   "patch_hits": [
    {
     "path": "python/triton/language/__init__.py",
@@ -56,40 +54,30 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase 昇腾 patch",
+    "title": "rebase Ascend patch",
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把对 core.py/semantic.py/__init__.py 的 patch hunk 重新对齐到删除 block pointer 后的版本，处理冲突。"
+    "detail": "patch 直接修改了 language/__init__.py、core.py、semantic.py，上游删除了 _block_ptr 相关代码，需解决冲突并重新生成 dev patch。"
    },
    {
-    "title": "同步昇腾代码中的 load/store 调用与 block_ptr 使用",
+    "title": "同步昇腾调用点",
     "files": [
      "third_party/ascend/backend/reuse/operations.py",
-     "third_party/ascend/backend/op_dtype_config.py",
-     "third_party/ascend/language/tla/dma.py",
-     "third_party/ascend/language/cann/extension/vec_ops.py"
+     "third_party/ascend/language/cann",
+     "third_party/ascend/backend/op_dtype_config.py"
     ],
-    "detail": "核对 boundary_check、padding_option、cache_modifier 等参数的传递路径，去掉或改造依赖旧签名的调用；确认昇腾是否需要保留 block pointer 等价能力（如通过 patch 保留）。"
-   },
-   {
-    "title": "同步单元测试与教程",
-    "files": [
-     "third_party/ascend/unittest",
-     "third_party/ascend/tutorials"
-    ],
-    "detail": "删除或改写使用 tl.make_block_ptr + boundary_check 的用例，改用 tensor descriptor / 常规指针路径。"
+    "detail": "检查 reuse/operations.py 对 load/store 的 boundary_check/padding_option/cache_modifier 包装、cann 扩展对 make_block_ptr/boundary_check 的引用，删除或改用 tensor descriptor 路径。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_block_pointer.py（已删除，昇腾对应测试需同步清理）",
-   "third_party/ascend/unittest 全量 pytest/lit",
-   "tutorials 01~10 跑通"
+   "python/test/gemm/test_block_pointer 相关的昇腾适配测试删除",
+   "third_party/ascend/unittest/reuse_ut 与 pytest_ut 中涉及 block pointer 的用例",
+   "tutorials 使用 block pointer 的示例改为 tensor descriptor 后跑通"
   ],
   "risks": [
-   "昇腾 tla/cann 扩展若依赖 boundary_check 语义，删除后编译报错或行为变化",
-   "昇腾用户代码大量使用 make_block_ptr + boundary_check，跟随上游移除是用户可见破坏性变更，需决定是否暂以 patch 保留"
+   "昇腾用户代码若仍使用 tl.make_block_ptr + boundary_check，升级后语义行为可能变化或报错",
+   "patch 冲突解决不当可能导致昇腾 language 注册导出列表缺失符号"
   ]
  },
  "range": {
@@ -126,13 +114,13 @@
  ],
  "confidence": 1.0,
  "provenance": {
-  "built_at": "2026-12-08T09:14:18Z",
-  "model": "glm-5.4",
+  "built_at": "2026-12-09T17:35:56Z",
+  "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "711d12d66440",
-  "analyzed_at": "2026-12-08T09:16:40Z",
+  "analyzed_at": "2026-12-09T17:43:47Z",
   "analysis_model": "glm-5.4",
-  "context": "map 2026-12-08-3 / ascend d4e37df5 / baseline 3.6.0 / patches 7ec18f4e",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
   "analysis_version": 3
  }
 }
