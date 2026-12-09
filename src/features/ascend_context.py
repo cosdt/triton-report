@@ -39,6 +39,10 @@ from .config import ASCEND_CLONE, ASCEND_DATA_DIR
 from .store import now_iso, read_json, write_json
 
 ASCEND_BRANCH = "main"
+# ``FR_ASCEND_COMMIT`` pins the Ascend code every range of a comparison is analysed against,
+# so that the verdicts of several ranges are comparable.  Unset (the default) the analysis
+# follows the latest ``main``, which is the rule; a pin is an explicit choice to hold still.
+PIN_ENV = "FR_ASCEND_COMMIT"
 SNAPSHOT_DIR = ASCEND_DATA_DIR / "snapshot"
 EXPORTED = ("third_party/ascend", "python/triton/__init__.py")     # what the analysis reads from the Ascend repository
 ROOT: Path | None = None            # tests point this at a fake checkout; otherwise the snapshot is used
@@ -194,8 +198,20 @@ def snapshot() -> dict:
             raise SystemExit(f"triton-ascend clone not found at {clone}; point TRITON_ASCEND_REPO_PATH at a clone of triton-lang/triton-ascend")
         remote = ascend_remote(clone)
         ref = f"refs/remotes/{remote}/{ASCEND_BRANCH}"
+        pin = os.environ.get(PIN_ENV, "").strip()
         sha = ""
-        if os.environ.get("FR_ASCEND_OFFLINE") != "1":
+        if pin:                                   # a pinned commit is still fetched, so the clone need not hold it
+            try:
+                _git(clone, "fetch", "--quiet", remote, pin)
+            except RuntimeError:
+                pass
+            full = _git(clone, "rev-parse", "--verify", "-q", f"{pin}^{{commit}}", check=False)
+            if not full:
+                raise SystemExit(f"{PIN_ENV}={pin!r}: not a commit of triton-ascend in {clone}; unset it to follow {remote}/{ASCEND_BRANCH}")
+            sha = full
+        if pin:
+            pass                                             # pinned: main is deliberately not followed
+        elif os.environ.get("FR_ASCEND_OFFLINE") != "1":
             try:
                 _git(clone, "fetch", "--quiet", remote, ASCEND_BRANCH)
                 sha = _git(clone, "rev-parse", "FETCH_HEAD")
