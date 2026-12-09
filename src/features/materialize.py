@@ -25,6 +25,7 @@ from .config import MODEL_PRO, ProjectConfig
 from .vocab import vocabulary
 from .ingest import resolve_range
 from .store import now_iso, read_commit_records, read_json, write_json
+from .store import range_member_shas as _store_range_member_shas, range_records as _store_range_records
 
 OTHER = "other"                      # feature_id of every commit that belongs to no feature
 ANALYSIS_FIELDS = ("what", "steps", "one_thing", "category", "reverted", "revert_note", "verdict", "verdict_reason", "impact", "adaptation")
@@ -47,10 +48,14 @@ def load_reviewed(path) -> dict:
     return data
 
 
+def range_member_shas(cfg: ProjectConfig, label: str) -> list[str]:
+    """The commits of a materialised range; empty when the range has no index yet."""
+    return _store_range_member_shas(cfg.features_dir, label)
+
+
 def range_records(cfg: ProjectConfig, label: str) -> list[dict]:
-    """Every commit record of the range -- with or without a card, oldest first."""
-    return sorted((r for r in read_commit_records(cfg.commits_dir).values() if r.get("first_seen_range") == label),
-                  key=lambda r: (r.get("committed_at", ""), r["sha"]))
+    """Every commit record of the range -- with or without a card, oldest first (see ``store.range_records``)."""
+    return _store_range_records(cfg.commits_dir, cfg.features_dir, label)
 
 
 def members_hash(shas) -> str:
@@ -205,6 +210,10 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
     context = ascend_context.context_version() if cfg.has_ascend_analysis else ""
     carried = load_carried(rdir, cfg)
     old_index = read_json(rdir / "index.json") or {}
+    # A commit belongs to the range that first ingested it as far as its own record is
+    # concerned; a range that shares commits with another one (v3.6.0..v3.8.0 with the two
+    # single-version ranges) leaves their ``feature_id`` alone and holds the membership itself.
+    owns = {r["sha"] for r in records if r.get("first_seen_range") == label}
     carried_other = {p["sha"]: p for p in ((old_index.get("other_bucket") or {}).get("prs") or []) if isinstance(p, dict) and p.get("sha")}
 
     # members per feature from the reviewed result
@@ -240,8 +249,8 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
     assert len(assignments) == len(records), f"ledger mismatch: {len(assignments)} of {len(records)}"
     for rec in features_out:
         write_json(rdir / f"{rec['id']}.json", rec)
-    for r in records:                                   # every record of the range gets its feature_id
-        if r.get("feature_id") != assignments[r["sha"]]:
+    for r in records:                                   # the records this range ingested get their feature_id
+        if r["sha"] in owns and r.get("feature_id") != assignments[r["sha"]]:
             r["feature_id"] = assignments[r["sha"]]
             write_json(cfg.commits_dir / f"{r['sha']}.json", r)
 
@@ -249,6 +258,7 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
     index = {
         "range": label, "project": cfg.name, "frozen": not label.endswith("HEAD"), "generated_at": built_at,
         "from_sha": from_sha, "to_sha": to_sha, "total_commits": len(records),
+        "commit_shas": [r["sha"] for r in records],        # membership of the range (a commit may sit in several)
         "features": kept,
         "reverted": reverted,                      # attempts the release reverted back (filled in by the analysis)
         "vocab": vocabulary(),                     # the tags the dashboard shows, with their definitions
@@ -261,14 +271,18 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
     ledger = read_json(cfg.assignments_file, {"project": cfg.name, "assignments": {}, "ranges": {}}) or {}
     all_records = read_commit_records(cfg.commits_dir)
     known = {d.name for d in (cfg.features_dir / "ranges").iterdir() if (d / "index.json").exists()}
-    assign = ledger.setdefault("assignments", {}) or {}
-    ranges = ledger.setdefault("ranges", {}) or {}
+    # ``x or {}`` must not be used here: an empty dict is falsy, so it would hand back a new
+    # dict that is not the ledger's, and the assignments would be written nowhere.
+    assign = ledger.setdefault("assignments", {})
+    ranges = ledger.setdefault("ranges", {})
+    assign = assign if isinstance(assign, dict) else {}
+    ranges = ranges if isinstance(ranges, dict) else {}
     for ghost in sorted(k for k in ranges if k not in known):     # a range whose directory is gone leaves the ledger
         for sha, rec in all_records.items():
             if rec.get("first_seen_range") == ghost:
                 assign.pop(sha, None)
         del ranges[ghost]
-    assign.update(assignments)
+    assign.update({sha: fid for sha, fid in assignments.items() if sha in owns})
     ranges[label] = {"from_sha": from_sha, "to_sha": to_sha, "total": len(records), "assigned": len(used),
                      "other": len(others), "features": len(features_out), "frozen": index["frozen"]}
     ledger["updated_at"] = built_at

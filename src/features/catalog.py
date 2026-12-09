@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import cards
 from .config import MODEL_PRO, ProjectConfig
 from .llm import LLMError, chat_json
-from .store import read_commit_records
+from .store import range_records
 
 MAX_FEATURES = 200           # a sanity bound against runaway lists; the prompt names no number
 PROPOSALS = 3
@@ -45,10 +45,9 @@ _COMPACT = "注意：你上一次的回答因为超过长度上限被截断了�
 
 def range_cards(cfg: ProjectConfig, label: str) -> list[dict]:
     """The PRs of a range that can carry a feature -- product code with a usable card --
-    oldest first."""
-    records = read_commit_records(cfg.commits_dir)
-    return sorted((r for r in records.values()
-                   if r.get("first_seen_range") == label and cards.valid_card(r.get("card"))),
+    oldest first.  Membership comes from the materialised range when there is one (a commit
+    may belong to several ranges), else from the commits the range ingested itself."""
+    return sorted((r for r in range_records(cfg.commits_dir, cfg.features_dir, label) if cards.valid_card(r.get("card"))),
                   key=lambda r: (r.get("committed_at", ""), r["sha"]))
 
 
