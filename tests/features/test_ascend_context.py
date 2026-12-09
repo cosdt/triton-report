@@ -204,3 +204,37 @@ def test_facts_that_no_longer_hold_are_reported(tmp_path, monkeypatch):
     bad = ascend_context.check_facts({"checks": good + [good[0] | {"expect": 2}, good[2] | {"expect": 0}]})
     assert len(bad) == 2 and bad[0].startswith("check 4（没有 ttgir 阶段）：应为 2，实际 0")
     assert bad[1].startswith("check 5（Dialect.h）：应为 0，实际 1")
+
+
+def test_a_pinned_ascend_commit_holds_the_analysis_still(tmp_path, monkeypatch):
+    """2026-12-09: several ranges are compared with each other, so they have to be analysed
+    against one Ascend commit even while ``main`` moves.  ``FR_ASCEND_COMMIT`` pins it; unset,
+    ``main`` is followed as before."""
+    clone, first = _ascend_repo(tmp_path)
+    monkeypatch.setattr(ascend_context, "ASCEND_CLONE", clone)
+    monkeypatch.setattr(ascend_context, "ASCEND_DATA_DIR", tmp_path / "ascend")
+    monkeypatch.setattr(ascend_context, "ROOT", None)
+    monkeypatch.setattr(ascend_context, "_META", None)
+    latest = ascend_context.snapshot()["commit"]                 # main: the fixture's second commit
+    assert latest != first and ascend_context.baseline_version() == "3.7.0"
+    # pin the earlier commit: its code is exported even though main has moved past it
+    monkeypatch.setenv("FR_ASCEND_COMMIT", first[:12])
+    monkeypatch.setattr(ascend_context, "_META", None)
+    meta = ascend_context.snapshot()
+    assert meta["commit"] == first and ascend_context.baseline_version() == "3.6.0"
+    assert meta["commit_date"] == _git("show", "-s", "--format=%cs", first, cwd=clone)      # the pinned commit's own date
+    assert ascend_context.context_version().startswith(f"map {ascend_context.DEFAULT_MAP['version']} / ascend {meta['tree'][:8]} / baseline 3.6.0")
+    # the pin is honoured offline too, and needs no network once the clone holds the commit
+    monkeypatch.setenv("FR_ASCEND_OFFLINE", "1")
+    monkeypatch.setattr(ascend_context, "_META", None)
+    assert ascend_context.snapshot()["commit"] == first
+    # an unknown pin is refused, not silently replaced by main
+    monkeypatch.delenv("FR_ASCEND_OFFLINE")
+    monkeypatch.setenv("FR_ASCEND_COMMIT", "1234567890abcdef1234567890abcdef12345678")
+    monkeypatch.setattr(ascend_context, "_META", None)
+    with pytest.raises(SystemExit, match="not a commit of triton-ascend"):
+        ascend_context.snapshot()
+    # unset: main is followed again
+    monkeypatch.delenv("FR_ASCEND_COMMIT")
+    monkeypatch.setattr(ascend_context, "_META", None)
+    assert ascend_context.snapshot()["commit"] == latest and ascend_context.baseline_version() == "3.7.0"

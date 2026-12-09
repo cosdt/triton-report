@@ -1,6 +1,8 @@
 """Unit tests for stage 5a (reviewed result -> feature records, index, ledger); no network, no LLM."""
 import json
 import sys
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -51,7 +53,8 @@ def _setup(tmp_path, monkeypatch) -> config.ProjectConfig:
     cfg = config.ProjectConfig(name="t", repo="o/t", clone=tmp_path, remote="upstream", main_branch="main",
                                has_ascend_analysis=True)
     write_json(cfg.releases_file, {"releases": [{"tag": "v1.0.0", "anchor_sha": "1" * 40},
-                                                {"tag": "v2.0.0", "anchor_sha": "2" * 40}]})
+                                                {"tag": "v2.0.0", "anchor_sha": "2" * 40},
+                                                {"tag": "v3.0.0", "anchor_sha": "3" * 40}]})
     recs = [_rec(101, 1), _rec(102, 2), _rec(103, 3), _rec(104, 4), _rec(105, 5, breaking=True),
             _rec(106, 6, card=False, paths=("python/test/unit/test_a.py",)),
             _rec(201, 7, rng=OTHER_RANGE)]
@@ -220,3 +223,43 @@ def test_open_range_is_not_frozen(tmp_path, monkeypatch):
                 "other_bucket": {"count": 1, "by_area": {}}})
     old = {r["label"]: r for r in materialize.rebuild_ranges(cfg)["ranges"]}["v0.0.0..v0.1.0"]
     assert (old["format"], old["features"], old["from_date"], old["to_date"]) == (1, 1, "2026-01-01", "2026-01-02")
+
+
+def test_a_commit_can_belong_to_two_ranges(tmp_path, monkeypatch):
+    """2026-12-09: ``v3.6.0..v3.8.0`` shares its commits with the two single-version ranges.  A
+    materialised range names its members in ``index.json``; the record's ``first_seen_range``
+    stays with the range that ingested it, and so does its ``feature_id``."""
+    cfg = _setup(tmp_path, monkeypatch)
+    merged = "v1.0.0..v3.0.0"                                     # a longer range over commits another range ingested
+    # commits 101..106 say they were ingested by the single range LABEL (v1.0.0..v2.0.0)
+    materialize.materialize(cfg, LABEL, REVIEW)
+    review = json.loads(json.dumps(REVIEW))                      # the merged range cuts them up differently
+    review["range"] = merged
+    review["units"] = [[101, 102], [103], [104], [105, 106]]     # 106 joins the unassigned unit
+    review["final"] = {"1": {"feature": 1, "status": "3/3"}, "2": {"feature": 2, "status": "2/3"},
+                       "3": {"feature": 1, "status": "复核补入"}, "4": {"feature": None, "status": "不归属"}}
+    # a range with no index has no members: it refuses rather than guessing
+    with pytest.raises(SystemExit, match="no commit records"):
+        materialize.materialize(cfg, merged, review)
+    # seed its membership, the way an ingest of the merged range leaves it
+    rdir = cfg.features_dir / "ranges" / merged
+    rdir.mkdir(parents=True, exist_ok=True)
+    write_json(rdir / "index.json", {"range": merged, "commit_shas": sorted(r["sha"] for r in _records(cfg).values() if r["pr"] <= 106)})
+    out = materialize.materialize(cfg, merged, review)
+    assert out["features"] == 2 and out["total_commits"] == 6
+    assert len(read_json(rdir / "index.json")["commit_shas"]) == 6
+    assert [c["pr"] for c in read_json(rdir / "f-t-v1.0.0..v3.0.0-0001.json")["commits"]] == [101, 102, 104]
+    recs = _records(cfg)
+    sha104 = next(r["sha"] for r in recs.values() if r["pr"] == 104)
+    assert recs[sha104]["first_seen_range"] == LABEL                 # nobody rewrote where the commits came from
+    assert recs[sha104]["feature_id"] == "f-t-v1.0.0..v2.0.0-0002"   # nor the ingesting range's answer
+    ledger = read_json(cfg.assignments_file)
+    assert ledger["assignments"][sha104] == "f-t-v1.0.0..v2.0.0-0002" and "v1.0.0..v3.0.0" in ledger["ranges"]
+    # the stages read membership off the range, not off the record
+    from src.features import catalog
+    # every card holder of the merged range, assigned or not
+    assert [r["pr"] for r in catalog.range_cards(cfg, merged)] == [101, 102, 103, 104, 105]
+    assert len(materialize.range_records(cfg, merged)) == 6
+    assert [r["pr"] for r in catalog.range_cards(cfg, LABEL)] == [101, 102, 103, 104, 105]   # the single range is unchanged
+    # the ledger was written on the very first materialise too (an empty dict is falsy)
+    assert set(ledger["ranges"]) >= {LABEL, merged}
