@@ -1,0 +1,124 @@
+{
+  "date": "2026-12-08",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-09T11:06:16.542231+08:00",
+  "daily_summary": "当日变更集中在 AMD 后端的 TDM prefetch lowering 改进（按 peer CTA/warp/lane 协作分摊预取并做坐标 clamp 以避免段错误）、GSan 分析器对 HIP 后端的支持（新增 GSanDriver.h 驱动 shim、设备切换上下文、clock buffer 容量校验）、Gluon/Rubin 的 TMA validity 推断与打包 fp16 exp2 支持，以及 ptxas 与 LLVM 版本更新。大部分改动属于 NVIDIA/AMD/GSan/Gluon 平台特定路径，对 Ascend 后端无直接影响。",
+  "ascend_impact_summary": "当日 6 个 commit 均不触及 triton-ascend 依赖的核心接口（BaseBackend/DriverBase/TTIR 方言/code_generator 等）。变更分别落在 third_party/amd（TDM）、python/triton/experimental/gsan、third_party/nvidia 与 lib/Target/LLVMIR（NVPTX）、python/triton/experimental/gluon 与 python/triton/language/semantic.py 的 TMA report_validity 逻辑（仅为 NVIDIA Rubin TMA 路径服务），以及 cmake 版本配置。其中 semantic.py 的 _str_to_report_validity 签名变更是 TMA validity 相关内部辅助方法，Ascend 不通过该路径调用；math.py 的 exp2 dtype 白名单扩充属于 Ascend 复用语言层但为新增支持（不会破坏既有行为）。综合判断当日所有 commit 对 triton-ascend 均无影响。",
+  "commits": [
+    {
+      "sha": "3c2e327b69c78fa74eaa3b8c9ee8b4da84057053",
+      "comment": "AMD 后端改进 GL2 预取（TDM prefetch）的实现：在 TitanAMDGPU Dialect 中新增 getTDMPrefetchWidthInElem/getTDMPrefetchShape/getTDMPrefetchIssueEncoding，用 LinearLayout 将预取的 256B chunk 在 peer CTA / warp / lane / register 间协作分摊，避免各 warp/CTA 重复加载同一 chunk；TDMPrefetchOp::inferReturnTypes 改为使用该 issue encoding 生成返回类型。LoadStoreOpToLLVM/TDMUtility 中 emitTDMPrefetch 签名改为接收 prefetchShape + issueEncoding，非推测性预取逐维用 umin 做坐标 clamp，inactive 线程将地址 clamp 到最后一个有效元素，修正了此前仅按整张量下界屏蔽导致 OOB 预取造成 segfault 的问题。新增 lit 测试覆盖 CGA 多 CTA 布局、返回 offset 语义与 speculative/non-speculative 区分，并更新 gluon CDNA5 python 测试按坐标 clamp 后的期望值。风险面仅限 AMD 后端，需关注线性布局构建和 clamp 逻辑的正确性，测试覆盖较充分。",
+      "tags": [
+        "performance",
+        "bugfix",
+        "amd",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][Backend] Improve GL2 Prefetch Lowering (#13021)\n\nSplit GL2 lines across peer CTAs, warps and then lanes to avoid\nloading redundant data on different warps/CTAs. The HW will\nmerged redundant requests from lanes so this is much more\nefficient.\nClamp non-speculative prefetch coordinates to each dimension\nto avoid OOB prefetches which cause a segfault."
+    },
+    {
+      "sha": "fd7c3d9f2544fca8ab95ffb2b8b17eebc2cd5fdd",
+      "comment": "让 GSan 分配器支持 HIP 后端：新增 GSanDriver.h 作为 CUDA driver API 与 HIP 的统一 shim（地址统一为 uintptr_t，HandleType 枚举、memCreate/memMap/memSetAccess/exportHandle/importHandle 等），HIP 无 fabric handle 故用空 struct 占位，且 HIP 忽略 reservation alignment，据此 over-reserve 再对齐返回。load_allocator 按 backend 选择 NVIDIA 或 AMD driver 的 include/library/rpath 与 -DGSAN_BACKEND_HIP 宏。分配器调用现在通过 CurrentDeviceScope/DeviceGuard 使请求设备成为 current 并在结束后恢复，修复非 current 设备分配在 HIP 上 fault、CUDA 上 invalid argument 的问题。新增 clock buffer 容量校验（默认 1024 缩容到能放入每设备 1GiB slot 的最大值、显式尺寸超限报错、上限 65535），并修正 DLPack device type 在 ROCm 上用 kDLROCM。HIPBackend.parse_options 在启用 gsan 时抛 ValueError（GSan 设备运行时与插桩仍仅 NVIDIA）。测试被标记扩展到 HIP（除需插桩 kernel 的用例），CI 只在 rocm10.1 镜像跑。改动局限在 GSan 分析器与 AMD backend parse_options，属独立实验模块。",
+      "tags": [
+        "feature",
+        "gsan",
+        "amd",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[GSan] Support the HIP backend in the GSan allocator (#12234)\n\nRoute the GSan allocator's driver calls through a new GSanDriver.h shim for\nthe CUDA driver API and HIP. HIP has no fabric handles and ignores reservation\nalignment, so the shim over-reserves and aligns. load_allocator builds the\nallocator for HIP against the HIP runtime PyTorch loaded. The profile\nallocator stays CUDA-only.\n\nAllocator calls now make the requested device current and restore the\ncaller's device afterwards. Previously, allocating on a non-current device\nfaulted on HIP and failed with \"invalid argument\" on CUDA.\n\nThe device runtime and instrumentation are still NVIDIA-only, so the AMD\nbackend now rejects the gsan instrumentation mode instead of running\nkernels unchecked.\n\nFixes found on 8x MI350X:\n- The default 1024-entry clock buffer overflowed the 1 GiB per-device state\n  slot. It now shrinks to the largest size that fits, and explicit sizes that\n  do not fit raise a clear error.\n- Reject clock_buffer_size above 65535 instead of truncating it to the u16\n  GlobalState field.\n- DLPack pointer views use kDLROCM on ROCm builds of PyTorch.\n\ntest_allocator.py now runs on HIP. AMD CI runs it only on the rocm10.1 image,\nbecause ROCm 7.0-7.2.x reject hipMemSetAccess on reservations with\ndifferently sized mappings."
+    },
+    {
+      "sha": "9a61cb2b86ccf7a84f9c8bda3b2a4df0c6c7e450",
+      "comment": "将捆绑的 ptxas 从 13.5.37 升级到 13.5.79，以修复 NVIDIA 报告的 Rubin 上 FP16/BF16 混合乘法 miscompilation。仅修改 cmake/nvidia-toolchain-version.json 中的一个版本字符串（同时更新了 SBSA/x86-64 归档校验和）。属于纯 NVIDIA 工具链配置变更，风险极低，但对 Rubin 正确性修复重要。",
+      "tags": [
+        "chore",
+        "nvidia",
+        "build",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Update ptxas to 13.5.79 (#13156)\n\nUpdate the bundled ptxas from 13.5.37 to 13.5.79. NVIDIA reports that\nthis release fixes a miscompilation of mixed FP16/BF16 multiplication on\nRubin.\n\nVerified the Linux x86-64 and SBSA archive URLs and SHA-256 checksums\nagainst the [CUDA 13.5 Update 1\nmanifest](https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.1.json)\nand checked both binaries for the expected version. I haven’t run the\nRubin reproducer."
+    },
+    {
+      "sha": "2e85e2cd9f57f6c1611d11e9745cdcffd71335c1",
+      "comment": "Gluon Rubin TMA validity 参数简化：原需显式传 per_16B_fp16/per_16B_fp8/per_16B_fp4 等 sentinel 值，现在改为 report_validity 支持 'none' / 'auto' / 'full' 三档，由 descriptor dtype 推断采样宽度（float4e2m1x2→PER_16B_FP4、有符号 fp8→PER_16B_FP8、fp16/bf16→PER_16B_FP16、fp32→PER_16B_FP32，整数与 float8e8m0fnu 不支持），'full' 等价旧 per_elem_1B。TritonSemantic._str_to_report_validity 新增 dtype 参数并在 auto 分支做 dtype 判定与报错；Rubin TMA async_load 改为解包 constexpr 后调用。测试重构为按 dtype 参数化，并新增自动推断与拒绝不支持组合的用例。影响面仅限 NVIDIA Rubin TMA validity 路径与语义辅助函数，语言层 math.py 未涉及。",
+      "tags": [
+        "feature",
+        "refactor",
+        "gluon",
+        "nvidia",
+        "test",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Gluon][Rubin] Infer TMA validity format from descriptor dtype (#13146)\n\nFollowing up on https://github.com/triton-lang/triton/pull/11085. When\nthe PR was originally opened, there was no explicit fp4 type support in\nthe language. So the current API requires users to specify the sentinel\nvalue like `async_load(..., report_validity = \"per_16B_fp4\")`, otherwise\nwe cannot distinguish fp8 and fp4 buffers.\n\nBuilding on the fp4 type support in\nhttps://github.com/triton-lang/triton/pull/12315, I'm simplifying the\n`report_validity` parameter:\n* `\"none\"` - no validity reporting\n* `\"auto\"` - Select the right, 16B-sampled sentinel value based on the\nbuffer type (`per_16B_fp8` etc).\n* `\"full\"` - check all bytes, equivalent to `\"per_elem_1B\"`\n\nFor fp4, instead of `report_validity = \"per_16B_fp4\"`, we'll be\nrequiring `ttgl.float4e2m1x2` for the buffer type."
+    },
+    {
+      "sha": "10af160aed8fef36cb8029042522a9ea015bccbf",
+      "comment": "更新 LLVM 构建信息，将 llvm-build-info.json 中的 llvm_hash 从上游 llvm/llvm-project 的 1de6d576 切换到 triton-lang/llvm-project 的 7c265aff，仓库地址随之由 llvm/llvm-project 改为 triton-lang/llvm-project。这是构建基础设施的版本追踪更新，影响所有后端的底层 LLVM 依赖，但改动仅为一个 JSON 配置，本身无代码逻辑变化；下游（包括 Ascend 的构建）若要同步需重新构建 LLVM 包，属构建层面的副作用。",
+      "tags": [
+        "chore",
+        "build",
+        "llvm",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[LLVM] Build core LLVM package at 7c265aff (#13163)"
+    },
+    {
+      "sha": "1122fb573340c3b5b6141f4b378ff3dac23ba668",
+      "comment": "Gluon Rubin 新增打包 fp16 exp2（ex2.approx.f16x2 / ex2.approx.ftz.bf16x2）并运用到 attention 示例。NVPTX vectorizer 增加 supportsPackedExp2 成本模型（f16 需 CC>=75、bf16 需 CC>=90），并在收集/发射阶段把 Intrinsic::exp2 纳入打包候选；TritonNVIDIAGPUToLLVM/ElementwiseOpToLLVM 新增 Exp2OpConversion，仅当 f16/bf16 且达到相应 compute capability 时下为标量 LLVM::Exp2Op 交由 vectorizer 打包；language/math.py 的 exp2 白名单扩展为 fp16/bf16/fp32/fp64；attention 示例新增 use_fp16_exp2 路径，使用混合精度归约（p 保持 fp16 经 exp2、分母两半用 fp32 累加），并调整 Rubin 调参配置与 SOFTMAX_NUM_REGS。测试覆盖 LLVMIR nvptx-vectorizer、tritongpu_to_llvm_rubin、gluon core/frontend 与 attention。涉及 lib/Target/LLVMIR（NVPTX 专有）、third_party/nvidia 与 Gluon NVIDIA 路径；math.py 的 dtype 白名单扩展为新增能力，不破坏既有 fp32/fp64 用法。",
+      "tags": [
+        "feature",
+        "performance",
+        "nvidia",
+        "gluon",
+        "attention",
+        "test",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Gluon][Rubin] Expose packed fp16 exp2 and use it in the attention example   (#13148)\n\nRubin introduces 2x throughput for fp16 exp. Updating the gluon FA\nexample to make use of it, together with mixed-precision reduction for\nrow-sum. The updated Rubin tuning configs support both fp32 and fp16 exp\nwhile staying relatively compact.\n\nThis PR and the reduction lowering control from\nhttps://github.com/triton-lang/triton/pull/12949 supersede\nhttps://github.com/triton-lang/triton/pull/12313."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

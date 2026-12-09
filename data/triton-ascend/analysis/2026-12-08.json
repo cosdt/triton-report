@@ -1,0 +1,171 @@
+{
+  "date": "2026-12-08",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-09T11:06:38.264655+08:00",
+  "daily_summary": "当日变更以文档修复和 CI 门禁增强为主，同时包含若干编译器优化与后端能力变更：1) 文档侧统一 Python 版本支持声明（3.10-3.13，推荐 3.11），修正 msDebug、do_bench_npu、编程示例等英文/中文文档中的错误与格式；2) 新增静态文档风格检查脚本 check_doc_rules.js 并接入 ascend-documentation.yml CI 门禁（CJK 空格、产品大小写、标点混用、代码块语言、列表标点规则），同时按要求批量修复了受影响的文档；3) DynamicCVPipeline 的 ssbuffer 系列 pass 有较大重构：新增 Common/IROrder.h、Common/ScalarClosure.h，PackMemrefPass 将每个 GM load unit（alloc->copy->to_tensor 链）打包成带 ssbuffer.load 标记的 scope.scope，ComputeBlockOpt 中以 packed load scope 替代原来的 raw chain 匹配逻辑，移除 UnifyAllocBlockPass 与 MoveLoadIntoUserPass 在非 legacy 路径的调用，并通过 ssbuffer.legacy_load_pipeline 模块属性对少数内核保留旧调度路径；OpClassifier 支持 packed load scope 的原子性分类、跨块 extract_slice 仅在通往 store 时着色 CUBE、handleCubeAndVector 改为单趟扫描；UnpackScopePass 递归为嵌套 op 打上 block_id/core_type 并剔除 ssbuffer.load；同时修复 ProcessLoopInvariantRead 对共享 flag channel 的错误下沉导致握手偏移一个 token 的问题；4) TLA FixpipePreQuantMode 新增 QF322BF16_PRE，支持 Ascend 950 上 FP32 量化后直接转换成 BF16 store；5) build/setup_patch.py 为 long_description 显式声明 text/markdown；6) 测试侧调整 npuir 版本至 pr_5967 并适配 test_reduce_min_4_keepdim_True_with_index_op.py、test_unlign_max_with_index.py 的 shape/索引构造，DynamicCVPipeline 新增/更新多个 MLIR lit 用例。整体看，当日以文档与 CI 一致性修复为主，但 DynamicCVPipeline 的 load scope 打包重构规模大、涉及核心 lowering 路径，是当日风险最高的变更，需要重点关注。",
+  "test_impact_summary": "当日测试影响集中在 DynamicCVPipeline 的 ssbuffer load scope 重构：PackMemrefPass 新增对 GM load unit 的打包行为、OpClassifier/ExpLoadPattern/MergeComputeBlock/UnpackScope 的行为变化，以及 ProcessLoopInvariantRead 对共享 flag channel 的跳过逻辑，均需要新增或更新 MLIR lit 用例并补充回归覆盖；提交本身已新增 exp_load_pattern.mlir、merge_compute_block_scope.mlir、test_cube_loader_load_scope_core_type.mlir、test_matmul_slice_core_type.mlir、test_unpack_scope_nested_attrs.mlir、test_load_scope_annotations.mlir、test_load_scope_loop_result.mlir、test_plan_vector_if_packed_load.mlir、test_refine_annotated_load_scope.mlir、test_scalar_load_producer_stays_outside.mlir、process-loop-invariant-read-shared-flag.mlir 等用例，并改造 merges/unify 等既有用例，测试覆盖的更新已随变更同步进行，但 packed load path 首次进入主线，建议在真实设备端到端 pytest 中补充 gather/attention/norm 等涉及 GM load 的算子回归，并关注 legacy 路径与 packed 路径切换（按 kernel 名硬编码白名单）的可维护性。文档与 CI 变更（Python 版本声明、check_doc_rules.js、do_bench_npu 示例）本身无需单元测试更新，但新增的 docs gate 可能使既有文档在添加/修改行上触发新规则，需要在后续 PR 中关注；TLA QF322BF16_PRE 与 npuir 版本升级需要相应补充/调整 tla_ut 与 pytest_ut 用例，提交已更新 fixpipe.py 和两个 reduce/max 测试的输入构造。",
+  "commits": [
+    {
+      "sha": "ecadef922fce37975941ab4ee06a506a6f05095c",
+      "comment": "文档修复：quick_start.md/installation_guide.md 原来把 'Python version: 3.11' 作为裸依赖列出，易被误读为硬性要求，本次将其拆分为推荐版本（3.11）与支持范围（3.10-3.13），并同步 release_note.md 的 main 行与 setup.py；同时为修复 markdownlint MD024/MD036 违规，将粗体伪标题改为真实标题并重命名重复的 'Quick Start'。属于纯文档变更，不影响代码或编译路径；风险在于版本支持声明与 setup.py 的一致性需持续维护。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "backends"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "只修改 README/docs 中的 Python 版本声明和 Markdown 标题层级，不涉及运行时代码或测试逻辑。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](fix) unify Python version support statements (#3745)\n\n* [Docs](fix) unify Python version support statements\n\nquick_start.md and installation_guide.md listed \"Python version: 3.11\"\nas a bare software dependency, which reads as a hard requirement and\ndoes not tell users whether 3.12/3.13/3.14 are usable.\n\nState the recommended version (3.11) separately from the supported\nrange (3.10-3.14), and update the `main` row of the compatibility\nmatrix to match setup.py. Python 3.14 has no stable wheel yet, so note\nthat it requires the nightly package or a source build.\n\nThis also fixes pre-existing markdownlint violations (MD024/MD036) in\nthe four touched docs files. Those rules are now enforced after they\nwere enabled in #3681, so the docs gate would otherwise fail on any\nchange to these files. Bold pseudo-headings become real headings and\nthe duplicate \"Quick Start\" heading is renamed.\n\nFixes #3696\n\nSigned-off-by: Return1456 <1027864399@qq.com>\n\n* [Docs](fix) drop unsupported Python 3.14 from version docs\n\nThe review noted that Python 3.14 is not supported by the commercial release yet, so the docs must not advertise it. Keep the supported range at 3.10-3.13 and state 3.11 as the recommended version.\n\nThe quick-start lint fix now keeps the original emphasis and adds punctuation instead of dropping the bold statement.\n\nSigned-off-by: Return1456 <1027864399@qq.com>\n\n* [Docs](fix) link torch_npu installation guide in quick starts\n\nAddress the pending review suggestions by adding the complete torch_npu installation guide links to the Chinese and English quick-start pages.\n\nSigned-off-by: Return1456 <1027864399@qq.com>\n\n---------\n\nSigned-off-by: Return1456 <1027864399@qq.com>"
+    },
+    {
+      "sha": "2e570705781334f1334bcd53f957a29d37369873",
+      "comment": "文档修复：对齐编程示例与 msDebug 调试指引，将 memory read 的 -f 格式由 float32[] 改为 float32（与 msDebug 实际语义一致），把硬编码断点行号改为 <BREAK_X-line-number> 占位符，给 msDebug 各章节补充描述性标题，补充 torch_npu 安装指南链接，并修正 vector_operator.md 中误留的 NPU 硬件属性查询与 indices_length 相关代码片段。纯文档变更，无代码影响；风险在于文档示例的正确性需与实现同步。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "debug"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅调整文档内容和示例，不涉及后端/编译器/运行时测试用例。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](fix) Align programming examples and debugger instructions (#3762)\n\n* [Docs](fix) align programming examples and debugger instructions\n\n* [Docs](fix) use float32 consistently in msDebug memory reads\n\n* [Docs](fix) label the Zoom meeting link\n\n* [Docs](fix) give msDebug sections descriptive headings"
+    },
+    {
+      "sha": "0e173638b10b18ead77239463a1cb9389d08a847",
+      "comment": "测试适配：将 cmake/bisheng-version.txt 中 ascendnpu-ir 由 1123 版本更新为 pr_5967 版本（含 aarch64/x86_64 的 sha256），并据此调整两个 pytest 用例——test_reduce_min_4_keepdim_True_with_index_op.py 缩小 5D shape 规模以避免新版 npuir 下的问题，test_unlign_max_with_index.py 将 dim0 用例 shape 由 (128,65) 改为 (16,65) 并把 idx 从全零改为 arange 后 expand 构造。风险：npuir 版本升级可能改变 lowering 行为，需要配套回归；测试 shape 缩小可能降低覆盖。",
+      "tags": [
+        "test",
+        "build",
+        "medium-risk",
+        "backends"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "npuir 版本变更及用例 shape/索引构造调整已随提交更新，但需在完整 pytest_ut 与 device_ut 上验证新版 npuir 的兼容性。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_reduce_min_4_keepdim_True_with_index_op.py",
+          "third_party/ascend/unittest/pytest_ut/test_unlign_max_with_index.py",
+          "cmake/bisheng-version.txt"
+        ]
+      },
+      "message": "[Test](fix) Change npuir version And adapation test cases (#3760)"
+    },
+    {
+      "sha": "bbab440173dba2ad0bd3d522470cda1966dee5cc",
+      "comment": "DynamicCVPipeline 的 ssbuffer 大重构：PackMemrefPass 新增 packLoadUnit，把每个读取 GM 的 alloc->copy->to_tensor 单元打包成一个带 ssbuffer.load 标记的 scope.scope（对 ExtractedLoadOrStore 或隐式转置单元额外标注 VECTOR_ONLY），并新增 Common/IROrder.h 与 Common/ScalarClosure.h 以复用 dominance 排序和标量闭包捕获；ComputeBlockOpt 中 ExpLoadPatternPass、MergeComputeBlockPass 改为以 packed load scope 作为原子载体（克隆时只标记 scope、不下钻 body），UnifyAllocBlockPass 与 MoveLoadIntoUserPass 仅在 legacy 路径调用；OpClassifierPass 的 matchLoadPattern 支持已打包的 load scope 并保持原子性，matchExtractSlicePattern 跨块时仅在切片最终通向 store 时才着色 CUBE，handleCubeAndVector 由 do/while 改为单趟快照扫描；UnpackScopePass 递归为嵌套 op 打 block_id/core_type 并丢弃 ssbuffer.load；通过 ssbuffer.legacy_load_pipeline 模块属性按四个硬编码 kernel 名保留旧调度路径。该变更显著改变了 DynamicCV lowering 的输入 IR 形态和 pass 交互契约，是当日最高风险变更；按 kernel 名白名单切换 legacy 路径的可维护性有限，且 packed scope 的原子性依赖多处 pass 协同，需重点看护。",
+      "tags": [
+        "refactor",
+        "feature",
+        "high-risk",
+        "DynamicCVPipeline",
+        "compiler"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "packed load scope 成为新的 lowering 载体，原有基于 raw alloc/copy/to_tensor 链的 lit 用例和行为断言需同步更新；提交已新增/修改多个 MLIR 用例，但仍需在真实设备端到端场景下验证。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/StandardizeOp/test_pack_memref.mlir",
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt/exp_load_pattern.mlir",
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt/merge_compute_block_scope.mlir",
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/PlanComputeBlock/test_cube_loader_load_scope_core_type.mlir",
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/PlanComputeBlock/test_plan_compute_block_regional.mlir",
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/test_unpack_scope_nested_attrs.mlir",
+          "third_party/ascend/unittest/pytest_ut (attention/gather/norm 等真实设备回归)"
+        ]
+      },
+      "message": "[ssbuffer](feat) Pack Load when plan compute block (#3723)\n\n* [ssbuffer](feat) Pack load units into a scope\n\nLift ScalarClosure out of SplitIfByBlockId so the packing pass can reuse it,\nand let PackMemrefPass pack every `memref.alloc -> ... -> to_tensor` unit that\nreads global memory into a scope.scope tagged `ssbuffer.load`. Which core a unit\nbelongs to stays with the packer; OpClassifierPass only honours the\n`ssbuffer.load` marker and infers CUBE for loads that feed a matmul or a\ntranspose.\n\n- handleCubeAndVector: one pass over a snapshot of the candidates instead of a\n  do/while retry loop that can never find new work.\n- Run the may-not-exec check inside PatternMatchRewritePass, so the pass is\n  self-contained when run on its own.\n- Treat a tensor.empty bias as zero in SplitMatmulPattern.\n- ReorderOpsByBlockId: fix DEBUG_TYPE and const correctness.\n- Use the full `ascend/include/DynamicCVPipeline/...` prefix for local includes.\n\n* [ssbuffer](refactor) ComputeBlockOpt: match packed load scopes and drop the two passes they replace\n\nPackMemref now turns every load unit into one atomic `ssbuffer.load`\n`scope::ScopeOp` (body without block ids), so the passes that reasoned\nabout the raw `alloc -> memref.copy -> to_tensor` chain have to change or\ndisappear.\n\n- ExpLoadPatternPass: the load part of a pattern is a carrier list — the\n  load scope when packed, the raw chain as a fallback for units PackMemref\n  skipped. Moving the unit stamps the scope only and never its body,\n  otherwise the atomicity the planner expects breaks.\n- MergeComputeBlockPass: a load scope is a tensor carrier for cross-CUBE\n  cloning like `bufferization.to_tensor` was; the clone copies the whole\n  scope and skips its body when stamping block ids.\n- Remove UnifyAllocBlockPass: the block id is now one structure-wide fact,\n  and on packed IR the pass could no longer find the copy inside the scope,\n  which made the whole `--compute-block-opt` fall back.\n- Remove MoveLoadIntoUserPass: PlanComputeBlock already places a load unit\n  in its consumer block (A/B on six kernels: raw mismatched, packed always\n  matched), so the pass never had work left.\n\nUTs: add exp_load_pattern (packed + raw) and merge_compute_block_scope;\ndrop unify_alloc_block.\n\n* [ssbuffer](refactor) StandardizeOp: extract dominance ordering and give custom-op units a closure\n\nMove the cross-block dominance comparator out of ScalarClosure into\nCommon/IROrder (`isBeforeInIr` / `sortByDomOrder`): it is stateless, so\nborrowing a ScalarClosure instance just to compare was accidental.\n\nCollecting no longer offers an ordered accessor at all. `getScalarOps`, which\nsorted and rewrote the internal SetVector, is gone: its two external call sites\n(FixpipeOptPass, ExpLoadPatternPass) only insert the result into a SetVector to\nstamp block ids, so they never depended on the order. `getScalars` returns the\nraw set, `capture` sorts internally when it emits clones, and the call sites\nthat do need dominance order (Packmemref) sort their own copy.\n\nWith a dominance-ordered closure the escape analysis in `buildPackList` reaches\nits fixpoint in a single reverse pass instead of iterating an unordered set.\n\nCustom-op units now collect a closure over their analysed ops as well, so the\nindex arithmetic of a dynamic allocation travels into the packed scope instead\nof being left behind. A unit that spans blocks keeps the previous behaviour.\n\nThe packed body follows the source (dominance) order, which makes unpacking an\nexact round trip; the two custom-op cases in `test_pack_memref.mlir` are\nupdated accordingly.\n\n* fix(DynamicCVPipeline): stamp a unit's tags onto its nested ops when unpacking\n\nA packed unit's `block_id` / `core_type` describe all of its work, but\n`ssbuf-unpack-scopeop` only stamped the ops that sat directly in the scope\nbody. A loop keeps its own region, so the work inside it stayed untagged while\nthe passes that match on an op's own attributes (`SeparateCVScope` looks up the\nunit of every op it walks) read it as unclassified and erased the whole loop -\nwhich is how a gather unit vanished from both core clones while the other clone\nkept reading the buffer it never wrote.\n\nStamp recursively, skipping a linalg op's region payload because that is the\nop's own body rather than a unit of work, and drop `ssbuffer.load`: it marks\nthe packed unit itself and must not spread to the ops the unit contained.\n\n* [ssbuffer](fix) Adapter load pack\n\n* fix reviews\n\n* fix\n\n* [ssubffer](fix) Avoid degration\n\n* change\n\n* test effect\n\n* format\n\n* [ssbuffer](fix) Avoid inconsistent performance\n\n---------\n\nCo-authored-by: chenwuyang <chenwuyang1@huawei.com>\nCo-authored-by: shaoyiyang <shaoyiyang1@huawei.com>"
+    },
+    {
+      "sha": "b8880546a705762558feccdcf4c763d967db2db9",
+      "comment": "构建修复：在 third_party/ascend/build/setup_patch.py 的 _build_setup_kwargs 中，当 README.md 存在并设置 long_description 时，新增 long_description_content_type = 'text/markdown'，使 PyPI/包元数据正确识别 long description 格式（此前可能被当作纯文本处理）。变更极小且无副作用，属于打包元数据修正。",
+      "tags": [
+        "build",
+        "chore",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅修改 setup.py 元数据生成逻辑，不影响编译/运行时行为，无对应测试用例。",
+        "suggested_test_areas": []
+      },
+      "message": "[build](fix) Change the default format of readme to md. (#3703)"
+    },
+    {
+      "sha": "c972187ff90a57dbebf0f3b3dd58a84a59b2cf41",
+      "comment": "DynamicCVPipeline 缺陷修复：ProcessLoopInvariantRead 原本会把 cube prologue 中循环不变的 Vector->Cube read wait 下沉到循环内首个消费者，但 flag channel 按等待到达顺序发放 token；若同一 channel 在循环内还有其它 wait，下沉会使后者先消费掉 prologue token，握手整体偏移一个，导致后续 tile 读到过期数据（simplicial_bwd_kv2q_kernel 即因此出错）。本次新增 isChannelSharedInScope 检查，仅当该 channel 在 scope 内只被等待一次时才允许下沉，否则保留无条件 prologue wait；同时把 simplicial_bwd_kv2q_kernel 从 AddControlFlowCondition 的 legacy 列表中移除，使其走正常 preload 方案。修复针对性强，但 channel 共享判断依赖 flag/tpipe/pipe 属性的精确匹配，需关注多 wait 场景的覆盖。",
+      "tags": [
+        "bugfix",
+        "DynamicCVPipeline",
+        "medium-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增了共享 flag channel 场景的 lit 用例，并改变了 AddControlFlowCondition 的 kernel 白名单，需要验证 simplicial_bwd_kv2q_kernel 走正常 preload 后行为正确。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition/process-loop-invariant-read-shared-flag.mlir",
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition (既有用例)",
+          "third_party/ascend/unittest/pytest_ut (相关 attention 内核端到端回归)"
+        ]
+      },
+      "message": "[ssbuffer](fix) do not sink a loop-invariant read wait on a shared channel (#3716)\n\nProcessLoopInvariantRead sinks a loop-invariant Vector -> Cube read wait\nfrom the cube prologue down to its first in-loop consumer, so that the\ncube can start the loop before it blocks on the published tile. The sunk\nwait is wrapped in an scf.if guarded by the ssbuffer block counter of the\nconsumer block, which makes it run exactly once.\n\nA flag channel hands out its tokens in the order the waits are reached,\nso every wait on it consumes one token of the stream. When the loop also\nwaits on the channel of the prologue wait, sinking the prologue wait puts\nit behind the in-loop waits: one of them then takes the token that was\nmeant for the prologue wait, the handshake shifts by one, and the tile\nread afterwards is stale. simplicial_bwd_kv2q_kernel reads flag 0 and\nflag 1 both in the prologue and inside the loop, and its consumer block\nis skipped by its cross core condition on the first iterations, so the\nguard never fires and the stale token stays on the channel.\n\nOnly sink a wait whose channel the cube scope waits on exactly once; a\nchannel with any other wait on it keeps its prologue wait where it is,\nunconditional and in front of the data it protects."
+    },
+    {
+      "sha": "f1f141abc0cc855a2289bdeec962188b1a25772b",
+      "comment": "TLA 特性：在 FixpipePreQuantMode 枚举中新增 QF322BF16_PRE，表示在 Ascend 950 上先把 float32 按 quant_scale 缩放再四舍五入到 bfloat16，避免先转 fp32 再二次转换；同步更新 FixpipeL0C2GMParams.pre_quant 的文档说明，并在 tla_ut/dma/fixpipe.py 中增加 gm_scale_bf16 用例（target=gm、dtype=bf16、scale=64.0），测试里按 dtype 选择 QF322BF16_PRE 或 QF322F32_PRE。变更范围小，但新增量化模式需后端验证 dtype/mode 组合合法性。",
+      "tags": [
+        "feature",
+        "TLA",
+        "medium-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增枚举值与量化路径，已在 tla_ut/dma/fixpipe.py 增加用例，仍需在 Ascend 950 目标上验证 QF322BF16_PRE 的实际 IR 生成与数值正确性。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/dma/fixpipe.py",
+          "third_party/ascend/language/tla/dma.py"
+        ]
+      },
+      "message": "[TLA](feat) Expose QF322BF16_PRE for direct BF16 stores on Ascend 950 (#3725)\n\nSigned-off-by: Hu Xiaowen <hu.xiaowen@huawei.com>\nCo-authored-by: Hu Xiaowen <hu.xiaowen@huawei.com>"
+    },
+    {
+      "sha": "66d885eb5e14a1d69bf706fd163fa8157e17cfec",
+      "comment": "CI 增强：新增 .github/docs-ci/check_doc_rules.js（纯静态文档检查，覆盖 CJK 与拉丁字符/代码 span/括号之间的空格、产品名规范大小写（Triton Ascend/Ascend/CANN/Atlas/MindStudio）、中英文标点混用、代码块语言与内容推断不一致、中文列表标点使用；PR 只检查新增/变更行，workflow_dispatch 支持 --check-all），并在 ascend-documentation.yml 中新增 'Run document style checks' 步骤；同时按新规则批量修复 README_zh.md、docker/OVERVIEW.zh.md、docs/zh 下大量文档（调整标题层级、去除中英文间多余空格、统一标点、修正列表结尾标点）。该变更本身是文档+CI 门禁，风险在于新规则可能使后续 PR 的文档变更更容易失败，且脚本对排除路径（.github/include/third_party）和隐藏文件/symlink 有额外处理需关注。",
+      "tags": [
+        "ci",
+        "docs",
+        "medium-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "新增的是 CI 文档检查脚本与文档内容修复，不涉及 triton-ascend 的单元/lit 测试；但后续 PR 的文档变更需满足新规则。",
+        "suggested_test_areas": [
+          ".github/docs-ci/check_doc_rules.js",
+          ".github/workflows/ascend-documentation.yml"
+        ]
+      },
+      "message": "[CI](feat) Add static document style checks to the docs gate (#3759)"
+    },
+    {
+      "sha": "bca3862a3ad3911265b9373857a659fd4b67e2da",
+      "comment": "文档修复：英文 do_bench_npu 快速开始示例原来 benchmark 的是一个空 pass kernel 且 grid=(1,)，测量结果与真实算子无关；本次替换为与中文指南一致的 copy_kernel（带完整 grid、尾部 mask 和正确性校验 torch.testing.assert_close），并补充示例说明。纯文档变更，提升示例可运行性与可信度。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "debug"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅修改英文文档中的示例代码，不涉及仓库测试用例。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](fix) Fix the English do_bench_npu quick start example (#3746)\n\nThe English quick start benchmarked an empty `pass` kernel on a single-block grid, so the measured time was unrelated to any real operator. Replace it with the same runnable vector-copy example already used in the Chinese guide, including a full grid, tail masking, and a correctness check.\n\nFixes #3694\n\nSigned-off-by: Return1456 <1027864399@qq.com>"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}
