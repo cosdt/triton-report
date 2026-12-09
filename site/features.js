@@ -293,10 +293,17 @@
     setBadge(range.endsWith('HEAD'), index.frozen);
     syncRangeUrl(project, range);
 
+    const exportHref = `${BASE}projects/${project}/features/ranges/${range}/export.xlsx`;
     setHTML(app, `
-      <div class="page-head"><h1>${esc(project)} · ${esc(range)}</h1>
-        <span class="muted">${dates.length ? `${esc(dates[0])} ~ ${esc(last[last.length - 1] || dates[0])}` : ''}
-          ${triton && index.ascend ? ` · 昇腾基线：triton-ascend main${index.ascend.commit_date ? `（${esc(index.ascend.commit_date)} 的代码）` : ''} 对应上游 ${esc(index.ascend.baseline)}` : ''}</span></div>
+      <div class="page-head">
+        <div class="page-head-main"><h1>${esc(project)} · ${esc(range)}</h1>
+          <span class="muted">${dates.length ? `${esc(dates[0])} ~ ${esc(last[last.length - 1] || dates[0])}` : ''}
+            ${triton && index.ascend ? ` · 昇腾基线：triton-ascend main${index.ascend.commit_date ? `（${esc(index.ascend.commit_date)} 的代码）` : ''} 对应上游 ${esc(index.ascend.baseline)}` : ''}</span></div>
+        <a class="export-btn" href="${esc(exportHref)}" download="${esc(project)}-${esc(range)}.xlsx" title="导出当前版本区间的全量 Commit 明细与明确特性汇总（双 Sheet Excel）">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 12.5v1h11v-1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          导出 Excel (.xlsx)
+        </a>
+      </div>
       <div class="kpi-grid${triton ? ' with-verdict' : ''}">
         <div class="kpi"><div class="label">明确特性</div><div class="value">${feats.length}</div>
           <div class="sub">最大 ${maxN} 个 PR（共 ${inFeatures} 个 PR）${reverted.length ? ` · 另有 ${reverted.length} 个已回退` : ''}</div></div>
