@@ -1,0 +1,164 @@
+{
+  "date": "2026-12-09",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-10T15:17:27.829420+08:00",
+  "daily_summary": "当日变更集中在两个方向：一是 AMD 后端 FpToFpOp lowering 的大规模 NFC 重构（将散落的特判整理为规则表 + 组合子，复用 pack/unpack 工具）；二是 Membar/TMEM/BufferIndex 内存屏障分析的系列改进（允许同一 mbarrier 上的 per-warp arrival 与 expectation、noinline 辅助函数中 TMA wait 后消除冗余屏障、按 mbarrier 分配匹配 async copy 与 wait、thread zero 发布自身标量 store、前向分支保留 buffer slot 证明），以及 ConSan 对 packed FP6 TMA load 事务字节数的修复。前者为纯 NVIDIA/AMD 平台代码，后者主要触及 lib/Analysis 与 include/triton/Analysis（TTIR/TTGIR 共享分析层），对 triton-ascend 的后端接入与 DSL 前端无直接接口破坏。",
+  "ascend_impact_summary": "当日 7 个 commit 均不影响 triton-ascend：AMD FpToFpOp lowering 重构与 ConSan NVIDIA FP6 修复属于 third_party/amd、third_party/nvidia 及 TritonInstrument/ConSan 平台特定路径（Ascend 不消费）；5 个 Membar 相关 commit 仅修改 lib/Analysis/Membar、include/triton/Analysis、third_party/nvidia 的 Membar lowering 与相关 lit 测试，Ascend 后端走 TTIR→Linalg/HIVM 路径，不使用 TritonGPUToLLVM 的 Membar 分析与 TTGIR barrier 插入逻辑，也未触及 BaseBackend/DriverBase/GPUTarget/code_generator.py 等 Ascend 必须继承或 patch 的接口。",
+  "commits": [
+    {
+      "sha": "b5ee37944a2622468407bc03748bb2d2e89f2013",
+      "comment": "AMD FpToFpOp lowering 的 NFC 重构。将 CvtImpl 签名从 const SmallVector<Value>& 改为 ArrayRef<Value>，引入 ScalarCvtImpl 与 perElement/chain/viaFp32 组合子，用 llvm::APFloat 语义自动推导位宽替代按类型枚举的 getIntType/getFPSemantics/toLLVMIntValue；FP16↔BF16 转换从 FpToFpOpConversion 中的特判逻辑改为规则表中的显式 viaFp32 规则；打包/解包统一使用 packLLVector/unpackLLVector 与新增的 packToHighBytes，perm 内联调用改为 Utility 新增的 permuteBytes。软件转换例程的数值逻辑保留未动。风险点：1) FpToFpOpConversion 中移除 useFp32Intermediate 分支并将 roundingMode 默认值改为『位宽相同则 RTNE』，虽然行为等价，但错误报告逻辑改为读 op.getRounding()，若某处依赖旧默认值语义可能位移；2) FPTypeInfo 构造从 constexpr 变为运行时构造，对模板实例化可行但需确认 FPType::get 在该上下文可用；3) scalePk8UpcastFromFp8 中 pack 后 bitcast 为 vec<i32,2> 依赖输入恰为 8 个 i8，硬编码长度需保证 rule numElements 一致。整体为重构，无对外接口变化。",
+      "tags": [
+        "refactor",
+        "low-risk",
+        "amd-backend",
+        "fp-conversion"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][NFC] Clean up the FpToFpOp lowering (#13072)\n\nContinues the cleanup started in #12814 (the table-driven FpToFpOp lowering).\n\nTransformed special cases in function to explicit rules in our rule table. Reuse\nexisting functionality to pack/unpack values and general code cleanup.\n\nSoftware conversion routines are not rewritten, so their numerics are untouched."
+    },
+    {
+      "sha": "c80daa5a687669b1b0a9aa24a91144a2f536decf",
+      "comment": "本 commit 改进 Membar 分析对 mbarrier 计数器的处理：原先当一个 mbarrier 同时被普通 arrive 和 barrier_expect（带 byte 计数的事务型 arrival）使用时，Membar 会保守地把两者都当作标量处理，从而可能在操作前强制插入整 CTA 的 ttg.barrier。新实现允许把逐 warp 的 expectation 与普通 arrive 共享同一计数器：通过 getDistributionScale 计算统一的 distribution scale——对每个逐 warp 的 ArriveBarrierOp 取 lcm(scale, numWarps/gcd(numWarps,count))，并校验逐 warp expectation 的 warp 数与 scale 一致、size 能被 scale 整除且不超过硬件上限（maxCount/maxInitCount），最后校验所有 arrive 计数与 init 计数乘 scale 后不溢出 20-bit 计数上限；CSE 出的 scale 用于同时放大 init/arrive 计数与 expectation 的 per_warp 标记。配套地，把原先定义在 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Membar.cpp 中的 completesTransactions（AsyncLoadOpInterface/CLCTryCancelOp/AsyncSharedStoreOp）上移到通用 lib/Analysis/Membar/SmemModel.cpp 并声明在 SmemModel.h，供 canSkipBarSync 与分析侧 collectGroups 共享；collectGroups 现在按 Operation 级别（而非逐个 OpOperand）收集 use，并把 WaitBarrierOp/InvalBarrierOp/LocalDeallocOp 以及 completesTransactions(op) 归为不影响计数余额的依赖而跳过，避免因不同 scale 的计数器引用而把 group 判为不封闭。风险点：getDistributionScale 的数学约束改动较大，若 lcm/gcd 逻辑与 maxCount 界限校验有误，可能生成超过硬件计数上限或不能整除的分布，导致错误 barrier 语义；该分析目前只服务于 NVIDIA mbarrier lowering，影响面限定。测试 test/TritonNvidiaGPU/membar.mlir 已相应更新 arrival_with_expect_tx 与 bulk_wait 两个用例的 FOLD 期望。",
+      "tags": [
+        "performance",
+        "refactor",
+        "medium-risk",
+        "membar-analysis",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Allow per-warp arrivals and expectations on the same mbarrier (#13170)\n\nAn mbarrier can count both ordinary arrivals and arrivals that\nregister an expected byte count. When they share a counter, Membar\ncurrently keeps both operations scalar. This can force a CTA barrier\nbefore either operation.\n\nFor example, suppose four warps share a counter with one ordinary\narrival and one expectation. We can distribute the expectation by\nscaling the arrival count by four.\n\n```diff\n-ttng.init_barrier %bar, 2\n+ttng.init_barrier %bar, 8\n ...\n-ttng.arrive_barrier %bar, 1\n+ttng.arrive_barrier %bar, 4\n tt.store %out, %value\n-ttg.barrier local\n-ttng.barrier_expect %bar, 0, %true\n+ttg.barrier warp local\n+ttng.barrier_expect %bar, 0 {per_warp}, %true\n```\n\nThe scalar arrival contributes four and each warp contributes one.\nFor a nonzero expectation, the warps split the bytes evenly. Compute\none scale for all arrivals on the counter and check that the counts\nfit the hardware limits.\n\nShare `completesTransactions` with `canSkipBarSync` so `collectGroups`\ncan skip operations that update only the byte count on the mbarrier."
+    },
+    {
+      "sha": "a1afb13b3be67593717bad636d18d5ac70ecd857",
+      "comment": "修复 ConSan 在 packed FP6（b6x16_p32）TMA load 上的死锁误报。根因：packed FP6 在 shared memory 每 16 字节只承载 12 字节 payload，mbarrier.expect 记 3072 字节，而 ConSan 完成时按 MemDescLength 减 4096，计数不归零导致 wait 判定死锁。修复方式分两处：1) ConSanNVIDIA.cpp 中若 result 为 packed FP6，则将 txCount 乘以 3/4 只计 payload 字节；2) ConcurrencySanitizer.cpp 的 initializeAllocation 检测到 packed FP6 encoding 时，构造 NVMmaPadding::None 的 raw 视图并插入 MemDescReinterpretOp 再用字节视图 poison，因为 ttg.local_store 无法寻址单个 packed FP6 元素。测试扩展 test_fp6_tma_mma_operand 为 parametrize instrumentation=('', 'consan') 并注入 fresh_knobs。这是 NVIDIA/TritonInstrument 专有路径的精确 bugfix，逻辑正确但依赖 NVMMASharedEncodingAttr::isPackedFp6 与 padding 语义，需注意将来 padding 枚举扩展时的保持性。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "consan",
+        "nvidia-backend",
+        "tma"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[ConSan] Fix packed FP6 TMA loads on NVIDIA GPUs (#13169)\n\nA `b6x16_p32` TMA load transfers 12 bytes for every 16 bytes it occupies\nin shared memory. For a 32 × 128 tile, `mbarrier.expect` accounts for\n3,072 bytes, but ConSan subtracted 4,096 on completion. The simulated\ncount never reached zero, so ConSan reported a deadlock at a valid wait.\n\nCount only the payload bytes for TMA completion and keep the full\nshared-memory footprint for race detection. When ConSan initializes a\npacked FP6 allocation, use a raw byte view because `ttg.local_store`\ncannot address individual packed FP6 values.\n\nExtend the existing Gluon FP6 and MXFP6 TMA-to-MMA tests to run with and\nwithout ConSan.\n\n### Validation\n\n- Reproduced the false deadlock on SM103. The packed FP6 load now passes\nwith and without ConSan, and the ordinary uint8 control passes with\nConSan.\n- All 24 variants of `test_fp6_tma_mma_operand` passed.\n- `test/TritonGPU/consan.mlir` passed.\n- ConSan still flagged a deliberately incorrect byte count and an early\nread from the last quarter of the shared-memory tile."
+    },
+    {
+      "sha": "fa9128e3518d0a59d0534c5264dfa114e89ba09e",
+      "comment": "Membar 在 noinline helper 中 TMA wait 后消除冗余 CTA barrier。原先 NVIDIA canSkipBarSync 依赖 hasOnlySourceAliases，要求 tile 来自 kernel entry 块才能跨调用跳过屏障；现在改为用 !mayOverlap(source.footprint, sink.footprint, std::not_fn(BufferRegionView::sameAllocation)) 判断——只要没有其他分配复用目标字节，wait 就足以覆盖同一分配上的访问，从而允许 wait 后直接 tt.call 到读 tile 的 helper。配套将 BufferRegion.h 中的自由函数 sameAllocation 提升为 BufferRegionView::sameAllocation 静态成员，并更新 AsyncFenceModel.cpp、Dependencies.cpp 的引用；test 中把 @tma_load_read_in_callee 改为 noinline 并新增调用两次的 @tma_load_twice 验证 per-call wait 语义。风险：canSkipBarSync 语义从『仅 kernel 级分配』放宽到『无他分配复用』，若 BufferRegion 的 mayOverlap 在跨分配帧场景下不精确可能漏插屏障，需依赖 footprint 精确性；签名注释说明 Allocation 参数现仅为 AMD 保留。",
+      "tags": [
+        "performance",
+        "medium-risk",
+        "membar",
+        "analysis",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Avoid redundant barriers after TMA waits in noinline helpers (#13157)\n\nA noinline helper can allocate a shared tile, load it with TMA and\npass it to another helper. The wait makes the tile visible to the\ncallee, so we can call it as soon as the wait completes.\n\n```mlir\nttng.async_tma_copy_global_to_local %desc[%i, %j] %tile, %bar, %pred\nttng.wait_barrier %bar, %phase\n%value = tt.call @read_tma_tile(%tile)\n```\n\nMembar currently requires the tile to come from the kernel entry\nblock to skip the extra CTA barrier across calls. Use `mayOverlap`\nto check whether a different allocation can reuse the destination\nbytes. This keeps the barrier for allocator reuse and lets the wait\ncover accesses to the same allocation.\n\n---------\n\nCo-authored-by: Keren Zhou <robinho364@gmail.com>"
+    },
+    {
+      "sha": "84bbdc79acacd9124a6fb9958636e704d16fca46",
+      "comment": "TMEM 屏障分析重构：将 TMemData 的 Scope+State 双枚举合并为单一 Dependency{None, Warp, Region, Covered}，observe 增加 rebound 参数；TMemAccess::sameWarp 增加 sameBinding 参数，当 SSA 绑定相同（且未因 backedge/call 重绑）且 wordToWarp 相同时直接判定同 warp，无需逐 view 比较；移除 pipelinesWith 改为在 observe 内联判断。核心新语义：pipelined load(tile) 后接无条件 store(tile)，若 tile 保持同一绑定且每 word 留在同一 warp，则认为 Covered——load 的 walk 在 store 处终止，因 store 的 WaitStore 同时排定了 load。Dependencies.cpp 中 walkEdges 的 state 从 TMemData::State 改为 unsigned rebound 计数，用 trackRebind 回调在 invalidatesIteration 时置位。测试 @st_shifted_warp_ownership 由静态 subslice 改为 arith.select 绑定，验证 %b 的两次 transfer 可流水而 %a 的 store 需 wait+CTA barrier。风险：rebound 通过 unsigned 计数而非布尔，需确认 trackRebind 的语义在多次迭代后不会溢出或误判；sameWarp 的 sameBinding 快速路径依赖 BufferIndexAnalysis 给出的同一个 footprint 指针，若 allocator 对同一 SSA 值生成不同 footprint 则退化为保守路径（仅丢失优化，不错误）。",
+      "tags": [
+        "refactor",
+        "performance",
+        "medium-risk",
+        "membar",
+        "tmem",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Let a TMEM overwrite cover earlier transfers to the same tile (#13160)\n\nSuppose `%b` selects either `%a` or a slice shifted by one column.\nThe shift can change which warp owns an overlapping word, but every\naccess through the same binding of `%b` sees the same slice.\n\n```mlir\n%b = arith.select %shift, %shifted, %a\nttng.tmem_store %data, %b, %true\n%old = ttng.tmem_load %b\n%next = arith.addf %old, %data\nttng.tmem_store %next, %b, %true\nttng.tmem_wait store\nttg.barrier local\nttng.tmem_store %data, %a, %true\n```\n\nEach word belongs to the same warp across all three transfers through\n`%b`, so they can pipeline. The unconditional store overwrites every\nword read by the load. The store wait and CTA barrier then order\nboth transfers before another warp can write through `%a`.\n\nStop following the earlier transfer at the overwrite. If a backedge\nor call can rebind the descriptor between the transfers, compare\nall possible physical origins instead."
+    },
+    {
+      "sha": "fbaca3fc9f8908df6bcaa6ec031cba8ffc3b595b",
+      "comment": "修复 Membar async fence 插入：mayObserveBarrier 在比较 wait 与 copy 完成屏障时改用 mayOverlap(barrier, completionBarrier, sameAllocation)。原实现仅按地址重叠匹配，导致 cp.async 信号 %bar、wait+fence+inval 后，新 TMA 在相同 shared 地址上新分配 %next 时，%next 上的 wait 也会匹配到旧 copy，从而在 TMA store 前多插入一条 ttng.fence_async_shared。新逻辑要求两者属于同一 allocation（可识别 %bar 的别名，排除同址但不同 allocation 的 %next）。测试在 proxy_fence_insertion.mlir 中新增 next barrier 复用 2048 offset 场景，CHECK-NOT fence。这是保守性修正，正确性提升；注意 sameAllocation 的引用在本 commit 中仍是自由函数（后续 commit 才提升为成员），此处改动与下一 commit 需保持一致的 allocator 语义。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "membar",
+        "nvidia-backend",
+        "proxy-fence"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": false
+      },
+      "message": "[Membar] Match async copies to waits by mbarrier allocation (#13158)\n\nSuppose a `cp.async` signals `%bar`. We wait for the copy, fence its\nwrites and invalidate the barrier. A later TMA load signals a new\nmbarrier, `%next`, at the same shared memory offset.\n\nMembar currently matches the wait on `%next` to the earlier copy as\nwell. This can insert another proxy fence before a TMA store.\n\n```diff\n ttng.async_tma_copy_global_to_local %desc[%i, %j] %tile, %next, %pred\n ttng.wait_barrier %next, %phase\n ttng.inval_barrier %next\n-ttng.fence_async_shared\n ttng.async_tma_copy_local_to_global %desc[%k, %j] %tile\n```\n\nUse `sameAllocation` when checking whether the barrier views overlap.\nThis lets us recognize aliases of `%bar` while ruling out a wait on\nan unrelated allocation at the same address."
+    },
+    {
+      "sha": "7157be963e281638fd6607dd8e932b3be01bb4e9",
+      "comment": "Membar 线程效应建模改进：在 ttg.warp_scope 内的标量 store 由 thread zero 发行，arrive 可在同一线程直接发布，无需先 CTA barrier。payloadIssuer 新增判断：op 的父 op 是 gpu::WarpScopeOp 时返回 ThreadEffects::Thread0。同时清理 describeThreadPredicate 的双重实现：删除 AsyncFenceModel::describeThreadPredicate 与 MembarModel::describeThreadPredicate（后者曾合并 shared 与 tensor boundary），改为在 MembarModel::describe 开头用 getThreadGuardThenBlock 内联处理——把 guarded 块内 thread effects 与 WaitNonLocal boundary 提升到分支节点，避免 warps 分裂后同步失效。删除 SMemData::merge（不再被使用）。测试 @thread_regions_publish 验证：warp_scope 内标量 store 后 arrive 无 barrier；而 warp guard 内 tensor store 后需 CTA barrier 再 arrive。风险：payloadIssuer 仅按 parent WarpScopeOp 判定 Thread0，需确认 warp_scope 内非标量（如 memdesc）操作不会误判；CFGBuilder 中 describe 对 thread guard 的处理从『term 节点 + thenBlock』改为『op 自身即 guard』，要求 getThreadGuardThenBlock 在折叠后仍能识别，测试覆盖了该路径。",
+      "tags": [
+        "performance",
+        "medium-risk",
+        "membar",
+        "analysis",
+        "nvidia-backend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Let thread zero publish its own scalar stores (#13159)\n\nInside `ttg.warp_scope`, thread zero issues scalar stores. If the\nsame thread then arrives on an mbarrier, it can publish those stores\ndirectly. Membar currently treats any lane as a possible issuer and\njoins the whole CTA before the arrival.\n\n```diff\n ttg.warp_scope {\n   tt.store %dst, %x\n   ttg.warp_scope_yield\n }\n ...\n-ttg.barrier local\n ttng.arrive_barrier %bar, 1\n```\n\nRecord thread zero as the issuer for scalar accesses in the scope.\nA tensor store in a separate guard can still involve several lanes\nand needs a barrier before the arrival.\n\nThe guarded global accesses and warp-local handoffs have no shared\nmemory payload to track. Record their thread effects and TMEM\npublication requirements on the branch, before the warps split."
+    },
+    {
+      "sha": "1acc60faf1b680af7100bf74733e981e0e811853",
+      "comment": "修复 BufferIndexAnalysis 在前向分支上过度失效 slot 证明的问题。原先用 containsIrreducibleCFG 判定 hasReducibleCFG，不可约 CFG 时整体禁用 buffer-index 推理，导致 warp-specialized worker 中 ring[i%3] 写与 ring[(i-1)%3] 读之间误插屏障。现改为按 region 计算 post_order 编号（mutable DenseMap<Block*, unsigned>），isBackedgeSuccessor 用 postOrder(successor) >= postOrder(from) 判定 backedge/self-edge，不改变从 entry 可达的块的前向路径证明；同时删除 hasReducibleCFG 与 dominanceInfo.dominates 的旧判据、移除 llvm/Analysis/CFG.h 依赖。CFGBuilder.cpp 中调用从 isBackedgeSuccessor(term, succ) 改为 cfg.nodes[id].op——因折叠 thread guard 后分支 op 才是图中实际执行者。测试新增 @worker_buffer_indices（warp_specialize + scf.for + remsi 双游标）且把 must_barrier_irreducible_cfg 的期望从『全函数禁用』更新为『DFS backedge 失效证明、前向路径保留』。风险：postOrder 缓存以 Block* 为键且基于 entry post_order，需保证所有可达块入表（用 !contains 才重建，若 CFG 在分析生命周期内被修改则可能过期，但 Membar 分析在 pass 内只读，问题不大）；isBackedgeSuccessor 不再依赖 dominanceInfo，但 dominanceInfo 仍保留用于其他查询，需确认无死代码。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "medium-risk",
+        "membar",
+        "analysis",
+        "buffer-index"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Preserve buffer slot information across forward branches (#13161)\n\nConsider a warp-specialized worker that writes one slot of a ring\nand reads the previous slot after a conditional branch.\n\n```python\nfor i in range(1, n):\n    ring[i % 3] = produce(i)\n    if i > 1:\n        consume(ring[(i - 1) % 3])\n```\n\nThe two slots are distinct within an iteration. The next iteration\nreads the slot we just wrote. Membar currently treats every branch\nin the worker as a possible backedge, so it can also insert a barrier\nbetween the store and the load in the same iteration.\n\nAny path back to a dominating definition must cross a backward edge\nor a self edge in reverse postorder. Compute that order per region\nand invalidate the slot proof on those edges. This also lets us\nkeep the proof on forward paths in irreducible control flow."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

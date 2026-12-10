@@ -1,0 +1,331 @@
+{
+  "date": "2026-12-09",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-10T15:18:14.073349+08:00",
+  "daily_summary": "当日变更以文档修复与测试补充为主线，兼有数个 Ascend C++ lowering 关键修复：libdevice 的 rint 和 atan2 针对 fp16/bf16 与 NaN/Inf/负零语义做了正确性修正并优先走 HMF；DynamicCVPipeline 的 AnalyzeCubeControlFlowInputChain 补充 while 条件与 yield 定义链回溯，_sparse_decode_model1_kernel 从拦截名单移除；TritonToUnstructure 新增 extract(reshape(broadcast)) 折叠；TritonToLinalg 将 innermost 轴 >=16bit 的 cumprod 路由到 SIMT 模板并给 mix_simd_simt 传递 num-warps；AtomicCAS 改为单个 hfusion.atomic_cas 并修复 tensor 输入；BlockAuto 要求预测合并收益至少 5%；triton-dist 支持 block ptr base 重写。其余为大规模文档整理（性能调优指南翻译、安装/FAQ/profiling/debug 文档修补、sphinx-tabs 支持）与 CI 工作流重构（CANN 9.2.1 镜像、fork PR 事件策略、label 同步）。",
+  "test_impact_summary": "当日多个 commit 直接增强了测试覆盖：rint/atan2 新增 fp16/bf16 与特殊值用例，cumprod 新增 3D 与 num_warps 参数化用例，atomic_cas 新增 spinlock 与 tensor 结果用例，TritonToUnstructure 与 TritonToLinalg 新增 lit MLIR 回归文件，DynamicCVPipeline 与 BlockAuto 更新了 skip 用例与选择阈值断言。整体看护重点从“是否存在回归测试”转向“特殊值语义与硬件分支（A2/A3/A5/950PR）是否覆盖”，新增的 lit 用例已按 compile-on-910-95 开/关双前缀校验。CI 工作流与打包镜像变更需要在合并后验证 wheel 构建与 NPU 真机测试任务是否仍能拉取到新 CANN 镜像并正确安装 torch-npu；文档类变更主要影响 sphinx 构建（新增 sphinx_tabs 依赖、colon_fence、锚点引用），需确认 RTD 预览与 docs CI 不因新扩展或锚点断裂失败。",
+  "commits": [
+    {
+      "sha": "789571b095028d0eb8d6c5df6da4e49510146604",
+      "comment": "纯文档修复的 cherry-pick。programming_guide（中英）把“设置最大硬件核数”标题改为“设置启动网格（grid）”，并把概述中的链接改为指向新增的锚点；中文侧补充 general-multi-dimensional-tensor-tiling 锚点。do_bench_npu_guide.md 删除 #3751 遗留的重复尾段（fn()/assert_close/do_bench_npu/print）。属于 #3765 的后续对齐，无代码影响。风险在于锚点被其他文档以旧名称引用时可能断链，但本次同时补齐了目标锚点。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "programming-guide"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅文档措辞、标题与锚点调整，不涉及代码或测试逻辑；docs CI 的 codespell/链接检查可覆盖。",
+        "suggested_test_areas": [
+          "docs/en/programming_guide/index.md",
+          "docs/zh/programming_guide/index.md",
+          "docs/en/debug_guide/do_bench_npu_guide.md"
+        ]
+      },
+      "message": "[Docs](fix) sync grid wording in headings and remove do_bench tail duplication (#3791)\n\nFollow-up on #3765:\n\n- programming_guide/index.md (en/zh): align the section heading and intro\n  overview with the new \"grid = logical programs\" wording, replacing the\n  stale \"setting the maximum number of hardware cores\" phrasing.\n- debug_guide/do_bench_npu_guide.md: drop the duplicated tail\n  (fn()/assert_close/do_bench_npu/print) left over from #3751, so the\n  example warms up, validates, benchmarks, and prints exactly once.\n\n(cherry picked from commit 8bea4532357cf49cc86ccd7c91b02f003a09f6d7)\n\nCo-authored-by: gymgit1 <guoyiming17@huawei.com>"
+    },
+    {
+      "sha": "3b3304b72b4cae3c2895070e03e179a629ad37d1",
+      "comment": "以文档为主但含实质示例修正：vector_add 示例注释与 grid 说明重写；fused_attention 示例把 pre_tokens/next_tokens 改为 pre_tockens/next_tockens（与 torch_npu npu_fusion_attention 参数名对齐，属修正）；max_autotune 示例把 iterations 改为 repeats 并前置定义避免先在闭包中引用；max_autotune_guide 增补 multibuffer_mode 参数说明；architecture_difference 重写 grid 语义为“逻辑 program 数”，去掉“物理核强绑定”的过度表述；programming_guide 把 _attn_fwd 大段示例替换为精简版本，并给 GEMM 示例补上可直接运行的 main（含 mask store、float32 累加器、非整除形状 83x81x47 与 PyTorch 校验）；performance.md 多处同步 num_stages/multibuffer 语义与 Config kwargs 写法。GEMM 示例从无 mask 的 tl.store 改为带 mask，属于实质性正确性修复；示例代码本身不在测试中执行，但若用户复制会让此前潜在越界写入问题消失。",
+      "tags": [
+        "docs",
+        "bugfix",
+        "low-risk",
+        "programming-guide",
+        "autotune"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "示例代码未进入 pytest/lit 执行路径；但示例正确性（GEMM mask、参数名拼写）无法被 CI 自动看护，建议后续考虑将关键示例纳入 docs 示例可执行校验。",
+        "suggested_test_areas": [
+          "docs/en/examples/01_vector_add_example.md",
+          "docs/en/examples/04_fused_attention_example.md",
+          "docs/en/programming_guide/index.md",
+          "docs/zh/programming_guide/index.md"
+        ]
+      },
+      "message": "[Docs](fix) correct Ascend example execution and tuning guidance (#3765)\n\n* [Docs](fix) correct Ascend example execution and tuning guidance\n\n* [Docs](fix) use device core counts in the grid examples\n\n* [Docs](style) match Chinese guide punctuation\n\n* [Docs](fix) align core selection guidance and verify the GEMM example"
+    },
+    {
+      "sha": "c24b8e356daed041260c448f864d899b3fe36914",
+      "comment": "libdevice.rint 重写。原实现对 fp16/bf16 未强制提升到 fp32，且用 int32 cast + mod 判奇偶；新实现统一 cast 到 fp32，A5/A3/A6 目标直接走 __hmf_rint_fp32 再 cast 回原 dtype，fallback 改为在 fp32 上做 floor/半值比较与乘法判奇偶（避免 int32 cast 与向量 mod），并用 int32 sign mask 的 bitcast 恢复 -0.0 符号。测试从 fp32 扩展到 fp16/bf16，并用 nextafter 生成 near_half 覆盖 half-even 边界与 ±inf/nan。语义正确性提升明显；风险点是 fallback 中 `_semantic.and_(bitcast(x, int32), sign_mask)` 依赖 int32 bitcast 可用，以及 `_semantic.mul(half_floor, 2.0)` 的常量构造是否在所有 dtype 路径成立——测试已覆盖 fp32/16/bf16。",
+      "tags": [
+        "bugfix",
+        "libdevice",
+        "medium-risk",
+        "ascend-language"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "已随 commit 更新 test_rint.py：新增 fp16/bf16 主用例与 half-even/±0/±inf/nan 边界用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_rint.py",
+          "third_party/ascend/language/cann/libdevice.py"
+        ]
+      },
+      "message": "[Libdevice](fix) Support fp16/bf16 and fix rounding in rint (#3592)\n\n* fix(libdevice): support fp16/bf16 and fix round-to-nearest-even semantics in rint\n\n* [Libdevice](perf) Dispatch fp16/bf16 rint to HMF and streamline fallback\n\n* [Libdevice](fix) Use int32 sign mask in rint fallback\n\nStage3-PR: 3592\nStage3-Original: 34755664aade46a10c18459a5cbafa339b8832fa\nStage3-Source-Replay: f2a9e353b029f36380c23f6e32358517f1d6e1b7\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "4e1d0ec14671f3562676d91ca63ff918fa5914ff",
+      "comment": "libdevice.atan2 修正特殊值语义。原实现在 (±inf, ±inf) 上产生 NaN，且用 extern signbit 判象限。新实现在 fp32 上统一计算并优先走 __hmf_atan2_fp32（fp16/bf16/fp32 输入均支持），A3 因 HMF bitcode 对 (±inf,±inf) 返回 NaN，额外用清 bit30 的掩码把 ±inf 映射为 ±1.0 后再调用 HMF；fallback 用 int32 bitcast 的符号位替代 signbit，对双 inf 注入 ±1 比例，且在 x_is_zero 判定中加入 y==y 以让 (NaN, ±0) 走 atan(NaN) 传播 NaN。测试新增 nan/inf 边界用例，并对 A2/A3 的 fp32 HMF 已知缺陷做 skipif。风险在于 A3 的 bit30 掩码技巧较强耦合 HMF 实现，若 bitcode 行为变化需重新审视；此外 A3 仅对 fp32 skip，fp16/bf16 走 HMF 前已做 inf 保护。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "libdevice",
+        "medium-risk",
+        "ascend-language"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "已新增 test_atan2_nan_and_inf_boundaries，覆盖 nan/inf 组合与符号位；同时对 A2/A3 fp32 做 skip 以适应 HMF bitcode 缺陷。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_atan2.py",
+          "third_party/ascend/language/cann/libdevice.py"
+        ]
+      },
+      "message": "[Libdevice](fix) Handle NaN and inf special values in atan2 (#3597)\n\n* fix(libdevice): handle NaN and inf special cases in atan2 fallback\n\n* [Libdevice](perf) Dispatch fp16/bf16 atan2 to HMF and streamline fallback\n\n* [Libdevice](fix) Guard A3 fp16/bf16 atan2 (+-inf, +-inf) before HMF\n\nStage3-PR: 3597\nStage3-Original: db5b82969e351a0f097850c7395e5098bdb14f20\nStage3-Source-Replay: b30030fba94d0bfd82bbd7d6d719333a02dd2a3e\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "e39b2574b6f6d3c68bfe73f7c0cfbb045ce6e493",
+      "comment": "DynamicCVPipeline 的 AnalyzeCubeControlFlowInputChain 修复：在 scf.while 场景下，除了 while 的 operands，还把 after 区 scf.yield 与 before 区 scf.condition 的操作数加入回溯集合，从而覆盖“循环体内产出、下一轮喂给 before 条件”的循环携带值定义链；同时把 tensor.extract 加入 isVectorOnlyOp 之外的不兼容 op 判定，使 extract 在 CUBE 作用域内触发 fallback。这对应 while.mlir:263 中 CUBE scf.while 的 yield 由 tensor.insert→subf→extract 链产生的情形——此前未被检出，属于正确性修复（避免误把不可在 CUBE 重算的链视为可重算）。test_skip_cases.mlir 更新了既有用例的 CHECK 原因（改为 tensor.extract 先命中），并新增 Scenario 7。",
+      "tags": [
+        "bugfix",
+        "DynamicCVPipeline",
+        "medium-risk",
+        "ascend-compiler"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "已更新并新增 lit 用例 Scenario 7，覆盖 yield 定义链中 tensor.extract 触发 fallback；多个既有用例的 CHECK 断言从上游 op 名改为 tensor.extract，说明判定顺序变化被测试捕获。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/test_skip_cases.mlir",
+          "third_party/ascend/lib/DynamicCVPipeline/AnalyzeDataFlow/AnalyzeCubeContolFLowInputChain.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) AnalyzeCubeControlFlowInputChain add while condition and yield check (#3742)\n\nStage3-PR: 3742\nStage3-Original: 8c7076bac32d4900df4c3134db5cdffc600555c6\nStage3-Source-Replay: 6c065674bc8c7e71ecb8a5ab137d6deeaf423620\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "0154493c45be7a52a899a0a8098386e6d9391ef3",
+      "comment": "在 third_party/ascend/lib/TritonToUnstructure/BubbleUpOperation.cpp 中新增 FoldExtractOfReshapedBroadcast 这一 OpRewritePattern，识别 `tensor.extract(tensor.reshape(linalg.broadcast(input)))` 形态：当 broadcast 的 dimensions 为 [0]（leading）或 [1]（trailing）、输入为 rank-1 时，把 flat 索引 row 映射为 slot（trailing 用 row/width，leading 用 row%width），直接对输入做 `tensor.extract`，从而消除 broadcast+reshape 中间结果，利于 rows 循环内离散索引取值。实现上通过 `tensor.dim` 读取 init 的尾部宽度，动态维度时用 `arith.maxui(width, 1)` 防止除零，并保留原 op 属性（如 DiscreteMemAccess）。CMakeLists 增加 MLIRLinalgDialect 依赖；新增 broadcast_row_index.mlir lit 测试覆盖 leading/trailing、动态宽度、unit width、zero width（不折叠，保持 reshape+extract）、rank-3 middle axis 不匹配、以及 two_queries/four_queries/eight_queries_and_mask/non_power_of_two 等真实场景。潜在风险：1) 该 pattern 用除法/取余替换 broadcast 语义，需保证 dynamic width 时的除零防护在所有路径生效（现实现用 maxui 兜底）；2) 对 rank>2 或 broadcast dimensions 非 [0]/[1] 的情况安全地返回 failure，未做过度匹配；3) 与已有 BubbleUpExtract 的 aggressive mode 交互未显式验证，但测试已覆盖默认与 aggressive=false 两种模式。整体是纯优化型 pass 增强，不影响任何上游接口契约，仅改变 Ascend lowering 中间 IR 形态。",
+      "tags": [
+        "performance",
+        "feature",
+        "low-risk",
+        "TritonToUnstructure",
+        "compiler-optimization"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "该 commit 已自带 broadcast_row_index.mlir lit 测试覆盖多种边界场景，但 FoldExtractOfReshapedBroadcast 作为新增 rewrite pattern，仍建议在现有 Conversion/General/TritonToUnstructure 目录下补充与 aggressive mode 组合、eager fold 等交互的 lit 用例，确保新 pattern 不会在其它 pass 序列下退化或误匹配。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/",
+          "third_party/ascend/lib/TritonToUnstructure/BubbleUpOperation.cpp"
+        ]
+      },
+      "message": "[TritonToUnstructure](feat) fold extract of reshaped broadcast (#3730)\n\nStage3-PR: 3730\nStage3-Original: b9da005376bc012c491d58de6b451e1fd30770d8\nStage3-Source-Replay: 24f4954e30d3f268ad7b6e34f2a88f1b6bbf76cf\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "5b40324c669ac37c5d03e0e289786e8ac6454e1d",
+      "comment": "TritonToLinalg 的 SIMT 路由扩展：isSimt1DCumsum 改名为 isSimtScan，在 cumsum 之外接纳单 mul 体的 cumprod；新增 innermost 轴 cumprod（任意 rank）路由到 SIMT 模板，8-bit cumprod 因模板走标量路径且模 256 语义与结合序无关而保留 SIMD；同时 compiler.py 在 parallel_mode == mix_simd_simt 时把 metadata.num_warps 或 opt.num_warps 通过 --num-warps 传给 bishengir。这是功能+性能变更：cumprod 2D/3D last-axis 走 SIMT 链式 kernel（注释指出 last-axis 2D/3D 模板是 SIMT 且其 async_invoke 在纯 SIMD kernel 中会 fault），并给 mix_simd_simt kernel 提供正确的 warp 配置。风险在于 num_warps 透传仅在 910_95 的 linalg_to_bin_enable_npu_compile_910_95 路径添加，若 bishengir 对 mix_simd_simt 的 num-warps 有范围约束需对齐；测试覆盖了 1D/2D/3D、bf16、i8 与 compound body。",
+      "tags": [
+        "feature",
+        "performance",
+        "TritonToLinalg",
+        "medium-risk",
+        "ascend-compiler"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "已新增 scan_simt_route.mlir（compile-on-910-95 开/关双前缀断言 parallel_mode），并扩展 test_cumprod.py：新增 3D kernel、num_warps 4/8 参数化、更大 shape。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/950PR/TritonToLinalg/scan_simt_route.mlir",
+          "third_party/ascend/unittest/pytest_ut/test_cumprod.py",
+          "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+          "third_party/ascend/backend/compiler.py"
+        ]
+      },
+      "message": "[TritonToLinalg](feat) route innermost cumprod to SIMT templates (#3722)\n\n* [TritonToLinalg](feat) route innermost-axis >=16-bit cumprod to SIMT scan templates\n\n* [Ascend](fix) pass num-warps to bishengir for mix_simd_simt kernels\n\nStage3-PR: 3722\nStage3-Original: 49fd041c47091adaa46b903f6051b138e4464b14\nStage3-Source-Replay: 2ecf0ca0f4889140f08ed719b145918ff096cd4d\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "872e4357d4f351c0ef67ee62ecb8d899619b62b8",
+      "comment": "_sparse_decode_model1_kernel 从 DynamicCVPipeline 的 interceptrFunc 拦截名单中移除，意味着该 kernel 不再触发对应的拦截逻辑（此前导致该 kernel 处理失败），改为走常规流程。改动仅为字符串列表重排与删除一项，行为影响集中在 AnalyzeName 的 verifyFuncNames 与后续 pipeline 决策。属针对性 bugfix，风险低但需关注该 kernel 是否确实能通过常规 DynamicCVPipeline 分析。",
+      "tags": [
+        "bugfix",
+        "DynamicCVPipeline",
+        "low-risk",
+        "ascend-compiler"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "commit 未附带测试；该 kernel 的端到端正确性依赖 pytest_ut 中相关 sparse decode 类用例（若有）或外部模型验证，建议确认是否有对应用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline",
+          "third_party/ascend/unittest/pytest_ut"
+        ]
+      },
+      "message": "[ssbuffer](fix) _sparse_decode_model1_kernel is ok (#3732)\n\nCo-authored-by: shaoyiyang <shaoyiyang1@huawei.com>\n\nStage3-PR: 3732\nStage3-Original: ccafc85086c3cca184912bdbc22d1da1ab388176\nStage3-Source-Replay: d46a3aab908406a8909732864f75c7860815d1f3\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "d7df14e6b6c40bda8d50b692f9cb7ad09a5077a1",
+      "comment": "BlockAuto rankTtir 增加最小合并收益门槛：以未合并（factor==1）候选的 score*0.95 为阈值，在排序与短 batch override 之前 erase 掉 score 高于阈值的 factor>1 候选，即合并至少要有 5% 成本收益才参与竞争。测试从“小收益仍可选”改为“阈值生效”，新增 95 vs 95.01 边界、以及过滤先于短 batch override 的用例；e2e 测试改为按候选实际分数断言，允许 factor==1 基线被选。这是自动分块策略的调参变更，风险在于 5% 硬阈值对某些形状可能压制本应有利的合并，但测试已覆盖边界与 override 顺序。",
+      "tags": [
+        "feature",
+        "performance",
+        "block-batching",
+        "medium-risk",
+        "ascend-runtime"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "已更新 test_block_batching_selection.py 与 test_block_batching_e2e.py，覆盖 5% 阈值边界、过滤顺序与基线选中分支。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_selection.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+        ]
+      },
+      "message": "[block_batching](feat) require meaningful predicted merge gain (#3750)\n\nStage3-PR: 3750\nStage3-Original: dd84ef51f77c8575a1d4c1efdfac5a9d2a081579\nStage3-Source-Replay: 1183e375517b138673cea2491a616eda23514dde\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "4966107a2305dee025abbbdea35ce08a3b91cf14",
+      "comment": "TritonControlFlowOpt 的 BlockPtrDecompose 增加 rewriteBlockPtrBaseOps(ModuleOp, StringRef opName)：BlockPtrPolicy 携带 targetOpName，在 analyzeValue/decompose 中对目标 op（如某个返回 block ptr 的标量操作）以 operand(0) 为 base、保留结果类型、把 trailing operands（例如 dependency token）转发到原 op 位置重建标量 op，再把结果 PtrToInt 回填；shouldDecomposeOperation 把 target op 也纳入分解。随后在 rewriteControlFlow 之后对直线段上的 target op 按定义序遍历，decompose+recompose 并替换所有使用。这允许控制流分解框架处理“对 block ptr 做类型保持操作并携带额外依赖操作数”的模式，是 triton-dist 侧能力扩展。风险在于该路径只作用于名字匹配的 op，若 opName 传空或误匹配会扩大作用域；测试按 commit 说明被移除以 Python bindings，当前无 lit 覆盖。",
+      "tags": [
+        "feature",
+        "TritonControlFlowOpt",
+        "medium-risk",
+        "ascend-compiler"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "commit 说明将 block ptr base rewrite 测试改为 MLIR LIT 后又移除，最终无新增测试；该新 API 目前无回归测试看护，建议补充 lit 用例覆盖 target op 的 control-flow 与直线段两种场景。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion",
+          "third_party/ascend/lib/TritonControlFlowOpt/BlockPtrDecompose.cpp"
+        ]
+      },
+      "message": "[triton-dist](feat) support scalar base rewrite for Triton block ptrs (#3680)\n\n* [triton-dist](feat) support scalar base rewrite for Triton block ptrs\n\n* [triton-dist](feat) filter block ptr rewrite targets and test control-flow dependencies\n\n* [triton-dist](feat) Convert block pointer base rewrite tests to MLIR LIT\n\n* [triton-dist](feat) remove block pointer base rewrite test and its Python bindings\n\nStage3-PR: 3680\nStage3-Original: 000b0f5a281bbfd6f8ee4444d7b4e1eafbd30f7c\nStage3-Source-Replay: 3bdb5ed38b04c064759d3ed903c146cd9dbcce15\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "8206c6deda73503d83f95b50f805b7d5e53a1a15",
+      "comment": "AtomicCAS lowering 重写：删除原先“memref.copy + linalg.generic 带 GenericAtomicRMW/Software 属性”的实现，改为直接生成单个 hfusion.atomic_cas（结果被使用时保留 tensor 结果，不被使用时生成无结果的 op 并 erase）。动机是让 NPU-IR 把 sync 作用域收在 CAS 自身（例如 scf.while 每轮迭代内），修复 spinlock 与 column-vector CAS 中 to_memref 出现在 arith.extui 之前的问题。新增 atomic_cas.mlir 覆盖 used/unused return、spinlock、column index 四个场景，并新增 test_atomic_cas_spinlock 与 test_tensor_atomic_use_result。该变更依赖 hfusion.atomic_cas 的语义与 bufferization 行为，risks 在于 hfusion op 对 cmp/val tensor 与 outs memref 的约束需与 NPU-IR 对齐；tensor 用例对非 910_95 做 skip（uint32 index cast 不支持）。",
+      "tags": [
+        "bugfix",
+        "feature",
+        "TritonToLinalg",
+        "medium-risk",
+        "ascend-compiler",
+        "atomic"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "已新增 atomic_cas.mlir 与两个 pytest 用例，覆盖结果使用/未使用、spinlock、列向量索引与 tensor 结果路径。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/TritonToLinalg/atomic_cas.mlir",
+          "third_party/ascend/unittest/pytest_ut/test_atomic_cas.py",
+          "third_party/ascend/lib/TritonToLinalg/LoadStoreConverter.cpp"
+        ]
+      },
+      "message": "[Atomic] Lower atomic CAS and fix tensor inputs (#3016, #3670)\n\nCombine the introducing change with its confirmed input-conversion repair.\n\nStage3-PR: 3016\nStage3-PR: 3670\nStage3-Original: d5a101af2c9c25f3a2ae7632416dde4edfab185e\nStage3-Original: 29f0f857b958a6f584bf767b38fe0af84dc32b86\nStage3-Source-Replay: 83f184cf25346676e7d846f0b1f7ab27880ba2d7\nStage3-Source-Replay: 2f51ff1f72af8f4db3aef9d36e21c5f204884ff4\nStage3-Main: ecadef922fce37975941ab4ee06a506a6f05095c"
+    },
+    {
+      "sha": "11eafb2a4b2495c78e68a96e37cdb33eca221e90",
+      "comment": "将性能调优指南（programming_guide/performance.md）英文化并接入 debug_guide 与 migration_guide 的目录与 toctree，同时在 debug_guide/index.md 增加“Performance Tuning Guide”入口。英文文档体量约 2200 行，内容与中文版对应，覆盖硬件差异、profiling、grid/tiling/autotune/CV pipeline/访存/图优化等。属文档翻译与导航增强，无代码影响；风险是新增大量内部锚点（chapter-6/7/10 等）与跨文档引用，需 docs 构建校验。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "performance"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "纯文档新增与 toctree 调整，由 docs CI（链接检查、sphinx 构建）看护。",
+        "suggested_test_areas": [
+          "docs/en/programming_guide/performance.md",
+          "docs/en/debug_guide/index.md"
+        ]
+      },
+      "message": "[Docs](fix) Render and translate the performance tuning guide (#3782)"
+    },
+    {
+      "sha": "4c24e818b5ff9b33d98f3af4f4ec512b3e20dcb7",
+      "comment": "CI 工作流按 Actions 事件策略重构：auto-labeling 拆分为 label（pull_request_target，labeler v5 + sync-labels，与 restricted-files 共享 concurrency 组串行）与 label-issue（issues）；dco-check 从 pull_request_target 改为 pull_request、权限降为 pull-requests: read、不再评论；doc-review 去掉 cancelWorkflowRun 的 60s 等待改为 core.notice 跳过，去掉 actions: write，checkout 加 persist-credentials: false，open-code-review 由 @main 固定到 v1.14.9 commit 并显式传 ocr_version；docs-rtd-preview 去掉 contents: read 并把 sleep 定义提前；ocr-review 同样固定 action 版本；protected-files-check 由 shell+gh api 改为 github-script 一次性计算并处理 previous_filename、3000 文件上限、标签幂等增删；新增 sync-labels.yml 在 main 上变更/手动触发时创建缺失标签（把原先在 auto-labeling 中的 Ensure labels 迁移过来并加入 restricted-files）。整体提升 fork PR 安全性与标签一致性。风险点：labeler v5 会替换全套标签，需确认 sync-labels 已在 main 上跑过以避免标签缺失；dco-check 改为 pull_request 后来自 fork 的事件不再能写评论（已同步 comment=false）；固定 OCR action 版本需确认 v1.14.9 的输入契约。",
+      "tags": [
+        "ci",
+        "chore",
+        "medium-risk",
+        "github-actions"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "CI 工作流本身不进入代码测试；需要在合并后观察 labeler/sync-labels/protected-files 在真实 PR 上的行为，以及 doc-review/ocr-review 固定版本是否正常工作。",
+        "suggested_test_areas": [
+          ".github/workflows",
+          ".github/actions/labeler.yml"
+        ]
+      },
+      "message": "[CI](fix) Update fork PR workflows for Actions event policies (#3781)\n\nSigned-off-by: Jiahao Su <damow890@gmail.com>"
+    },
+    {
+      "sha": "bcb08e296abe9ab48c37a7eac420222f962e3ecc",
+      "comment": "wheel 与 docker 构建统一迁移到 CANN 9.2.1 镜像（swr cn-southwest-2），docker/Dockerfile 默认 CANN_BASE_IMAGE 与 TORCH_NPU_VERSION 同步为 9.2.1 / 2.13.0，torch 由 `2.7.1+cpu` 硬编码改为从 TORCH_NPU_VERSION 去后缀推导 `+cpu`；wheels.Dockerfile 的 MANYLINUX_IMAGE 升到 9.2.1，ASCEND_HOME_PATH 从 cann-9.2.0-beta.2 改为 /usr/local/Ascend/cann 并新增 ASCEND_TOOLKIT_HOME；ascend-wheels.yml 去掉 MANYLINUX_IMAGE build-arg 改传 platforms，check 新提交从 gh api 改为 curl+jq，Test-Wheels 容器切到 cann:9.2.1-<chip>-ubuntu22.04-pyX 并显式安装 torch==2.13.0+cpu 与 torch-npu==2.13.0，新增断言 _get_npucompiler_path 指向 wheel 内置 bishengir-compile；build-docker-image.yml cann_version 矩阵收敛为 [9.2.1] 并传 platforms。这是构建基础设施变更，影响 wheel 与镜像产物的可复现性。风险：torch 2.13.0 与 CANN 9.2.1 的兼容性需在 NPU 真机上由 Test-Wheels 验证；Dockerfile 中 `${TORCH_NPU_VERSION%%.post*}+cpu` 的 bash 参数展开依赖 RUN 默认 shell，需确认是 bash。",
+      "tags": [
+        "ci",
+        "build",
+        "medium-risk",
+        "docker",
+        "packaging"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "Test-Wheels 的镜像、torch/torch-npu 版本与断言均变更，需要一次完整的 wheel 构建 + NPU 真机测试跑通；同时需验证非 post 版本（如 2.13.0）时 torch==2.13.0+cpu 的展开正确。",
+        "suggested_test_areas": [
+          ".github/workflows/ascend-wheels.yml",
+          ".github/workflows/build/wheels.Dockerfile",
+          "docker/Dockerfile",
+          ".github/workflows/build-docker-image.yml"
+        ]
+      },
+      "message": "[CI](fix) Use CANN 9.2.1 for wheel builds (#3719)"
+    },
+    {
+      "sha": "5bde81d57358b61f05589e11f9d6b10079db7b04",
+      "comment": "大规模文档修复（50 个文件）：SECURITYNOTE 锚点化与代码块；FAQ 新增芯片型号确认、devlib/lib64 顺序、aclnnXxx_*_AiCore not found 三条 FAQ；coding-style 统一代码块语言标记为 output/bash/python 等；installation_guide 增加安装方式选择表、tabs 镜像表、Nightly 与三方依赖说明、删除旧的芯片确认 FAQ（指向新 FAQ）；quick_start 增加流程图、torch_npu 安装与校验、迁移/调优下一步；profiling 新增 Triton Grid vs Block Dim 说明与性能字段表、i64 cmp 标量退化六步示例；debugging 缩进与命令路径修正；precision 章节重排；ub_overflow 补充 dtype 与二分定位；architecture_design 链接到子锚点；conf.py 增加 sphinx_tabs 与 colon_fence（及 requirement.txt）；codespell whitelist 加 aclnn；CONTRIBUTOR 删两行条目。大量新增锚点与跨文档引用，是文档质量整体提升。风险：新增 sphinx_tabs 依赖需 RTD 环境安装；tabs/colon_fence 语法错误会导致构建失败；大量锚点重命名可能断链。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "docs-infra"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "文档与 docs 构建配置变更，由 docs CI（sphinx 构建、链接检查、codespell）看护；建议合并后确认 RTD 预览与 docs-rtd-preview workflow 能成功渲染 tabs 与新增锚点。",
+        "suggested_test_areas": [
+          "docs/en/FAQ.md",
+          "docs/zh/FAQ.md",
+          "docs/en/installation_guide.md",
+          "docs/en/debug_guide/profiling.md",
+          "docs/en/conf.py",
+          "docs/zh/conf.py",
+          "docs/*/requirement.txt"
+        ]
+      },
+      "message": "[Docs](fix) Fix documentation issues found in crowd test (#3751)"
+    },
+    {
+      "sha": "bbb45b909561f01a2898b71cdc511a4387fee2cf",
+      "comment": "纯文档变更，新增 TLA（Triton Language for Ascend）中英文编程指南与 5 篇 API 参考（programming/memory/cube/simd-memory/simd-compute），并在 en/zh 的 index.rst 增加 toctree 入口。文档系统性描述了 TLA 的执行域（vector/simd/cube）、内存层次（GM/UB/L1/L0C）、数据搬运（load_gm_to_ub/store_ub_to_gm/load_gm_to_l1/copy_ub_to_l1/copy_l0c_to_ub）、Cube mmad 与 Fixpipe、跨核 sync（block_set_flag/block_wait_flag）、SIMD 访存与谓词、SIMD 计算与类型转换、以及 `tla.jit`/`tla.constexpr`/`tla.program_id`/`tla.sub_block_id` 等基础设施。文档特别标注了“本版本与规格不同”的行为（如 SIMD 的 MERGING 当前实现为零值合并、vcadd/vcmax 只接受 ZEROING、vcvt 只接受 ZEROING、vsstb update=True 抛 NotImplementedError），这类差异文档化的价值在于明确 TLA 前端当前实现边界。潜在问题：文档声称的接口（如 `tla.simd.vsts` 的 `dist` 编译期字符串、`copy_l0c_to_ub` 的 NZ2NZ 连续约束等）若与 third_party/ascend/language/tla/ 实现不一致，会造成用户困惑，建议后续对齐。该变更无任何代码路径变更，不影响编译/运行时行为。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "tla",
+        "language-extension"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "纯文档新增，不改变任何可执行代码路径、编译接口或运行时行为，无需新增或更新测试。文档中描述的 TLA 接口语义（如 MERGING 行为、vcadd/vcmax/vcvt 的 MODE 限制）若已有对应 tla_ut 测试，应保持文档与测试一致，但这属于后续维护，非本 commit 引入的测试需求。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](feat) add released TLA API reference (#3630)\n\n* [Docs] add released TLA API reference\n\n* [Docs] document TLA programming model and API constraints\n\n* [Docs] align released TLA reference with the interface spec\n\n* [Docs] address TLA reference review feedback\n\n* [Docs] omit the TLA API count from introductions\n\n* [Docs] fix TLA reference lint and cross-references\n\n* [Docs] clarify TLA example kernel and variable names\n\n* [Docs] fix CJK spacing gate for TLA docs\n\n---------\n\nCo-authored-by: LH-123L <liuhuan261@huawei.com>"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}
