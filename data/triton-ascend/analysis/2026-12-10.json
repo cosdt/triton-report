@@ -1,0 +1,254 @@
+{
+  "date": "2026-12-10",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-11T16:47:57.331450+08:00",
+  "daily_summary": "当日变更以 DynamicCVPipeline（ssbuffer）与 block_batching 自动分块两条主线为主：ssbuffer 侧集中修复跨核同步/flag 复用、克隆 sync op 清理时序、MTE3→FIX 写回流水线、A3 上 matmul128x128 回退、黑名单内核名单增删等正确性与稳定性问题；block_batching 侧修复自动启动契约复用、A3 自动合并阈值收紧（50%）、UNSUPPORTED_BATCH_OP 可缓存拒绝、小/空 grid 快速路径等性能与正确性缺陷；另有 dtype 展示、math_ops 弃用提示迁移到 static_print、libdevice 文档/类型注解清理、文档批量整理、TLA 文档同步、构建 submodule commit 更新等。整体属于后端编译流水线与运行时启动路径的持续修复与打磨，风险集中在 ssbuffer 同步语义与 block_batching 缓存/启动契约。",
+  "test_impact_summary": "当日多个 commit 同步更新/新增了针对性测试：block_batching 系列在 pytest_ut 与 MLIR lit 用例中覆盖了 A3 阈值、arch 透传、UNSUPPORTED_BATCH_OP 缓存、空/非法 grid 快速路径与重复 launch 契约；ssbuffer 各修复均附带新增或改造的 MLIR regression 用例（VF reuse/store、clone-sync 清理、黑名单 kernel、TcbBuffer 回退阈值）。这些多为回归性测试，能较好看护本次修复；但 DP 流水线 flag 复用按类别拆分、A3 保守阈值等语义变更涉及面较广，建议在真实 Ascend910_93/950 设备上补充端到端稳定性与性能回归，防止阈值收紧导致自动合并收益回退或误拒。",
+  "commits": [
+    {
+      "sha": "c54c3f87d0cefb8ab33b40e1db76d6e860abb568",
+      "comment": "该 commit 修复 block_batching 自动合并策略在两个维度的问题：(1) 把 rank_ttir 的 arch 参数从 _select_ttir 透传到 C++ rankTtir，使 A3（Ascend910_93）能走保守分支；(2) A3 上把合并收益阈值从 5% 收紧到要求 score < 0.5*baseline（严格 50% 以上），其他目标保持 score > 0.95*baseline 的旧语义，且 A3 使用 >= 而其他使用 > 的边界区分；(3) 将 UNSUPPORTED_BATCH_OP 加入 _CACHEABLE_DECLINES，使静态操作注册表拒绝的批量 op 可被缓存复用，避免重复编译尝试。实现上前端 block_auto.py 仅增传 arch，核心逻辑在 Analysis.cpp 的 rankTtir 内，测试同步更新阈值与 arch 透传断言，并新增 selection_worker_passes_target_to_ranking 用例验证 arch 从 compile_context 到排名的传递。风险：A3 阈值从 95% 骤降到 50% 是行为层面的明显收紧，可能使原本可合并的 batch 场景退化为 unmerged，影响性能；同时 UNSUPPORTED_BATCH_OP 缓存化需确保该拒绝确为确定性（静态注册表决定），否则会错误复用。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "medium-risk",
+        "block_batching",
+        "dynamic_cv_pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "阈值语义与缓存可复用性均发生变化，原 test_minimum_predicted_gain_threshold 已重写为跨 arch/factor/kind/score 的参数化矩阵，并新增 arch 透传单测；新增 UNSUPPORTED_BATCH_OP 缓存用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_selection.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_decline_reuse.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_worker.py"
+        ]
+      },
+      "message": "[block_batching](fix) Reuse declines and gate A3 auto merges (#3788)"
+    },
+    {
+      "sha": "d723c2322fb46b42dba42cd42b56e3832e3fc5ae",
+      "comment": "该 commit 从 DynamicCVPipeline/AnalyzeName.cpp 的 interceptrFunc 列表中移除 kernel_sdpa_bwd_kv 与 flash_varlen_fwd_kernel 两个内核名，提交信息为 flash_attn_varlen UB overflow + kernel_sdpa_bwd_kv 相关修复。原先这两个内核被列入拦截名单会触发特定 preload/同步路径，导致 flash_attn_varlen 场景 UB 溢出等问题；移除后它们走常规路径。变更极小且集中，但影响 ssbuffer 对特定 attention 内核的流水线选择，需确认这两个内核在常规路径下不会出现同步或内存正确性问题。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "dynamic_cv_pipeline",
+        "attention"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "改了内核名单会改变对应 kernel 的流水线形态，建议补充/确认这两个内核在 DynamicCVPipeline 下的 MLIR 回归或用例覆盖。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline",
+          "third_party/ascend/unittest/pytest_ut（flash_attn 相关端到端用例）"
+        ]
+      },
+      "message": "[ssbuffer](fix) flash_attn_varlen ub overflow + kernel_sdpa_bwd_kv (#3748)\n\nSigned-off-by: chenwuyang <chenwuyang1@huawei.com>"
+    },
+    {
+      "sha": "d4ac933825c570efe94cb5dfefeb2560236a27bf",
+      "comment": "dtype_guard.py 的 DTYPE_DISPLAY_NAMES 中将 int1 的显示名由 'int1' 改为 'bool'，使 dtype 提示/错误信息对 int1 呈现更符合用户认知的名称。纯展示层改动，不影响类型系统或编译语义，风险极低。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "backend"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅显示名称映射变更，若现有用例断言了错误信息中的 'int1' 字样需同步，但属于极少数，通常无需新增测试。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut（dtype_guard 相关错误信息断言）"
+        ]
+      },
+      "message": "[dtype](fix) display int1 as bool (#3768)"
+    },
+    {
+      "sha": "7cba6205163a1caa9a91abd90153e8277b013bd8",
+      "comment": "该 commit 综合修复 block_batching 自动启动契约与热路径性能：(1) 新增 _auto_cache_key 统一 CV/VV 的 grid 相关缓存键策略；(2) _prepare_launch 在命中已初始化且无失败/拒绝的 BatchKernel 时直接复用 prepared 绑定并返回自动选项，避免重复计算；(3) 新增 _make_warm_binding 缓存标量默认值与特化决策、_bind_ordinary_launch 为普通 CompiledKernel 增加初始化完成后的快速 launch 路径（跳过 binder/cache key 计算）；(4) 小 grid 快速路径改用乘法累积判断且先校验 grid 形状/extents（含 0 extent 直接跳过），非法 grid 交回 fallback；(5) _BatchLaunchHandler 中单 program 场景直接绑定 small-grid 启动；(6) utils.py 两个函数为常见无废弃选项路径增加快速返回，避免每次 launch 构建大集合交集。另有 patch 中 CompiledKernel._init_handles 增加已初始化快速返回。整体是性能与复用正确性修复，但涉及许多内部缓存/绑定不变量，风险较高：_make_warm_binding 对 binder globals、specialization 规则、compile_mode 与废弃选项的严格校验一旦遗漏会导致错误复用；快速 launch 路径绕过 JIT tail 可能影响 launch hooks/异常处理。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "high-risk",
+        "block_batching",
+        "runtime"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "启动契约复用、空 grid 快速路径、_make_warm_binding 与快速 launch 均需回归测试；已有 test_block_batching_direct_compare 新增空 grid 用例并调整非法 grid 参数，但热绑定与快速 launch 的正确性覆盖仍较薄弱。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_direct_compare.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_worker.py",
+          "third_party/ascend/unittest/pytest_ut（launch hooks / profiler 相关）"
+        ]
+      },
+      "message": "[block_batching](fix) Reuse the automatic launch contract on repeated (#3724)\n\n* [block_batching](fix) classify recorded layouts with _argument like _prepare_launch\n\n* [backend](perf) fast-path deprecated NPU option cleanup when none are set\n\n* [block_batching](fix) Reduce shared Ascend warn launch overhead\n\n* [backend](perf) fast-path initialized kernels and small-grid launches\n\n* [block_batching](fix) validate grid shape and extents in small-grid fast path"
+    },
+    {
+      "sha": "6c44f410ee1b1e4c437795eb5475faf53ed11d13",
+      "comment": "该 commit 为 VF reuse + store 消费链引入专门的写同步 pipe 切换：DataDependencyInfo 新增 isVFReuseAndStore 标记，DataDependencyAnalysis 在 CubeToVector 依赖且满足 isMte3ToFixForwardChain（totensor -> addf -> (mulf -> extract_slice -> materialize_in_destination)* 的消费链，忽略 scf.yield）时置位；getTransferPipeConfig 新增 useMte3ToPipeFixForWrite 参数，将 forWrite 的 set/wait pipe 配置为 MTE3→FIX；同时移除 isOutlineReuseBlacklistKernel 硬编码 false 的遗留逻辑，并把 analyzeSyncReuse 的 flag 复用按类别拆分（V2C、regular C2V、VF reuse C2V、memory 的 C2V/V2C 分别独立复用），避免与 VF reuse 依赖混用 flag。新增配套 MLIR 用例覆盖单分支、双 mulf 扇出、addf 经 scf.yield 回传等形态。风险：链匹配是结构性的模板匹配，需保证误匹配时不产生错误同步；flag 复用的职责划分改变可能影响同步正确性，但新增了 lit 回归。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "dynamic_cv_pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "同步 pipe 与 flag 复用语义均改变，新增 test_loop_c2v_vf_reuse_and_store_yield.mlir 覆盖单/双 mulf 分支与 loop-carried 场景，但仅覆盖正向匹配，建议补充负例（结构不符不置位）与 flag 不复用断言。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow",
+          "third_party/ascend/unittest/DynamicCVPipeline_ut"
+        ]
+      },
+      "message": "[ssbuffer](fix) use PIPE_MTE3 for write in vf reuse and store cases (#3775)"
+    },
+    {
+      "sha": "dbced21e129f9c886f7f32d41760a3a6e29881c4",
+      "comment": "该 commit 精简 AddControlFlowCondition 的 legacyKernel 黑名单：移除大部分内核名，仅保留 5 个，使大量原本走 legacy scf.for 方案的内核改走正常 preload 方案（主循环变为 scf.while、按 ssbuf 计数器计轮次）。配套将 black-list-kernel-conditions.mlir 的函数名从 fwd_kernel 改为仍在黑名单的 merge_fwd_bwd_kernel，并新增 un-black-listed-kernel-conditions.mlir 验证 fwd_kernel 走 while 方案且不出现 scf.for。风险：黑名单收缩可能使部分对控制流形态敏感的内核在常规方案下出现正确性或性能问题（取决于其依赖链分析是否充分），但新增测试覆盖了正反两路。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "dynamic_cv_pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "黑名单内容与目标内核方案行为改变，需同步更新 black-list 用例并新增 un-black-list 用例；但被移出名单的其余内核在常规方案下的行为尚无逐一验证。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition"
+        ]
+      },
+      "message": "[ssbuffer](fix) remove names in blacklist (#3780)"
+    },
+    {
+      "sha": "6cbba0946120261079ae5b1a8ac73e7ea86d125f",
+      "comment": "该 commit 修复 CloneOps 清理时序：将 Rule 1（克隆的 SyncBlockWait/Set/Fixpipe 以及仅含 sync op 的无结果 scf.if 直接删除）从 shouldEraseOpForCube 中提前为 cleanupClonedOps 中的 isCube 预处理阶段，且必须在构建 MemoryDependenceGraph 之前执行，之后刷新 blockOps 再按块顺序清理。原实现中克隆 sync op 作为未知 barrier 成为消费者的 exec-after 前驱，掩盖了被克隆 copy 的 live use，导致 Rule 3 误删克隆 copy 并级联。新增 test-clone-ops-copy-sync-barrier.mlir 精确复现该场景。风险：清理顺序调整影响依赖图构建，需确保 blockOps 刷新与后续 per-block cleanup 一致；已有验证 pass 兜底。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "dynamic_cv_pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增了专门的回归用例复现 clone-copy-sync 误删问题，属于必要覆盖。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition"
+        ]
+      },
+      "message": "[ssbuffer](fix) Cloned sync ops should be removed before analysis (#3753)\n\n* [ssbuffer](fix) Cloned sync ops should be removed before building MemoryDependenceGraph\n\n* Fix: add ut"
+    },
+    {
+      "sha": "c8a63910e071ceb1dd39058c2bd01e98ed6c6f14",
+      "comment": "该 commit 将 TcbBufferReuseBlacklist 中 pre_process_bwd_kernel_merged 的匹配条件从“所有 matmul N 维等于 128”改为“所有 matmul 输出总元素数超过 2*128*128=32768”，从而对更大的 matmul 组合（如 256x256）也回退 tcb buffer reuse；同时允许空 outs、rank 或非 tensor 输出时不中断而是继续累加。测试同步改为 256x256 正例、128x64 负例及 128x128+128x64=24576 的聚合负例。风险：阈值从形状判定变为总量判定，可能把部分原本安全的大小组合（例如多个较小 matmul 总计超阈值）也打入回退，损失性能；但方向是保守正确性回退。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "dynamic_cv_pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "匹配逻辑变化较大，测试用例已同步调整并新增聚合用例；建议再补充边界值（恰好 32768 与 32769）验证严格大于语义。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/PreCheckAvailable"
+        ]
+      },
+      "message": "[ssbuffer](fix) falllback for matmul128x128 (#3733)\n\n* [ssbuffer](fix) falllback for matmul128-128\n\n* [ssbuffer](fix) fallback when total matmul output exceeds threshold"
+    },
+    {
+      "sha": "452709f92a3ca053595a597c816a5dfd0a1dffdd",
+      "comment": "该 commit 将 cann/extension/math_ops.py 中 atan2/isfinited/finitef 的弃用提示从导入期 FutureWarning（_deprecated 对 JITFunction 特判）改为 kernel 体内 tl.static_print，与 gather_2d_simd 做法一致；同时删除 utils._deprecated 内对 JITFunction 的导入期告警分支。这避免了 import 时对未使用该扩展的用户产生噪声警告，且在内核编译期才提示。风险：_deprecated 不再处理 JITFunction，若其他 JITFunction 仍依赖该路径将失去告警（但显式改为 static_print 的这三个函数已迁移）；需确认无其他调用方。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "language_extension"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "行为变化仅在告警时机，若有测试断言 import 时 FutureWarning 需更新；否则无需新增用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut（math_ops 弃用告警相关）"
+        ]
+      },
+      "message": "[API](fix) Move math_ops deprecation warning to kernel compile time via static_print (#3772)\n\nDrop the import-time FutureWarning of extension atan2/isfinited/finitef;\nemit the message via tl.static_print in the kernel body (same as gather_2d_simd).\n\nSigned-off-by: liwei-link <leewill1120@gmail.com>"
+    },
+    {
+      "sha": "17637a7651d185d03cf37fdd913da1fa89dbd585",
+      "comment": "libdevice.py 清理实现函数签名上的 core.tensor 类型注解（改为无注解），并修正 ffs 的文档：支持 int32 或 int64、返回值范围说明。理由是类型注解对 @builtin/@check_dtype 无实际约束且容易与文档不一致。功能语义不变，风险极低。",
+      "tags": [
+        "refactor",
+        "docs",
+        "low-risk",
+        "language_extension"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅去除注解与修正文档，无行为变化。",
+        "suggested_test_areas": []
+      },
+      "message": "[Libdevice](feat) Delete type notes in libdevice impl (#3764)\n\n* delete type note in libdevice impl\n\n* update ffs suported dtypes\n\n---------\n\nCo-authored-by: lijiarong <lijiarong17@huawei.com>"
+    },
+    {
+      "sha": "b1aa7282afaa47fd6bfee62ececd1a509a8673be",
+      "comment": "build/setup_patch.py 中 Triton-distributed-ascend 子模块的 commit_id 从 f7ab698 更新为 b8f77ce。属于依赖版本跟随，风险取决于新子模块 commit 的兼容性；仅在 TRITON_BUILD_TD 开启时生效。",
+      "tags": [
+        "chore",
+        "low-risk",
+        "build"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅子模块固定版本更新，不影响本仓库测试逻辑。",
+        "suggested_test_areas": []
+      },
+      "message": "[build](fix) update commit id (#3784)\n\nCo-authored-by: weilinquan <weilinquan1@huawei.com>"
+    },
+    {
+      "sha": "d59e9158cf826339cf6f4ab33d95339517bd577e",
+      "comment": "纯文档批量修订：FAQ/aot_guide/architecture/autotune/debug/warmup/doc_updates/environment/example/installation/migration/performance/programming_guide 等术语统一（Kernel、TorchNPU、Ascend 950PR&950DT 系列产品、Workspace、DoubleBuffer、Tiling 等）、链接与措辞修正，无代码行为变化。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "纯文档措辞/术语修订，不影响测试。",
+        "suggested_test_areas": []
+      },
+      "message": "[docs](fix) Modify the issues with documents by AIDD (#3798)\n\n* modify document\n\n* modify document\n\n* modify document\n\n* modify document\n\n* modify document\n\n* modify document\n\n* modify document"
+    },
+    {
+      "sha": "8e11b50c7f9a600c54f0d575705dbb0a95db6c91",
+      "comment": "TLA 文档同步：en/zh 的 tla.rst 隐藏 toctree 并显式列出 API 索引项；tla/cube.md 增加“L1 中 B 矩阵的 tla.subview 不能作为 b”的约束；tla/memory.md 为 load_scalar 增加 bypass_dcache 关键字参数（A5 GM 标量读绕 DCache，默认 True），store_ub_to_gm 文档改写并提示原子写用 tla.set_atomic、补 tla-load-gm-to-ub 锚点；simd-compute.md 去除外部 spec 链接、精简 vcvt 说明。风险：文档与实现需保持一致，若实现尚未支持 bypass_dcache 或 set_atomic，会产生误导。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "language_extension"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅文档变更；若 bypass_dcache/set_atomic 实际 API 未落地或签名不一致，才有必要补测试，建议核对实现。",
+        "suggested_test_areas": [
+          "docs/zh/python-api/tla/memory.md 对应实现（third_party/ascend/language/tla）"
+        ]
+      },
+      "message": "[Docs](feat) sync released TLA APIs with the latest spec (#3770)\n\n* [Docs] sync released TLA APIs with the latest spec\n\n* [Docs] remove external TLA spec links\n\n* [Docs] align TLA store constraints and API headings\n\n* [Docs] clarify the TLA atomic write API\n\n* [Docs] recognize TLA API names in spelling checks\n\n* [Docs] use Sphinx links for the TLA API index"
+    },
+    {
+      "sha": "557e45e7c7765cdc53118abad8334284d837b415",
+      "comment": "第二轮文档 AIDD 修订：README/README_zh、CODE_OF_CONDUCT、CONTRIBUTING、GOVERNANCE、community_technical_meeting、debugging、do_bench_npu_guide、index、precision、proton_guide、triton_msdebug_user_guide、ub_overflow、warmup_guide、installation_guide、max_autotune_guide、quick_start、release_note 等措辞/术语/链接/代码块语言标识统一（Kernel、TorchNPU、单/双引号、output->text、反引号去除等），并新增 codespell 白名单 mspti。无代码行为变化。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "ci"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "文档与拼写白名单变更，不影响测试。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](fix) fix the AIDD issue in the document. (#3776)\n\n* fix issue\n\n* fix issue\n\n* fix issue\n\n* fix issue\n\n* fix issue\n\n---------\n\nCo-authored-by: liujiaxin02 <liujiaxin108@h-partners.com>"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}

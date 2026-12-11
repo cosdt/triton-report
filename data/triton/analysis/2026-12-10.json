@@ -1,0 +1,406 @@
+{
+  "date": "2026-12-10",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-11T16:47:37.569456+08:00",
+  "daily_summary": "当日变更主要集中在四个方向：(1) TritonGPU 布局与共享内存 lowering 优化：RemoveLayoutConversions 将 layout 转换下沉到 scf.if 分支、Reduce/Scan 打包 tuple 字段并共享 barrier、GenericSwizzling 的寄存器/段位选择改进，均为 GPU 后端通用性能优化；(2) AMD 后端专项改进：嵌套循环 trip count 溢出饱和、sliced GEMM 的调度与 LDS prefetch；(3) FPSan 浮点注入调试特性的一整套栈式演进（#13107–#13115 及 benchmark），新增 tti.dot_i16、共享内存 tile 加载 op、私有 pipeline buffer 编码等，主要落在 TritonInstrument 方言与 NVIDIA lowering；(4) 一个小型 bugfix 修复 perf_report 的 diff 列。整体以性能优化、FPSan 编译器栈推进和 AMD 调度为主，平台特定改动较多。",
+  "ascend_impact_summary": "当日变更中，绝大多数 commit 属于 NVIDIA/AMD 平台特定 lowering 或测试（FPSan 全栈、AMD range analysis/pipeliner、Reduce/Scan 共享内存 lowering、GenericSwizzling 等），命中的路径为 lib/Conversion/TritonGPUToLLVM/、third_party/nvidia/、third_party/amd/、lib/Dialect/TritonGPU/Transforms/ 等，均不在 triton-ascend 使用的路径中（Ascend 跳过 TritonGPU 布局阶段与 GPU→LLVM lowering），因此对 triton-ascend 无功能影响。唯一需要留意的是 RemoveLayoutConversions 的改动位于 lib/Dialect/TritonGPU/Transforms/（Ascend 不使用该 pass），以及 GenericSwizzling 位于 lib/Tools/ 但同样只服务 GPU 后端；这些都不会影响 AscendBackend 的 TTIR→Linalg/HIVM 流水线。testing.py 的 perf_report 修复是通用 Python 工具，triton-ascend 若复用该测试报告功能可受益但无需改动。",
+  "commits": [
+    {
+      "sha": "c1e603639701015d65b32ede9e557d8ed8dd386f",
+      "comment": "RemoveLayoutConversions 中 hoistConvertIntoConditionals 的改进：原先只能将 layout 转换提升到 scf.if 之上或之下；现在通过为失败的 yield 边单独生成 ttg.convert_layout，将转换下沉到需要的分支中，从而让成功边可以复用 rematerialized 值。新增 yieldConversions 参数与 dominates 检查，处理 remat 值定义在 then 分支内、else 边需转换原始值的情况。两段新的 lit 测试覆盖共享输入（linear）在 if 外定义、一支 reshape 使用、另一支直接 yield 需 dot layout 的场景，以及分支内已有局部 remat 的场景。变更属于 TritonGPU 通用 pass，逻辑正确性依赖 dominance 判断，风险中等。",
+      "tags": [
+        "refactor",
+        "performance",
+        "medium-risk",
+        "TritonGPU-transforms"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。RemoveLayoutConversions.cpp 位于 lib/Dialect/TritonGPU/Transforms/，属 Ascend 不使用的 TritonGPU 布局优化 pass；Ascend 后端从 TTIR 直接走 Linalg/HIVM，不消费 TTGIR layout 转换。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[TritonGPU] Scope hoisted layout conversions to individual yields (#13195)\n\nHoist a layout conversion into the branch that needs it by converting\nthat branch’s yield operand, so both branches can safely use a shared\nrematerialized value.\n\n**Before**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #blocked>\n%x = arith.sitofp %indices : tensor<16x16xi32, #blocked> to tensor<16x16xf16, #blocked>\n%selected = scf.if %cond -> tensor<16x16xf16, #blocked> {\n  %r = tt.reshape %x : tensor<16x16xf16, #blocked> -> tensor<16x2x8xf16, #blocked1>\n  %neg = arith.negf %r : tensor<16x2x8xf16, #blocked1>\n  %v = tt.reshape %neg : tensor<16x2x8xf16, #blocked1> -> tensor<16x16xf16, #blocked>\n  scf.yield %v : tensor<16x16xf16, #blocked>\n} else {\n  scf.yield %x : tensor<16x16xf16, #blocked>\n}\n%lhs = ttg.convert_layout %selected : tensor<16x16xf16, #blocked> -> tensor<16x16xf16, #dot>\n%sum = tt.dot %lhs, %rhs, %acc : tensor<16x16xf16, #dot> * tensor<16x16xf16, #rhs> -> tensor<16x16xf32, #mma>\n```\n\n**After**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #linear>\n%x_new = arith.sitofp %indices : tensor<16x16xi32, #linear> to tensor<16x16xf16, #linear>\n%lhs = scf.if %cond -> tensor<16x16xf16, #dot> {\n  %r = tt.reshape %x_new : tensor<16x16xf16, #linear> -> tensor<16x2x8xf16, #linear1>\n  %neg = arith.negf %r : tensor<16x2x8xf16, #linear1>\n  %v = tt.reshape %neg : tensor<16x2x8xf16, #linear1> -> tensor<16x16xf16, #dot>\n  scf.yield %v : tensor<16x16xf16, #dot>\n} else {\n  %converted = ttg.convert_layout %x_new : tensor<16x16xf16, #linear> -> tensor<16x16xf16, #dot>\n  scf.yield %converted : tensor<16x16xf16, #dot>\n}\n%sum = tt.dot %lhs, %rhs, %acc : tensor<16x16xf16, #dot> * tensor<16x16xf16, #rhs> -> tensor<16x16xf32, #mma>\n```"
+    },
+    {
+      "sha": "00f6a986d91bd5c883e97811e09a001d3f477d51",
+      "comment": "Reduce/Scan 的共享内存访问优化：新增 SharedMemoryPack 抽象，把 tuple 的多个字段打包成 2 的幂宽度（最多 128 bit）共享内存访问，按 'store 全部输入 → 单次 barrier → load 全部输出' 执行；convertLayoutViaSharedMemory 改为接受多字段输入/类型/偏移，返回二维输出。GenericSwizzling 中提取 getCommonRegBases 供 packing 计算可用宽度。ConvertLayoutOpToLLVM、ReduceScanCommon.h、ScanOpToLLVM 相应改造，减少 barrier 数量并支持非交换 combine 的 grouped scan。涉及 lib/Conversion/TritonGPUToLLVM/ 与 include/triton/Conversion/TritonGPUToLLVM/，为 GPU 后端通用 lowering。风险中等（共享内存打包正确性依赖偏移与对齐假设，但有大量 lit 测试覆盖）。",
+      "tags": [
+        "performance",
+        "refactor",
+        "medium-risk",
+        "TritonGPU-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更集中在 lib/Conversion/TritonGPUToLLVM/、include/triton/Conversion/TritonGPUToLLVM/Utility.h 与 lib/Tools/GenericSwizzling.cpp，均为 GPU→LLVM lowering 与 GPU 共享内存 swizzle，Ascend 由 bishengir 完成最终 codegen，不使用该路径。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[GPU] Pack tuple fields and share barriers in reduce and scan (#12941)\n\nTuple reductions and inter-warp scans can issue separate shared-memory\naccesses for each field. The general layout conversion also synchronizes\nseparately for each field. Here we\n\n- Pack/unpack multiple inputs into powers of two\n- Emit code as: store all the inputs ; bar.sync ; load all the outputs\n(for every rep)\n\nWe then use this in:\n- **Reduce and general scan** store all active packs, synchronize once,\nthen load them. A barrier before each subsequent round protects scratch\nreuse.\n- **Grouped scan** uses the same packing rule when each thread scans\nmultiple independent lines. It loads and combines one segment at a time\nto keep register lifetimes short."
+    },
+    {
+      "sha": "75b01d7ebeadce723f439e8ddfc109ae61b3af35",
+      "comment": "修复 AMD range analysis 中 getTotalLoopTripCount 对嵌套循环 trip count 连乘的 int64 溢出（2^75 回绕为 0，导致 pipeliner 的 LDS 槽位索引不再收窄、越界访问）。改用 llvm::MulOverflow 在溢出时饱和到 INT64_MAX，保持既有 lit 测试的精确 total（如 16384）不变。为 AMD 后端分析修复，附带 forNestedTripCountOverflow 与 zero-trip outer 两个 lit 测试。仅在 third_party/amd/lib/Analysis/RangeAnalysis.cpp，风险低。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "AMD"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 third_party/amd/lib/Analysis/RangeAnalysis.cpp，属 AMD 后端专属分析；Ascend 有自己的分析实现，不使用该文件。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Saturate nested loop trip count in range analysis (#13062)\n\nFixes #13059.\n\n`getTotalLoopTripCount` multiplies the trip-count bounds of a loop and\nall\nits enclosing loops, and nothing stops the product from overflowing\nint64_t. In the issue's kernel the three dynamic-bound loops give 2^25,\n2^24 and 2^26, so the innermost total is 2^75, which wraps to 0. With a\ntotal of 0 the analysis simulates no backedge, the pipeliner's LDS slot\nindex keeps its init value 0, and `TritonAMDFoldTrueCmpI` folds the\nwrap-around check `idx + 1 < 2` to true. The index then runs past the\ntwo LDS buffers.\n\nSaturate the product to `INT64_MAX` instead. Callers only compare the\ntotal against kDefaultMaxTripCount, so `INT64_MAX` takes the existing\nfull-range path. Clamping at `kDefaultMaxTripCount + 1` would also work,\nbut it would change exact totals that existing lit tests check, such as\n16384.\n\n3.7 is not affected only because async copy is off by default on gfx950\nthere, so the pipeliner uses a single LDS slot and emits no wrap-around\ncheck. The v3.7.1 wheel fails the same way with\n`TRITON_HIP_USE_ASYNC_COPY=1`.\n\nOn MI350X the reproducer's max abs error at num_stages = 2 drops from\n221.9 to 0.4998, the same as num_stages = 1. Verified sensitive:\n`forNestedTripCountOverflow` reports a total trip count of 0 on main."
+    },
+    {
+      "sha": "546b764e2843b330de0db8da5642f2e96ef8bec3",
+      "comment": "修复 perf_report 的 diff 列：原逻辑用 df.shape[1]==2 判断是否有两个 measurement 列，但在带 x_names 时列数不是 2，或只有单 provider 时也误判产生 -1021 之类的错误 Diff。改为直接检查 len(y_mean_labels)==2 并用 y_mean_labels 取列名做 B-A。附带参数化测试覆盖 1/2 provider × 1/2 x_names 四种组合。变更在 python/triton/testing.py 与 python/test/unit/test_utils.py，属通用工具修复，风险低。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "testing"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。python/triton/testing.py 的 perf_report 是通用 benchmark 报告工具，Ascend 的 get_benchmarker 返回 do_bench 并不依赖 perf_report 的 diff 列逻辑；此修复对 Ascend 无接口变更。",
+        "testing": "无影响。Ascend 的 pytest_ut 使用自身基准，不依赖该测试用例。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "Fix provider difference column in perf_report (#13003)\n\n`perf_report(...).run(diff_col=True, return_df=True)` is intended to\nreport B minus A for two providers (#2469). With a size of 1024 and\nprovider measurements of 3 and 8, the report omits Diff. With only the\nfirst provider, it produces -1021 by subtracting the input size from the\nmeasurement.\n\nCount the measurement columns directly and use their labels for the\nsubtraction. This also handles multiple x-axis parameters.\n\nThe regression covers one and two providers crossed with one and two\nx-axis parameters. Ran the new test against the original Benchmark, Mark\nand perf_report definitions on CPU with pandas and matplotlib, isolated\nfrom native Triton imports: 3 failed and 1 passed before, 4 passed\nafter. Did not run the full native test suite."
+    },
+    {
+      "sha": "5c6f4bb5394447c19cd62db5adb3f017f4899b2a",
+      "comment": "AMD pipeliner 针对用户已切片的 GEMM 改进调度：(1) LDS prefetch 下把 TDM copy 排到 async_wait 之前使其跨 wait 在途；(2) 对多个独立 dot 且 load 链数等于 dot 数的 loop，将 cluster 序列按 dot 分组（group），每个非首选链的 local_load 放在其消费者前一组，load buffer 在读取释放后半个环后回填；(3) 所有消费 pipelined load 的 dot 都进入 compute cluster 以保持程序序。修改 lib/Dialect/TritonGPU/Transforms/Pipeliner/ScheduleLoops.cpp 的通用 scheduleDistanceOneDependencies（按 stage 排序用户而非程序序），以及 third_party/amd/ 下 LowerLoops/ScheduleLoops/StreamOps。涉及通用 Pipeliner 文件，但主要逻辑在 AMD 后端；对 Ascend 无直接影响（Ascend 不使用该 AMD pipeliner，但 ScheduleLoops.cpp 在 lib/Dialect/TritonGPU/Transforms/ 下）。风险中等，新增 181 行 AMD lit 测试。",
+      "tags": [
+        "performance",
+        "feature",
+        "medium-risk",
+        "AMD",
+        "pipeliner"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。改动主体在 third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/，Ascend 不使用；lib/Dialect/TritonGPU/Transforms/Pipeliner/ScheduleLoops.cpp 中仅调整 scheduleDistanceOneDependencies 的用户遍历顺序，该 pass 服务于 GPU 后端 pipeliner，Ascend 流水线不包含此 pass。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Support scheduling and LDS prefetch for sliced GEMM kernels  (#12233)\n\nThis PR improves scheduling for user-sliced Triton kernels.\n\nLarge tiles often need to be sliced so that loads and compute can be\ninterleaved, which hides latency and uses resources more effectively. In\nGluon the user makes those decisions: pipelining strategy, placement\ninside the loop, and so on. In Triton the compiler has to do that work.\n\nAutomatic slicing would mean choosing which ops to slice, along which\ndimension, and at what granularity. Getting that right needs cost models\nfor latency and resources, or extra tuning knobs and environment\nvariables, plus a lot of compiler infrastructure. Both are unattractive.\n\nThis PR takes a different approach: it improves code generation for\nkernels the user has already sliced. The user chooses which operations\nto slice, how finely, and along which dimension; the compiler then\nbuilds a better schedule than it would for an unsliced kernel.\n\nConcretely, it adds following improvements:\n\n- **TDM copies before the wait.** With LDS prefetch (gfx1250 TDM loads,\n`num_stages >= 3`), the next tile's TDM copies are issued before the\nasync wait, so they stay in flight across it. This applies to every such\nloop, including single-dot GEMMs.\n- **Interleaving independent dots.** Among those loops, the ones with\nseveral independent dots and as many pipelined loads as dots (2x2 M/N\nslicing, with or without a K split) repeat the cluster sequence once per\ndot, so the body interleaves. Only the leading dot's operands are\nprefetched across the back-edge. Every other operand is read from LDS in\nthe same iteration, in the group before the dot that consumes it, and\nits buffer is refilled up to half the groups later.\n- **Dot placement.** Every dot that consumes a pipelined load is\nscheduled in the compute cluster, so it keeps its program-order place.\nBefore, a dot whose loads had all been claimed by earlier dots stayed\nunscheduled and sank to the end of the loop body.\n\nCo-authored-by: Ognjen Plavsic <plognjen@amd.com>"
+    },
+    {
+      "sha": "9df02cfde2eabc8029072d354e19902ad5d68106",
+      "comment": "新增 python/test/microbenchmark/fpsan_performance.py，用于在 Blackwell 上测量 21 个 kernel 在有无 FPSan 下的延迟、冷编译时间、资源占用与输出 hash。纯 benchmark 文件，依赖 triton.knobs.compilation、TensorDescriptor、do_bench_cudagraph_proton 等。不属于编译器功能改动，仅供 FPSan 栈验证。",
+      "tags": [
+        "test",
+        "performance",
+        "low-risk",
+        "FPSan"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。新增文件是 python/test/microbenchmark/fpsan_performance.py，针对 NVIDIA Blackwell FPSan 的 benchmark，Ascend 不使用 FPSan/Blackwell 路径。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Benchmark kernel latency, cold compilation and output hashes (#13054)\n\nPart 10 of 10. **The diff here is just the benchmark.** The compiler\nchanges are in #13107 through #13115.\n\nMeasure 21 Blackwell kernels with and without FPSan. The benchmark\nreports graph replay latency, optionally with L2 flushed before each\nlaunch, cold compiler stage times, resource use and output hashes.\n\n## Review order\n\nGitHub stack `13116` targets `main`. Start with #13107 and follow the\nstack from bottom to top. Each PR shows the change relative to the\npreceding branch.\n\n1. #13107 — Keep reductions in payload form and embed before broadcasts\n2. #13108 — Pack narrow payloads and copy FP32 sign bits on NVIDIA\n3. #13109 — Load whole MMA operands and aligned subtiles from shared\nmemory\n4. #13110 — Use native byte dots and the short K=16 integer MMA\n5. #13111 — Reconstruct signed i16 dots one MMA fragment at a time\n6. #13112 — Accumulate byte products across K before reconstruction\n7. #13113 — Encode private shared MMA operands once\n8. #13114 — Encode staged MMA inputs before writing private pipeline\nbuffers\n9. #13115 — Keep private TCGen5 loop accumulators in registers\n10. #13054 — Benchmark kernel latency, cold compilation and output\nhashes (this PR)\n\nRebased on `0595365920`. The top commit retains `cba12846e8` as its\nsecond parent to preserve the merge base of the existing downstream\nbranches. #13073 keeps its original eight-file diff.\n\n## Full stack on GB300\n\nEach kernel has equal weight in the geometric mean of per-kernel ratios.\n**Added time** is instrumented latency minus plain latency. **Total\ntime** is instrumented latency. Each column reports a reduction relative\nto the baseline.\n\n| Kernels | Added, replay | Total, replay | Added, flushed | Total,\nflushed | Cold FPSan JIT |\n|:--|--:|--:|--:|--:|--:|\n| All 21 | 60.7% | 51.4% | 64.3% | 48.4% | 25.8% |\n| Excluding K=16 | 53.2% | 41.8% | 57.8% | 38.0% | 27.3% |\n| Excluding K=16 and short sum | 47.7% | 41.1% | 52.3% | 37.9% | 26.4% |\n\nAll 21 instrumented kernels ran faster in both modes. Short sum has only\n0.37 µs of added time on replay, making the overhead ratio sensitive to\ntiming noise. The last row omits it.\n\nSummed cold FPSan JIT time fell from 14.97 s to 10.68 s. Five cases took\nlonger to compile. Pipelined BF16 had the largest increase (825 → 1277\nms).\n\n### Changes relative to each preceding PR\n\nNegative values mean less time. The last column counts instrumented\nkernels with changes in executable CUDA sections. Small JIT differences\ncan reflect host variation.\n\n| PR | Change | FPSan kernel time | Cold FPSan JIT time | Binaries\nchanged |\n|:--|:--|--:|--:|--:|\n| #13107 | Reductions and broadcasts | −17.1% | −18.9% | 10 |\n| #13108 | NVIDIA payloads | −13.7% | −4.3% | 21 |\n| #13109 | Shared loads | −3.6% | −6.2% | 13 |\n| #13110 | K=16 and byte dots | −16.6% | +1.4% | 3 |\n| #13111 | i16 fragments | +0.5% | −7.2% | 11 |\n| #13112 | Accumulation across K | −2.3% | −0.2% | 5 |\n| #13113 | Private operands | −6.4% | +1.0% | 9 |\n| #13114 | Staged inputs | −1.4% | +4.0% | 2 |\n| #13115 | Loop accumulators | −6.7% | +3.5% | 8 |\n\nWith the rest of the compiler stack in place, #13112 reduced total FPSan\ntime by 2.8% on replay and 2.3% with L2 flushed, relative to disabling\nboth of its optimizations. The isolated FP16 pipeline and BF16 64×64\nregressions were removed. See #13112 for details.\n\n<details>\n<summary>Per-kernel latency and cold compilation time</summary>\n\nThe arrows show baseline → full stack. Latencies are in µs. Plain\nresults pool the baseline and full stack.\n\n| Kernel | Plain, replay | FPSan, replay | Plain, flushed | FPSan,\nflushed | FPSan JIT (ms) |\n|:--|--:|--:|--:|--:|--:|\n| `sum` | 4.49 | 13.75 → 7.69 | 14.58 | 20.73 → 15.39 | 122.4 → 52.1 |\n| `softmax` | 17.91 | 51.33 → 32.10 | 21.41 | 52.47 → 33.84 | 393.4 →\n161.7 |\n| `rmsnorm` | 7.45 | 40.69 → 24.99 | 12.40 | 42.20 → 27.29 | 248.1 →\n167.6 |\n| `swiglu` | 12.73 | 54.23 → 48.38 | 18.80 | 57.32 → 52.32 | 304.0 →\n297.0 |\n| `bf16_k16` | 41.95 | 43722.58 → 581.39 | 45.65 | 43784.73 → 585.37 |\n315.8 → 346.5 |\n| `bf16_64x64` | 29.32 | 445.27 → 258.04 | 29.63 | 453.80 → 268.66 |\n401.8 → 263.8 |\n| `bf16_128x128` | 21.42 | 496.63 → 304.64 | 24.38 | 497.57 → 317.51 |\n567.9 → 604.4 |\n| `fp16_rect` | 23.56 | 486.97 → 300.50 | 24.68 | 493.69 → 340.26 |\n446.3 → 397.9 |\n| `fp8` | 12.95 | 253.78 → 85.40 | 14.73 | 252.65 → 85.91 | 516.0 →\n541.2 |\n| `mxfp8` | 14.75 | 769.87 → 432.83 | 16.93 | 770.68 → 434.46 | 998.4 →\n716.4 |\n| `mxfp4` | 11.66 | 609.02 → 394.91 | 12.62 | 606.86 → 396.63 | 710.0 →\n456.2 |\n| `attention` | 21.28 | 437.03 → 280.25 | 37.24 | 438.43 → 281.83 |\n1493.3 → 1135.6 |\n| `causal_attention` | 21.22 | 518.22 → 280.81 | 37.14 | 534.86 → 297.22\n| 4873.3 → 2013.3 |\n| `sum_short` | 5.18 | 11.84 → 5.55 | 8.01 | 13.65 → 8.24 | 71.4 → 42.0\n|\n| `softmax_short` | 6.53 | 27.52 → 11.35 | 12.05 | 28.81 → 13.29 | 158.7\n→ 73.6 |\n| `rmsnorm_wide` | 9.04 | 47.42 → 33.56 | 13.94 | 52.08 → 46.20 | 498.4\n→ 331.2 |\n| `swiglu_short` | 6.52 | 21.29 → 19.10 | 10.10 | 23.83 → 21.10 | 103.2\n→ 98.4 |\n| `bf16_pipe` | 33.46 | 1831.10 → 1197.98 | 40.44 | 1830.65 → 1243.38 |\n825.3 → 1277.1 |\n| `bf16_tall` | 47.74 | 947.94 → 646.91 | 56.33 | 960.49 → 664.52 |\n465.0 → 309.3 |\n| `fp16_pipe` | 25.96 | 850.53 → 550.66 | 32.55 | 850.87 → 553.71 |\n714.1 → 812.0 |\n| `fp8_pipe` | 15.87 | 474.53 → 149.32 | 18.07 | 474.54 → 150.30 | 747.7\n→ 581.9 |\n\n</details>\n\n## Validation\n\nAll revisions built with NVIDIA and AMD enabled and passed pre-commit,\n311 lit tests (2 unsupported) and 322 C++ tests. On GB300 the final\nbuild passed 303 Gluon FPSan tests (119 skipped, 1 expected failure),\n209 related tests and 120 ordinary lowering tests. Each compiler\nrevision passed its Gluon FPSan suite and the 209 related tests.\n\nEach compiler revision matched all 21 baseline FPSan output hashes for\nseeds 2026 and 731, and seed 177 with homomorphic casts. All 21 plain\noutput hashes and executable CUDA sections were identical on the\nbaseline and final builds. GPU validation here is limited to GB300.\n\n<details>\n<summary>Reproduce the benchmark</summary>\n\nUse the benchmark and attention tutorial from this checkout with each\ninstalled compiler. Set `TRITON_SRC` to the root of this checkout. Run\neach command in a separate process.\n\n```sh\nbench=\"$TRITON_SRC/python/test/microbenchmark/fpsan_performance.py\"\nTRITON_INSTRUMENTATION_MODE= python \"$bench\" --rep 25\nTRITON_INSTRUMENTATION_MODE=fpsan python \"$bench\" --rep 25\nTRITON_INSTRUMENTATION_MODE= python \"$bench\" --flush-l2 --rep 4\nTRITON_INSTRUMENTATION_MODE=fpsan python \"$bench\" --flush-l2 --rep 4\nTRITON_CACHE_DIR=\"$(mktemp -d)\" TRITON_INSTRUMENTATION_MODE=fpsan python \"$bench\" --compile-only\n```\n\nThese measurements used Release builds on one GB300 (driver 580.196.07,\nPTXAS 13.5.37). Replay uses the median of 30 CUDA graph samples across\nthree runs. The plain reference pools 60 samples. With `--flush-l2`,\n`do_bench_cudagraph_proton` clears L2 before each launch and excludes\nthe flush from kernel timing. Each entry is the median of three run\nmedians, with six pooled plain medians. Proton and event timing measure\ndifferent intervals. Compare the two builds within each mode.\n\nCold JIT is the median of three fresh-cache runs. The compiler listener\nincludes PTXAS and result storage after a separate specialization warms\nup the driver and LLVM.\n\nCompare hashes only within the same mode and seed. Repeat with `--seed\n731`, then `--seed 177` and `TRITON_FPSAN_HOMOMORPHIC_CASTS=1`. Use\n`--dump` with a destination directory to inspect the generated code.\n\n</details>"
+    },
+    {
+      "sha": "21ca5c70c32f05950ea8d5388c8afdd39a33434c",
+      "comment": "FPSan 栈的第 9 个补丁：在 TCGen5 MMA 的浮点插桩中，识别『初始化 TMEMStore → 可选 peeled MMA → 循环内 MMA 更新 → 最终 TMEMLoad』这一私有累加器模式，并将整型累加器沿循环携带（用每线程寄存器/布局而非模拟的 tensor memory 往返）。新增 shouldPromoteAccumulator 依据形状、位宽、peeled 条件与寄存器预算（≤ getContextualMaxNReg/2）判断是否提升；promoteMmaAccumulator 检查 alloc 无 token、单 CTA、A 在 shared、D 为 f32、pred 为 1、无 accDep 等前提，随后改写为 scf.for 迭代参数并在末尾转回 float。风险点：改写会替换/删除原 op 与 alloc，作者特意先在 walk 中收集 MMA 再统一处理以避免迭代中修改 IR；寄存器预算逻辑较复杂，若 shape/k 推导与实际 MMA 形状不符可能生成错误 layout。功能正确性由新增的 Gluon FPSan 测试（steps=0/1/3，block_k=16/64）覆盖，并断言 3 步循环不分配 FPSan scratch。",
+      "tags": [
+        "performance",
+        "bugfix",
+        "triton-instrument",
+        "fp-sanitizer",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更仅位于 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 与 python/test/gluon/test_fpsan.py，属于 NVIDIA TCGen5 MMA 的 FPSan 插桩路径，Ascend 不走 TritonGPU/NVIDIA 方言与 FPSan 插桩。",
+        "testing": "无影响。FPSan 测试为 Gluon/Blackwell 专有测试，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Keep private TCGen5 loop accumulators in registers (#13115)\n\nPart 9 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13114. Next is #13054.\n\nCarry an integer accumulator through the loop instead of round-tripping\nthrough emulated tensor memory. Require one initialization, an optional\npeeled MMA, one loop update and one final load. Limit the register\nfootprint and keep the scratch path for aliases, partial views, async\ndependencies and cross-CTA state.\n\nSeparate the register budget from the check for ordered, private uses.\nRely on the verified MMA shapes and RHS memory space. FPSan runs before\nTMEM allocation. Gluon can still produce a token, so an MMA with a live\ntoken is ineligible.\n\nGluon checks zero, one and three iterations at K=16 and K=64 against the\ninteger oracle. It also checks that the three-iteration loop needs no\nFPSan scratch allocation.\n\nCompared with #13114 on GB300, FPSan kernel time changed by **−6.7%**\nand cold JIT time by **+3.5%** across 21 kernels (geometric means, three\nrounds). `fp8_pipe` ran in 260.4 → 149.3 µs. `bf16_tall` ran in 638.9 →\n646.9 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 303 Gluon FPSan tests and 209 related tests passed (119\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "46acad1a1f1bc8eacd2225cd8e4ebd8e2280deb4",
+      "comment": "FPSan 栈第 8 部分：对私有 pipeline 共享内存 buffer（rank-3 NVMMAShared、f16/bf16、单 CTA、非 warp-specialize），当至少有 2 个 MMA 读者时，用同步 load + payload 编码 + local_store 替换 cp.async 拷贝，保持 stage slot、commit group 与 wait 的顺序（包括空 group）。修改 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 与 python/test/gluon/test_fpsan.py。属 FPSan/NVIDIA 专属优化。",
+      "tags": [
+        "performance",
+        "feature",
+        "low-risk",
+        "FPSan",
+        "NVIDIA"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。改动位于 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp，处理 NVIDIA pipeline buffer 与 cp.async，Ascend 不使用。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Encode staged MMA inputs before writing private pipeline buffers (#13114)\n\nPart 8 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13113. Next is #13115.\n\nReplace eligible copies into a private pipeline buffer with synchronous\nloads, payload encoding and shared stores. Keep each stage slot, commit\ngroup and wait in order, including empty groups that still count toward\nwaits for other operands. Preserve masked zero fill.\n\nRequire at least two MMA operand uses and a single CTA. A single reader\nkeeps `cp.async`, as do multi-CTA kernels. FPSan runs before memory\nallocation, so the rewrite does not inspect allocation offsets.\n\nThe Gluon tests check copy retention in TTGIR and compare outputs with\nthe integer oracle for one reader, two readers, and two CTAs with two\nreaders. Removing the reader-count guard fails only the single-reader\ncase. The pipeline tests also cover a masked final K block.\n\nThe reader count is a conservative heuristic. In a GB300 BF16 test with\n2,048 independent 64×32×32 tiles, keeping the asynchronous copy took\n20.2 µs versus 21.7 µs with synchronous encoding. At 64×64×32,\nsynchronous encoding was faster even with one reader (32.6 versus 37.2\nµs). With two readers it took 49.8 versus 56.9 µs.\n\nCompared with #13113 on GB300, FPSan kernel time changed by **−1.4%**\nand cold JIT time by **+4.0%** across 21 kernels (geometric means, three\nrounds). `bf16_pipe` ran in 1532.9 → 1303.0 µs. `fp16_pipe` ran in 629.7\n→ 551.1 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 297 Gluon FPSan tests and 209 related tests passed (119\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "aa4faace8e122a8cb7f876e0cc57ee7287ef7342",
+      "comment": "FPSan 栈第 7 部分：对不可变、单次使用的共享 MMA 操作数，在生产者端一次性编码 payload（embedSharedOperand）；对于 TMA descriptor load，在 wait 之后原地编码整块 tile（embedTmaOperand），条件是新 barrier 覆盖整个传输且所有读者都是可编码的 MMA。修改 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp、python/test/gluon/test_fpsan.py 与 test/TritonGPU/nvidia-fpsan.mlir。属 FPSan/NVIDIA 专属优化。",
+      "tags": [
+        "performance",
+        "feature",
+        "low-risk",
+        "FPSan",
+        "NVIDIA"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。改动位于 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 与 NVIDIA TMA/TCGen5 相关路径，Ascend 不使用 FPSan 或 TMA。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Encode private shared MMA operands once (#13113)\n\nPart 7 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13112. Next is #13114.\n\nMix an immutable shared operand before its single MMA consumer\nreplicates it. For a TMA descriptor load, encode the tile in place after\nthe wait only if a fresh barrier covers the whole transfer and all\nreaders are eligible MMAs.\n\nLeave ordinary floating-point readers, escaping descriptors, additional\nwriters and reused barriers alone.\n\nGluon checks descriptor reuse with and without an ordinary reader. MLIR\ncovers a wait that observes an earlier phase of a reused barrier.\n\nCompared with #13112 on GB300, FPSan kernel time changed by **−6.4%**\nand cold JIT time by **+1.0%** across 21 kernels (geometric means, three\nrounds). `bf16_tall` ran in 862.3 → 638.9 µs. `causal_attention` ran in\n339.5 → 281.0 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 287 Gluon FPSan tests and 209 related tests passed (118\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "e541d86110252f0a5eb5c30a0833a1894d2c66e3",
+      "comment": "FPSan 栈第 6 部分：对小输出 tile，在 K 维度上分别保持 low/cross/high 三个 i32 累加器，循环结束后一次性重建（利用移位对模 2^32 加法可分配）；对大寄存器 tile，每两个 K 组一起处理以控制寄存器压力；仅两个 K 组且 M 循环不复用 B 时保留单累加器路径。修改 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 与 test/TritonGPU/nvidia-fpsan.mlir。属 FPSan/NVIDIA 专属优化。",
+      "tags": [
+        "performance",
+        "feature",
+        "low-risk",
+        "FPSan",
+        "NVIDIA"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。改动位于 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp，FPSan 专用 lowering，Ascend 不消费。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Accumulate byte products across K before reconstruction (#13112)\n\nPart 6 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13111. Next is #13113.\n\nFor small output tiles, keep the low, cross and high terms in separate\ni32 accumulators across K. Shifts distribute over wrapping addition, so\nreconstruction can happen once after the loop. For larger register\ntiles, process two K groups together when possible to bound register\npressure.\n\nKeeping three sums live while encoding raw inputs can raise register\npressure. With only two K groups and no reuse of B across M tiles, keep\nthe single-accumulator path. #13113 relaxes this rule when both inputs\narrive already encoded.\n\nMLIR checks both the three-accumulator loop and the short K fallback.\nGluon compares the output with an integer oracle.\n\nCompared with #13111 on GB300, FPSan kernel time changed by **−2.3%**\nand cold JIT time by **−0.2%** across 21 kernels (geometric means, three\nrounds). `attention` ran in 387.8 → 320.7 µs.\n\nThe earlier FP16 pipeline slowdown was reproducible (629.6 → 692.4 µs).\nAfter the change, the FP16 pipeline and BF16 64×64 generate the same\nexecutable CUDA sections as #13111, with 157 and 168 registers per\nthread respectively.\n\nIn a separate comparison at the top of the stack, disabling both\ndiagonal accumulation and K=64 grouping slowed pipelined FP16 (550.7 →\n609.3 µs) and attention (280.3 → 338.8 µs). Keeping these optimizations\nreduced total FPSan time by 2.8% with graph replay and 2.3% with Proton\nflushing L2. Cold JIT changed by +1.3%.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 285 Gluon FPSan tests and 209 related tests passed (118\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "fad481b033432dfdf166639c9a286a4e4e51845b",
+      "comment": "FPSan 栈第 5 部分：新增 tti.dot_i16 op（TritonInstrument 方言），用于有符号 16-bit payload 的 dot：每个值拆成无符号低字节与有符号高字节，用 4 个 byte MMA 组合其乘积模 2^32，按 MMA fragment 逐个重建以限制活跃部分积数量。新增 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Instrumentation/FPSanDot.cpp，把 MMAv2 的 operand packing/emit 提取到 dotOpToLLVM/MMAv2.{h,cpp} 共享，并移除 DotOpToLLVM.cpp 里旧的 DotI8Op 转换。涉及 TritonInstrument op 定义/验证/降低，属 FPSan/NVIDIA 专属路径。",
+      "tags": [
+        "feature",
+        "performance",
+        "medium-risk",
+        "FPSan",
+        "NVIDIA",
+        "TritonInstrument"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。新增 tti.dot_i16 op 位于 include/triton/Dialect/TritonInstrument/IR/TritonInstrumentOps.td 与 lib/Dialect/TritonInstrument/，是 FPSan 专用方言，Ascend 不消费；lowering 在 third_party/nvidia/。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Reconstruct signed i16 dots one MMA fragment at a time (#13111)\n\nPart 5 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13110. Next is #13112.\n\nAdd `tti.dot_i16` for signed 16-bit payloads. Split each value into an\nunsigned low byte and a signed high byte. Use four byte MMAs and combine\ntheir products modulo 2³², finishing four output elements before moving\non. This limits the number of live partial products.\n\nKeep the two FPSan dot conversions in `Instrumentation/FPSanDot.cpp`.\nShare operand packing, fragment selection and NVVM MMA emission with the\nregular NVIDIA dot lowering.\n\nThe verifier and lowering tests check operand types, K=16 and K=32, byte\nsignedness, and wrapping accumulation.\n\nCompared with #13110 on GB300, FPSan kernel time changed by **+0.5%**\nand cold JIT time by **−7.2%** across 21 kernels (geometric means, three\nrounds). `bf16_k16` ran in 739.1 → 762.3 µs. `mxfp4` ran in 383.0 →\n395.1 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 285 Gluon FPSan tests and 209 related tests passed (118\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "30afaa1538ffba38b5673622bbb42d13cbc80010",
+      "comment": "FPSan 栈第 4 部分：支持单 CTA、非 scaled、K=16 的 dot 使用短 byte MMA（m16n8k16 的 s8/u8 变体）；一个字节输入 + i32 累加器时跳过碎片拆分直接走原生 IMMA；scaled 与多 CTA 保留既有 K 限制。修改 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp、third_party/nvidia/.../MMAv2.cpp 以及测试。属 FPSan/NVIDIA 专属优化。",
+      "tags": [
+        "performance",
+        "feature",
+        "low-risk",
+        "FPSan",
+        "NVIDIA"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。改动位于 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 与 third_party/nvidia/ 的 MMAv2 lowering，Ascend 不使用。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Use native byte dots and the short K=16 integer MMA (#13110)\n\nPart 4 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13109. Next is #13111.\n\nAllow a single-CTA unscaled K=16 dot to use the short byte MMA. Keep the\nusual operand layout, but pass only the first K register group to the\nshort instruction. For one-byte inputs with an i32 accumulator, skip the\ndecomposition into smaller fragments.\n\nThe scaled and multi-CTA cases keep their existing K restrictions.\n\nMLIR checks the true K extent. Gluon compares K=16 TCGen5 results\nagainst the integer reference.\n\nCompared with #13109 on GB300, FPSan kernel time changed by **−16.6%**\nand cold JIT time by **+1.4%** across 21 kernels (geometric means, three\nrounds). `bf16_k16` ran in 33668.3 → 739.1 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 285 Gluon FPSan tests and 209 related tests passed (118\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "ae47be2d518615da0d7859d5a722ffca76feea50",
+      "comment": "FPSan 栈第 3 部分：用 ttg.local_load 加载整个共享操作数，用新的 tti.experimental_local_load_tile 加载对齐子 tile（替换原 tti.experimental_local_gather）。新增 lowerLocalLoad 辅助函数供 MemoryOpToLLVM 与 InstrumentationToLLVM 复用；当 swizzled tile 原点会改变低位地址时限制向量化宽度。涉及 include/triton/Conversion/TritonGPUToLLVM/Utility.h、lib/Conversion/TritonGPUToLLVM/{MemoryOpToLLVM,Utility}.cpp、lib/Conversion/TritonInstrumentToLLVM、include/triton/Dialect/TritonInstrument/ 与 Ops.cpp。通用 lowering 文件但服务于 FPSan。",
+      "tags": [
+        "feature",
+        "refactor",
+        "medium-risk",
+        "FPSan",
+        "NVIDIA",
+        "TritonGPU-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。新增 lowerLocalLoad 在 include/triton/Conversion/TritonGPUToLLVM/Utility.h 与 lib/Conversion/TritonGPUToLLVM/Utility.cpp，属 GPU→LLVM lowering 框架，Ascend 不使用；tti.experimental_local_load_tile 是 TritonInstrument 方言 op，Ascend 不消费。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Load whole MMA operands and aligned subtiles from shared memory (#13109)\n\nPart 3 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13108. Next is #13110.\n\nUse `ttg.local_load` for a whole shared operand. Replace FPSan’s private\ngather with `tti.experimental_local_load_tile` when the loop selects a\nsmaller aligned tile. Both use the same shared load lowering.\n\nCTA selection already landed in #13093. This PR uses that implementation\nand limits vectorization when a swizzled tile origin changes low address\nbits.\n\nHandwritten IR that uses `tti.experimental_local_gather` needs updating.\nThe public `ttg.local_gather` is unchanged.\n\nMLIR covers whole and tiled loads, a nonlocal CTA and invalid tiles.\nGluon exercises transposed operand subviews.\n\nCompared with #13108 on GB300, FPSan kernel time changed by **−3.6%**\nand cold JIT time by **−6.2%** across 21 kernels (geometric means, three\nrounds). `fp8_pipe` ran in 311.8 → 258.9 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 281 Gluon FPSan tests and 209 related tests passed (118\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "39a30da2de026caf9844273e61f8016ed6c144de",
+      "comment": "FPSan 栈第 2 部分：NVIDIA 上每寄存器打包 4 字节或 2 个半字进行 payload 混合，打包前用 Freeze 冻结各 lane 避免 masked poison 污染邻居；FP32 用位级 lop3 选择 sign bit 以保留 NaN payload。新增 FpSanLoweringOptions（copySign、packNarrowPayloads），populateFpSanToLLVMPatterns 接受该选项。涉及 include/triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h、lib/Conversion/TritonInstrumentToLLVM/FpSanToLLVM.cpp、third_party/nvidia/.../TritonGPUToLLVM.cpp。属 FPSan/NVIDIA 专属优化，但改动了一个通用 lowering 头文件（PatternTritonGPUOpToLLVM.h）的接口。",
+      "tags": [
+        "performance",
+        "feature",
+        "medium-risk",
+        "FPSan",
+        "NVIDIA"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。populateFpSanToLLVMPatterns 与 FpSanLoweringOptions 仅供 FPSan instrumentation lowering，Ascend 不使用；PatternTritonGPUOpToLLVM.h 虽为通用头文件，但新增声明不影响 Ascend 已有的 TTIR→Linalg 流水线。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Pack narrow payloads and copy FP32 sign bits on NVIDIA (#13108)\n\nPart 2 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13107. Next is #13109.\n\nMix four bytes or two halfwords per register on NVIDIA. Freeze\nindividual lanes before packing so a masked poison value cannot\ncontaminate a live neighbor. Handle incomplete words with the scalar\npath.\n\nUse bitwise sign selection for FP32 to preserve NaN payloads. Other\ntargets keep the existing lowering.\n\nThe Gluon tests check every 8- and 16-bit input and sampled FP32 bit\npatterns against the scalar reference, including masked tails.\n\nCompared with #13107 on GB300, FPSan kernel time changed by **−13.7%**\nand cold JIT time by **−4.3%** across 21 kernels (geometric means, three\nrounds). `fp8` ran in 253.8 → 161.4 µs. `rmsnorm` ran in 33.6 → 25.0 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 277 Gluon FPSan tests and 209 related tests passed (118\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "a177cfe881145f6afc7614448b292a2e35d286f8",
+      "comment": "FPSan 栈第 1 部分：当单输入 reduction 的 combine 参数只被匹配的 embed 使用、结果来自匹配的 unembed 时，把 embed/unembed 移到 reduction 之外（PayloadReducePattern），让累加器在 payload 空间跨整个 reduction；观察浮点值的用法保留原边界。新增 EmbedBeforeBroadcast canonicalization 把 embed 放到 broadcast/splat 的紧凑侧。修改 lib/Dialect/TritonInstrument/IR/Ops.cpp、lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 与 test/TritonGPU/fpsan.mlir。属 FPSan 专属优化。",
+      "tags": [
+        "performance",
+        "feature",
+        "low-risk",
+        "FPSan",
+        "TritonInstrument"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。改动位于 lib/Dialect/TritonInstrument/（FPSan 方言与 pass），Ascend 不消费 TritonInstrument 方言。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Keep reductions in payload form and embed before broadcasts (#13107)\n\nPart 1 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nTargets `main`. Next is #13108.\n\nMove the embed and unembed outside a single-input reduction when the\ncombine arguments are used only by matching embeds and the result comes\nfrom a matching unembed. An observer of the floating value keeps the\noriginal boundary.\n\nEmbed before broadcasts and splats so repeated values are mixed once.\nFor block scales with one K group, broadcast the compact scale directly.\n\nThe MLIR tests cover a payload reduction, a comparison that must keep\nthe floating boundary, and an embed before a broadcast.\n\nCompared with the baseline `0595365920` on GB300, FPSan kernel time\nchanged by **−17.1%** and cold JIT time by **−18.9%** across 21 kernels\n(geometric means, three rounds). `softmax` ran in 51.3 → 32.1 µs.\n`mxfp8` ran in 769.9 → 488.5 µs.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed.\nOn GB300, 267 Gluon FPSan tests and 209 related tests passed (118\nskipped, 1 expected failure). All 21 FPSan output hashes matched the\nbaseline for three inputs, including homomorphic casts. See #13054 for\nthe benchmark and methodology."
+    },
+    {
+      "sha": "889e9dc969d6f4c781d26af7208f5678f780a510",
+      "comment": "ConSan 的正确性修复：shared linear layout 可同时用 CTA ID 与局部偏移选择同一维元素，旧实现把 layout 拆成 CTA 与 offset 两个子布局会失败（即使不需要描述符大小）。改为用 toLinearLayoutIgnoringPadding 取 layout，再以 block 子布局（必要时 pseudoinvert + resizeInDim）计算每个 CTA 的 distinct shard，进而得到每 CTA 逻辑字节数，排除 padding；把 getMemDescLength 重命名为 getSharedBytesPerCTA 并删除 MemEffectsOpInfo::Effects 中冗余 length 字段；在 ConcurrencySanitizer::initializeAllocation 中为 SharedLinearEncodingAttr 叶子构造扁平本地视图（reinterpret 为 {size*numCTAs} 的一维共享内存）以便 poison 复制存储；ConSanNVIDIA 中 TMA load 事务字节改为按 shapePerCTA 计算，async_store/CLCTryCancel 则用 getAsyncStoreBytesPerBarrier 减去每 barrier 的字节。风险：涉及 LinearLayout 新 API getImageSizeLog2（内联新增）、新 helper 的正确性；测试用 interleaved/padded 的 async_shared_store 双 CTA 场景覆盖。",
+      "tags": [
+        "bugfix",
+        "triton-instrument",
+        "con-san",
+        "linear-layout",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。改动集中于 lib/Dialect/TritonInstrument、lib/Dialect/TritonNvidiaGPU/Transforms/ConSanNVIDIA.cpp 以及 include/triton/Tools/LinearLayout.h 新增内联方法 getImageSizeLog2()，Ascend 不使用 ConSan/Instrument 插桩，也不使用 TritonGPU shared layout 的该路径；LinearLayout.h 为新增内联方法，不改变既有签名。",
+        "testing": "无影响。新增测试为 python/test/gluon/test_consan.py 的 Hopper+ 双 CTA 用例，Ascend 不参与。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[BUGFIX][ConSan] Count bytes per mbarrier for interleaved shared layouts (#13162)\n\nA shared linear layout can use both the CTA ID and the local offset\nto select elements along the same dimension. ConSan currently tries\nto split the layout into separate CTA and offset layouts, which can\nfail even when the operation never needs the descriptor's size.\n\nCompute the bytes each issuer contributes to each destination CTA's\nmbarrier from the store's layout. For example, two CTAs each store\n32 `i32` elements, sending 16 to each destination. Each issuer\ncontributes 64 bytes to each counter, so each counter expects\n128 bytes. Padding occupies storage without contributing to that count.\n\nDrop the unused length field from memory effects. When ConSan needs\na size per CTA, count the distinct shards the view reaches. Initialize\neach CTA's physical allocation through a flat local view so that\npoisoning also covers replicated storage."
+    },
+    {
+      "sha": "e0f8697f41768d8970b25a346f0abf78890d36a6",
+      "comment": "AMD buffer ops 的溢出修复：动态 trip count 下 i64 元素索引上界接近 INT64_MAX，旧代码 (elemBitSz * maxIdx + elemBitSz + 7)/8 会溢出，导致不安全偏移被窄化为 i32 并发出 buffer load/store。改为将最大索引与默认描述符可容纳的整元素数比较（kDefaultBufferSizeBytes / elemBytes），避免乘法溢出；把描述符字节上限 2^31-2 提取为 amdgpu::kDefaultBufferSizeBytes，在 BufferOpsEmitter 与 HIPBackend.is_within_2gb 中统一复用（语义从 ≤2^31-1 收紧到 ≤2^31-2），并在 triton_amd.cc 暴露 DEFAULT_BUFFER_SIZE_BYTES 给 Python。风险为边界语义收紧导致个别恰好 2^31-1 的 storage 不再走 buffer ops（属于有意修复）；测试覆盖动态字节拷贝保持 i64 偏移、越过描述符限制不转换、HIP specialization 在边界的行为。",
+      "tags": [
+        "bugfix",
+        "amd",
+        "buffer-ops",
+        "overflow",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更全部位于 third_party/amd/ 与 test/TritonGPU/amd/、python/test/unit/runtime 中的 AMD 特化路径，属于 AMD 专有后端，Ascend 不使用。",
+        "testing": "无影响。AMD buffer ops/ConvertToBufferOps 测试与 HIP specialization 测试与 Ascend 无关。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Prevent overflow when checking buffer offsets (#13174)\n\nA loop with a dynamic trip count can give an `i64` element index an\nupper bound near `INT64_MAX`. Multiplying that bound by the element\nwidth can overflow, causing the AMD compiler to narrow an unsafe offset\nto `i32` and emit a buffer load or store.\n\nCompare the largest possible index with the number of whole elements\nthat fit in the default buffer descriptor. Share the descriptor’s\nexisting byte limit (`2^31 - 2`) with HIP argument specialization so it\nalso rejects storage one byte beyond the limit.\n\n### Regression coverage\n\n- Check that a dynamic byte copy retains 64-bit offsets and that\nshifting a range one byte past the descriptor limit prevents conversion.\n- Check HIP specialization at the storage limit and for views backed by\nlarger allocations.\n\n### Validation\n\n`git diff --check` and Python syntax checks passed. The compiler and\nruntime tests were not run locally."
+    },
+    {
+      "sha": "0ed30f635c3b6144f90777475204133aeae2b98c",
+      "comment": "Gluon 注意力示例的并发正确性修复：4 CTA per cluster 时 qk_mma_barrier_count==2，K/V 跨两对 CTA 广播，每 CTA 的 q/kv empty barrier 会收到两对 pair 的 multicast tcgen05 commit，而 Channel.prime 以 arrive(count=2) 预置，若另一 pair 的 commit 先到预置，pending count 会降到 -1（PTX ISA 禁止）。修复按 review 建议移除 Channel.prime，改为 create_producer 直接返回 phase 从 1 开始的 BarrierCounter（empty barrier 初始 phase 为 0，首次等待 parity 1 立即返回，与 prime 等价），保持热循环指令不变（对比中间方案 phase^1 per wait 会多一条指令并影响 ptxas 调度）。同时把 test_op_consan 参数化扩展到 4ctas。属于示例/测试代码，无编译器语义变更。",
+      "tags": [
+        "bugfix",
+        "gluon",
+        "attention",
+        "example",
+        "nvidia",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。仅修改 python/examples/gluon/01-attention-forward.py，是 Gluon/NVIDIA Blackwell 注意力示例，Ascend 不使用 Gluon 及该示例。",
+        "testing": "无影响。test_op_consan 的 4ctas 参数化仍在 Gloun/NVIDIA 测试体系中。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Gluon][Examples] Replace Channel.prime with opposite-parity producer waits in attention (#12947)\n\n## Problem\n\n`python/examples/gluon/01-attention-forward.py` with 4 CTAs per cluster\n(`cga_layout=((1, 0), (2, 0))`) can die with\n`CUDA error: unspecified launch failure` if two CTAs of the cluster are\ndelayed by as little as 2 µs at kernel start.\n\n## Root cause\n\nWith 4 CTAs, `qk_mma_barrier_count == 2`. K/V are broadcast across the\ntwo CTA pairs, so the q/kv empty barriers of\nevery CTA receive the multicast `tcgen05` commits of **both** pairs.\nEach CTA primes these barriers with\n`arrive(count=2)`.\n\nThe only cluster-wide sync at kernel start is the compiler-inserted\n`fence.mbarrier_init.release.cluster` + cluster\nbarrier. Membar places it before the first prime, because the prime is\nthe first mbarrier access after init. Nothing\norders a CTA's primes before the **other** pair's first commit:\n\n- The lowest CTA of a multicast group issues the whole TMA load, so pair\n0/1 loads K into pair 2/3's shared memory too.\n- Pair 0/1 runs its MMA without waiting on anything from pair 2/3, then\ncommits `k_bar` to all four CTAs.\n\nIf that commit lands on `kv.empty[0]` of CTA 2/3 before their prime, the\nprime's `arrive(count=2)` finds only 1 pending\narrival. That drives the pending count below zero, which the PTX ISA\ndoes not allow.\n\n- **2 CTAs:** safe. The count is 1, and the pair's commit depends on\nboth CTAs' expects, which come after their own\n  primes.\n- **Other barriers:** the o/s0/s1 empty barriers are shared within a\npair and only see arrivals from that pair. The\n  c0/c1/epi/turnstile barriers are local to each CTA.\n\n## Fix\n\nPer review, remove `Channel.prime` instead of ordering it. Producers now\nstart their barrier counter on phase 1\n(`create_producer`), so their first wait on each empty barrier returns\nimmediately:\n\n```python\nreturn Producer(self, BarrierCounter(gl.to_tensor(0), gl.to_tensor(1), self.num_buffers))\n```\n\n- **Why it is equivalent:** empty barriers start in phase 0, so the\nfirst wait on parity 1 returns immediately, and every\n  later wait completes at the same point it did with the primes.\n- **Why on the counter and not per wait:** an intermediate revision\nwaited on `phase ^ 1` instead. The softmax partition\nacquires its turnstile and correction producers inside its inner loop,\nso that xor added an instruction to the hot\nloop and ptxas rescheduled it, costing 1–2% on 2-CTA fp8 causal. Folding\nthe flip into the counter's initial value\n  keeps the hot loops as on main (see Perf).\n- **Why it fixes the race:** the q/kv empty barriers now only ever\nreceive the real multicast commits, so no arrive can\nexceed the pending count. Nothing has to order anything before the other\npair's commits.\n- **No extra sync:** cluster-barrier and `fence.mbarrier_init` counts in\nthe PTX are identical to main for 1, 2 and 4\n  CTAs. The kernel-start count-2 prime arrives are gone.\n- **Tests:** `test_op_consan` now also covers the `4ctas` layout.\n- **Same idiom elsewhere:** the 04 and 06 examples already start\nproducers on the opposite phase.\n\nAn earlier revision of this PR added a cluster barrier after the primes\ninstead. It was dropped per review, and it cost\n0.8–2.3% on 4-CTA causal.\n\n## Reproducer\n\nThis uses the reporter's `repro.py` from #12915 (sha256\n`dc5a1c82…5df485`). It hooks `CUDABackend.make_cubin` and\ninserts a `%globaltimer` busy-wait in cluster ranks 2 and 3. It is not\nchecked in, because it reads `%cluster_ctarank`,\nwhich AGENTS.md does not allow in regression tests.\n\nThe original hook anchors on the first prime arrive, which this PR\nremoves. The adapted hook changes 3 lines and leaves\nthe delay code unchanged:\n\n- **New anchor:** the compiler's init rendezvous\n(`barrier.cluster.arrive.relaxed.aligned` followed by\n  `barrier.cluster.wait.aligned`).\n- **Placement:** the delay goes right after it, which is where the\nprimes used to start.\n- **Sanity check:** on main the adapted hook fails exactly like the\noriginal.\n\n## Validation (NVIDIA B200)\n\n**Environment:**\n\n- NVIDIA B200 (sm_100), driver 620.70.06\n- CUDA 13.3 (nvcc V13.3.73), torch 2.14.1+cu130, Python 3.12, Ubuntu\n24.04.4\n- Triton c632609\n- Run settings: `TRITON_ALWAYS_COMPILE=1`, a fresh `TRITON_CACHE_DIR`,\n`CUDA_LAUNCH_BLOCKING=1`; every repro case runs in\n  its own process.\n\n| # | Case | main (c632609) | this PR |\n|---|------|------|-----|\n| 1 | repro, no delay, 300 launches | pass | pass |\n| 2 | repro, 1 µs, 300 launches | pass | pass |\n| 3 | repro, 2 µs / 10 µs, 300 launches | unspecified launch failure /\nunspecified launch failure | pass / pass |\n| 4 | repro, 100 µs (300 launches) / 2 s (3 launches) | unspecified\nlaunch failure / unspecified launch failure | pass / pass |\n| 5 | `test_op` (1cta, 2ctas, 4ctas) | 288 passed | 288 passed |\n| 6 | `test_op_consan` (incl. new 4ctas) | 6 passed | 6 passed |\n| 7 | `python/test/gluon/test_consan.py` | 535 passed, 129 skipped | not\nrerun (does not import the example) |\n\n- **Final revision:** rows 1–6 were rerun on the final revision (phase-1\ncounter, 83f5628) with these results.\n- **Repro columns:** rows 1–4 use the adapted hook for both columns. The\noriginal hook gave the same main results.\n- **ConSan:** it does not detect this race. `test_op_consan[4ctas-*]`\npasses on main. The new parametrization adds\ncoverage of the 4-CTA kernel, but it is not a regression test for\n#12915.\n\nPerf of this change, fixing a 4-CTA mbarrier race in Triton's Gluon\nattention kernel (B200, main vs this PR in the same\ncontainer, Z=4 H=32 D=128, N_CTX 4K/8K/16K): 16 rounds per config,\nalternating which variant runs first, reported as the\nmedian per-round paired delta (positive = this PR slower).\n\n| Config | This PR (phase-1 counter) | Intermediate (`phase ^ 1` per\nwait) | Earlier revision (cluster barrier) |\n|---|---|---|---|\n| 4 CTAs, non-causal | −0.03% … +0.11% | −0.23% … +0.69% | −0.1% …\n+0.25% |\n| 4 CTAs, causal | −0.24% … +0.51% | −0.98% … +0.68% | +0.8% … +2.3% |\n| 2 CTAs, all shapes except fp8 causal | −0.01% … +0.49% (noise) | −0.1%\n… +0.25% (noise) | identical binary |\n| 2 CTAs, fp8 causal | +0.12% … +0.36% | +0.95% … +2.1% | identical\nbinary |\n\n- **Result:** every config is within the ~±0.7% noise floor measured\nearlier with an identical 2-CTA binary.\n- **SASS** (2-CTA fp8 causal, N_CTX=8192):\n\n  | Variant | TFLOPS | Hot softmax loops vs main |\n  |---|---|---|\n  | main | 1245.9 | — |\n| `phase ^ 1` per wait | 1215.6 | +1 instruction, 2–3% identical\nencodings |\n| phase-1 counter (this PR) | 1246.9 | same size, 96–97% identical\nencodings |\n\n  All three use 128 registers and have no spills.\n- **Layout sensitivity:** the cluster-barrier revision left these hot\nloops byte-identical to main, only at different\naddresses, and still ran 3.5% slower. So this kernel is also sensitive\nto code placement, which accounts for the\n  remaining run-to-run noise.\n\nThanks to @xxw-keju for the diagnosis, the reproducer and the original\nfix proposal, and to @lezcano for suggesting the\nparity-based approach.\n\nFixes #12915\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n- [x] This PR does not need a test because the race only shows up with a\ntiming skew between CTAs. Exposing it\ndeterministically needs a per-CTA-rank delay (the external repro above),\nwhich AGENTS.md does not allow in\nchecked-in tests. ConSan does not detect it either. `test_op_consan` is\nextended to the `4ctas` layout for coverage\n    of the 4-CTA kernel.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)"
+    },
+    {
+      "sha": "07a76084fb6e672015a07ef1023f7c60bf7ac2db",
+      "comment": "Membar 分析改进：一次强 cluster barrier 已经排序了对 peer CTA 共享内存的 load 与直接 arrival，但旧实现只根据『是否存在任何 wait』就跟踪后续 wait，导致 kernel 返回前插入多余 cluster barrier。修复在 SMemAccess 新增 Completion 枚举（Synchronous / MBarrier / OtherAsync），由 getCompletion 按 op 类型判定（异步 MMAv5/tcgen05 commit/TMEM copy/AsyncCopyMbarrierArrive → MBarrier；async WarpGroupDot、GlobalToLocalCopy、AsyncStore、opaque call → OtherAsync；其余同步）；discoverReuseDemands 只在非 Synchronous 时跟踪 wait；同时把 cluster 模式的线程效果移入 describeClusterEffects 并覆盖 WaitBarrierOp/MemWaitOpInterface/WarpGroupDotWaitOp 以确保 overwrite tcgen05 输入时省略 CTA barrier。风险为 completion 分类遗漏导致漏插 barrier（同时新增 lit 测试覆盖 peer load 和 overwrite MMA/TMEM copy 输入两种场景），并保留对计数器与不同 allocation 复用同字节的检查。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "membar",
+        "analysis",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。lib/Analysis/Membar 与 include/triton/Analysis/Membar/SmemModel.h 虽在上游共享分析目录中，但该变更使用 TritonNvidiaGPU 方言 op（MMAv5OpInterface、TCGen5CommitOp、WarpGroupDotOp 等）并在 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Membar.cpp 中消费；Ascend 的 Membar 分析服务于自有 lowering，不消费该 NVIDIA 专有 completion 分类。",
+        "testing": "无影响。test/TritonNvidiaGPU/membar*.mlir 与 test/TritonNvidiaGPU/membar-cluster.mlir 为 NVIDIA 专有 lit 测试。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Membar] Avoid a second cluster barrier after a synchronous peer access (#13171)\n\nA strong cluster barrier orders a load from a peer CTA's shared\nmemory. Membar currently treats a later mbarrier wait as a possible\ncompletion point for that load and can insert another cluster barrier\nbefore the kernel returns.\n\n```diff\n %result = ttg.local_load %tile\n ttng.arrive_barrier %bar, 1 {fromCTA = 0 : i32}\n ttng.cluster_barrier\n ttng.wait_barrier %bar, %phase\n ttng.inval_barrier %bar\n-ttng.cluster_barrier\n tt.return %result\n```\n\nThe first cluster barrier already orders the load and the direct\narrival. Track later waits only for accesses that can still be\noutstanding, including asynchronous work hidden in inline assembly\nor extern calls.\n\nRecord how each shared-memory access completes in `SMemAccess`.\nFor operations that signal an mbarrier, the program must wait before\nreusing the payload. This also lets Membar omit a CTA barrier when\na store overwrites an input after waiting for a `tcgen05` MMA or\nTMEM copy to finish reading it. Keep the barrier checks for the\ncounter itself and for distinct allocations that reuse the same bytes."
+    },
+    {
+      "sha": "8cbe96bc0688459e3727a8f8e47f7d6e597b3bc6",
+      "comment": "AMD partitioned TDM 多指令跨 CTA 修复：旧 lowering 在为单个 slice 重建 partitioned layout 时把每 CTA 的 shape 当作全局 shape，导致 CTA 切分被应用两次，触发 invertAndCompose 断言/崩溃。修复在 TDM linear layout 中引入 'instr' 输入维（位于 warp 与 block 之间，instrsPerCTA 对 CTA tile 平铺），getTDMLinearLayout 增加 instrsPerCTA 参数；fillTDMDescriptor/emitTDMIntrinsic 增加 instrsPerCTA 与 instrIdx，按指令索引在该 layout 及其与整块 layout 的复合上求值，消除了 per-slice encoding 与手工 global/LDS 步进，单/多指令路径统一；删除 computePerPartitionSliceStride。风险为新 layout 语义的正确性（由 LinearLayoutConversionsTest 新增两个 lit 单测及 tritongpu_tdm_to_llvm + gluon CDNA5 运行时测试覆盖）。",
+      "tags": [
+        "bugfix",
+        "amd",
+        "tdm",
+        "linear-layout",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 third_party/amd/、lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp 中的 getTDMLinearLayout（TDM 为 AMD 专有）与相关测试，Ascend 不使用 TDM/PartitionedSharedEncoding lowering。",
+        "testing": "无影响。test/Conversion/amd、unittest 中 LinearLayoutConversionsTest 的 TDM 用例、third_party/amd/python/test 均为 AMD 测试。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Fix multi-instruction partitioned TDM copies across CTAs (#12938)\n\nWhen a `PartitionedSharedEncoding` copy needs more than one TDM\ninstruction, the lowering rebuilt a partitioned layout for one slice\nfrom the per-CTA shape. The layout conversion treats that shape as the\nglobal shape, so the CTA split was applied twice. Copies whose tile is\nsplit across CTAs hit the `invertAndCompose` assertion; in builds\nwithout assertions, the compiler crashes.\n\nThe TDM linear layout now has an `instr` input dimension between the\n`warp` and `CTA` bits. For each instruction, the lowering evaluates this\nlayout, and its composition with the layout of the whole allocation, at\nthat instruction's index. This removes the per-slice encoding and the\nmanual global and LDS advances, so single- and multi-instruction copies\nshare one path."
+    },
+    {
+      "sha": "fd19840962c84ac71932e15bca444ede24ebf364",
+      "comment": "修复 HoistTMEMAlloc::hoistInvariantInputs 的 bug（issue #13154）：旧逻辑在判断候选 def op 纯且单操作数时，未检查其 region 内是否消费了循环内定义的值，导致如 scf.if 这类 region 含 loop-variant 捕获值的 op 被错误地整体提升出循环，造成语义错误。修复引入 mlir/Transforms/RegionUtils.h 的 visitUsedValuesDefinedAbove，检查 region 使用的外部值是否满足 forOp.isDefinedOutsideOfLoop，不满足则停止提升链。风险较低（保守拒绝提升），测试补充了 region 捕获在循环内 vs 循环外、嵌套 region 的四种 lit 场景。",
+      "tags": [
+        "bugfix",
+        "tritongpu",
+        "tmem",
+        "hoist",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 lib/Dialect/TritonGPU/Transforms/HoistTMEMAlloc.cpp，是 TTGIR/TMEM 分配提升 pass，属于 NVIDIA TCGen5/TMEM 路径；Ascend 跳过 TritonGPU 布局阶段，不使用该 pass。",
+        "testing": "无影响。test/TritonGPU/hoist-tmem-alloc.mlir 为 TritonGPU 专有 lit 测试。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[TritonGPU] Recursively traverse operand regions in hoistInvariantInputs (#13165)\n\n## TL; DR\nFixed a bug in `HoistTMEMAlloc.cpp:hoistInvariantInputs` where\noperations with regions were incorrectly treated as pure loop-invariant\noperations and hoisted out of the loop.\n\nThis resolves https://github.com/triton-lang/triton/issues/13154\n\n## Details\n\nBefore this fix, when encountering the IR below: \n```llvm\n    %0 = arith.cmpi ne, %flag, %c0_i32 : i32 loc(#loc14)\n    %sb = tt.splat %SB : !tt.ptr<i8> -> tensor<128x1x!tt.ptr<i8>, #blocked2> loc(#loc41)\n    %sb_33 = tt.addptr %sb, %sa : tensor<128x1x!tt.ptr<i8>, #blocked2>, tensor<128x1xi32, #blocked2> loc(#loc41)\n    %sb_34 = tt.broadcast %sb_33 : tensor<128x1x!tt.ptr<i8>, #blocked2> -> tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc41)\n    %sb_35 = tt.addptr %sb_34, %sa_31 : tensor<128x4x!tt.ptr<i8>, #blocked2>, tensor<128x4xi32, #blocked2> loc(#loc41)\n    %acc_36 = scf.for %_ = %c0_i32 to %c2_i32 step %c1_i32 iter_args(%acc_38 = %cst_3) -> (tensor<128x128xf32, #linear>)  : i32 {\n      %a_39 = tt.load %a_16 : tensor<128x64x!tt.ptr<i8>, #blocked> loc(#loc43)\n      %a_40 = ttg.local_alloc %a_39 : (tensor<128x64xi8, #blocked>) -> !ttg.memdesc<128x64xi8, #shared, #smem> loc(#loc43)\n      %b_41 = tt.load %b_25 : tensor<64x128x!tt.ptr<i8>, #blocked1> loc(#loc44)\n      %b_42 = ttg.local_alloc %b_41 : (tensor<64x128xi8, #blocked1>) -> !ttg.memdesc<64x128xi8, #shared1, #smem> loc(#loc44)\n      %sa_43 = tt.load %sa_32 : tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc49)\n      %11 = scf.if %0 -> (tensor<128x4xi8, #linear1>) {\n        %sa_53 = arith.trunci %a_7 : tensor<128x1xi32, #linear1> to tensor<128x1xi8, #linear1> loc(#loc46)\n        %sa_54 = tt.broadcast %sa_53 : tensor<128x1xi8, #linear1> -> tensor<128x4xi8, #linear1> loc(#loc50)\n        scf.yield %sa_54 : tensor<128x4xi8, #linear1> loc(#loc50)\n      } else {\n        %acc_53 = ttg.convert_layout %sa_43 : tensor<128x4xi8, #blocked2> -> tensor<128x4xi8, #linear1> loc(#loc31)\n        scf.yield %acc_53 : tensor<128x4xi8, #linear1> loc(#loc14)\n      } loc(#loc14)\n      %sb_44 = tt.load %sb_35 : tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc48)\n      %acc_45, %acc_46 = ttng.tmem_alloc : () -> (!ttg.memdesc<128x128xf32, #tmem, #ttng.tensor_memory, mutable>, !ttg.async.token) loc(#loc31)\n      %acc_47 = ttng.tmem_alloc %11 : (tensor<128x4xi8, #linear1>) -> !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory> loc(#loc31)\n      %acc_48 = ttg.convert_layout %sb_44 : tensor<128x4xi8, #blocked2> -> tensor<128x4xi8, #linear1> loc(#loc31)\n      %acc_49 = ttng.tmem_alloc %acc_48 : (tensor<128x4xi8, #linear1>) -> !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory> loc(#loc31)\n      %acc_50 = ttng.tc_gen5_mma_scaled %a_40, %b_42, %acc_45[%acc_46], %acc_47, %acc_49, %acc, %true lhs = e2m1 rhs = e2m1 : !ttg.memdesc<128x64xi8, #shared, #smem>, !ttg.memdesc<64x128xi8, #shared1, #smem>, !ttg.memdesc<128x128xf32, #tmem, #ttng.tensor_memory, mutable>, !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory>, !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory> loc(#loc31)\n      %acc_51, %acc_52 = ttng.tmem_load %acc_45[%acc_50] : !ttg.memdesc<128x128xf32, #tmem, #ttng.tensor_memory, mutable> -> tensor<128x128xf32, #linear> loc(#loc31)\n      scf.yield %acc_51 : tensor<128x128xf32, #linear> loc(#loc3)\n    } loc(#loc42)\n```\n\n`%11` is defined by a `scf.if`, and its operand `%10` is defined outside\nthe loop. Since all operations in the region are pure, `%11` is also\nconsidered a pure operation. According to the current logic in\n`HoistTMEMAlloc.cpp:hoistInvariantInputs`, the `%11` will be hoisted out\nof the loop.\n\nHowever, the region contains values defined in the loop (i.e.\nloop-variant). This means that `%11` should not be hoisted out of the\nloop. Therefore, this patch simply adds a check for each region on\nwhether each region contains loop-variant values\n\n---\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n- [x] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)"
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}
