@@ -1,0 +1,190 @@
+{
+  "date": "2026-12-11",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-12T17:01:07.528564+08:00",
+  "daily_summary": "当日变更集中在 NVIDIA GPU 后端的正确性与代码简化上：共享内存存储引入 relaxed（monotonic）语义以正确处理冗余写入者（#13201），MMAv2 系列重构（#13206/#13205/#13204/#13202）把寄存器计数/结果类型/操作数打包从硬编码推导改为按指令形状与累加器寄存器推导，并抽出 FPSan 模拟辅助头文件；同时新增 tl.fma 定向舍入模式 API（#12561，涉及前端语义、NVIDIA/AMD lowering、interpreter 与 C++ 绑定）；另有 reorder-broadcast pass 修复 axis hint 传播（#13212）与 LLVM codegen 错误上报 Python（#12895）。整体方向是修 bug、去重简化与扩充语言 API。",
+  "ascend_impact_summary": "当日变更对 triton-ascend 影响很小。多数变更位于 NVIDIA/AMD 专有路径（third_party/nvidia、third_party/amd、TritonGPUToLLVM 的 GPU lowering、NVVM/AMDGPU 相关），Ascend 不消费，均判定为不影响。可能影响的是 tl.fma 的 API 变更（python/triton/language/math.py 为 core.py 类前端 API、create_fma 绑定签名变化）——Ascend 复用上游前端语义，若其 kernel 使用 tl.math.fma 或依赖 create_fma 绑定，需要同步；reorder-broadcast 修改 lib/Dialect/Triton/ 属必然影响路径，Ascend 消费 ttir，需关注 axis hint 传播行为变化。其余均无影响。",
+  "commits": [
+    {
+      "sha": "aad05e2caeaf003c6f016a047bcec0476d718a21",
+      "comment": "为可冗余写入的共享内存存储引入 relaxed（monotonic）语义。通过 mayHaveRedundantWriters 在 LinearLayout 上判断某次 store 是否可能有多个线程写同一物理地址（考虑 predicate 固定的 lane 位），若冗余则 NVIDIA 在 sm70+ 使用 scoped relaxed store（<=64 位用 LLVM monotonic store，128 位用内联 PTX 保留 per-element 原子性），否则保持普通 st.shared；TargetInfoBase::storeDShared/storeShared 新增 mayBeRedundant 参数，AMD 实现忽略该参数。改动集中在内核 lowering 的 TargetInfo 抽象与 NV/AMD 实现、ConvertLayout/Reduce/Scan/Gather/Histogram/Memory 等 lowering 的调用点，并配套 Gluon/PTX FileCheck 测试。风险中等：改变了共享内存写的内存序语义（依赖后续 barrier 保证可见性），需正确判定冗余性，误判可能导致竞态或性能回退；TargetInfoBase 虚函数签名变更要求所有 TargetInfo 实现同步（AMD 已改）。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "medium-risk",
+        "backend-lowering",
+        "nvidia"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更集中在 include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h 与 lib/Conversion/TritonGPUToLLVM/ 的 GPU→LLVM lowering，以及 third_party/nvidia 与 third_party/amd。按架构上下文，Ascend 不使用 TritonGPUToLLVM 路径（由 bishengir 完成最终 codegen），TargetInfoBase 不在 Ascend 的接口面中。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Use relaxed shared stores for potentially redundant writers (#13201)\n\nReplicated layouts can make multiple threads write the same shared\naddress. On SM70 and newer, use scoped relaxed stores for those writes\nand keep `st.shared` when each address has a single writer. There is no\nconfiguration flag.\n\n### Choosing the store\n\nFor each transfer, including packed tuples in reductions and scans, the\nlayout check includes the destination CTA and shared offset. After\naccounting for the store predicate, each lane, warp and block bit must\nadd an independent dimension to the set of addresses reachable by one\nthread. This allows repeated addresses within a thread and separate\ncopies in different CTAs. A runtime scatter index can vary freely, so a\nscatter stays weak when the other coordinates keep the writers disjoint.\n\nUnconditional relaxed stores through 64 bits use LLVM monotonic stores.\nAt 128 bits, inline PTX preserves a single vector store with per-element\nsemantics and avoids LLVM's 128-bit exchange. Predicated stores retain\ntheir predicate. Local stores use CTA scope and remote stores use\ncluster scope.\n\nThis changes ordinary shared stores handled by `storeDShared`. Barriers,\nloads, matrix stores, async operations and warp-specialization state\nwrites outside that helper are unchanged. Relaxed ordering does not\nselect a winner for conflicting scatter values.\n\n### Validation\n\nOn GB300, 135 targeted Gluon tests passed, including unique and\nreplicated scan writers, both scatter axes, and local and remote stores\nthrough 128 bits. `make test-lit` passed 311 tests with two unsupported.\nPre-commit passed.\n\n### Performance\n\nAcross 38 GB300 configurations, all outputs matched the weak-store\nbaseline exactly. All 38 had byte-identical cubin `.text` sections and\nunchanged register, spill and shared-memory counts. Five configurations\nemitted relaxed 32-bit stores. The measurements do not cover the\nperformance of redundant wide stores.\n\nMedian paired latency changes ranged from −0.41% to +0.11% (geometric\nmean −0.02%). In the same run, relaxing every store slowed 8-bit gather\nby 18.3%. With selective lowering, gather retained the baseline's packed\n`STS.64` and its latency changed by +0.01%.\n\nThe comparison used LLVM `18f9e623` and `ptxas` 13.5.79. We reassembled\nthe weak and all-relaxed PTX saved from `ef2b72c`, verified the machine\ncode against the original cubins, and included a second copy of the weak\nPTX as a timing control. Each CUDA graph ran 64 launches over warm\nbuffers, with 20 paired rounds in randomized then reversed order."
+    },
+    {
+      "sha": "dee8e92648d6896896f194a62986782e089c218d",
+      "comment": "修复 triton-reorder-broadcast pass 中 axis hint（tt.contiguity/tt.divisibility/tt.constancy）传播错误：原实现把外层的 hint 原样拷到内层 elementwise op 上，可能给标量挂上 tensor hint 或夸大某个已被折叠到 extent 1 的维度的常量性。改为用 mlir::clone 复制 elementwise op 并移除这些 discardable attrs，再把 hint 设置到最终的 splat/broadcast 上；同时改用 clone 保留比较谓词等属性。新增 reorder-broadcast.mlir 回归测试，并在 CMakeLists 链接 MLIRDialectUtils（filterDiscardableAttrs 所在）。风险低：仅修正属性归属，改善下游依赖 AxisInfo 的优化正确性。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "triton-ir"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "影响 lib/Dialect/Triton/Transforms（属必然影响路径 lib/Dialect/Triton/）。Ascend 后端以 ttir 为 lowering 输入并复用上游 make_ttir 阶段的 reorder-broadcast pass，axis hint 归属修正会改变 Ascend 消费的 ttir 形态（hint 从内层 elementwise 移到外层 splat/broadcast），进而可能影响 Ascend 自有分析（PtrAnalysis、内存合并等）依赖的 hint 语义。此更正预期是行为改善，但需确认 Ascend 消费 tt.constancy/contiguity 的 pass 与新归属一致。",
+        "testing": "影响 Ascend 对 ttir hint 语义的依赖；若 Ascend 有依赖 axis hint 的 Analysis/Conversion 单测（如 memory coalescing、PtrAnalysis 相关），可能因 hint 位置变化需要调整期望。",
+        "needs_test_update": false,
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Analysis",
+          "third_party/ascend/unittest/Conversion"
+        ]
+      },
+      "message": "[TRITON] Preserve axis hints on reordered splats and broadcasts (#13212)\n\n`triton-reorder-broadcast` moves elementwise operations before a splat\nor broadcast. Copying axis hints onto the inner operation can attach a\ntensor hint to a scalar or overstate constancy along a dimension that\nnow has extent one. For example, a `4x8` comparison with `tt.constancy =\n[1, 8]` can become a `4x1` comparison carrying the same hint.\n\nKeep `tt.contiguity`, `tt.divisibility`, and `tt.constancy` on the final\nsplat or broadcast, which produces the original logical tensor. Use\n`mlir::clone` to preserve the elementwise operation’s properties,\nincluding comparison predicates.\n\nThe regression in `test/Triton/reorder-broadcast.mlir` checks both\nrewrites, including the predicate and the operation that carries the\nhint.",
+      "architecture_impact": {
+        "affects_architecture": true,
+        "affected_interfaces": [
+          "lib/Dialect/Triton/"
+        ],
+        "recommend_refresh": true
+      },
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "819b798cbdeb8761dae21624b71caf9592577d06",
+      "comment": "在 python/src/llvm.cc 的 LLVM IR → PTX/obj 翻译路径安装 LLVM DiagnosticHandler，捕获 DS_Error 级别诊断（警告与 remark 仍输出到 stderr），在把 PTX 交给 ptxas 前若存在错误则抛出带 'Error(s) encountered during llvm codegen:' 前缀的 RuntimeError；并为 addPassesToEmitFile 失败增加显式异常。旨在修复此前 LLVM 报错但仍返 PTX 导致 kernel 静默错误的问题。新增 test_compile_only.py 回归用例（无效内联汇编约束）。风险低：仅将静默失败变为显式异常，错误信息含原始诊断。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "python-bindings",
+        "nvidia"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 python/src/llvm.cc（LLVM 工具绑定）与 CUDA 编译测试，属 NVIDIA/LLVM 路径；Ascend 由 bishengir 完成最终 codegen，不走该 translateLLVMIRToASM 路径。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Propagate LLVM codegen errors to Python (#12895)\n\nLLVM can emit an error diagnostic and still return PTX. In #12741, the\nSM80 and SM89 backends dropped an unsupported conversion and Triton\nlaunched a kernel that stored an undefined register.\n\nCapture LLVM error diagnostics during assembly emission and raise\n`RuntimeError` with the original messages before passing PTX to ptxas.\nWarnings and enabled remarks continue to go to stderr.\n\nThe exception starts with `Error encountered during llvm codegen:` for\none diagnostic and `Errors encountered during llvm codegen:` for\nmultiple diagnostics. The regression checks both headings, verifies that\nboth invalid register constraints appear in the same exception, and\ncompiles the kernel with valid constraints.\n\n**Validation**\n\nThree CUDA compile-only tests passed with the updated implementation,\nincluding the single- and multiple-error regression. The raw\n`llvm.fptrunc.round.bf16.f64` case from #12741 raised with the backend\ndiagnostic on SM80 and SM89 and emitted `cvt.rz.bf16.f64` on SM90.\nCommit hooks passed.\n\nRelated to #12083."
+    },
+    {
+      "sha": "cc14cdcd3112843b9ca6be97d7d6dd5377c749c0",
+      "comment": "NFC：MMAv2 操作数寄存器计数从硬编码的 NumRegisters{2,1,2}/{1,1,1} 改为按选中指令形状与元素位宽推导（instrM、instrK、elemsPerRegister），并去掉 convertMMAWithType 的 mmaType 参数，operandTy 改由元素类型推导。属代码简化/重构，不改变生成指令。风险低（纯 NVIDIA MMAv2 lowering）。",
+      "tags": [
+        "refactor",
+        "low-risk",
+        "nvidia",
+        "backend-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。仅修改 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp，Ascend 不使用该路径。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NFC][NVIDIA] Derive MMAv2 register counts from the instruction shape (#13206)\n\nCode simplification: Derive MMAv2 operand register counts from the\nselected instruction shape and element width."
+    },
+    {
+      "sha": "6757ddb04c1efc95d24f7b1895e146321c9724fa",
+      "comment": "为 tl.fma 增加定向舍入模式参数（rn/rz/rd/ru，默认 rn）。前端 math.py 做参数校验并限定定向舍入仅支持 fp32/fp64；create_fma 绑定扩展 roundingMode 参数并在 math::FmaOp 上写 arith rounding 属性；NVIDIA 用 NVVM::FmaOp 把舍入模式带入 PTX（fma.rz/rm/rp）；AMD 通过 MODE 寄存器 FP_ROUND + constrained FMA intrinsic 实现（CDNA3/4/5）；interpreter 通过 C++ std::fma 的 fenv 舍入控制实现，新增 fma_fp32/fp64 的 rounding 参数。新增 fma_rounding*.mlir、test_core.py 用例。风险中等：前端 API 与绑定签名变更（create_fma 增加参数、默认值保留），各后端 lowering 新增分支，broad 影响面为语言 API 层，但默认行为不变。",
+      "tags": [
+        "feature",
+        "medium-risk",
+        "language-frontend",
+        "backend-lowering",
+        "nvidia",
+        "amd"
+      ],
+      "ascend_impact": {
+        "ascend_affected": true,
+        "functionality": "影响 python/triton/language/math.py（前端 API，属可能影响路径）与 python/src/ir.cc 的 create_fma 绑定签名。Ascend 复用上游语言前端与 TritonSemantic；math.fma 现带 rounding_mode 参数（默认 rn，向后兼容）。若 Ascend kernel 使用 tl.math.fma，rn 路径生成的仍是原 math::FmaOp，但 create_fma 的 Python 绑定签名新增了 roundingMode 参数（有默认值）。基线快照中 BaseBackend.get_codegen_implementation 与 Ascend 对 semantics 的 monkey-patch 未涉及 fma，故功能上兼容；若 Ascend 有自己的 fma lowering/语义覆盖，需支持新参数。另外 interpreter.cc 的 fma_fp32/fma_fp64 新增 rounding 参数，Ascend 若使用上游 interpreter 需同步调用方式。",
+        "testing": "若 Ascend 的 pytest_ut 覆盖 tl.math.fma 或 interpreter 行为，需新增定向舍入用例或确认默认路径未变。",
+        "needs_test_update": false,
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut",
+          "python/triton/runtime/interpreter.py"
+        ]
+      },
+      "message": "[API] Add rounding_mode to tl.fma (#12561)\n\nThis PR adds directed rounding to `tl.fma`. Since `fma` is explicitly\nsupported in the language for precise numerics control, this unifies the\nAPI so users get exact rounding control without going through libdevice.\n\nThis updates `tl.fma(x, y, z, rounding_mode=...)` with `\"rn\"` (default,\nunchanged), `\"rz\"`, `\"rd\"`, `\"ru\"`. Supported data types modes are\n`fp32`/`fp64`.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": true,
+        "affected_interfaces": [
+          "python/triton/language/math.py::fma",
+          "python/src/ir.cc::TritonOpBuilder.create_fma",
+          "python/triton/runtime/interpreter.py::InterpreterBuilder.create_fma",
+          "python/src/interpreter.cc::fma_array (fma_fp32/fma_fp64 bindings)",
+          "math::FmaOp roundingmode attribute (consumed by third_party/ascend/lib TTIR->Linalg/HIVM lowering)"
+        ],
+        "adaptation_effort": "medium",
+        "adaptation_guide": "This commit adds an optional rounding_mode arg to the platform-independent frontend tl.fma (math.py::fma now calls builder.create_fma(..., rounding_mode)), and makes math::FmaOp carry an arith::RoundingModeAttr when rounding != 'rn'. The GPU lowering changes (lib/Conversion/TritonGPUToLLVM, third_party/{nvidia,amd}/.../ElementwiseOpToLLVM.cpp) are not used by Ascend, but three changed files are in triton-ascend's patch target set, so round-up requires: (1) Rebase/regenerate third_party/ascend/patch/triton-ascend-3.6.0.patch — its hunks for python/triton/language/math.py (+7/-3), python/src/ir.cc (+13/-0) and python/triton/runtime/interpreter.py (+54/-8) overlap this commit's edits to fma/create_fma/InterpreterBuilder.create_fma; verify `git apply` still succeeds after `git checkout`. (2) In the Ascend TTIR->Linalg/HIVM lowering (third_party/ascend/lib, e.g. TritonToLinalg/TritonToHIVM/TritonToStructured conversion patterns matching math::FmaOp), inspect op.getRoundingmode(): the default/absent case (to_nearest_even) is unchanged, but directed modes ('rz'/'rd'/'ru') must either be lowered to an NPU directed-rounding instruction or explicitly rejected with a clear diagnostic — otherwise Ascend silently emits round-to-nearest results. (3) The create_fma pybind change is backward-compatible (py::arg('roundingMode')='rn'), so any Ascend 3-arg create_fma call sites (backend/__init__.py semantic monkey-patch, language extensions) continue to compile; only update them if directed rounding is to be exposed. (4) Update Ascend's interpreter override (if any) to accept the rounding_mode kwarg. No Ascend-side C++ compile breakage is expected since the FmaOp op definition only gains an optional attribute.",
+        "risk": "No regression for existing kernels (default 'rn' path is identical, and the pybind/interpreter signatures are backward compatible). Main risks are: (a) build-time patch application failure when cherry-picking this commit onto triton-ascend, because math.py/ir.cc/interpreter.py are patched files — a failed `git apply` blocks the build; (b) silent numerics corruption on NPU if a user calls tl.fma(..., rounding_mode='rz'/'rd'/'ru') before Ascend's math.fma lowering handles or rejects the roundingmode attribute (round-to-nearest would be produced instead of directed rounding). The directed-rounding feature itself is a correctness gap, not a functional break, so risk is moderate."
+      }
+    },
+    {
+      "sha": "35568db6de21df1a24d42880cf6b0f6becbc4706",
+      "comment": "NVIDIA MMAv2 操作数打包重构：用 unpackUniqueTensorElements 替代 actionRemoveBroadcastedRegs，getMmaOperandTable 改为只接收/重组唯一元素并按 numElemsPerVec 打包，恢复广播槽用 modulo 索引；FPSan DotI16 lowering 改为直接传 K=16 指令消耗的寄存器（regs.k=kSize/16）；AccelerateMatmul 对 SM120 scaled FP4 增加 K<32 的拒绝条件（修复 K tile 过小问题）；并更新若干 lit/前端测试（含 bf16x3/bf16x6 K=8 小 dot）。风险中等：涉及 MMAv2 操作数布局与 FPSan 路径，逻辑复杂，但目标平台限定 NVIDIA。",
+      "tags": [
+        "refactor",
+        "bugfix",
+        "medium-risk",
+        "nvidia",
+        "backend-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更涉及 third_party/nvidia 的 MMAv2/FPSan lowering 及 lib/Dialect/TritonGPU/Transforms/AccelerateMatmul.cpp（TritonGPU 加速 matmul，Ascend 不走 TritonGPU 路径）。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Pack unique MMAv2 operands for the selected instruction (#13205)\n\nUse native unpack unique elements functions instead of\n`actionRemoveBroadcastedRegs` and let FPSan pass just the registers its\nK=16 byte instruction consumes"
+    },
+    {
+      "sha": "1b4ea3ef7a719afef596d7d3986c74ee7db8b278",
+      "comment": "MMAv2 结果类型推导重构：去掉硬编码的 getMmaRetType 与 TensorCoreType 分支（并清理部分未实现的 INT 枚举注释），改为基于累加器寄存器类型（fc.front().getType()）动态构造 LLVM struct 结果类型；loadC 中 FP16 累加器改为按对打包（packLLVector）。简化代码、去除冗余 switch。风险低-中：改变结果结构与累加器打包逻辑，需确认 FP16 等类型 lowering 正确（测试已更新结果类型断言）。",
+      "tags": [
+        "refactor",
+        "low-risk",
+        "nvidia",
+        "backend-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。仅 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp 与对应 lit 测试。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Derive MMAv2 result types from accumulator registers (#13204)\n\nBuild the MMA result type from its accumulator registers and pack FP16\naccumulators in pairs. Conversion tests check the result types for FP16,\nFP32, FP64, and integer accumulators."
+    },
+    {
+      "sha": "534b982631301383f1223b1c6a6b7e4b63e96580",
+      "message": "[FPSan] Expose MMA-emulation helpers (#13202)",
+      "comment": "NFC：把 FpSanitizer.cpp 匿名命名空间中的 MMA/FMA 模拟辅助函数（emitMmaEmulationLoops 的 unscaled/scaled 包装、scratch 读写、fpsanFma/FDiv/Exp/Sin/Cos、castFloatPayloadToType、UnaryOpId、DotScaleConfig 等）抽取到新头 include/triton/Dialect/TritonInstrument/Transforms/FpSanitizerUtils.h（命名空间 fpsan_detail），供后端专用 pass 复用。仅移动与 static/默认参数微调，行为不变，无新增测试。风险低。",
+      "tags": [
+        "refactor",
+        "low-risk",
+        "instrumentation"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更位于 include/triton/Dialect/TritonInstrument/Transforms 与 lib/Dialect/TritonInstrument/Transforms（FPSan 检测器），Ascend 接口面与使用路径未涉及该模块（FPSan 为 NVIDIA/AMD 相关 instrument 特性）。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      }
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

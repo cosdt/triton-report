@@ -1,0 +1,60 @@
+{
+  "date": "2026-12-11",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-12T17:04:56.913334+08:00",
+  "daily_summary": "当日两个 commit 分别覆盖编译器 lowering 正确性与文档清理。主 commit（#3821）是一个大批量同步合并，包含四组相互独立的修复：(1) BlockBatching 在 Ascend910_93（A3）上禁用自动 batch 选择，仅保留显式 factor 派遣；(2) TritonMemoryAccess 重新启用此前被临时禁用的 division mask 分析，并通过 DivisionInfo/postScalar 机制正确处理 trunc 除法的商区间到分子区间转换，同时扩展 sgt/sge/eq 等谓词支持与空 select 区间处理；(3) TritonToUnstructure 将 SIMT 模板快速路径的连续尺寸阈值从 64 提升至 128 字节，使更多离散访存走扁平 indirect 路径；(4) TLA 的 DSA/MLA kernel 为只读元数据 scalar load 加上 bypass_dcache=False 以复用缓存。次要 commit（#3815）删除文档中尚未发布的 tla.set_atomic 与 vdups/vdup 相关描述，属于发布前文档对齐。整体方向是持续打磨 Ascend 后端 lowering 的 mask/访存分析精度与 A3/A5 平台差异处理，并清理文档。",
+  "test_impact_summary": "本次变更对测试看护影响显著且多为正向增强：MaskAnalysis 的除法 mask 恢复带来大量新增 lit 与 pytest 回归用例（continuous_mask_subi、test_select_analysis_for_divsiop、runtime bound/nested/post-scalar/loop-carried 等），以及明确断言 continuous 与 discrete fallback 路径的用例，测试覆盖度本身被大幅提升；TritonToUnstructure 阈值 64→128 导致既有 mlir 期望输出（indirect_mem_access、indirect_atomic、mixed_axis_load_mask）与 test_interleave_optimizaiton 断言需要同步更新，且新增了 64B/128B 边界用例，属于需要重点看护的行为边界；BlockBatching A3 禁用自动选择则改写了 e2e 与 selection 测试对 A3 的期望，并新增 small-grid 的 A3 专项用例。总体而言，当日变更不是仅靠既有测试即可覆盖，多个测试文件被同步修订，新增了大量针对除法 mask 与 SIMT 阈值的回归点，后续需关注这些新增断言在 A2/A3/A5 不同平台上的稳定性，以及后端 lowering 行为变化对既有 pytest_ut 用例的连带影响。",
+  "commits": [
+    {
+      "sha": "94780abd287951dce6689148c068ac690ac91cc8",
+      "comment": "这是一个从 main-dev 同步到 main 的合并提交，聚合了四组后端改动。\n\n1) BlockBatching（third_party/ascend/backend/block_batching.py）：在 _prepare_launch 与 _BatchLaunchHandler 中增加对 arch.startswith('Ascend910_93') 的判断，A3 上 block_batching_factor='auto' 时直接退化为 baseline，仅保留显式 factor 的派遣；实现上是在 handler 中提前 return 一个 launch 闭包，避免进入自动候选分析与初始化。该改动与 A3 上自动 batching 收益/稳定性问题相关，风险在于 A3 用户若依赖 auto 行为会感知到行为变化。\n\n2) TritonMemoryAccess 除法 mask 恢复（LoadStoreMaskAnalysis.h / MaskAnalysis.cpp）：重新启用此前 return failure 的 parseDiv，引入 DivisionInfo{divisor, postScalar} 与 quotientBoundToNumeratorBound，将 trunc 除法的商区间边界按 Lower/Upper 分段转换为分子边界，parseCmp 中补偿 postScalar 并支持 sgt（经 r+1 归一化为 sge）。实现对 trunc 除法非平移不变性处理较严谨（postScalar 单独累积、嵌套除法仅接受零偏移重除、负/运行时除数回退 discrete），并修掉空区间 offset 等于 extent 的非法 extract_slice 场景，改为走 elementwise 路径。风险点在于 quotientBoundToNumeratorBound 对运行时 bound 生成 scalar arith.select，需保证其不破坏 tensor 连续性；新增逻辑面较大，是本次最需看护的 lowering 变更。\n\n3) TritonToUnstructure（UnstructureConversionPass.cpp）：SIMT 模板 indirect 快速路径的 continuousSize 阈值由 < 64 改为 <= 128，使 64B 与 128B 的离散访存走扁平 indirect load/store/atomic，而不再走 scf.for + DiscreteMemAccess。属于后端 lowering 行为改变，影响 tla/simt 模式下的代码生成与性能，需要确认 128B 边界不引入对齐或正确性问题。\n\n4) TLA kernel（dsa_kernel.py / mla.py）：对只读页元数据与索引的 load_scalar 显式传 bypass_dcache=False，利用 DCache 缓存减少重复 scalar 全局读。属性能微调，正确性依赖这些地址在 launch 内只读的假设。\n\n此外测试方面同步修订了 mlir 期望、test_block_batching_e2e/selection/small_grid、test_select_analysis、test_select_analysis_for_divsiop（新增大量除法 mask 用例）与 test_interleave_optimizaiton。整体为多主题合并，建议按子主题分拆 review 与看护。",
+      "tags": [
+        "bugfix",
+        "performance",
+        "refactor",
+        "test",
+        "medium-risk",
+        "TritonMemoryAccess",
+        "TritonToUnstructure",
+        "BlockBatching",
+        "TLA"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "阈值从 64 改为 128 改变了既有 mlir 期望输出与 e2e 断言；A3 自动 batching 禁用改变了 test_block_batching_e2e/selection/small_grid 对 A3 的预期；除法 mask 恢复新增大量 pytest 与 lit 用例并需同步断言 continuous/discrete 路径。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/indirect_atomic.mlir",
+          "third_party/ascend/unittest/Conversion/950PR/TritonToUnstructure/indirect_mem_access.mlir",
+          "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/mixed_axis_load_mask.mlir",
+          "third_party/ascend/unittest/Conversion/General/DiscreteMaskAccess/continuous_mask_subi.mlir",
+          "third_party/ascend/unittest/pytest_ut/test_select_analysis_for_divsiop.py",
+          "third_party/ascend/unittest/pytest_ut/test_select_analysis.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_e2e.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_selection.py",
+          "third_party/ascend/unittest/pytest_ut/test_block_batching_small_grid.py",
+          "third_party/ascend/unittest/pytest_ut/test_interleave_optimizaiton.py",
+          "third_party/ascend/unittest/tla_ut/kernels/dsa/dsa_kernel.py",
+          "third_party/ascend/unittest/tla_ut/kernels/mla/mla.py"
+        ]
+      },
+      "message": "[chore](feat) Sync main from branch main-dev (#3821)\n\n* [BlockBatching](fix) disable automatic batching on A3 (#3804)\n\n* [BlockBatching](fix) disable automatic batching on A3\n\n* [BlockBatching](test) align A3 auto device expectations\n\n* [TritonMemoryAccess](fix) re-enable division mask analysis (#3802)\n\n* [TritonMemoryAccess](fix) re-enable division mask analysis (#3296)\n\n* [TritonMemoryAccess](fix) re-enable division masks with trunc-aware bounds\n\nMaskState::parseDiv had been disabled, so any `x // d` in a load/store\nmask fell back to the discrete-mask path. Restore it by keeping the\nnumerator bounds in start/end and recording the quotient relation in\n`DivisionInfo` (the accumulated divisor plus the scalar added after\ndivision), then converting comparison bounds back to numerator bounds\nusing the quotient blocks of truncating division:\n\n- accept positive constant divisors and accumulate nested divisions;\n  reject re-dividing a quotient that was shifted by a non-zero scalar\n- track scalars added after the division, and loop-carried increments,\n  in `DivisionInfo::postScalar` on the quotient side instead of folding\n  them into the numerator bounds, because truncation is not\n  shift-invariant across zero\n- factor that accumulation into `MaskState::accumulatePostScalar`, shared\n  by `addStateScalar`, `subStateScalar` and the loop-carried branch\n- derive the numerator boundary for slt/sle/sge/eq from\n  `B - postScalar` with the first/last numerator of the quotient block;\n  pick the k >= 1 or k <= 0 formula at compile time when possible and\n  with arith.cmpi/arith.select otherwise. The eq mask is the quotient\n  block intersected with the numerator range\n- group the divisor and post-division scalar in `DivisionInfo` and use\n  `DivisionInfo::hasDivision()` for the no-division case\n- add coverage for negative numerators, runtime bounds, post-division\n  scalars, loop-carried quotients, nested divisions and the #2865/#3043\n  shapes, and assert the continuous lowering (no tensor arith.select)\n  in every case\n\n* [TritonMemoryAccess](fix) complete division mask comparisons\n\nNormalize signed greater-than comparisons to the existing suffix-interval path and evaluate the incremented bound in the index domain.\\n\\nConsolidate the division mask regression kernels and add coverage for runtime operands, extreme bounds, unsupported divisors, and safe discrete fallbacks.\n\n* [TritonMemoryAccess](test) cover non-division sgt masks\n\nAdd a lit regression beside the existing sge case to ensure a standalone signed greater-than mask stays on the continuous load path.\\n\\nApply the repository YAPF formatting to the division comparison parameters.\n\n---------\n\nCo-authored-by: liusongshuo <liusongshuo@users.noreply.github.com>\n\n* [MaskAnalysis](fix) split quotient bound conversion by boundary kind\n\n* fix precommit\n\n* Reapply \"[TritonToUnstructure](fix) Route SIMT by element count 64 (#3713)\" (#3783)\n\nThis reverts commit 375a2f0c336206e0efc6d68fca798dd7803d6841.\n\n* [TritonToUnstructure](fix) Route SIMT by continuousSize <= 128\n\n* [MaskAnalysis](fix) keep empty select intervals on the elementwise path\n\n* fix testcase\n\n---------\n\nCo-authored-by: liusongshuo <liusongshuo@gmail.com>\nCo-authored-by: liusongshuo <liusongshuo@users.noreply.github.com>\n\n* [TLA](fix) Cache read-only metadata in DSA and MLA kernels (#3813)\n\n---------\n\nCo-authored-by: elstainniles <86865808+elstainniles@users.noreply.github.com>\nCo-authored-by: wutianyao <wutianyao1@huawei.com>\nCo-authored-by: liusongshuo <liusongshuo@gmail.com>\nCo-authored-by: liusongshuo <liusongshuo@users.noreply.github.com>\nCo-authored-by: Cheng Bei <huqiao9@huawei.com>"
+    },
+    {
+      "sha": "7adb28cf2707ee15b237a8c9b52a292eeba87e22",
+      "comment": "纯文档清理提交。删除英文/中文 TLA API 文档中关于尚未发布的 tla.set_atomic 原子写回说明，以及 simd-compute 中关于 vdups/vdup 命名对应关系的说明，避免文档暴露未发布接口造成误导。变更仅涉及 docs/en 与 docs/zh 下 tla/memory.md 与 tla/simd-compute.md，不触及代码或后端行为，风险极低；但需注意后续若这些接口正式发布，应补充对应文档与示例。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "TLA"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅删除文档段落，未改变任何代码或接口行为，现有测试无需调整。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs] omit unreleased TLA interface references (#3815)"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}
