@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-12",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-13T15:14:30.107208+08:00",
+  "daily_summary": "当日两个 commit 均为小范围前端/测试修正：一是为 tl.dot_scaled 增加 E8M0（uint8）scale 下逻辑 K >= 32 的输入校验（含 FP4 打包后的 K 折算），并补充前端解析测试；二是调整 AMD CDNA5（gfx1250）上 MXFP8/MXFP4 matmul 测试的随机 scale 上限，以适配原生 scaled WMMA 的舍入精度。整体无架构性变更，主要影响前端语义校验与平台测试。",
+  "ascend_impact_summary": "两个 commit 对 triton-ascend 均无实质功能影响：第一个仅修改 python/triton/language/semantic.py 中 verify_scaled_shape 的断言，属于 Ascend 复用的前端语义层，但只约束 dot_scaled + E8M0 scale 这一路径的输入合法性，不改变接口签名与既有语义规则；第二个为 AMD 平台专属测试调整。测试层面建议关注 Ascend 若使用 dot_scaled，需确保相关用例 K >= 32 以避免命中新断言。",
+  "commits": [
+    {
+      "sha": "bc04fcf55a05acbc9497efdbbea4a7c16e1e17aa",
+      "comment": "为 tl.dot_scaled 增加输入校验：当 lhs_scale 或 rhs_scale 为 uint8（E8M0）时要求逻辑 K >= 32，并移除原先被注释掉的 K 约束行。实现位于 TritonSemantic.verify_scaled_shape，属于前端语义层，在 IR 构建期即抛出断言，避免下游后端对非法 scale 形状/打包语义进行猜测。测试覆盖 e5m2/e2m1 与 uint8/f8e4nv 组合，验证仅 uint8+K=16 时触发报错。风险很低：断言仅收紧非法输入路径，不改变合法用例行为；但错误以 Python assert 抛出，若内核以 -O 模式运行或调用方捕获断言需注意（测试中使用 CompilationError match，说明 run_parser 已包装）。",
+      "tags": [
+        "feature",
+        "bugfix",
+        "low-risk",
+        "language-frontend"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "变更位于 python/triton/language/semantic.py 的 TritonSemantic.verify_scaled_shape，triton-ascend 复用上游前端语义层（TritonSemantic 由后端 __init__.py 进行 monkey-patch，但本次未触及被 patch 的 dot 相关方法之外的部分）。该断言仅对 tl.dot_scaled 且 scale dtype 为 tl.uint8（E8M0）时生效，要求逻辑 K >= 32；Ascend 若在 cann/extension 或 language 扩展中使用 dot_scaled + E8M0 scale，其非法 K 输入将在编译期被拒绝。接口签名与语义映射规则未变，不影响 AscendBackend（add_stages/parse_options/hash）或 NPUDriver 的任何契约。",
+        "testing": "上游测试变更位于 python/test/unit/language/test_frontend.py，不属于 triton-ascend 的测试子集；Ascend 现有的 dot_scaled 相关测试若存在 E8M0 scale 且 K<16 的场景，需要核对是否命中新断言（但此类输入本就不合法）。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FRONTEND] Require at least 32 K elements for E8M0 dot scales (#13207)\n\nReject `tl.dot_scaled` inputs with E8M0 scales when logical K is below\n32. The check accounts for FP4 packing, where 16 bytes represent 32\nelements.",
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "04c0c16f55253485b3f3575e642e73387a9f6d73",
+      "comment": "调整 AMD CDNA5（gfx1250）上 mxfp8/mxfp4 matmul 测试的随机 scale 上限：CDNA5 的 scaled WMMA 会按最大 block scale 对部分和做舍入，原 high=32.0 的随机 scale 会导致测试超出容差，因此在 is_hip_cdna5() 时降为 16.0。仅修改 python/test/unit/language/test_matmul.py 中的测试数据生成逻辑，不涉及编译流水线、IR 或后端接口。风险极低，属平台测试适配。",
+      "tags": [
+        "test",
+        "low-risk",
+        "amd",
+        "matmul"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响。变更仅位于 python/test/unit/language/test_matmul.py 的测试数据生成，作用于 is_hip_cdna5() 分支；不涉及 BaseBackend/DriverBase/GPUTarget/TritonSemantic 等 Ascend 复用接口，也不涉及 tt 方言 IR 定义。",
+        "testing": "无影响。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Account for native MXFP4 accuracy in gfx1250 matmul tests (#13173)\n\nAdjust input to mxfp tests on CDNA5 to stay below tolerance."
+    }
+  ],
+  "architecture_based_on_sha": "1c53e566ef8f719ff9b69132a72ad943e5409492",
+  "architecture_generated_at": "2026-11-15T21:06:50.425498+08:00"
+}

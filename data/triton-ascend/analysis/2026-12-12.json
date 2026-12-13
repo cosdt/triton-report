@@ -1,0 +1,33 @@
+{
+  "date": "2026-12-12",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-13T15:17:03.101503+08:00",
+  "daily_summary": "当日仅有一个变更：回滚（Revert）了此前的 #3393 'Axis-discrete masks via decomposition + invariance' 特性。该特性原本在 MaskAnalysis 中新增 isInvariantAlongAxis/isAxisDiscreteMaskAccess 分析，并在 DiscreteMaskAccessConversionPass 中把“离散轴 mask”单独路由到 SIMD select 路径，同时配套了 mlir lit 测试与 pytest 端到端测试。回滚后这些分析逻辑与测试被删除，DiscreteMaskAccessConversionPass 回退到其内联的 isAxisDiscreteMask，且其语义被简化为仅支持 2D 指针/mask、要求顶层为 arith.andi 且一侧为可解析连续 mask、另一侧为 tt.broadcast，且保留单个轴的退化路径。整体方向是收缩/移除该优化特性，属于对先前特性的撤销，涉及 Ascend lowering 分析层与 DiscreteMaskAccessConversion pass 以及相应测试。",
+  "test_impact_summary": "本次回滚直接移除了 axis-discrete 的专用 lit 测试（axis_discrete_load.mlir）以及 pytest 中的多项端到端场景（rank3、2D AND、select mask、C1 逐行边界、ambiguous 负向对照）。剩余 pytest 仍覆盖基础离散/连续 mask 数值正确性，但不再验证 SIMD/indirect 路由断言。由于该特性被移除，当前无需新增正向看护点；但需确认现有通用 mask 路径的 lit/pytest 仍能覆盖离散 mask 走的通用 masked-access 分支，避免回滚后遗留路由回归无测试兜底。",
+  "commits": [
+    {
+      "sha": "3b73949b04accb26ade4f38a744f6cd706e2d095",
+      "comment": "回滚 #3393，撤销先前引入的『轴离散 mask（axis-discrete mask）分解 + 不变性分析』优化。具体变更：1) 在 TritonMemoryAccess/LoadStoreMaskAnalysis.h 中删除 isInvariantAlongAxis 与 isAxisDiscreteMaskAccess 的声明，并移除 llvm/ADT/ArrayRef.h include；2) 在 TritonMemoryAccess/MaskAnalysis.cpp 中删除这两个函数的实现（约 56 行），即递归判断表达式在某轴是否不变、以及基于 decomposeAndMask 判定离散部分在任一轴不变的分析逻辑；3) 在 DiscreteMaskAccessConversionPass.cpp 中移除对 LoadStoreMaskAnalysis.h 的依赖，改为内联的 isAxisDiscreteMask/isAxisDiscreteMaskLoad：仅支持 2D 且各维 >1、mask 与 ptr 形状一致，顶层只有 arith.andi 且两侧一侧连续一侧离散（严格异或）时取离散侧，最终要求是 tt.broadcast 产生的离散 mask，较原实现显著收紧（原实现支持任意 rank 的分解不变性判定）；4) 删除 axis_discrete_load.mlir lit 测试与大幅精简 test_axis_discrete_mask_load.py（移除 rank3/2D AND/select/C1/ambiguous 场景及 SIMD/SIMT 路由断言，仅保留基础数值正确性并复用 do_bench_npu 导入）。意图是撤回可能导致回归或行为不稳定的轴离散优化。风险：回滚后原先依赖轴离散 SIMD 路由的 kernel 将回退到通用 masked access 或 SIMT indirect 路径，可能带来性能回退；同时 DiscreteMaskAccessConversionPass 仍保留一个内联的、语义更窄的 isAxisDiscreteMask，与整体回滚不完全对称，需注意遗留代码的一致性与后续维护。",
+      "tags": [
+        "refactor",
+        "bugfix",
+        "medium-risk",
+        "TritonMemoryAccess",
+        "DiscreteMaskAccessConversion",
+        "test"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "回滚删除了 axis_discrete_load.mlir 及 test_axis_discrete_mask_load.py 中的多个场景，测试集合本身已随之更新；但需确认删除后剩余的 lit/pytest 仍能覆盖离散 mask 在通用 masked-access/SIMT indirect 路径上的行为，防止回滚后路由回归缺乏看护。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DiscreteMaskAccess",
+          "third_party/ascend/unittest/pytest_ut/test_axis_discrete_mask_load.py",
+          "third_party/ascend/lib/DiscreteMaskAccessConversion/DiscreteMaskAccessConversionPass.cpp"
+        ]
+      },
+      "message": "Revert \"[DiscreteMask](feat) axis-discrete masks via decomposition + invariance (#3393)\" (#3849)\n\nThis reverts commit 9b19b05a345fdf5b37484a2bcc4be1dc7a0329e4."
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}

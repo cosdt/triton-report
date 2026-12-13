@@ -1,0 +1,66 @@
+{
+  "date": "2026-12-12",
+  "repo": "triton-lang/triton",
+  "branch": "main",
+  "commits": [
+    {
+      "sha": "bc04fcf55a05acbc9497efdbbea4a7c16e1e17aa",
+      "author": {
+        "name": "Keren Zhou",
+        "email": "kerenzhou@openai.com"
+      },
+      "date": "2026-12-12T09:29:59+08:00",
+      "message": "[FRONTEND] Require at least 32 K elements for E8M0 dot scales (#13207)\n\nReject `tl.dot_scaled` inputs with E8M0 scales when logical K is below\n32. The check accounts for FP4 packing, where 16 bytes represent 32\nelements.",
+      "parents": [
+        "04c0c16f55253485b3f3575e642e73387a9f6d73"
+      ],
+      "stats": {
+        "total_additions": 25,
+        "total_deletions": 1,
+        "files_changed": 2
+      },
+      "files": [
+        {
+          "filename": "python/test/unit/language/test_frontend.py",
+          "status": "modified",
+          "additions": 23,
+          "deletions": 0,
+          "patch": "@@ -2197,6 +2197,29 @@ def test_dot_acc_dtype_mismatch():\n         run_parser(kernel)\n \n \n+@pytest.mark.parametrize(\"fmt,k,scale_dtype\", [\n+    (\"e5m2\", 16, tl.uint8),\n+    (\"e5m2\", 32, tl.uint8),\n+    (\"e2m1\", 32, tl.uint8),\n+    (\"e2m1\", 16, tl.float8e4nv),\n+])\n+def test_dot_scaled_min_k(fmt, k, scale_dtype):\n+\n+    @triton.jit\n+    def kernel(FMT: tl.constexpr, K: tl.constexpr, SCALE_DTYPE: tl.constexpr):\n+        packed_k: tl.constexpr = K // 2 if FMT == \"e2m1\" else K\n+        a = tl.full((16, packed_k), 0, tl.uint8)\n+        b = tl.full((packed_k, 16), 0, tl.uint8)\n+        scale = tl.full((16, 1), 1, SCALE_DTYPE)\n+        tl.dot_scaled(a, scale, FMT, b, scale, FMT)\n+\n+    if k == 16 and scale_dtype == tl.uint8:\n+        with pytest.raises(CompilationError, match=\"dot_scaled with E8M0 scales requires K >= 32, got K=16\"):\n+            run_parser(kernel, args=(fmt, k, scale_dtype))\n+    else:\n+        assert run_parser(kernel, args=(fmt, k, scale_dtype)).verify()\n+\n+\n # ===-----------------------------------------------------------------------===#\n # Loop-carried variable lowering\n # ===-----------------------------------------------------------------------===#"
+        },
+        {
+          "filename": "python/triton/language/semantic.py",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 1,
+          "patch": "@@ -1725,6 +1725,8 @@ class TritonSemantic(Generic[TensorTy]):\n                                       self._str_to_fp_type(rhs_format), rhs_k_pack)\n \n     def verify_scaled_shape(self, M, N, K, lhs_scale, rhs_scale, scale_factor):\n+        if any(scale is not None and scale.dtype == tl.uint8 for scale in (lhs_scale, rhs_scale)):\n+            assert K >= 32, f\"dot_scaled with E8M0 scales requires K >= 32, got K={K}\"\n         if lhs_scale is not None:\n             lhs_scale_shape = lhs_scale.type.shape\n             assert lhs_scale_shape[-2:] == [\n@@ -1763,7 +1765,6 @@ class TritonSemantic(Generic[TensorTy]):\n         PACKED_A_DIM = PACKED_A * K_LHS if lhs_k_pack else K_LHS\n         PACKED_B_DIM = PACKED_B * K_RHS if rhs_k_pack else K_RHS\n         assert PACKED_B_DIM == PACKED_A_DIM, f\"Reduction dimension should pack the same number of elements; (lhs: {lhs.shape} vs rhs: {rhs.shape})\"\n-        #assert K * PACKED_B >= 64, f\"scaled_dot NYI for K < 64. Got {K=}\"\n         B = lhs.type.shape[0] if lhs_rank == 3 else None\n         K = K_LHS\n         if not lhs_k_pack:\n"
+        }
+      ]
+    },
+    {
+      "sha": "04c0c16f55253485b3f3575e642e73387a9f6d73",
+      "author": {
+        "name": "Eric Zheng",
+        "email": "erizheng@amd.com"
+      },
+      "date": "2026-12-12T00:47:18+08:00",
+      "message": "[AMD] Account for native MXFP4 accuracy in gfx1250 matmul tests (#13173)\n\nAdjust input to mxfp tests on CDNA5 to stay below tolerance.",
+      "parents": [
+        "aad05e2caeaf003c6f016a047bcec0476d718a21"
+      ],
+      "stats": {
+        "total_additions": 4,
+        "total_deletions": 2,
+        "files_changed": 1
+      },
+      "files": [
+        {
+          "filename": "python/test/unit/language/test_matmul.py",
+          "status": "modified",
+          "additions": 4,
+          "deletions": 2,
+          "patch": "@@ -1616,8 +1616,10 @@ def test_mxfp8_mxfp4_matmul(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, B_TR\n     a, a_ref = create_operand(A_DATA_TYPE, M, K, 1)\n     b, b_ref = create_operand(B_DATA_TYPE, K, N, 0, B_TRANS, PACK_B_ALONG_K)\n \n-    a_scale_mxfp4 = MXScaleTensor(size=(M, (K + 32 - 1) // 32), device=device).random(high=32.0)\n-    b_scale_mxfp4 = MXScaleTensor(size=(N, (K + 32 - 1) // 32), device=device).random(high=32.0)\n+    # CDNA5 scaled WMMA rounds partial sums to a step set by the largest block scale.\n+    scale_high = 16.0 if is_hip_cdna5() else 32.0\n+    a_scale_mxfp4 = MXScaleTensor(size=(M, (K + 32 - 1) // 32), device=device).random(high=scale_high)\n+    b_scale_mxfp4 = MXScaleTensor(size=(N, (K + 32 - 1) // 32), device=device).random(high=scale_high)\n     a_scale = a_scale_mxfp4.data\n     b_scale = b_scale_mxfp4.data\n \n"
+        }
+      ]
+    }
+  ]
+}
