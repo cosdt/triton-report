@@ -252,7 +252,7 @@
     }
     const sel = document.getElementById('range-select');
     setHTML(sel, ranges.map((r) =>
-      `<option value="${esc(r.label)}" ${r.label === st.range ? 'selected' : ''}>${esc(r.label)} · ${r.features} 个特性${r.format !== RANGE_FORMAT ? ' · 旧数据' : ''}</option>`).join(''));
+      `<option value="${esc(r.label)}" ${r.label === st.range ? 'selected' : ''}>${esc(r.label)} · ${r.features} 个特性${r.format !== RANGE_FORMAT ? ' · 旧数据' : ''}${r.stale_note ? `（${esc(r.stale_note)}）` : ''}</option>`).join(''));
     sel.onchange = () => nav(project, sel.value);
   }
   function setBadge(open, frozen) {
@@ -320,12 +320,14 @@
       <div class="page-head">
         <div class="page-head-main"><h1>${esc(project)} · ${esc(range)}</h1>
           <span class="muted">${dates.length ? `${esc(dates[0])} ~ ${esc(last[last.length - 1] || dates[0])}` : ''}
+            ${(index.from_ranges || []).length ? ` · 由 ${index.from_ranges.map(esc).join(' + ')} 并集合并` : ''}
             ${triton && index.ascend ? ` · 昇腾基线：triton-ascend main${index.ascend.commit_date ? `（${esc(index.ascend.commit_date)} 的代码）` : ''} 对应上游 ${esc(index.ascend.baseline)}` : ''}</span></div>
         <a class="export-btn" href="${esc(exportHref)}" download="${esc(project)}-${esc(range)}.xlsx" title="导出当前版本区间的全量 Commit 明细与明确特性汇总（双 Sheet Excel）">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 12.5v1h11v-1" stroke-linecap="round" stroke-linejoin="round"/></svg>
           导出 Excel (.xlsx)
         </a>
       </div>
+      ${index.stale_note ? `<div class="notice">${esc(index.stale_note)}</div>` : ''}
       <div class="kpi-grid${triton ? ' with-verdict' : ''}">
         <div class="kpi"><div class="label">明确特性</div><div class="value">${feats.length}</div>
           <div class="sub">最大 ${maxN} 个 PR（共 ${inFeatures} 个 PR）${reverted.length ? ` · 另有 ${reverted.length} 个已回退` : ''}</div></div>
@@ -710,6 +712,7 @@
         <h3>做了什么</h3><p class="summary">${esc(f.what || '（还没有分析）')}</p>
         <h3>分了几步</h3>${(f.steps || []).length ? `<ol class="steps">${f.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : '<p class="muted">（还没有分析）</p>'}
         ${f.definition ? `<p class="muted" style="margin-top:12px">清单里的定义：${esc(f.definition)}</p>` : ''}
+        ${(f.sources || []).length ? `<p class="muted" style="margin-top:6px">${f.sources.length > 1 ? '跨版本合并自：' : '来自单版本区间：'}${f.sources.map((s) => `<a href="${href(st.project, s.range, 'features/' + s.id)}">${esc(s.range)} · ${esc(s.name)}</a>`).join(' + ')}</p>` : ''}
         <div class="path-list" style="margin-top:10px"><span class="muted">改动最多的目录：</span>${(f.paths || []).map((p) => `<code>${esc(p)}</code>`).join('') || '-'}</div>
       </div>${impactBlock}${planBlock}
       <div class="panel"><h2>成员 PR <span class="muted head-note">按时间；点标题看卡片</span></h2>
