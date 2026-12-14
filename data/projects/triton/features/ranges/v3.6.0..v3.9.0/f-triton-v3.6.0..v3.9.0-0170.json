@@ -1,0 +1,141 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0170",
+ "project": "triton",
+ "name": "统一 pass 插桩接口",
+ "definition": "新增 python/triton/_instrumentation.py 提供 is_enabled、register_instrumentation、instrument 等函数，替代各处对 instrumentation_mode 字符串的直接解析与 Proton 自有 monkey-patch。单个新接口。",
+ "what": "新增 python/triton/_instrumentation.py，提供统一的 pass 插桩接口（is_enabled/register_instrumentation/instrument），替代 NVIDIA/AMD 后端对 instrumentation_mode 的直接解析和 Proton 的 Instrumentation monkey-patch。",
+ "steps": [
+  "新增统一插桩接口 _instrumentation.py，并把 NVIDIA/AMD 后端、language/core.py 和 Proton hooks 改为使用该接口，合入 #11522"
+ ],
+ "one_thing": "是",
+ "category": "refactor",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "Proton 的 instrumentation.py 被 proton_patch.patch 直接修改了 37 个 Proton 文件之一，上游把 Instrumentation 类整体替换为 register_instrumentation 注册的 InstrumentationHook，昇腾的 proton patch 必然冲突要 rebase；且昇腾 backend/compiler.py 自己解析 instrumentation_mode/InstrumentationHook，上游统一了插桩判断接口，昇腾的 --enable-sanitizer/Proton 插桩路径需对照新接口核对。",
+ "impact": {
+  "level": "medium",
+  "rationale": "proton/hooks/instrumentation.py 是 proton_patch.patch 直接修改的文件，上游这次把它从 Instrumentation 类改成回调注册（register_instrumentation + InstrumentationHook），patch 上下文完全失效；昇腾 backend/compiler.py 中对 instrumentation_mode 的解析逻辑与新接口不一致，需同步。",
+  "reasons": [
+   "tools"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/proton_patch.patch",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/lib/ProtonToHIVM"
+  ],
+  "upstream_interfaces": [
+   "triton._instrumentation.is_enabled / register_instrumentation / instrument",
+   "proton.hooks.instrumentation.InstrumentationHook"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "triton-ascend 基线对应上游 3.6.0，proton_patch.patch 基于 3.6.0 的 Instrumentation 类，升级时该文件改动需整体重写。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/hooks/instrumentation.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版 instrumentation.py 上重做 Proton 插桩 patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/proton_patch.patch"
+    ],
+    "detail": "把 proton_patch.patch 中针对 Instrumentation 类的 MSPTI/CANN 驱动接入改动，改为在新版 register_instrumentation 回调机制上实现。"
+   },
+   {
+    "title": "昇腾编译器对齐统一插桩接口",
+    "kind": "code",
+    "module": "tools",
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "backend/compiler.py 中对 instrumentation_mode / InstrumentationHook 的处理改为使用 triton._instrumentation 的 is_enabled/register_instrumentation，确认昇腾 ProtonToHIVM 的插桩点在 (point, backend) 回调下仍被正确触发。"
+   },
+   {
+    "title": "回归验证 Proton 插桩",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑 ProtonToHIVM 与 Proton profile 相关测试，确认编译和插桩输出与 3.6.0 行为一致。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/ununit 下 Proton 相关 lit/pytest",
+   "Proton profile 端到端采集验证"
+  ],
+  "risks": [
+   "回调注册的触发时机与原 monkey-patch 不同，ProtonToHIVM 插桩点可能漏挂",
+   "patch 重写遗漏昇腾专属 hook（MSPTI、CANN 驱动）"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-09-03",
+ "last_seen": "2026-09-03",
+ "commits": [
+  {
+   "sha": "39d2e100fdd8019c849183930fc36fa6477d4678",
+   "date": "2026-09-03",
+   "title": "[INSTRUMENT] Unify pass instrumentation interface (#11522)",
+   "pr": 11522,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "插桩与 sanitizer",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [
+  "INSTRUMENT"
+ ],
+ "paths": [
+  "third_party/nvidia/backend",
+  "python/test/unit",
+  "python/triton",
+  "python/triton/language",
+  "third_party/amd/backend",
+  "third_party/proton/proton/hooks"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "217abcf2c54b",
+  "analyzed_at": "2026-12-14T05:54:53Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.8.0..v3.9.0/f-triton-v3.8.0..v3.9.0-0056"
+ },
+ "sources": [
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0056",
+   "name": "统一 pass 插桩接口"
+  }
+ ]
+}

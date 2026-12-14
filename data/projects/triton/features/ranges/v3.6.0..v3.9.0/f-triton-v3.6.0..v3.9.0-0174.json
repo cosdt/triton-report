@@ -1,0 +1,128 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0174",
+ "project": "triton",
+ "name": "前端链式比较支持",
+ "definition": "前端支持 Python 风格链式比较（如 0 <= x <= 8），逐对比较相邻操作数并逐元素逻辑 AND 合并，Triton 与 Gluon 均适用。单个新语言能力。",
+ "what": "前端支持 Python 风格链式比较（如 0 <= x <= 8），逐对比较相邻操作数并逐元素逻辑 AND 合并，Triton 与 Gluon 均适用。",
+ "steps": [
+  "修改 code_generator.py 的 visit_Compare 实现链式比较（每个操作数只求值一次），在 interpreter.py 新增 _InterpreterComparison 与 visit_Compare 保持解释器语义一致，并补充文档与单测，合入 #12002"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动的 python/triton/compiler/code_generator.py 和 python/triton/runtime/interpreter.py 都被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，visit_Compare 附近上下文变化需要 rebase；昇腾的 TLACodeGenerator 继承上游 CodeGenerator、AscendInterpreterBuilder 继承 InterpreterBuilder，rebase 后即可继承新语义，无需改昇腾逻辑。",
+ "impact": {
+  "level": "medium",
+  "rationale": "两个被改的上游文件都在 Ascend patch 直接修改的清单里，合入时 patch 上下文对不上要重新应用；visit_Compare 的符号（_InterpreterComparison、visit_Compare 等）在昇腾代码中没有调用点，patch 逻辑本身不需要改。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language/tla/code_generator.py",
+   "third_party/ascend/backend/ascend_interpreter.py"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，合入时跨度较大，patch 冲突风险取决于两文件 patch 的具体改动位置",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ascend patch 中 code_generator.py 和 interpreter.py 的改动",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "setup_patch.py 应用 patch 时若这两处上下文冲突，手工 rebase，patch 逻辑不改。"
+   },
+   {
+    "title": "验证链式比较在昇腾后端可用",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/"
+    ],
+    "detail": "跑上游 test_core.py / test_frontend.py 中链式比较相关用例（含广播、constexpr 求值、混合运算符、求值顺序），必要时在昇腾 unittest 中补用例；确认 TLACodeGenerator 与昇腾解释器路径下行为一致。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中链式比较相关用例",
+   "python/test/unit/language/test_frontend.py 中链式比较相关用例",
+   "昇腾解释器（ascend_interpreter.py）对链式比较的解释执行"
+  ],
+  "risks": [
+   "链式比较 lowered 为逻辑 AND 合并的多个比较，若昇腾后端对布尔 and 的 dtype/布局处理与上游有差异，可能在昇腾上结果不一致",
+   "code_generator.py patch 与 visit_Compare 改动相邻时 rebase 易出错"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-09-28",
+ "last_seen": "2026-09-28",
+ "commits": [
+  {
+   "sha": "bfc047cd973ff1dddb38903e75375c823ef12de1",
+   "date": "2026-09-28",
+   "title": "[FRONTEND] Support chained comparisons (#12002)",
+   "pr": 12002,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/test/unit/language",
+  "docs/python-api",
+  "python/test/gluon",
+  "python/triton/compiler",
+  "python/triton/runtime"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "865db7455796",
+  "analyzed_at": "2026-12-14T05:53:48Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.8.0..v3.9.0/f-triton-v3.8.0..v3.9.0-0028"
+ },
+ "sources": [
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0028",
+   "name": "前端链式比较支持"
+  }
+ ]
+}

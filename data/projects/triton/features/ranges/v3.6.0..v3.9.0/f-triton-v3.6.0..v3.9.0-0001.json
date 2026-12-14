@@ -1,0 +1,1111 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0001",
+ "project": "triton",
+ "name": "triton_kernels 算子库跨版本持续演进",
+ "definition": "triton_kernels 算子库在三个版本区间的同一条持续工作线：包括破坏性重构与重新落地（统一 Tensor/Storage/layout 表示）、matmul/reduce/swiglu 内核优化与启发式调优（persistent matmul、占用率、split-K、tile 选择）、mxfp/nvfp4 微缩放格式的 scale swizzle 与布局转换（Hopper/Blackwell/AMD 各平台）、fp32/fp64/mixed FP8 等精度支持、零尺寸与空输入处理、topk 改进、基准与可选依赖完善、去除 PyTorch 导入依赖等。不包含编译器侧 FP4 支持与 Proton 本身的改动。",
+ "what": "triton_kernels 算子库在三个版本区间内的持续演进：matmul/reduce/swiglu/topk 内核性能调优、mxfp/nvfp4 等微缩放格式与 scale swizzle 布局支持、fp32/fp64/混合 FP8 精度扩展、张量/布局表示重构与重新落地、空输入与零尺寸处理等。",
+ "steps": [
+  "修 matmul 启发式、swiglu 优化与部分回退、AMD roofline 等早期修复：#8791 #8813 #8801 #8875 #8905 #8765",
+  "增加 Blackwell/Hopper 的 x scale swizzling、num_stages 调整、闭包式输出映射、reduce 元数据：#8863 #8897 #8917 #8773 #8967 #8808 #8999 #8974 #9068 #8052 #9029",
+  "分布式 symm_mem_pool 参数化、重构与各自回退（#9092→#9155，#9134→#9140），以及 swiglu exp_ftz、clone 增删：#9092 #9121 #9134 #9140 #9155 #9164 #9178 #9187 #9186 #9197 #9198 #9208 #9213",
+  "高占用率 persistent matmul、FLATTEN_LOOPS、reduce 数值与 batch 处理、topk 改进、fp32 persistent：#9248 #9259 #9279 #9320 #9332 #9331 #9350 #9376 #9372 #9390 #9417 #9446 #9462 #9393 #9548 #9389",
+  "nvfp4/mxfp4 微缩放格式支持、split-K 调优、MX4 MoE 优化、GFX1250 swizzle：#9745 #9820 #9845 #9911 #9698 #9980 #9967 #9986 #9999 #9854 #9657",
+  "launch metadata 优化与 FP4 修复、intermediate_out_dtype、nvfp4 调优、零尺寸处理、占用率/元数据全局化：#10150 #10190 #10236 #10249 #10214 #10275 #10317 #10343 #10316 #10361 #10382 #10380 #10385 #10386 #10401 #10422 #10427 #10428 #10432 #10464 #10491 #10489 #10463 #10554 #10562 #10618 #10600",
+  "fp64 支持、tensor scale、uint32 溢出修复、去掉空 pad 变通、topk 特化修复、Blackwell 输出 scale 置零、GB300 调优：#10634 #10650 #10667 #10682 #10623 #10776 #10814 #10810 #10873 #10875 #11030 #11080 #11253 #11286 #11347 #11171 #11358 #11371",
+  "FP4 布局转换融合与加速、convert_layout out 参数、MX scale 指针辅助、混合 FP8、去 torch 导入、NVFP4 舍入、fused communication、TMA 对齐修复等：#11360 #11387 #11445 #11495 #11496 #11504 #11563 #11576 #11565 #11619 #11618 #11648 #11652 #11670 #11668 #11724 #11862 #11914 #11928 #12032 #11992"
+ ],
+ "one_thing": "是——所有成员都是 triton_kernels 算子库这一条工作线上的内核、启发式、布局与精度演进。",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动几乎全部落在 python/triton_kernels/**（昇腾不接入的算子库）及其测试/基准，NVIDIA/AMD 专属的 scale swizzle（Hopper/Blackwell/CDNA4/GFX1250）与内核启发式昇腾也不运行；diff 中的符号（precision_config、opt_flags、StridedLayout 等）在昇腾代码里没有调用点，且没有命中任何 Ascend patch 文件。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-11-20",
+ "last_seen": "2026-09-30",
+ "commits": [
+  {
+   "sha": "6294db5a12443a49d1f0604a8de08d2b4b921497",
+   "date": "2025-11-20",
+   "title": "[KERNELS] fix persistent matmul heuristics (#8791)",
+   "pr": 8791,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2760a7e0ef6e202c9b5e526a2ca6d0959a22c5d4",
+   "date": "2025-11-21",
+   "title": "[Bench][AMD]Support Padding and Unswizzling Scale on CDNA4 (#8803)",
+   "pr": 8803,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0f235ee668f81a65828fe2fe14cd6bf741ce76f4",
+   "date": "2025-11-23",
+   "title": "[TRITON_KERNELS][MATMUL] fixed heuristics (#8813)",
+   "pr": 8813,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d8119d51f39a25313e295a7b8ba5940283a08d37",
+   "date": "2025-11-23",
+   "title": "[TRITON_KERNELS][BW-BREAKING] matrix multiplication refactor (#8765)",
+   "pr": 8765,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "cb96f11062bf341da721cfc667d843afb72941b7",
+   "date": "2025-11-24",
+   "title": "[KERNELS] Save some instructions in swiglu  (#8801)",
+   "pr": 8801,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8c3ab9f52f4089cab083f75747411ce4c1693663",
+   "date": "2025-12-02",
+   "title": "Add x scale swizzling for blackwell + batched matmul (#8863)",
+   "pr": 8863,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f87ae465c578bc1513e21572ebbf08e9698ed452",
+   "date": "2025-12-02",
+   "title": "Fix two issues for matmul directly output mxfp format (#8865)",
+   "pr": 8865,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "98ee9834cfd659dc1bbbe98172240624ad01c5e3",
+   "date": "2025-12-04",
+   "title": "Partially revert swiglu optimization from #8801 (#8905)",
+   "pr": 8905,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c7a9be9847dd05e48f3466c64b31246a4caffd67",
+   "date": "2025-12-04",
+   "title": "[KERNELS][AMD] Fix roofline compute on AMD platforms (#8875)",
+   "pr": 8875,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ef7719e3e1a90b483d9f110fd2c50bb73d84fb67",
+   "date": "2025-12-04",
+   "title": "[KERNELS] Add optional dependency to run benchmarks smoothly (#8895)",
+   "pr": 8895,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2c59bed0e6f7d45275d7d52955dcc16e2cecc291",
+   "date": "2025-12-05",
+   "title": "[BENCH] Release symmetric memory for each run (#8900)",
+   "pr": 8900,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5d1789740ec3e20fa6566752851e3fc7f99836cd",
+   "date": "2025-12-05",
+   "title": "[BENCH][KERNELS] Extract common code from `bench_mlp.py` and `distributed.py` into `bench_utils.py` (#8866)",
+   "pr": 8866,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f3a226168caa78335ab06ae80f0427837ed3e269",
+   "date": "2025-12-07",
+   "title": "X Scale Swizzling for Ragged Mode (#8897)",
+   "pr": 8897,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "14373ae24fcf3076b37d801af7b91c05f5decda1",
+   "date": "2025-12-08",
+   "title": "[Kernels] Support hopper hbm swizzling in persistent matmul (#8917)",
+   "pr": 8917,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3d33f743a3960ed95913d2dd30bbfd31d091cd28",
+   "date": "2025-12-09",
+   "title": "[mxfp] adjust num_stages for bf16/fp16 x mxfp (#8773)",
+   "pr": 8773,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ec6b435a8c27df74c004e1cd0fe80279d5033933",
+   "date": "2025-12-11",
+   "title": "[Kernels] Force mxfp4->bf16 conversion to use mul.bf16x2 for scaling (#8967)",
+   "pr": 8967,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d5689405eca309f83f8ef78d12823089d1c58116",
+   "date": "2025-12-12",
+   "title": "[mxfp] allow non persistent mx matmul w/ strided layout (#8808)",
+   "pr": 8808,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1df28b484024b69f4b9da9a2041bb11d42d58241",
+   "date": "2025-12-18",
+   "title": "[KERNELS] closure-based output mapping for peer shards (#8999)",
+   "pr": 8999,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e8ca3e997b9af6b342b8a29270cbc7797f92ec3f",
+   "date": "2025-12-18",
+   "title": "[mxfp] fix mx8 w_scale mask on Hopper (#8974)",
+   "pr": 8974,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "63867d83218903ff6c53e14feb9c418c2e39b3ec",
+   "date": "2025-12-22",
+   "title": "[KERNELS] Add reduce_forward metadata, improve perf. (#9068)",
+   "pr": 9068,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e768a1618f92f73dbdf29f9a55b9e89a26158fba",
+   "date": "2025-12-22",
+   "title": "[AMD][KERNELS] Improve matmul ogs config on RDNA (#8052)",
+   "pr": 8052,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "043a854e6a38d6ed0a3194639e2f1f4a75bdbd66",
+   "date": "2025-12-23",
+   "title": "[Kernels] Fix hopper mxfp4 swizzled kernels for num_warps=4 (#9029)",
+   "pr": 9029,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "77e7a7b74f0731d0e65fb9127cdb93ed188f282a",
+   "date": "2025-12-23",
+   "title": "[distributed] pass symm_mem_pool by argument; fix matmul launch_metadata (#9092)",
+   "pr": 9092,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bc05216d7f08de3d75b10b9aa84221227698f93d",
+   "date": "2026-01-01",
+   "title": "fix flood of warning related num_stage and shared_mem capacity (#9121)",
+   "pr": 9121,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "f91230faac939b95032df6c305923a73314a5f4d",
+   "date": "2026-01-04",
+   "title": "[TRITON_KERNELS] some refactoring (#9134)",
+   "pr": 9134,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6b67b3c1524ce3bd8676239267d43c842ceabd75",
+   "date": "2026-01-05",
+   "title": "Revert \"[TRITON_KERNELS] some refactoring\" (#9140)",
+   "pr": 9140,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a70298a2bece5c936fbbc76e57508fc06bb69325",
+   "date": "2026-01-06",
+   "title": "Revert \"[distributed] pass symm_mem_pool by argument; fix matmul launch_metadata\" (#9155)",
+   "pr": 9155,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "46c7f9719e2838cbbfee5ddff9410b9a92252655",
+   "date": "2026-01-07",
+   "title": "[Kernels] Use ex2.approx.ftz in swiglu (#9164)",
+   "pr": 9164,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "77f610ae32fe58627137d19597e5ac58747b618c",
+   "date": "2026-01-09",
+   "title": "Adding clone for triton_kernels.tensor.Tensor (#9178)",
+   "pr": 9178,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bf69edafe8d6cd25151d0029ba5ae583cbaca50f",
+   "date": "2026-01-10",
+   "title": "[TRITON_KERNELS] removing debug print (#9187)",
+   "pr": 9187,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c69c3a9544a8d3d4061848fed4e94e43770f9b10",
+   "date": "2026-01-10",
+   "title": "[TRITON_KERNELS] Reland refactor of tensor/layout/distributed (#9186)",
+   "pr": 9186,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3248e081e86de53d138117cf2cc0efaff49ae156",
+   "date": "2026-01-12",
+   "title": "Guard sync point in launch_metadata with launch_metadata_allow_sync (#9197)",
+   "pr": 9197,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "44a9ee287773bcfdca23bc48e2a49cf349ae7823",
+   "date": "2026-01-12",
+   "title": "fix strided layout handling when setting requires_persistent (#9198)",
+   "pr": 9198,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "56019d4ce475464e875ab4503e0122ad69fc5e73",
+   "date": "2026-01-13",
+   "title": "Revering 77f610a - Adding clone for triton_kernels.tensor.Tensor (#9208)",
+   "pr": 9208,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fe61c575276a9f9be78458de8212390a69cf9310",
+   "date": "2026-01-14",
+   "title": "[TRITON_KERNELS] remove warning (#9213)",
+   "pr": 9213,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "06dc9baaaf519a59c2cc22e208cffa039b1408b1",
+   "date": "2026-01-20",
+   "title": "[Kernels] Enable high occupancy persistent matmul (#9248)",
+   "pr": 9248,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5a91aeff92262151ab3484a3317fc18583ef63c4",
+   "date": "2026-01-20",
+   "title": "[triton_kernels] Fix device descriptor allocator to keep a pool (#9259)",
+   "pr": 9259,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "839e530de98b70eeb01e4908aa9df4211c8befd1",
+   "date": "2026-01-22",
+   "title": "[Kernels] Don't flatten persistent hopper mixed precision matmul (#9279)",
+   "pr": 9279,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d156ef5e6daff73b3633ff46ce3fbf3703efba9f",
+   "date": "2026-01-28",
+   "title": "[triton_kernels] Unfuse fma in reduce kernel for numeric stability (#9320)",
+   "pr": 9320,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "505bdb744481d7e5db9427efdca609921ec9bd03",
+   "date": "2026-01-30",
+   "title": "[triton_kernels] Add unpadded batch size handling to reduce (#9332)",
+   "pr": 9332,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "93891ed7b9fa2ec76d011b70c9304604b53a37d7",
+   "date": "2026-01-30",
+   "title": "[Kernels] Re-enable 4-warp persistent kernel (#9331)",
+   "pr": 9331,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dad63bd0b1802cf0200fdac656ee381a9c234079",
+   "date": "2026-02-02",
+   "title": "[TRITON_KERNELS] some more tweaks (#9350)",
+   "pr": 9350,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "47c0e809bb213e98847aedf35c4a57470c2edadd",
+   "date": "2026-02-04",
+   "title": "Fix assert in `_p_matmul` (#9376)",
+   "pr": 9376,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ca1023653ba8e3250603da1fa0af6674e4506c04",
+   "date": "2026-02-04",
+   "title": "[TRITON_KERNELS] added global scale to reduction (#9372)",
+   "pr": 9372,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba570e1ea576ece9ebe11000eb64cab1bab3f2db",
+   "date": "2026-02-06",
+   "title": "[KERNELS] enable swap_xw on blackwell for non-mx matmuls (#9390)",
+   "pr": 9390,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ea9d0e6b4492fc32e5662be0abbc5062251ef173",
+   "date": "2026-02-11",
+   "title": "[triton_kernels] handle 2D Blackwell act-scale layout without ragged metadata (#9417)",
+   "pr": 9417,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2aebf4af8b6a6c6bed10a8743d6833af3089e4d1",
+   "date": "2026-02-13",
+   "title": "Fix zero-sized padding in blackwell scale (#9446)",
+   "pr": 9446,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2ccb09ed14dad4a47a9489b46cbc72b1101d8cee",
+   "date": "2026-02-13",
+   "title": "Avoid padding zero-sized scale arrays (#9462)",
+   "pr": 9462,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f2895fae1b93bb3ab0e7ab44a3f68d24d88bdf48",
+   "date": "2026-02-20",
+   "title": "[Kernels] Enable persistent matmul for fp32 inputs (#9393)",
+   "pr": 9393,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "71c31486a93656bd3cf072beda336465bc4c0f75",
+   "date": "2026-02-23",
+   "title": "[opt_flags] add optional block n constraint for nvidia opt flags (#9548)",
+   "pr": 9548,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "81104b710a1b64d7b882c4d17ded0390f8157d32",
+   "date": "2026-02-24",
+   "title": "Make `compute_block_n` produce `N` divisible by 128 for Blackwell scales (#9389)",
+   "pr": 9389,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "77a13369dcdfb4a9fe42f3980add61d2afd2bddb",
+   "date": "2026-03-05",
+   "title": "[Bench][AMD] Support Scale32 Preshuffle for GFX1250 (#9657)",
+   "pr": 9657,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9181d1e33c231f8db266414a65b50c9b711cb7af",
+   "date": "2026-03-24",
+   "title": "[matmul kernel] support nvfp4 x nvfp4 and mxfp4 x mxfp4  (#9745)",
+   "pr": 9745,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "326fc86edccf8702e65d30a350790f6c09f3b008",
+   "date": "2026-03-25",
+   "title": "[AMD][Bench] Integrate Scale Swizzling for GFX1250 (#9820)",
+   "pr": 9820,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e63e11e7acfee1c1886d8bef2cc1b0a37a5c70e9",
+   "date": "2026-03-25",
+   "title": "[matmul kernel] add input microblock sizes to matmul kernel signature (#9845)",
+   "pr": 9845,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7da73112d3cc1bd4112416cae431aeb7b4ef718c",
+   "date": "2026-04-02",
+   "title": "[triton_kernels] Add other= to masked scale loads in _matmul.py to match _p_matmul.py (#9911)",
+   "pr": 9911,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3313cceb7793baffb8535459c49ca30d1197c27f",
+   "date": "2026-04-09",
+   "title": "[Perf] Memory-bound MX4 MoE Perf Optimizations (#9698)",
+   "pr": 9698,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "617cff053a98c727900fb96cb1ca44c82ae12855",
+   "date": "2026-04-09",
+   "title": "[KERNELS] Tuning for small batch mxfp4 matmuls with splitk (#9980)",
+   "pr": 9980,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8d4c6cd558ea451c3f7e6826d3d399d1b6589708",
+   "date": "2026-04-09",
+   "title": "[KERNELS] Fix tmem overflow for fp32 matmul. (#9967)",
+   "pr": 9967,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "028e5da54a12fc7e992fb030e79e5fe14d9ada4f",
+   "date": "2026-04-10",
+   "title": "[KERNELS] simplify mx shuffled weights defaults (#9986)",
+   "pr": 9986,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6a0b5461eb439bdb3ef0c721837c64dc2c345fcb",
+   "date": "2026-04-10",
+   "title": "[KERNELS] fix hopper smem heuristic and blackwell shuffle transform (#9999)",
+   "pr": 9999,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "31234003e32a5274f6bdba63cad01d2291268738",
+   "date": "2026-04-17",
+   "title": "[matmul kernel] [nvfp4] Use flex ctx out scale - to support tensor scale with nvfp4 output (#9854)",
+   "pr": 9854,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e42acde870638ce949c20aa6f6a34b4535a219d4",
+   "date": "2026-04-29",
+   "title": "[triton_kernels] Optimize matmul metadata metrics (#10150)",
+   "pr": 10150,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "885569ff9e4d0ee5fe41be6ceda6ae99b998ce06",
+   "date": "2026-05-03",
+   "title": "[mxfp4] Fix Hopper scale padding mask (#10190)",
+   "pr": 10190,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "379c9347315f2446d1ea3285dcc40a6ba17d8146",
+   "date": "2026-05-05",
+   "title": "Custom Intermediate split-k dtype  (#10236)",
+   "pr": 10236,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "38ec066060e8c0007afc7934c67dc1f2ec1e8dff",
+   "date": "2026-05-06",
+   "title": "[triton_kernels] nvfp4 x nvfp4 tuning (#10249)",
+   "pr": 10249,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "da6372fde46b77a1e12b9beb1b0321181c913a44",
+   "date": "2026-05-07",
+   "title": "Allow MXFP8 LHS with Hopper-swizzled MXFP4 RHS (#10214)",
+   "pr": 10214,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3406408bd9fc98b1fbf35a303c67585e6669224a",
+   "date": "2026-05-11",
+   "title": "Support zero-sized Hopper MX scale layouts (#10275)",
+   "pr": 10275,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "80f8d09e371b95c92227f8b9776d6b61bcb75100",
+   "date": "2026-05-14",
+   "title": "Speed up reduce_forward for the common case \"broadcast_n\" masking. (#10317)",
+   "pr": 10317,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7a5d6a3dec31f865d0e6a6ce751fed1cc10a5f5a",
+   "date": "2026-05-20",
+   "title": "Fix small-K swizzled MXFP4 matmul (#10343)",
+   "pr": 10343,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c7391a203e8f7772b11093e85508d5d7c6a9c665",
+   "date": "2026-05-20",
+   "title": "Enable microscaled lhs with dense FP16/BF16 matmul weights (#10316)",
+   "pr": 10316,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "609ced5e3f04e55234115524eb734822331a37d7",
+   "date": "2026-05-23",
+   "title": "[KERNELS] Perf tuning knobs for _reduce_forward kernel. (#10361)",
+   "pr": 10361,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5868810212490bbb99b9f58c0b332e2ba671619d",
+   "date": "2026-05-26",
+   "title": "Fix K-ragged Blackwell activation scales (#10382)",
+   "pr": 10382,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "efbae9a33cb3e387c48d1fb566e8bc439e06c88c",
+   "date": "2026-05-26",
+   "title": "[KERNELS] make setting idle sms process-global (#10380)",
+   "pr": 10380,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "0c3303da972a44b9c56c496937ba39d13a0c5db0",
+   "date": "2026-05-27",
+   "title": "[KERNELS] fix hopper mxfp4 swizzle bug (#10385)",
+   "pr": 10385,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3e233a6eb8679e745faa4bc3c20612c98a6c08dc",
+   "date": "2026-05-27",
+   "title": "[kernels] change heuristic of smem calculation to be more accurate (#10386)",
+   "pr": 10386,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "06e12a21a9e57a3e08ad798799ba05d3615d24d6",
+   "date": "2026-05-28",
+   "title": "Make `triton_kernels.tensor.convert_layout` idempotent (#10401)",
+   "pr": 10401,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3023cc769dad3b8ae506dc91fb5eeb6c1f7cdb2c",
+   "date": "2026-05-30",
+   "title": "[KERNELS] Adjust warp size to avoid fp8 regression. (#10422)",
+   "pr": 10422,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c0a60dd30207f35bc9486ba7214fa6b87ad40b10",
+   "date": "2026-05-30",
+   "title": "Handle zero-size triton_kernels matmul shapes (#10427)",
+   "pr": 10427,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e3b5495253313e42ad074906ea8e2063b70dcc69",
+   "date": "2026-05-31",
+   "title": "Fix Hopper MXFP4 packed value padding (#10428)",
+   "pr": 10428,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "054140245e685be296b5f46b5c746c0d133d77e7",
+   "date": "2026-06-01",
+   "title": "Support zero-sized MX layout conversions (#10432)",
+   "pr": 10432,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d22406227f0daf6d8cef6b0e510c911127e0c478",
+   "date": "2026-06-04",
+   "title": "Fix zero-grid reduce launches for empty shapes (#10464)",
+   "pr": 10464,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5c229cf4aef27d43fb7a63a15b25135dedc7218c",
+   "date": "2026-06-05",
+   "title": "[KERNELS] Triton kernel for BlackwellMXScaleLayout swizzle. (#10491)",
+   "pr": 10491,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "94b169a8aa39ce7809df68d5934d72b5039a13a6",
+   "date": "2026-06-05",
+   "title": "[kernels] Fix integer overflow in stride calculations (#10489)",
+   "pr": 10489,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "94c9863d24f1c3c482fab40c664e9ece567cc88c",
+   "date": "2026-06-05",
+   "title": "Handle empty matmul outputs with custom layouts (#10463)",
+   "pr": 10463,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "addddce65751fd864e4d17d5dd5eda84930e9863",
+   "date": "2026-06-09",
+   "title": "Add direct layout storage shape queries (#10554)",
+   "pr": 10554,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "315b875f910783c56c6a4b012527b8f4070edfd0",
+   "date": "2026-06-10",
+   "title": "Fix matmul launch_metadata for RAGGED_DIMENSION=\"K\". (#10562)",
+   "pr": 10562,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "360b4879ef58cd2755b965e86fd654a920194eda",
+   "date": "2026-06-15",
+   "title": "Reject odd StridedLayout FP4 packing dimensions (#10618)",
+   "pr": 10618,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "ac580018f140942ed88b5680f90d0b07d9ee3980",
+   "date": "2026-06-15",
+   "title": "[triton_kernels] Preserve Gluon specialization dialect (#10600)",
+   "pr": 10600,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a8419b6502ffb41ac51918bcbf3074fced5fcfd5",
+   "date": "2026-06-16",
+   "title": "float64 matmul support (#10634)",
+   "pr": 10634,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e5f53693bc9b5ca4fd87e6d91092c1fe5fa320d8",
+   "date": "2026-06-18",
+   "title": "Tensor scales in matmul. (#10650)",
+   "pr": 10650,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a18b1bb3a88e30258fc95214f108983227d8f2f9",
+   "date": "2026-06-21",
+   "title": "[triton_kernels] Avoid uint32 overflow in _keyed_add (#10667)",
+   "pr": 10667,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f09600a11a3bd029e3326f9f41131c2249e134cb",
+   "date": "2026-06-23",
+   "title": "Tune BN512 shuffled MXFP4 matmul (#10682)",
+   "pr": 10682,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cc0812e3dc0a7243faa424298a9bbe68cf558879",
+   "date": "2026-06-24",
+   "title": "Remove obsolete empty pad workarounds (#10623)",
+   "pr": 10623,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "96c5a090760bf10bbec190aca8d493819f4c77ef",
+   "date": "2026-07-02",
+   "title": "[KERNELS] Fix unnecessary large tensors in reduce_launch_metadata. (#10776)",
+   "pr": 10776,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "559ff2960ff679c6924d457b0b2718704b29f121",
+   "date": "2026-07-07",
+   "title": "[TRITON_KERNELS] Prevent padded top-k experts under FPSan (#10814)",
+   "pr": 10814,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "365dd5a16a5d9cf17dd0d11b92c83acc6c3eb14b",
+   "date": "2026-07-11",
+   "title": "[AMD][kernels] Improve MXFP4 matmul_ogs config on RDNA (#10810)",
+   "pr": 10810,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e7eab7dd36b76e085d1ec858c6cee3aa88208400",
+   "date": "2026-07-14",
+   "title": "Avoid output TMA for Blackwell matmul accumulation (#10873)",
+   "pr": 10873,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8512cf89a305cd4202a2bc4206d17805128d2c0c",
+   "date": "2026-07-21",
+   "title": "[KERNELS] topk: don't specialize on bitmatrix strides (fixes per-batch-size recompiles) (#10875)",
+   "pr": 10875,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dedd4e64873d529a313aca788eb47b0a466fee4a",
+   "date": "2026-07-24",
+   "title": "[triton-kernels] Zero padded Blackwell activation scales (#11030)",
+   "pr": 11030,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "978e9382940c23419e8fe2d45558984ed8d33754",
+   "date": "2026-07-28",
+   "title": "Fix large ragged NVFP4 tile selection on GB300 (#11080)",
+   "pr": 11080,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5df3c0406af851b23e203bb7bed6efa09b43da54",
+   "date": "2026-08-10",
+   "title": "[triton_kernels] Raise matmul warp floor (#11253)",
+   "pr": 11253,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "087e97245b3d4e3349487ad71ff6cce7396efc9f",
+   "date": "2026-08-14",
+   "title": "[triton_kernels] add FP4 matmul metadata (#11286)",
+   "pr": 11286,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0ce14a0450bc34dab94845ba628f391ce10d3eea",
+   "date": "2026-08-18",
+   "title": "Add matmul tuning constraints for swap_xw, group_m and use_output_tma (#11347)",
+   "pr": 11347,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4d641eca2baec96f338e894aa4c40fe740192a29",
+   "date": "2026-08-18",
+   "title": "[KERNELS] Fix Blackwell NVFP4 x dense matmul tile selection (#11171)",
+   "pr": 11171,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1e0dfff2bd9f79b418fbcac53dd7142e096da0e9",
+   "date": "2026-08-19",
+   "title": "[KERNELS] Fix Blackwell MXFP fused-output tile selection (#11358)",
+   "pr": 11358,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ac02ae104a2331b570faa223a82df1d2272b0441",
+   "date": "2026-08-19",
+   "title": "Fix NVFP4 matmul profiler names (#11371)",
+   "pr": 11371,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2ddf835cf63ab52507ddd513489915b5b039fd60",
+   "date": "2026-08-21",
+   "title": "[KERNELS] Reduce MXFP4 layout conversion allocations (#11360)",
+   "pr": 11360,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cd925d1d15b2a2f02e0a1a2f2018a9726c0c4612",
+   "date": "2026-08-24",
+   "title": "[KERNELS] Convert Hopper and Blackwell FP4 directly to strided layouts (#11387)",
+   "pr": 11387,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dda532b66d3376593069d726f907a444b912e874",
+   "date": "2026-08-25",
+   "title": "[triton_kernels] Support arbitrary top-k widths (#11445)",
+   "pr": 11445,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "109194a613933119f72f1dc08bf648cef4efc000",
+   "date": "2026-08-28",
+   "title": "[KERNELS] Fuse forward FP4 layout conversion (#11495)",
+   "pr": 11495,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7acd3f0bdfb50a746e7a9cc71df80f52555cfa59",
+   "date": "2026-08-28",
+   "title": "[KERNELS] Fuse compact Hopper FP4 inverse layout conversion (#11496)",
+   "pr": 11496,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e3ed292bbe20de638d8cd63799ad06d24e466aa2",
+   "date": "2026-09-01",
+   "title": "[KERNELS] Allow layout conversion into existing storage (#11504)",
+   "pr": 11504,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e08ec196b4abae13c40ee73fbffe9ad70db7582c",
+   "date": "2026-09-02",
+   "title": "[KERNELS] Convert between Blackwell FP4 layouts directly (#11563)",
+   "pr": 11563,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7bbd1ab7c7f2a1cb8d6436d0264367a23ef5ae60",
+   "date": "2026-09-03",
+   "title": "[KERNELS] Consolidate Blackwell FP4 layout metadata and tests (#11576)",
+   "pr": 11576,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5198bceaf9939c6e1d266d0bc0dc47cface0d2c3",
+   "date": "2026-09-04",
+   "title": "[KERNELS] Accelerate Blackwell and Hopper layout conversions (#11565)",
+   "pr": 11565,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1fc17492f4d0d57f542e579169add77887748bcc",
+   "date": "2026-09-08",
+   "title": "[KERNELS] Add broadcastable MX scale pointer helpers (#11619)",
+   "pr": 11619,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "27964b60119c9d3f1c3aa5ba8fc49173f04cabed",
+   "date": "2026-09-08",
+   "title": "[KERNELS] Keep scale layout shape calculations in integer arithmetic (#11618)",
+   "pr": 11618,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2e42978004ccbd70d4cdf57699ed9ec813c65e69",
+   "date": "2026-09-08",
+   "title": "[KERNELS] Correct shared-memory budgeting for FP4 reduction epilogues (#11648)",
+   "pr": 11648,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2d4fce94e3c98690bcc3f5c7df73a94d4e423654",
+   "date": "2026-09-10",
+   "title": "[KERNELS] Support unscaled FP8 E4M3 matmul with FP16/BF16 (#11652)",
+   "pr": 11652,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4a15f415d8ac4f830ce788c6fca3a5b3b29908e7",
+   "date": "2026-09-10",
+   "title": "[triton_kernels] Avoid Torch imports in numerics and target_info (#11670)",
+   "pr": 11670,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6d661f751ac201a78366f4d474850834d2c82481",
+   "date": "2026-09-10",
+   "title": "[triton_kernels] Add explicit nearest-even NVFP4 scale rounding (#11668)",
+   "pr": 11668,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "42c5e89c3871e1472968c92dd8e5c02d0b3dd40c",
+   "date": "2026-09-11",
+   "title": "[KERNELS] Avoid local output allocation for fused communication (#11724)",
+   "pr": 11724,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3fb26ceeed7846b05fbbe7357023812ea77af188",
+   "date": "2026-09-21",
+   "title": "[KERNELS] Don't take the TMA scatter path on sm_12x (#11862)",
+   "pr": 11862,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7a047455997a5b8b6baba93c1418211c43e953c5",
+   "date": "2026-09-22",
+   "title": "Fix FP4 TMA Alignment (#11914)",
+   "pr": 11914,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bcc4d534df85cb78dec44b27189b8b5564ba69e2",
+   "date": "2026-09-23",
+   "title": "[triton_kernels] Fix gathered activation scale indexing (#11928)",
+   "pr": 11928,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0d45e109ad9e7d3dd5bf11b961fd590a2368a160",
+   "date": "2026-09-29",
+   "title": "[triton_kernels] Use explicit FMA for matmul bias epilogues (#12032)",
+   "pr": 12032,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "83a381bb1103862c395f2143b26838e2b08b63db",
+   "date": "2026-09-30",
+   "title": "[AMD][KERNELS] Disable XCD swizzle on RDNA (#11992)",
+   "pr": 11992,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "算子库与基准",
+  "NVIDIA 后端",
+  "AMD 后端",
+  "前端语言"
+ ],
+ "areas": [
+  "KERNELS",
+  "TRITON_KERNELS",
+  "AMD",
+  "BENCH",
+  "MXFP",
+  "MATMUL KERNEL"
+ ],
+ "paths": [
+  "python/triton_kernels/triton_kernels/matmul_details",
+  "python/triton_kernels/triton_kernels/tensor_details",
+  "python/triton_kernels/triton_kernels",
+  "python/triton_kernels/tests",
+  "python/triton_kernels/tests/test_tensor_details",
+  "python/triton_kernels/bench",
+  "python/triton_kernels/tests/test_matmul_details",
+  "python/triton_kernels/triton_kernels/numerics_details"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "631ed31b77f8",
+  "analyzed_at": "2026-12-14T09:02:39Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0008",
+   "name": "triton_kernels 算子库演进"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0078",
+   "name": "triton_kernels matmul 持续演进"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0031",
+   "name": "triton_kernels 算子库改进"
+  }
+ ]
+}

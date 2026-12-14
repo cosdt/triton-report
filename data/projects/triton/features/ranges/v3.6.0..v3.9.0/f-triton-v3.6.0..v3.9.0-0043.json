@@ -1,0 +1,195 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0043",
+ "project": "triton",
+ "name": "构建、打包与 CI 改进",
+ "definition": "改进构建与打包：LLVM 构建引入 build number 与 sha 校验保证可复现、精简 LLVM 产物、修复 dev-install-llvm、sdist 包含 examples、wheel 剔除 pycache、MLIR 依赖清理。包含构建脚本与打包改动；不包含 LLVM 版本升级。",
+ "what": "把上游的构建、打包与 LLVM 构建流水线修得更可靠可复现：wheel 不带 pycache、sdist 带 examples、LLVM 构建按 build number + sha 校验并精简、修复 dev-install-llvm、清理多余 MLIR 依赖。",
+ "steps": [
+  "修 wheel 打包，剔除 __pycache__ 与 *.pyc（#9505）",
+  "清理 CMakeLists.txt 与 python/src/ir.cc 中不需要的 MLIR 库依赖（#9882）",
+  "让 sdist 包含 examples/，修复从 tarball 构建失败（#10349）",
+  "用 cmake/llvm-info.json（build number + sha）替换 llvm-hash.txt，build_helpers/setup.py/CI 分别跟踪每个 LLVM 构建（#10358）",
+  "精简 LLVM 构建产出的二进制（#10480）",
+  "修复 make dev-install-llvm：补 LLVM_BUILD_UTILS/INSTALL_UTILS（#10616），macOS 无 lld 时不再强制 clang/lld（#10636）"
+ ],
+ "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9882 改了被 Ascend patch 直接修改的 CMakeLists.txt 和 python/src/ir.cc，patch 必须 rebase；#10358 用 cmake/llvm-info.json 取代 llvm-hash.txt，而昇腾 build/setup_patch.py 直接读取 llvm_hash_path（llvm-hash.txt），合入后 dev 构建选 LLVM 的逻辑会失效。",
+ "impact": {
+  "level": "medium",
+  "rationale": "CMakeLists.txt 和 python/src/ir.cc 被 triton-ascend-3.6.0.patch 修改，#9882 在这两处删了 MLIR 依赖；同时昇腾自己的 build/setup_patch.py 依赖 llvm-hash.txt/LLVM_SYSPATH 等变量，上游改成 llvm-info.json + sha 校验后要跟着改读取逻辑。",
+  "reasons": [
+   "build"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/build/setup_patch.py",
+   "third_party/ascend/CMakeLists.txt"
+  ],
+  "upstream_interfaces": [
+   "cmake/llvm-hash.txt → cmake/llvm-info.json（llvm_hash_path 的读取方式）",
+   "CMakeLists.txt 的 MLIR 库依赖列表（Ascend patch 的基线）",
+   "python/src/ir.cc（Ascend patch 的基线）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 当前基于上游 3.6.0，dev patch 集 *-dev-*.patch 也改这两个文件，rebase 时要两套 patch 一起对。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "rebase Ascend patch（CMakeLists.txt、python/src/ir.cc）",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "CMakeLists.txt",
+     "python/src/ir.cc",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "#9882 删除了多余的 MLIR 库依赖，把 patch 中 Ascend 目标与绑定改动重新应用到新的上下文，逻辑不变；同时确认 Ascend 目标不再依赖被删的 MLIR 库。"
+   },
+   {
+    "title": "setup_patch.py 适配 llvm-info.json",
+    "kind": "code",
+    "module": "build",
+    "files": [
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "llvm_hash_path 指向的 cmake/llvm-hash.txt 被 #10358 换成 llvm-info.json（build number + sha），改 dev 构建中定位/选择预编译 LLVM 的读取逻辑，必要时配合 #10480/#10616 的构建脚本变化；#9505/#10349 的 MANIFEST/setup.py 过滤规则不影响昇腾，只需确认昇腾 wheel 打包仍正常。"
+   },
+   {
+    "title": "验证 dev-install-llvm 与完整构建",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "在新 patch 上跑 make dev-install-llvm、从源码构建 triton-ascend、打 wheel 并安装，确认 LLVM 选型正确、无 pycache 混入、import triton 正常。"
+   }
+  ],
+  "tests": [
+   "make dev-install-llvm 从干净环境构建成功",
+   "python setup.py / build 产出 wheel 并可安装导入",
+   "third_party/ascend/unittest 中 pytest_ut 冒烟测试"
+  ],
+  "risks": [
+   "llvm-info.json 格式与 sha 校验若昇腾 CI 自己托管 LLVM 包，需同步生成带 build number 的 info 文件",
+   "两个上游文件同时被发布 patch 和 dev patch 修改，rebase 冲突需人工核对"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-02-19",
+ "last_seen": "2026-06-18",
+ "commits": [
+  {
+   "sha": "3f74afe4483d67c91fc427260c914a8eab22067d",
+   "date": "2026-02-19",
+   "title": "Avoid including `__pycache__` artifacts in wheel (#9505)",
+   "pr": 9505,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d0b3f11468e8229b72a2872e1b50849797f6eea3",
+   "date": "2026-03-30",
+   "title": "[Backend] Drop unneeded MLIR lib dependencies (#9882)",
+   "pr": 9882,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "87d45ca9d2a573837690718910186e81abb4af2c",
+   "date": "2026-05-21",
+   "title": "Include examples/ in source distribution (#10349)",
+   "pr": 10349,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7190a1c3c7264651f99d55b002e6657aba4d3a90",
+   "date": "2026-05-28",
+   "title": "Track each LLVM build separately (#10358)",
+   "pr": 10358,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1ea717dafe82a311a0ba8f979c0d990414f8ff4c",
+   "date": "2026-06-05",
+   "title": "[llvm-build] Trim binaries being built (#10480)",
+   "pr": 10480,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0f2b0d6cd86fa75c38764bf9037dab229344bd2f",
+   "date": "2026-06-15",
+   "title": "[llvm-build] Fix LLVM build for `make dev-install-llvm` (#10616)",
+   "pr": 10616,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "33ebe04b4805e8b8903b030f0b7dd8aab2de828c",
+   "date": "2026-06-18",
+   "title": "Fix make dev-install-llvm on macOS without lld (#10636)",
+   "pr": 10636,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "构建与 CI"
+ ],
+ "areas": [
+  "LLVM-BUILD",
+  "BACKEND"
+ ],
+ "paths": [
+  "",
+  ".github/workflows",
+  "scripts",
+  "cmake",
+  "python/src",
+  "python"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "d285e88d5aa9",
+  "analyzed_at": "2026-12-14T05:50:55Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.7.0..v3.8.0/f-triton-v3.7.0..v3.8.0-0080"
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0080",
+   "name": "构建、打包与 CI 改进"
+  }
+ ]
+}

@@ -1,0 +1,301 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0010",
+ "project": "triton",
+ "name": "Membar 同步与屏障分析持续改进",
+ "definition": "跨三个版本持续演进 Membar/BufferRegion 同步与屏障分析：早期改进 memdesc subslice 别名、filter 携带 Allocation 信息、引入 MemWaitOpTrait、重新启用 NVIDIA canSkipBarSync；随后修复 select 别名并避免连续内存等待间的冗余 CTA barrier；最终重构为声明式 shared-memory effects、支持跨函数调用数据流、linear-layout 细粒度别名与 footprint，并继续消除冗余 barrier。只含分析层改动；不包含同步插入逻辑本身与 sanitizer 插桩。",
+ "what": "跨三个版本持续演进 Membar/BufferRegion 同步与屏障分析，收紧别名判断、按声明式 shared-memory effects 推导同步、支持跨函数调用数据流，并不断消除冗余 barrier。",
+ "steps": [
+  "引入 MemWaitOpTrait、考虑 memdesc subslice、让 filter 携带 Allocation 信息，并重新启用 NVIDIA canSkipBarSync（#8798 #8755 #9088 #9265 #9246）",
+  "修复 select 别名、atomic 处理，避免连续内存等待间的冗余 CTA barrier（#9759 #10675 #11022）",
+  "重构 buffer-region 分析，抽出 call-graph 工具，并按声明式 shared-memory effects 重新推导同步（#11045 #11129 #11158 #11132 #11126 #10087）",
+  "把 warp_specialize 终结符视为同步点，支持跨函数调用的 pending 读写与 TMem/cluster barrier（#11324 #11389 #11391）",
+  "继续细化别名与 footprint：async-load trait、pipeline-prefix 位移、shared 别名修复、统一 barrier 分类与 BufferRegion 复用（#11367 #11414 #11431 #11453 #11488 #11468 #11499）",
+  "清理死代码并保留跨调用的共享内存别名，修正 AMD async-load 过滤方向（#11672 #11671 #11719）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "全部改动落在 lib/Analysis 的 Membar/BufferRegion/Allocation/Alias 分析、TritonGPU/NVIDIA/AMD 后端的 barrier 插入与 ConSan，昇腾没有 ttgir 阶段、不运行这些 pass，也不用上游 Allocation/Membar 分析；未触及昇腾依赖的 AxisInfo 接口或 Analysis/Utility.h，也没有成员 PR 命中被 Ascend patch 修改的文件。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-11-21",
+ "last_seen": "2026-09-22",
+ "commits": [
+  {
+   "sha": "4cf9906efe3dcd77eac1561c8b7e55140cfb7da1",
+   "date": "2025-11-21",
+   "title": "[AMD] Extended membar analysis with third_party ops using a trait (#8798)",
+   "pr": 8798,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "af6b560cb244cb0633d5916a76798f430351fee1",
+   "date": "2025-12-12",
+   "title": "[Backend] Consider memdesc_slice in the Membar analysis (#8755)",
+   "pr": 8755,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a04108bd36b1a7566a9093e4967a9b2c0d08a02c",
+   "date": "2025-12-23",
+   "title": "Fix address sanitizer stack-use-after-scope (#9088)",
+   "pr": 9088,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0d6a0508d431ddb09dca76e1a2b97566d5bf9058",
+   "date": "2026-01-22",
+   "title": "[Backend][AMD] Change membarFilter to take bufferIDs into account (#9265)",
+   "pr": 9265,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7475b6845ed7e76b69ef50884f1f267ef68df640",
+   "date": "2026-01-22",
+   "title": "[NVIDIA,Membar] Resurrect NVIDIA::canSkipBarSync (#9246)",
+   "pr": 9246,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b032222f5e12dac1ec1a9a3cc39b2bc14a77e88f",
+   "date": "2026-03-18",
+   "title": "[BACKEND] Fix aliasing pass for select of memdesc (#9759)",
+   "pr": 9759,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "74afeb1fc170c4ebcba78464ff066e89d31b91d8",
+   "date": "2026-06-19",
+   "title": "[BACKEND][MEMBAR] Avoid redundant CTA barriers for back-to-back memory waits (#10675)",
+   "pr": 10675,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9d93126793d51824dc3ced6218e07e882049cb9f",
+   "date": "2026-07-23",
+   "title": "[MemBar] Fix atomic handling (#11022)",
+   "pr": 11022,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c3351aa4abfe4075875bf47da35e53971db11821",
+   "date": "2026-07-27",
+   "title": "[analysis] Generalize and refactor buffer region analysis (#11045)",
+   "pr": 11045,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bfb6c28b51102e69fa0023cb931d8fbefa764a7f",
+   "date": "2026-07-31",
+   "title": "[analysis] Refactor synchronization and buffer-region analyses (NFC) (#11129)",
+   "pr": 11129,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5eff6ccb515c4d7c6b9c667b49b2084c24bc945f",
+   "date": "2026-08-03",
+   "title": "[NVIDIA] Skip barriers between commuting shared atomics (#11158)",
+   "pr": 11158,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "97012402b9c671c40b8c81da25014aa7dfebeb75",
+   "date": "2026-08-05",
+   "title": "[analysis] Derive synchronization from shared-memory effects (#11132)",
+   "pr": 11132,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "efbff9a315acca5a89a1571273284732418e5f04",
+   "date": "2026-08-05",
+   "title": "[analysis] Classify shared-memory proxy and barrier effects (#11126)",
+   "pr": 11126,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b580312a0f9b8a1b972f7dca69634e4b8b372583",
+   "date": "2026-08-08",
+   "title": "[Membar] Enhance multi-buffered buffer-index disjointness analysis  (#10087)",
+   "pr": 10087,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "37a4b78fc965fb9647aa7114a5324ce6badbe0c3",
+   "date": "2026-08-20",
+   "title": "[Membar] Treat the warp_specialize terminators as CTA sync points (#11324)",
+   "pr": 11324,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f4fca2c0bc0e19930d2be76bb06ee7b232b60e86",
+   "date": "2026-08-22",
+   "title": "[MEMBAR] Handle cross call pending memory reads/writes (#11389)",
+   "pr": 11389,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "97de36a8bba487812661e55ea4c7d0239c8a0dbc",
+   "date": "2026-08-23",
+   "title": "[MEMBAR] Handle cross-call TMem and cluster barriers (#11391)",
+   "pr": 11391,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "28c3718e03483777ddc5b972ae56d79d7a1fb24e",
+   "date": "2026-08-24",
+   "title": "[AMD] Omit barriers between two async loads in Membar filter (#11367)",
+   "pr": 11367,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "7f95d0c30d090e6a2b41d485d4e76a64aac144fa",
+   "date": "2026-08-24",
+   "title": "[BufferRegion] Add pipeline-prefix displacements to storage bases (#11414)",
+   "pr": 11414,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "eaa06d8bfc4ebe887791648bbe3fa3543289678f",
+   "date": "2026-08-25",
+   "title": "[Membar] Fix shared alias reasoning and recover physical footprints (#11431)",
+   "pr": 11431,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f4c8fdb39c05f44c229e3b16d621483edb186dd9",
+   "date": "2026-08-26",
+   "title": "[Analysis] Consolidate local barrier classification (#11453)",
+   "pr": 11453,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8957b9aac23e526fb1252c7c3b592e6f43c175c8",
+   "date": "2026-08-27",
+   "title": "[Analysis] Fix membar Python binding in debug builds (#11488)",
+   "pr": 11488,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b1233aa326fa485b08de8593da2d08cb853c346b",
+   "date": "2026-08-27",
+   "title": "[Analysis] Reuse BufferRegion analysis in Membar (#11468)",
+   "pr": 11468,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "4b15f36953116d842602effbddae8d796d64c294",
+   "date": "2026-08-30",
+   "title": "[BACKEND] Reuse the trailing warp-specialization launch barrier (#11499)",
+   "pr": 11499,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "18d56608884789b9ba83e63600ee0ecac92b65c6",
+   "date": "2026-09-10",
+   "title": "[NFC] Remove dead synchronization-analysis paths (#11672)",
+   "pr": 11672,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e6d36921152b4b18bcfa7bd44c4a1a748450a4f0",
+   "date": "2026-09-10",
+   "title": "[Analysis] Preserve shared-memory aliases through calls (#11671)",
+   "pr": 11671,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a772561da4d7eceee97b737fe072be45fd08f51a",
+   "date": "2026-09-22",
+   "title": "[AMD] Make the membar async-load filter direction-aware (#11719)",
+   "pr": 11719,
+   "votes": "复核补入",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "NVIDIA 后端",
+  "IR 定义"
+ ],
+ "areas": [
+  "ANALYSIS",
+  "MEMBAR",
+  "BACKEND",
+  "AMD",
+  "NVIDIA,MEMBAR",
+  "NVIDIA"
+ ],
+ "paths": [
+  "lib/Analysis",
+  "include/triton/Analysis",
+  "test/Analysis",
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "include/triton/Dialect/TritonGPU",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "test/TritonNvidiaGPU"
+ ],
+ "confidence": 0.98,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "1443f77c9855",
+  "analyzed_at": "2026-12-14T09:03:30Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0023",
+   "name": "Membar 分析改进"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0057",
+   "name": "Membar 分析改进"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0005",
+   "name": "同步与屏障分析重构（Membar/BufferRegion/ProxyFence 分析）"
+  }
+ ]
+}

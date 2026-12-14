@@ -1,0 +1,211 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0042",
+ "project": "triton",
+ "name": "NVIDIA TMA im2col 模式端到端支持",
+ "definition": "为 NVIDIA TMA 引入 im2col 模式并完成端到端落地：dialect 新增 im2col tensor descriptor 类型与 AsyncTMACopyGlobalToLocalOp 支持、从 descriptor 类型推断 TMA 模式、driver 创建 im2col descriptor、LLVM lowering、Gluon DSL Python API 与教程示例。不包含 TMA gather/scatter 等其他 TMA 模式。",
+ "what": "为 NVIDIA TMA 增加 im2col 模式并端到端落地：新增 im2col tensor descriptor 类型、AsyncTMACopyGlobalToLocalOp 的 im2col 支持（按 descriptor 类型推断模式）、driver 创建 im2col descriptor、LLVM lowering、Gluon API 与教程。",
+ "steps": [
+  "在 TritonNvidiaGPU dialect 中为 AsyncTMACopyGlobalToLocalOp 引入 TMA im2col 模式（TensorModeAttr、offsets 参数、校验），并新增 TensorDescInterface 与 TensorDescIm2ColType 类型（#9202、#9225）",
+  "重构模式判定：删除 TensorModeAttr，改为从 descriptor 类型推断模式，校验逻辑改用 TensorDescInterface（#9303）",
+  "NVIDIA driver 支持 cuTensorMapEncodeIm2col，拆分 fillTMADescriptor 并在 driver.py 暴露 im2col 版本（#9305）",
+  "LLVM lowering 支持 im2col：TMAMode 枚举、PTX .im2col 后缀、ir.cc 元数据增加 is_im2col（#9322）",
+  "Gluon Python API 与特化签名支持 tensordesc_im2col，driver 解析 im2col 签名并填充 descriptor；language/__init__.py 增加新类型解析（#9391）",
+  "新增 Gluon im2col 卷积教程并放宽 TritonGPU IR 对 TensorDescInterface 的类型判断（#9406）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "主体是 NVIDIA 专属路径（TritonNvidiaGPU dialect、TritonGPUToLLVM、NVIDIA driver、Gluon），昇腾不运行；但该特性改动了被 Ascend patch 直接修改的 TritonTypes.td（新增 TensorDescInterface）、Ops.cpp、python/src/ir.cc（is_im2col 元数据）和 python/triton/language/__init__.py（tensordesc_im2col 签名解析），rebase 时必须重新应用 Ascend patch；且昇腾 lib/TritonToLinalg/DescriptorConverter.cpp 直接使用 TensorDescType，需验证新接口下类型判断仍正确。",
+ "impact": {
+  "level": "medium",
+  "rationale": "四个被 Ascend patch 直接修改的上游文件在本特性中变更：TritonTypes.td 新增 TT_TensorDescInterface/TT_AnyTensorDescType，Ops.cpp 改校验接受 TensorDescInterface，ir.cc 改 descriptor 元数据与 python 绑定，language/__init__.py 增加 tensordesc_im2col 解析。昇腾的 DescriptorConverter.cpp、TritonToLinalgPass.cpp 用 TensorDescType/getDesc，接口扩展后需验证；昇腾 patch 里对这些文件的修改要 rebase。im2col 本身昇腾不需要实现（TMA 是 NVIDIA 硬件路径）。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/language/tla"
+  ],
+  "upstream_interfaces": [
+   "TT_TensorDescInterface / TT_AnyTensorDescType（TritonTypes.td，ir.cc 绑定）",
+   "TT_TensorDescType 及 python/src/ir.cc 中 descriptor 元数据字段（新增 is_im2col）",
+   "python/triton/language/__init__.py 的 str_to_ty / _flatten_ir_types 类型解析（新增 tensordesc_im2col）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，本特性跨 3.6.0..3.9.0 区间，rebase triton-ascend-3.6.0.patch 到新版本时这四个文件的 patch 上下文会变化。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新上游版本上重新应用 Ascend patch 中对 TritonTypes.td、Ops.cpp、ir.cc、language/__init__.py 的修改",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "include/triton/Dialect/Triton/IR/TritonTypes.td",
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "python/src/ir.cc",
+     "python/triton/language/__init__.py"
+    ],
+    "detail": "这四个文件被 triton-ascend-3.6.0.patch 直接修改，且本特性改了相同区域（TensorDescInterface、descriptor 元数据、tensordesc_im2col 解析）。只做 patch rebase，patch 内逻辑不变；注意 TensorDescType 现在实现 TensorDescInterface，patch 中涉及 descriptor 的上下文按新代码对齐。"
+   },
+   {
+    "title": "验证昇腾 TritonToLinalg / tla 对 TensorDescType 的处理在新接口下仍正确",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+     "third_party/ascend/language/tla/core.py"
+    ],
+    "detail": "昇腾代码直接用 TensorDescType / getDesc / getBlockType；上游把校验改为接受 TensorDescInterface 后，确认 Ascend 的 pass 对 descriptor 的 isa/dyn_cast 判断不受影响（im2col 类型不会出现在昇腾路径上），跑 tla 与 descriptor 相关单测确认签名解析与 JIT 特化行为不变。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/tla_ut 与 Conversion 下的 descriptor 相关用例",
+   "third_party/ascend/tutorials 中 tensor descriptor 相关示例（如 09-persistent-matmul）编译运行验证",
+   "对齐上游 python/tests 中 jit 签名特化（str_to_ty / tensordesc 解析）的回归测试"
+  ],
+  "risks": [
+   "ir.cc 与 language/__init__.py 的 patch 上下文冲突较多，rebase 后类型解析（tensordesc_im2col 新语法）可能与昇腾 tla 的 _flatten_ir_types 交互，需验证特化签名的还原",
+   "若昇腾 patch 里对 TensorDescType 的判断写死了具体类型而非接口，接口化后会漏判"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-01-14",
+ "last_seen": "2026-02-16",
+ "commits": [
+  {
+   "sha": "20251a31b20b8189a673708d3a9c458854db2fb5",
+   "date": "2026-01-14",
+   "title": "[Nvidia] Enable TMA im2col mode -- AsyncTMACopyGlobalToLocalOp (#9202)",
+   "pr": 9202,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2d779165f20227fa90d156628cb3700881a03ef2",
+   "date": "2026-01-26",
+   "title": "[Nvidia] Enable TMA im2col mode -- Tensor Descriptor (#9225)",
+   "pr": 9225,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f2378a7dbb164b477a690aee02f4f5a34d80374f",
+   "date": "2026-01-26",
+   "title": "[Nvidia] Enable TMA im2col mode - Fix tma load op (#9303)",
+   "pr": 9303,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a2d8896bdd268ea7108f07db43e0f9e17fa15024",
+   "date": "2026-01-28",
+   "title": "[Nvidia] Enable TMA im2col mode - driver support (#9305)",
+   "pr": 9305,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "639808d6c71ad0473777707f1b54cfdddd91ae16",
+   "date": "2026-02-05",
+   "title": "[Nvidia] Enable TMA im2col mode - LLVM lowering (#9322)",
+   "pr": 9322,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2a41426da62cc57652a17ceb85e4175b79e63cbc",
+   "date": "2026-02-08",
+   "title": "[Nvidia] Enable TMA im2col mode - Gluon API (#9391)",
+   "pr": 9391,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c0ba2f1c2f6234683132369aea66aee0ad26524f",
+   "date": "2026-02-16",
+   "title": "[Nvidia] Enable TMA im2col mode -  Tutorial (#9406)",
+   "pr": 9406,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "IR 定义",
+  "运行时与驱动",
+  "Gluon"
+ ],
+ "areas": [
+  "NVIDIA"
+ ],
+ "paths": [
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "test/TritonNvidiaGPU",
+  "lib/Dialect/TritonNvidiaGPU/IR",
+  "include/triton/Dialect/Triton",
+  "third_party/nvidia/backend",
+  "lib/Dialect/TritonGPU/IR",
+  "python/src",
+  "lib/Dialect/Triton/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "f7693c2c8055",
+  "analyzed_at": "2026-12-14T09:04:52Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0014",
+   "name": "TMA im2col 模式"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0048",
+   "name": "TMA im2col 模式端到端支持"
+  }
+ ]
+}

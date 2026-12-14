@@ -1,0 +1,282 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0015",
+ "project": "triton",
+ "name": "AxisInfo 分析持续修复与增强",
+ "definition": "跨三个版本区间持续改进 AxisInfoAnalysis：修复未访问 operand、有符号常量/移位 UB、SelectOp 与 masked load constancy 等正确性问题，新增 ReshapeOp、全局可除性、APInt 常量传播、指针 bitcast 处理，并支持第三方后端继承扩展与内联后保留 AxisInfo 提示。不包含其他编译分析。",
+ "what": "跨多个版本持续修复并增强 AxisInfoAnalysis（整除性/连续性/常量分析），并开放给第三方后端继承扩展。",
+ "steps": [
+  "修复未访问 operand 处理并简化 axisInfoMap 填充（#8758、#8800），补充 divisibility 注释（#9266）",
+  "增强加减法 divisibility 推导并新增 ReshapeOp 分析（#9297、#9670）",
+  "修复有符号常量、未知移位、移位 UB 等正确性问题（#9613）",
+  "把 AxisInfoAnalysis 暴露到头文件并支持第三方后端继承扩展（#9736），AMD 侧适配（#9752）",
+  "IntToPtr 规范化为 addptr 以便跟踪连续性（#9971）；修复 SelectOp、masked load、remainder 的 divisibility/constancy（#10359、#11548、#11546）",
+  "引入 global divisibility（#10575）、APInt 常量传播（#11337）、指针 bitcast 处理（#11314）、内联后保留 AxisInfo 提示（#11150）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9736 把 AxisInfoAnalysis 移入 AxisInfo.h 并改用 loadDefaultAnalysis 工厂/回调机制，#11337 把 constantValue 改为 std::optional<APInt>，而昇腾 BlockAuto/Analysis.cpp 直接使用 ModuleAxisInfoAnalysis、getContiguity、getConstancy 等接口；#9971/#11150 还改了被 Ascend patch 修改的 Ops.cpp（TritonInlinerInterface 也是昇腾在 triton_ascend.cc 里用到的）。",
+ "impact": {
+  "level": "medium",
+  "rationale": "AxisInfo 头文件接口变化（APInt 常量、工厂方法、移除 addVisitors）会直接影响 third_party/ascend/lib/BlockAuto/Analysis.cpp 的调用；Ops.cpp 新增 canonicalization 与 handleResult 需 rebase 昇腾 patch。",
+  "reasons": [
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/lib/BlockAuto",
+   "third_party/ascend/patch",
+   "third_party/ascend/triton_ascend.cc"
+  ],
+  "upstream_interfaces": [
+   "ModuleAxisInfoAnalysis",
+   "AxisInfoAnalysis::loadDefaultAnalysis",
+   "AxisInfo::getContiguity/getConstancy/getDivisibility",
+   "AxisInfo constantValue (APInt)",
+   "TritonInlinerInterface::handleResult",
+   "IntToPtrOp canonicalization"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线为 3.6.0，Ops.cpp 被 triton-ascend-3.6.0.patch 修改，需随版本升级 rebase",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "适配 BlockAuto 对新 AxisInfo 接口的使用",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+    ],
+    "detail": "按 #9736/#11337 调整 ModuleAxisInfoAnalysis 的构造（如需自定义 visitor 改为继承 AxisInfoAnalysis）、constantValue 改为 APInt 的使用方式。"
+   },
+   {
+    "title": "rebase Ops.cpp 上的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "#9971 在 Ops.cpp 新增 IntToPtr canonicalization，#11150 改动 InlinerInterface，昇腾 patch 需在新版本上重新应用并确认无冲突。"
+   },
+   {
+    "title": "验证 AxisInfo 相关 lit 测试与端到端行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/Analysis"
+    ],
+    "detail": "跑 BlockAuto 与 ttir 层相关测试，确认 APInt 常量传播、global divisibility、masked load constancy 修复在昇腾上正确。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/Analysis 相关 lit/pytest",
+   "test/Analysis/test-alignment.mlir 对照验证",
+   "BlockAuto 相关端到端 kernel 测试"
+  ],
+  "risks": [
+   "divisibility 变强后昇腾 lowering 可能依赖旧的保守假设",
+   "APInt 改动遗漏会导致编译失败"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-11-20",
+ "last_seen": "2026-09-02",
+ "commits": [
+  {
+   "sha": "31281bcdd769d79519887cd6ba31570e1e2f6ee2",
+   "date": "2025-11-20",
+   "title": "[Reland] Fix handling of unvisited operands in AxisInfoAnalysis (#8758)",
+   "pr": 8758,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "046ab0e218d83388855368242b421dfd802a1141",
+   "date": "2025-11-21",
+   "title": "[NFC] Simplify populating axisinfo map (#8800)",
+   "pr": 8800,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2e42027259a1b2722597b6d6f36ed4b58f6bfaee",
+   "date": "2026-01-22",
+   "title": "[Docs] Clarify divisibility reset logic for contiguous dimensions in AxisInfo (#9266)",
+   "pr": 9266,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c0491b2d0289de66e64189e61a3de40dd99c1e0e",
+   "date": "2026-01-25",
+   "title": "[ANALYSIS] Enhance divisibility handling in AxisInfo for addition and subtraction operations (#9297)",
+   "pr": 9297,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "68442694b853d825abe6370c227cee92cbccc4d0",
+   "date": "2026-03-09",
+   "title": "[AxisInfo] Add ReshapeOp (#9670)",
+   "pr": 9670,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c09aee645a575d7273887b5c4b99482512325b12",
+   "date": "2026-03-19",
+   "title": "[AMD] Fix test-alignment lit (#9752)",
+   "pr": 9752,
+   "votes": "裁定",
+   "breaking": false
+  },
+  {
+   "sha": "58ea7461713f4c84744b6c038df81f6dcf512071",
+   "date": "2026-03-20",
+   "title": "Allow third party backends to extend AxisInfoAnalysis (#9736)",
+   "pr": 9736,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "89d154dea73122786bfdf6e268c03ec1759e8792",
+   "date": "2026-04-10",
+   "title": "[Canonicalize] Transform ptr_to_int->add->int_to_ptr to addptr (#9971)",
+   "pr": 9971,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "243c16a2ef74ddbea453df60adfd194f23a89aed",
+   "date": "2026-04-25",
+   "title": "Fix AxisInfo correctness: signed constants, unknown shift, and shift UB (#9613)",
+   "pr": 9613,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fb2ee67d721273d208ddb32ede557e4dd1b350b9",
+   "date": "2026-05-27",
+   "title": "[Analysis] Clamp SelectOp divisibility when condConstancy reduces output contiguity (#10359)",
+   "pr": 10359,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1859e68dbbfa746c31adc44ddd399975bc03c91b",
+   "date": "2026-06-11",
+   "title": "[AxisAnalysis] Use global divisibility in AxisAnalysis (#10575)",
+   "pr": 10575,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4631efa58d28533353f4a0f7254db7999bc47e97",
+   "date": "2026-08-09",
+   "title": "Preserve AxisInfo hints on inlined jit call results (#11150)",
+   "pr": 11150,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3ca155e005df8807053faa04a194e67594ab46b2",
+   "date": "2026-08-14",
+   "title": "[AxisAnalysis] Handle pointer element-size bitcasts (#11314)",
+   "pr": 11314,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6606ea06c6ee904aa9ad31cdba491bc1c90b4d1a",
+   "date": "2026-08-19",
+   "title": "[AxisAnalysis] Perform constant propagation using APInt (#11337)",
+   "pr": 11337,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "36cb2499e0e7a61c406efaff1957048f1481cd99",
+   "date": "2026-09-02",
+   "title": "[Analysis] Account for masked load's `other` constancy (#11548)",
+   "pr": 11548,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4af25c84e8cd9672cac1ad2eb4301fe86f612c9a",
+   "date": "2026-09-02",
+   "title": "[Analysis] Fix remainder divisibility at result group boundaries (#11546)",
+   "pr": 11546,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义",
+  "AMD 后端",
+  "Gluon"
+ ],
+ "areas": [
+  "ANALYSIS",
+  "AXISANALYSIS",
+  "RELAND",
+  "NFC",
+  "DOCS",
+  "AXISINFO"
+ ],
+ "paths": [
+  "lib/Analysis",
+  "test/Analysis",
+  "include/triton/Analysis",
+  "lib/Dialect/Triton/IR",
+  "test/Triton",
+  "third_party/amd/lib/Analysis",
+  "include/triton/Dialect/Triton",
+  "test/Analysis/amd"
+ ],
+ "confidence": 0.95,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "215a89109cac",
+  "analyzed_at": "2026-12-14T09:03:56Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0021",
+   "name": "AxisInfo 分析增强"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0025",
+   "name": "AxisInfoAnalysis 改进与开放扩展"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0055",
+   "name": "AxisInfo 分析修复与增强"
+  }
+ ]
+}

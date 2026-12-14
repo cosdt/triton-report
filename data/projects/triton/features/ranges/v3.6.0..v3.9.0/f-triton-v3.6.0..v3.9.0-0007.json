@@ -1,0 +1,410 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0007",
+ "project": "triton",
+ "name": "GSan（GlobalSanitizer）能力建设与竞争检测增强",
+ "definition": "为 Triton 的 GSan 竞争检测器构建并持续增强完整能力：从 tl.load/store、atomic、TMA/cp.async 插桩、shadow memory 分配器与 symmetric/fabric handle 支持（v3.7.0..v3.8.0），延续到 release 链式建模、mbarrier 与 cluster barrier、PDL/GDC 与 CUDA graph 依赖建模，以及 write-once 分配和矩形 TMA 描述符等开销优化（v3.8.0..v3.9.0）。包含插桩 pass、设备端运行库与分配器；不包含 ConSan/FpSan。",
+ "what": "为 NVIDIA 后端构建并持续增强 GSan 全局竞争检测器：tl.load/store、atomic、TMA、mbarrier/cluster barrier、PDL/CUDA graph 的同步建模，以及 shadow memory 分配器和开销优化。",
+ "steps": [
+  "构建基础：LLVM 构建流程启用 clang 以编译 GSanLibrary.cu（#9642）",
+  "核心插桩落地：tl.load/store 插桩 pass 与 lowering（#9568）、shadow memory 分配器（#9478）、TMA/cp.async 部分支持（#9699）、atomics 支持（#9700）",
+  "早期修复与依赖整理：warp specialized 死锁修复（#9786）、去掉 cuda-stdlib 改用 clang 内建（#9829）、用 AxisInfo 去重 shadow 更新（#9832）、分配器大小修复（#10197）、杂项 bug（#10576）",
+  "多 GPU 与句柄能力：symmetric memory API（#9493）、去系统头文件编译设备运行库（#9951）、TMAReduce 建模为原子（#10053）、fabric handle（#10579）、memhandle 指针区间导出（#10578）、多节点拓扑（#10577）、fabric 能力查询跳测（#11919）",
+  "release 建模与运行时加固：链式 release（#10677）、warp-specialized 调用修复（#10641）、运行时加固与 warmup（#10642）、GSAN atomic lowering 修复并引入 AtomicOpInterface（#10944）",
+  "GDC/PDL 与 cluster 建模：GDC 改为 IR 节点并支持 PDL（#11020，破坏性）、cluster/mbarrier 建模（#11135）、mbarrier phase 修复（#11303）、弱化 mbarrier 语义（#11351）、gdc_wait 竞态修复（#11199）",
+  "性能与易用性：每次张量访问只加一次锁（#11187）、广播寄存器去重（#11172）、矩形 TMA 描述符降低插桩开销（#11297）、gsan.reset()（#11342）、write-once 分配（#11774）、CUDA graph 依赖图支持（#12023）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "GSan 本体（experimental/gsan、TritonInstrument、NVIDIA 后端）昇腾不接入，但 #11020 在 patch 直接修改的 python/triton/language/semantic.py、python/src/ir.cc 中接入新 GDC op（TT_GridDependencyWaitOp/LaunchDependentsOp）并改了 TritonOps.td / TritonInstrumentOps.td 的 op 定义，#10944 在 TritonOps.td 引入 AtomicOpInterface；昇腾 patch 需要在这几个文件上 rebase 并确认新 op 不影响昇腾自己的 lowering。",
+ "impact": {
+  "level": "medium",
+  "rationale": "特性的主体在昇腾不用代码里，但 #11020/#10944 改了 Ascend patch 直接修改的 semantic.py、ir.cc（以及 TritonOps.td 新增 GDC op 和 AtomicOpInterface），昇腾 patch 上下文对不上要重新应用；新增的 TT op 昇腾不使用，但需验证 ttgir 前的 IR 不受影响。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/lib/TritonToLLVM"
+  ],
+  "upstream_interfaces": [
+   "python/triton/language/semantic.py（patch 修改，#11020 新增 GDC 语义检查）",
+   "python/src/ir.cc（patch 修改，#11020 新 op 绑定）",
+   "TritonOps.td：TT_GridDependencyWaitOp / TT_GridDependencyLaunchDependentsOp / AtomicOpInterface"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线是 3.6.0，这批 GDC/AtomicOpInterface 改动随 3.7+ 合入时一次性 rebase。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新基线上重新应用 Ascend patch（semantic.py、ir.cc）",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch（python/triton/language/semantic.py、python/src/ir.cc 部分）"
+    ],
+    "detail": "#11020 在 semantic.py 和 ir.cc 中新增 GDC op 的语义检查与绑定，与 Ascend patch 的上下文冲突时重新应用 patch，逻辑不变。"
+   },
+   {
+    "title": "确认新 TT op / AtomicOpInterface 不影响昇腾 lowering",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/unittest"
+    ],
+    "detail": "TT_GridDependencyWaitOp 等 GSan 相关新 op 与 AtomicOpInterface 只在 NVIDIA/GSan 路径产生，昇腾内核不使用；重编 triton-ascend 并跑 ttir/lowering 单元测试与教程验证无回归。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 lit 用例（Conversion/、Analysis/）",
+   "python/triton/language 相关的 pytest（昇腾适配版）",
+   "tutorials 01-03 端到端冒烟"
+  ],
+  "risks": [
+   "ir.cc 的 patch 若与 #11020 的绑定新增区域重叠，rebase 需人工对齐",
+   "新 op 定义进入 TritonOps.td 后，昇腾 TritonToLLVM 若有 op 白名单遍历逻辑需确认（仅验证）"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-03-04",
+ "last_seen": "2026-10-01",
+ "commits": [
+  {
+   "sha": "c88fd948fe28ed4ee2310a21f8c246e6053ad28a",
+   "date": "2026-03-04",
+   "title": "[LLVM] Build clang (#9642)",
+   "pr": 9642,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "a34f373ba47899831f3de3c83cd8f4877bf23d69",
+   "date": "2026-03-19",
+   "title": "[GSan] Instrument tl.{load,store} (#9568)",
+   "pr": 9568,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d06f067b5240b091ea52f8e73086f12be412c7f9",
+   "date": "2026-03-19",
+   "title": "[GSan] Implement shadow memory allocator (#9478)",
+   "pr": 9478,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bf56c928935c09c1ac8aaed145a044f90561a3d9",
+   "date": "2026-03-20",
+   "title": "[GSan] Partially support TMA & cp.async ops (#9699)",
+   "pr": 9699,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "555dfd8764eabdadc56338f81ceb73bfdf4ec7c3",
+   "date": "2026-03-24",
+   "title": "[GSan] Fix deadlocks in warp specialized kernels (#9786)",
+   "pr": 9786,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7f61ac734edc657b737fb159a1b9d50cb47944e6",
+   "date": "2026-03-24",
+   "title": "[GSan] Revert cuda-stdlib dependency, use clang intrinsics instead (#9829)",
+   "pr": 9829,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "75def8e33b107531bb8b70c3a3ac823a6a48cbfb",
+   "date": "2026-03-27",
+   "title": "[GSan] Use AxisInfo to deduplicate sub-word shadow updates (#9832)",
+   "pr": 9832,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0c1cb09d2a3f4d75108ca79f7aef8eb96d70b611",
+   "date": "2026-04-08",
+   "title": "[GSan] Support atomics (#9700)",
+   "pr": 9700,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "978f9eee1cb75e24026670caca2d7bae3d97b3a3",
+   "date": "2026-04-08",
+   "title": "[GSan] Add symmetric memory API (#9493)",
+   "pr": 9493,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "09a2aad4280db930e4220dcad789fdbd4a38b3dc",
+   "date": "2026-04-09",
+   "title": "[GSan] Build device runtime without system headers (#9951)",
+   "pr": 9951,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "07ef288ea56091a98cda8db7b0def374c0ca54d7",
+   "date": "2026-04-18",
+   "title": "[GSan] Model TMAReduceOp as atomic (#10053)",
+   "pr": 10053,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e527734d02e5d9425d1e69dbc51824af160e6d76",
+   "date": "2026-05-05",
+   "title": "[gsan] Fix uses of node->size that should be node->allocSize (#10197)",
+   "pr": 10197,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4544671594eade5b9954c6852b5b87db311d6432",
+   "date": "2026-06-16",
+   "title": "[GSan] Misc bug-fixes (#10576)",
+   "pr": 10576,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5f37c1d9713bd7154dc0835bb8773942acdeb20c",
+   "date": "2026-06-16",
+   "title": "[GSan] Support exporting fabric handles (#10579)",
+   "pr": 10579,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bfb8498fe774657c2d7cbfa8066990f0a5907f44",
+   "date": "2026-06-16",
+   "title": "[GSan] Add helpers to export cuMemHandle pointer ranges (#10578)",
+   "pr": 10578,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f6ef5434231a161d99713c355e3987b18d599500",
+   "date": "2026-06-16",
+   "title": "[GSan] Support multi-node topologies (#10577)",
+   "pr": 10577,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "952e4f8de487a83f455c83941911ebd3d67272ca",
+   "date": "2026-06-18",
+   "title": "[GSAN] Fix calls inside warp-specialized regions (#10641)",
+   "pr": 10641,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "38bdcef164c08229e0cf5abd79dc3f505c1d0854",
+   "date": "2026-06-24",
+   "title": "[GSan] Support chaining releases with atomic rmw (#10677)",
+   "pr": 10677,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "daacda37177119ead0d5ab17aa1438fa12654102",
+   "date": "2026-06-25",
+   "title": "[GSAN] Harden runtime and expose kernel warmup (#10642)",
+   "pr": 10642,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "068f82ae357b33b077c263678b868284bd1f18ac",
+   "date": "2026-07-20",
+   "title": "[GSan] Fix GSAN atomic lowerings (#10944)",
+   "pr": 10944,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e957c4546f67d10ca4d6f861b2865509413643d0",
+   "date": "2026-07-23",
+   "title": "[GSan][IR] Make GDC ops IR nodes, and support PDL in GSan (#11020)",
+   "pr": 11020,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "707fc2ca2952084b2bf4aa0fbaeabb97ebd22a08",
+   "date": "2026-08-05",
+   "title": "[GSan] Lock once per tensor access (#11187)",
+   "pr": 11187,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "aaf3c940c54f358038e9862d8f5c3a20c46ec4be",
+   "date": "2026-08-05",
+   "title": "[GSan] Deduplicate broadcast register accesses (#11172)",
+   "pr": 11172,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d2c7e35a2b91e602a36207aa7e93c90dfd211455",
+   "date": "2026-08-07",
+   "title": "[GSan] Fix race in gdc_wait handling (#11199)",
+   "pr": 11199,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "76940ad348795521b3dc9f6c79acd7309ff924e3",
+   "date": "2026-08-12",
+   "title": "[GSan] Model cluster synchronization (#11135)",
+   "pr": 11135,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "505f6152fed7fc63b3113fe20508bc55d6ff93ee",
+   "date": "2026-08-14",
+   "title": "[GSan] Fix initial mbarrier phase state (#11303)",
+   "pr": 11303,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3277063a6660954e0e59563f28a77677c12a65d7",
+   "date": "2026-08-17",
+   "title": "[GSan] Avoid materializing full pointer tensors for TMA accesses (#11297)",
+   "pr": 11297,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a9bb2506d59704dfd4d65907eba4f6d7a7eaa705",
+   "date": "2026-08-19",
+   "title": "[GSan] Weaken mbarrier semantics (#11351)",
+   "pr": 11351,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ef08c7fc412737f1663dbfc38a8bed3e9fbf82da",
+   "date": "2026-08-19",
+   "title": "[GSan] Add gsan.reset() (#11342)",
+   "pr": 11342,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2cfa16702a3ad04e3f4d4f34f4791c4ecfcde7e5",
+   "date": "2026-09-23",
+   "title": "[GSan] Add write_once allocations (#11774)",
+   "pr": 11774,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b7fdaf802b0455004e27ad782c5beb21c6d58660",
+   "date": "2026-09-23",
+   "title": "[GSan] Skip fabric tests on unsupported devices (#11919)",
+   "pr": 11919,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c5c826de2dc826b644c6da081ba1db6986898c82",
+   "date": "2026-10-01",
+   "title": "[GSan] Support graphs of kernel dependencies (#12023)",
+   "pr": 12023,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "插桩与 sanitizer",
+  "NVIDIA 后端",
+  "运行时与驱动",
+  "编译 pass"
+ ],
+ "areas": [
+  "GSAN",
+  "LLVM",
+  "IR"
+ ],
+ "paths": [
+  "python/triton/experimental/gsan",
+  "python/test/gsan",
+  "test/Conversion",
+  "lib/Conversion/TritonInstrumentToLLVM",
+  "include/triton/Dialect/TritonInstrument",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "third_party/nvidia/backend",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM"
+ ],
+ "confidence": 0.99,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "be9fb2e2d347",
+  "analyzed_at": "2026-12-14T09:03:25Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0003",
+   "name": "GSan（GlobalSanitizer）能力建设"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0002",
+   "name": "GSan 竞争检测器增强"
+  }
+ ]
+}

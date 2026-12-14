@@ -1,0 +1,197 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0055",
+ "project": "triton",
+ "name": "constexpr 注解与解包改进",
+ "definition": "改进 constexpr 处理：支持独立裸注解表达式（含 walrus 与元组赋值）、修复 constexpr 参数传 tuple 的元素级标注、把 constexpr 解包统一移到 core.py 层并修复 wmma_scaled 标量 scale 解包崩溃。仅包含 constexpr 机制相关；不包含 @aggregate。",
+ "what": "改进 constexpr 处理：把 constexpr 解包统一到 core.py 层，支持裸注解表达式（含 walrus 与元组赋值），并修复 constexpr 参数传 tuple 时的元素级标注和 wmma_scaled 标量 scale 解包崩溃。",
+ "steps": [
+  "先修复 Gluon/semantic 层的零散问题：wmma_scaled 标量 scale 时 deduce scale factor 崩溃（#9788），并在 semantic 与 gluon _semantic 中对 constexpr bool 参数做解包（#10219）",
+  "把 constexpr 解包统一前移到 core.py 层，简化 semantic 与 gluon 中的零散解包（#10227）",
+  "在 code_generator.py 引入 pending_annotations 机制和 visit_NamedExpr，支持裸注解表达式、walrus 与元组目标的 constexpr 注解（#10322）",
+  "修复 constexpr 参数传 tuple 的元素级 constexpr 标注问题，新增 normalize_value/constexpr_type，并重构 jit.py 的 local_names 收集逻辑（#10451）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动的 code_generator.py、core.py、semantic.py、jit.py 全部被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，需 rebase；且 pending_annotations/visit_NamedExpr/normalize_value 改变了 CodeGenerator 的注解与参数处理规则，昇腾的 TLACodeGenerator（language/tla/code_generator.py）继承上游 CodeGenerator，需同步其重写的 visit 方法。",
+ "impact": {
+  "level": "medium",
+  "rationale": "四个被改的上游文件都在 Ascend patch 直接修改清单里；同时 code_generator 的注解/constexpr 处理机制变了，昇腾继承该生成器的 tla code_generator 和 dsl 分析（visit_Assign、NamedExpr 相关代码）要对照确认。",
+  "reasons": [
+   "codegen"
+  ],
+  "affected_components": [
+   "third_party/ascend/language/tla/code_generator.py",
+   "third_party/ascend/backend/runtime/autoparser.py",
+   "third_party/ascend/backend/runtime/dsl_analysis/load_dependency_analyzer.py",
+   "third_party/ascend/patch/"
+  ],
+  "upstream_interfaces": [
+   "CodeGenerator.visit_Assign / visit_AnnAssign 的注解处理（pending_annotations 机制）",
+   "normalize_arg / normalize_value 的 constexpr 参数包装",
+   "jit.py 中 local_names 收集逻辑"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，本批属于 3.7→3.8 的改动，rebase 时与 3.6.0.patch 中 code_generator/core/semantic/jit 的改动可能冲突。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/code_generator.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-*.patch",
+     "python/triton/compiler/code_generator.py",
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py",
+     "python/triton/runtime/jit.py"
+    ],
+    "detail": "code_generator.py、core.py、semantic.py、jit.py 均被 patch 直接修改，需在新基线上解决冲突并重新应用，patch 逻辑本身不改。"
+   },
+   {
+    "title": "同步 TLACodeGenerator 的注解与 constexpr 处理",
+    "kind": "code",
+    "module": "codegen",
+    "files": [
+     "third_party/ascend/language/tla/code_generator.py"
+    ],
+    "detail": "上游 CodeGenerator 新增 pending_annotations、visit_NamedExpr、normalize_value/constexpr_type，TLACodeGenerator 继承上游生成器并重写了部分 visit 方法（如 visit_Assign），需对照上游确认裸注解、walrus、constexpr tuple 参数在 TLA 路径下行为一致；backend/runtime/autoparser.py 与 dsl_analysis/load_dependency_analyzer.py 中 visit_Assign/NamedExpr 相关逻辑也要核对是否需要同样处理注解。"
+   },
+   {
+    "title": "验证 constexpr 行为与回归",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/",
+     "third_party/ascend/tla_ut/"
+    ],
+    "detail": "跑上游 constexpr 相关单测（bare annotation、constexpr tuple 参数、dot/associative_scan 的 constexpr 参数）和昇腾 tla/语言单测，确认昇腾路径行为与上游一致。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language 中 constexpr、注解、tuple 参数相关测试",
+   "third_party/ascend/unittest/tla_ut 和 pytest_ut 中的 language/codegen 测试"
+  ],
+  "risks": [
+   "TLACodeGenerator 若不同步 pending_annotations 机制，tla 下裸注解/walrus constexpr 行为与上游不一致",
+   "constexpr tuple 参数改为元素级 constexpr 后，昇腾 cann/tla 自定义 op 的参数处理若依赖旧的 builtin.tuple 包装可能受影响"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-03-20",
+ "last_seen": "2026-06-09",
+ "commits": [
+  {
+   "sha": "44358bc76cda7aca2d3d21da80ca8863b9ffa44b",
+   "date": "2026-03-20",
+   "title": "[AMD][GLUON] Fix deduce scale factor when using scalar value (#9788)",
+   "pr": 9788,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2bcd1059393773ddee7d9e76695a3f3606f23ee3",
+   "date": "2026-05-04",
+   "title": "[Gluon] Unwrap constexpr bool in dot_scaled and associative_scan (#10219)",
+   "pr": 10219,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "321275f3296cf0b0343e46f032f446490b2d4229",
+   "date": "2026-05-05",
+   "title": "[Frontend] Unwrap constexpr before semantic (#10227)",
+   "pr": 10227,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e7c1b664cc2ef9096685ac0246b5542c855a36de",
+   "date": "2026-05-15",
+   "title": "[Frontend] Support bare annotation expressions (#10322)",
+   "pr": 10322,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1c29c70d52e149e9e2a8e71fb863ba7febe69074",
+   "date": "2026-06-09",
+   "title": "[FRONTEND] Fix passing tuples to constexpr kernel arguments (#10451)",
+   "pr": 10451,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "Gluon",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "FRONTEND",
+  "GLUON",
+  "AMD"
+ ],
+ "paths": [
+  "python/triton/experimental/gluon",
+  "python/triton/language",
+  "python/test/unit/language",
+  "python/triton/compiler",
+  "python/test/gluon",
+  "python/triton/runtime"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "4eac28168deb",
+  "analyzed_at": "2026-12-14T05:48:03Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.7.0..v3.8.0/f-triton-v3.7.0..v3.8.0-0028"
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0028",
+   "name": "constexpr 注解与解包改进"
+  }
+ ]
+}

@@ -1,0 +1,301 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0014",
+ "project": "triton",
+ "name": "解释器语义与编译版持续对齐",
+ "definition": "跨版本持续修复 Triton 解释器使其与 JIT/GPU 编译语义一致：实现 tl.dot_scaled，修复 bool/fp8 类型转换、argmax/argmin 与 maximum/minimum/clamp 的 NaN 语义、移位与位取反 dtype、umulhi、int1 与整数归约/直方图溢出回绕、while 条件求值、原生 FMA 与 tf32 舍入、atomic_load/store 参数等。只含解释器正确性改动，不包含编译器语义改动。",
+ "what": "跨 3.6.0~3.9.0 持续修复 Triton 解释器（TRITON_INTERPRET）的语义，使其与 JIT/GPU 编译结果一致，并补齐 tl.dot_scaled 的解释器实现。",
+ "steps": [
+  "早期修复解释器基础类型问题：bool 参数转换（#9565）、补齐 fp8e5b16/fp8e4b8 的类型分派（#9643）",
+  "在解释器中实现 tl.dot_scaled，并把 deduceScaleFactor 重构为基于 shape 数组的独立函数，改动了 Dialect.h/Ops.cpp/ir.cc/semantic.py（#10311）",
+  "集中修复 NaN 语义：argmax/argmin 跳 NaN（#10298、#10699），maximum/minimum/clamp 按 propagate_nan 分派（#10333）",
+  "修复整数与位运算语义：算术移位不就地修改操作数（#10509）、int1 加减回绕（#10923）、直方图边界（#11194）、umulhi 有符号操作数（#11390）、无符号按位取反（#11210）、tl.sum 整数溢出回绕（#11531）",
+  "修复控制流与数学函数：while 循环中 tl.condition 求值（#11403）、tl.fma 双重舍入修正（#11424）并用 C++ 原生 fma_array 替换 Fraction 模拟（#11641）",
+  "收尾修复：atomic_load/store 参数数量不匹配（#11676）、host TensorDescriptor 加载遵循 round_f32_to_tf32（#11751）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "本特性改动了被 Ascend patch 直接修改的四个文件（lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc、python/triton/language/semantic.py、python/triton/runtime/interpreter.py），patch 必须在新版本上 rebase；且 #10311 在上游 InterpreterBuilder/interpreter.py 中新增了 create_dot_scaled、修改了 create_masked_load 的调用签名（#11676），昇腾的 AscendInterpreterBuilder（backend/ascend_interpreter.py）继承上游 InterpreterBuilder，需同步这些新增/变更的方法，否则解释器模式下 dot_scaled 等行为与上游不一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "四个被 patch 修改的上游文件（Ops.cpp、ir.cc、semantic.py、interpreter.py）都被本批 PR 改动，triton-ascend-3.6.0.patch 对应的 hunk 上下文失效需 rebase；#10311 新增的 create_dot_scaled 与 deduceScaleFactor 重构（改为基于 shape 数组、声明在 Dialect.h）会影响昇腾在 interpreter.py 和 ir.cc 上的 patch，昇腾的 AscendInterpreterBuilder 需要跟进新的基类接口与语义修复。",
+  "reasons": [
+   "tools"
+  ],
+  "affected_components": [
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/patch/triton-ascend-3.6.0-dev-*.patch（若存在）"
+  ],
+  "upstream_interfaces": [
+   "InterpreterBuilder.create_dot_scaled（新增，含 _e8m0_to_f32/_unpack_e2m1 辅助）",
+   "create_masked_load/create_masked_store 的参数签名（#11676 对齐）",
+   "deduceScaleFactor（签名改为基于 shape 数组，Ops.cpp/ir.cc/Dialect.h）",
+   "interpreter.py 中 _implicit_cvt、binary_op、ReduceOps 等语义修复点（patch 同文件 hunk）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 当前对应上游 3.6.0，本批改动横跨 3.6.0~3.9.0，rebase 时需一次性对齐到目标版本。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在目标版本上重新应用 Ascend patch（Ops.cpp、ir.cc、semantic.py、interpreter.py）",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "python/src/ir.cc",
+     "python/triton/language/semantic.py",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "解决 #10311（deduceScaleFactor 重构、Ops.cpp 新实现）、#9565~#11751 在 interpreter.py 上的多处 hunk 冲突，patch 逻辑不变，只重新对齐上下文。"
+   },
+   {
+    "title": "同步 AscendInterpreterBuilder 与上游 InterpreterBuilder 的接口和语义修复",
+    "kind": "code",
+    "module": "tools",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "检查 ascend_interpreter.py 中对 create_masked_load/store、binary_op、ReduceOps、_implicit_cvt 等的覆写或调用是否与上游修复后的实现一致；若昇腾解释器覆写了受影响路径，同步 bool 参数转换、NaN 语义、int1 回绕、整型归约溢出回绕、tf32 舍入等修复；确认 create_dot_scaled 是否需要在昇腾解释器侧补实现（若昇腾 mxfp 路径使用 dot_scaled）。"
+   },
+   {
+    "title": "验证昇腾解释器模式与编译结果一致",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/",
+     "third_party/ascend/unittest/device_ut/"
+    ],
+    "detail": "在 NPU 上以 TRITON_INTERPRET=1 运行受影响的用例（bool 参数、fp8 类型、argmax/argmin NaN、max/min/clamp NaN、移位、int1 运算、histogram、umulhi、按位取反、while condition、tl.fma、整数归约回绕、atomic_load/store、descriptor tf32 加载），与编译模式结果对比。"
+   }
+  ],
+  "tests": [
+   "TRITON_INTERPRET=1 下运行上游 test_core.py 相关用例（test_argmax_argmin_with_nan、test_propagate_nan、test_int1_bin_op_wraparound、test_umulhi、test_math_fma_op、test_atomic_load_store、test_fp8_new_variants_interpre…",
+   "third_party/ascend/unittest/pytest_ut 中解释器相关测试",
+   "若实现 dot_scaled 解释器支持，运行 mxfp dot_scaled 用例对比编译结果"
+  ],
+  "risks": [
+   "Ascend patch 在 interpreter.py/semantic.py 上的 hunk 与上游多处修复冲突，rebase 后需人工确认语义未回退",
+   "AscendInterpreterBuilder 覆写了部分上游方法（如 binary_op、ReduceOps 相关 combine），上游修复可能未传导到昇腾解释器路径",
+   "deduceScaleFactor 重构改变 ir.cc 绑定签名，昇腾若在 tla 或 patch 中间接依赖旧签名会编译失败"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-02-25",
+ "last_seen": "2026-09-14",
+ "commits": [
+  {
+   "sha": "e2f77aefaa3c38acf7a398c1c18970a2c19846ff",
+   "date": "2026-02-25",
+   "title": "[interpreter] Fix Python bool argument conversion in _implicit_cvt (#9565)",
+   "pr": 9565,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "60db4a50e3afb63e4968839f02bf7b99b2b55ce4",
+   "date": "2026-03-05",
+   "title": "[INTERPRETER]: add missing fp8e5b16 and fp8e4b8 cases in _new_to_ir (#9643)",
+   "pr": 9643,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "44c91e5324206c54eb10c11581491a01599ebce1",
+   "date": "2026-05-14",
+   "title": "[INTERPRETER] Implement tl.dot_scaled for the interpreter (#10311)",
+   "pr": 10311,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4768da5e8228dfbda8e0b7a61101f87d953341bd",
+   "date": "2026-05-16",
+   "title": "[Interpreter] Fix argmax/argmin NaN handling to match JIT semantics (#10298)",
+   "pr": 10298,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "839fde37a44cc5a28569c936ff8cd70626cdf1e9",
+   "date": "2026-05-18",
+   "title": "[Interpreter] Fix maximum/minimum/clamp NaN handling to match JIT semantics (#10333)",
+   "pr": 10333,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b3fd227cdddad1a312048076ca208c45e4c900cf",
+   "date": "2026-06-06",
+   "title": "[INTERPRETER] Fix interpreter arithmetic shift operand mutation (#10509)",
+   "pr": 10509,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "726c31b7a7fab4ee4c13948ae99cfd3cf896d143",
+   "date": "2026-06-22",
+   "title": "[interpreter] fix NaN handling in argmin/argmax with tie_break_left=False (#10699)",
+   "pr": 10699,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e331a7c61818aa4c86bc90037edc167c4a98a144",
+   "date": "2026-07-18",
+   "title": "[INTERPRETER] Make int1 add/sub wrap around like the GPU (#10923)",
+   "pr": 10923,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cd513e2798db0f4675b3d1205c8e76eb3381a0b3",
+   "date": "2026-08-07",
+   "title": "[INTERPRETER] Fix interpreter histogram counting values equal to num_bins (#11194)",
+   "pr": 11194,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4d2adc492bcd03db2d7844f17ed0f229a7f57965",
+   "date": "2026-08-21",
+   "title": "[INTERPRETER] Fix umulhi for signed operands (#11390)",
+   "pr": 11390,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "70926d0a76cb2ff01b002ff3319409980ffebed5",
+   "date": "2026-08-21",
+   "title": "[INTERPRETER] Fix unsigned inversion in the interpreter (#11210)",
+   "pr": 11210,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0bd37f36094f133555bbd6130be9868d9b688351",
+   "date": "2026-08-26",
+   "title": "[INTERPRETER] Evaluate tl.condition in while loops (#11403)",
+   "pr": 11403,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "84741926ac8913b3b8f192f650d49c54d2032493",
+   "date": "2026-08-27",
+   "title": "[INTERPRETER] Fix double rounding in tl.fma (#11424)",
+   "pr": 11424,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5c88256de5dfd6a64896421a9b4816515144e664",
+   "date": "2026-09-01",
+   "title": "[INTERPRETER] Fix integer overflow in tl.sum (#11531)",
+   "pr": 11531,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e587c2f650fe2c1346f6f56432d3ffb3793dcb27",
+   "date": "2026-09-08",
+   "title": "[INTERPRETER] Implement fused multiply-add (FMA) for float32 and float64 types (#11641)",
+   "pr": 11641,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8a51a348f1a863c5b0d6a9f06c77902a0bba1705",
+   "date": "2026-09-10",
+   "title": "[interpreter] fix argument count mismatch in create_atomic_load/create_atomic_store (#11676)",
+   "pr": 11676,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "87b82772805aa07cdc484a3242f6bb2fd4cb8ad0",
+   "date": "2026-09-14",
+   "title": "[INTERPRETER] Honor round_f32_to_tf32 on host tensor descriptor loads (#11751)",
+   "pr": 11751,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动",
+  "前端语言",
+  "IR 定义"
+ ],
+ "areas": [
+  "INTERPRETER"
+ ],
+ "paths": [
+  "python/test/unit/language",
+  "python/triton/runtime",
+  "python/test/unit/runtime",
+  "python/src",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Triton/IR",
+  "python/triton/language",
+  "python/test/unit/cuda"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "137f9dcdf9f4",
+  "analyzed_at": "2026-12-14T09:03:56Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0076",
+   "name": "解释器语义与 JIT 对齐"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0043",
+   "name": "解释器与 GPU 语义对齐"
+  }
+ ]
+}

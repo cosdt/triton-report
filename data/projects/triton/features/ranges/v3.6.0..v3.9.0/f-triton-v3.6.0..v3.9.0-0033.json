@@ -1,0 +1,191 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0033",
+ "project": "triton",
+ "name": "ReduceOp LinearLayout lowering 重写与跨 CTA 归约",
+ "definition": "将 ReduceOp lowering 重写为基于 LinearLayout 的实现（前区间尝试因数值影响回退，后区间修复后重新落地并保留），并在其上实现跨 CTA tt.reduce、multi-CTA convert_layout、cross-CTA 归约启发式修正，以及线程内按 arity 分组的树状归约（AMD max/min 三元指令）。不包含 AMD shuffle 指令选择。",
+ "what": "把 tt.reduce 的 lowering 重写为基于 LinearLayout 的实现（先回退后重新落地），并扩展到跨 CTA 归约、multi-CTA convert_layout 和线程内树状归约。",
+ "steps": [
+  "#9192 首次将 ReduceOp lowering 重写为 LinearLayout 版本，改 warpReduce 接口为 activeLanes，因数值影响被 #9214 回退",
+  "#9219 修复后重新落地基于 LinearLayout 的 ReduceOp lowering，warpReduce 接口改为 reduceLaneIdMask，ReduceOpHelper 新增辅助函数（#9219）",
+  "#9220 在 ReduceOp lowering 中加入线程内树状归约与向量化 combine，TargetInfoBase 新增 supportBitwidth16/32Elementwise（#9220）",
+  "#9221 建立跨 CTA tt.reduce 的支持基础，重构归约流程，新增 ReduceOpHelper::getScratchSizeInBytes 和带 swizzle 的 scratch 计算（#9221）",
+  "#9317 泛化 swizzling 与内存 lowering 支持带 block 维度的 multi-CTA convert_layout，新增 clusterBarrier（#9317）",
+  "#9663 修正 PlanCTA 的 cross-CTA reduction 启发式，#9897 将线程内树状归约泛化为按 arity 分组（AMD max/min 三元指令）（#9663、#9897）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "核心改动在 lib/Conversion/TritonGPUToLLVM、TritonNvidiaGPU PlanCTA、AMD TargetInfo 等 TritonGPU 层，昇腾不走这些 lowering，符号（ReduceOpHelper、LinearLayout、warpReduce 等）在昇腾代码中无调用点；但特性涉及的 python/triton/language/core.py 被 triton-ascend-3.6.0.patch 直接修改，按规则命中 patch 文件，需在新版本上重新应用 patch 并验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "lowering 主体昇腾用不到，但 python/triton/language/core.py 被 Ascend patch 修改，升级时 patch 可能冲突需 rebase；接口符号无昇腾调用点。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，core.py 的 patch 需在含本特性的新版本上重新应用",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 language/core.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/core.py"
+    ],
+    "detail": "将 patch 中针对 core.py 的 hunk 在含本特性改动的上游新版本上 rebase，解决上下文冲突，逻辑不改。"
+   },
+   {
+    "title": "验证 language 层行为与归约相关测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/"
+    ],
+    "detail": "跑昇腾 language 与 reduce 相关的 pytest_ut / tutorials，确认 core.py 改动后 tl.reduce 等语义不变。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/pytest_ut 中 language 与 reduce 相关测试",
+   "tutorials 02-fused-softmax、05-layer-norm（含归约）"
+  ],
+  "risks": [
+   "core.py 上游改动与 Ascend patch 上下文冲突，rebase 时需人工核对语义"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-01-12",
+ "last_seen": "2026-04-03",
+ "commits": [
+  {
+   "sha": "ebc4992350f24404bd29b3fff202bdb1e6967bea",
+   "date": "2026-01-12",
+   "title": "[BACKEND] Improve and simplify ReduceOp's lowering (#9192)",
+   "pr": 9192,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "64570611296481cb30bae41ce3260d48c59986ba",
+   "date": "2026-01-13",
+   "title": "Revert \"[BACKEND] Improve and simplify ReduceOp's lowering\" (#9214)",
+   "pr": 9214,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "483327f0336aac7feb02a0eed45c2a6e2207ca00",
+   "date": "2026-02-05",
+   "title": "[BACKEND] Improve and simplify ReduceOp's lowering (#9219)",
+   "pr": 9219,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b5e3800aec693eed012da1574c0e95edb20655eb",
+   "date": "2026-02-06",
+   "title": "[BACKEND] Perform tree reductions on in-thread values (#9220)",
+   "pr": 9220,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bb75a870803727d80bb1900a59b26500f18fec16",
+   "date": "2026-02-06",
+   "title": "[BACKEND] Implement support for cross-CTA tt.reduce (#9221)",
+   "pr": 9221,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c155e4a5084cca4e95332a573e1af3284667fd17",
+   "date": "2026-02-09",
+   "title": "[BACKEND] Support generic multi-cta convert_layouts (#9317)",
+   "pr": 9317,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3d93cf429598311abe07eabb0cc7a8b1821f7fa2",
+   "date": "2026-03-06",
+   "title": "[BACKEND] Fix cross-CTA reductions heuristics in Triton (#9663)",
+   "pr": 9663,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bc791297ebb5d56f71fd84e09cc7bc81bc592f85",
+   "date": "2026-04-03",
+   "title": "[AMD] Generalize in-thread tree reduction to support ternary grouping for max/min (#9897)",
+   "pr": 9897,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "AMD 后端",
+  "前端语言"
+ ],
+ "areas": [
+  "BACKEND",
+  "AMD"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Analysis",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "test/Conversion",
+  "lib/Conversion/TritonGPUToLLVM",
+  "include/triton/Analysis",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "python/test/gluon"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "22e04f88e804",
+  "analyzed_at": "2026-12-14T09:04:31Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0053",
+   "name": "ReduceOp LinearLayout lowering 尝试与回退"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0058",
+   "name": "ReduceOp lowering 重写与树状归约"
+  }
+ ]
+}

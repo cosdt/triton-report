@@ -1,0 +1,210 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0036",
+ "project": "triton",
+ "name": "tl.histogram lowering 重写与持续修复优化",
+ "definition": "跨版本演进 tl.histogram 的实现：先重写 lowering 为原子加一（ATOMS.POPC.INC）并谓词化越界值、在 AMD 上保留旧实现为专属 pattern；随后修复重复计数、multi-CTA/cluster 合并、RangeAnalysis 范围推断与解释器边界/溢出问题，强制 32 位整数输入契约，并为小规模 histogram 新增 warp ballot + popcount 路径。只含 histogram 相关改动，不涉及其他 op。",
+ "what": "跨版本重写并持续修复 tl.histogram 的 lowering（NVIDIA/AMD GPU 路径的原子自增、warp ballot、multi-CTA、范围推断、解释器溢出），并在语义层强制 32 位整数输入契约。",
+ "steps": [
+  "#9517 将通用 histogram lowering 重写为逐元素谓词化原子加一（ATOMS.POPC.INC），删除旧 warp/跨 warp 实现。",
+  "#9555 把被替换的旧实现以 AMD 专属 pattern 的形式重新引入 AMD lowering。",
+  "#11139 修复解释器中 histogram 计数在 int8/int16 输入下的溢出，将权重固定为 int32。",
+  "#10891（破坏性）在 semantic.py 强制 tl.histogram 只接受 32 位整数输入，否则抛 ValueError。",
+  "#11246 修复 AMD RangeAnalysis 对 HistogramOp 的空范围推断，避免比较被错误折叠。",
+  "#11767 修复输入重复计数：用 layout 冗余 mask 选代表 lane/warp，每个输入只计一次。",
+  "#11775 修复 multi-CTA/cluster 布局下的 histogram lowering，插入 cluster barrier 并跳过重复 CTA。",
+  "#11820 为小规模 histogram 新增 warp ballot + popcount 路径，替代 shared memory 原子自增。"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "大部分 lowering 改动落在 lib/Conversion/TritonGPUToLLVM、third_party/amd、lib/Analysis 的 Allocation/Membar，昇腾用不到；但 #10891 改了 python/triton/language/semantic.py（被 triton-ascend-3.6.0.patch 直接修改，且昇腾 language 扩展 import semantic），把 tl.histogram 的输入收紧为 32 位整数，这是昇腾用户可见的行为变化；#11139 改了 python/triton/runtime/interpreter.py，同样是被 patch 直接修改的文件，昇腾的 AscendInterpreterBuilder 依赖它。",
+ "impact": {
+  "level": "medium",
+  "rationale": "semantic.py 与 interpreter.py 都在 Ascend patch 直接修改的文件清单里，这两个改动（32 位整数契约、int32 权重）合入后必须在 3.6.0 patch 基础上 rebase；同时 32 位整数输入契约会改变昇腾上 tl.histogram 的报错行为，需要验证昇腾自己的 histogram lowering（TritonToLinalg 的 ArgMinMaxConverter / TritonOpConverter 中 numBins 相关代码）对非 32 位输入的处理路径与新契约一致。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/language",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/backend/ascend_interpreter.py"
+  ],
+  "upstream_interfaces": [
+   "python/triton/language/semantic.py 中 tl.histogram 的输入 dtype 检查",
+   "python/triton/runtime/interpreter.py 中 histogram 的 dummy_weights dtype"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 基于上游 3.6.0，semantic.py 与 interpreter.py 已被 triton-ascend-3.6.0.patch 修改，rebase 时需保留昇腾 patch 的语义处理逻辑。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 semantic.py 与 interpreter.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "#10891 在 semantic.py 中把 histogram 的 assert 换成 32 位整数检查，#11139 改 interpreter.py 的 dummy_weights dtype；把 Ascend patch 中对这两个文件的改动在新基线上重新应用，逻辑不变。"
+   },
+   {
+    "title": "验证 32 位整数输入契约与昇腾 histogram lowering 的一致性",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/ArgMinMaxConverter.cpp",
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "确认昇腾 unittest / tutorials 中 tl.histogram 的输入均为 32 位整数，非 32 位输入现在在语义检查阶段报 ValueError 而不是走到 lowering；跑昇腾的 histogram 相关测试和解释器测试确认行为与上游一致。"
+   }
+  ],
+  "tests": [
+   "昇腾 unittest 中 histogram 相关用例",
+   "interpreter 下 tl.histogram 用例（含 int8/int16 输入的报错用例）",
+   "test_compile_errors 对应的昇腾适配版本"
+  ],
+  "risks": [
+   "昇腾现有 kernel 若用 int64/uint16 调 tl.histogram 会在语义检查阶段直接报错，需要同步修改示例或用户代码",
+   "semantic.py 是昇腾 patch 重度修改的文件，rebase 冲突可能牵连昇腾自己的语义检查逻辑。"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-02-19",
+ "last_seen": "2026-09-18",
+ "commits": [
+  {
+   "sha": "7861e90555df46c80db7df75eea80b74399aaf8b",
+   "date": "2026-02-19",
+   "title": "[BACKEND] Have `tl.histogram` emit ATOMS.POPC.INC (#9517)",
+   "pr": 9517,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2b9185f90b23c2298ba1f9429a490b524c6b4319",
+   "date": "2026-02-25",
+   "title": "[AMD][BACKEND] Reintroduce old histogram lowering as AMD pattern (#9555)",
+   "pr": 9555,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9c8287e49bb9cd8ae4942af4b28be982699f390d",
+   "date": "2026-08-01",
+   "title": "Fix interpreter histogram count overflow (#11139)",
+   "pr": 11139,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "d59ee53cf4728d8f7fe9629af4baaff41f0b7ae7",
+   "date": "2026-08-10",
+   "title": "[FRONTEND] Enforce the 32-bit integer input contract for tl.histogram (#10891)",
+   "pr": 10891,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "f893845b9b91599ebd3b7a9c7f28164f39c7ed94",
+   "date": "2026-08-19",
+   "title": "[AMD] Fix empty range inference for HistogramOp in RangeAnalysis (#11246)",
+   "pr": 11246,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "984600ab6b293d371b7d2feba49c27a3fb6540cc",
+   "date": "2026-09-14",
+   "title": "[GPU] Count each histogram input once (#11767)",
+   "pr": 11767,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bd536ba3f2b7346b9eae2ae2b3baf5997dc55482",
+   "date": "2026-09-14",
+   "title": "[BACKEND][NVIDIA] Fix histogram multi-cta (#11775)",
+   "pr": 11775,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "39c755e515abcc5d8ecdf813f36a639ca5cea186",
+   "date": "2026-09-18",
+   "title": "[GPU] Count small histograms with warp ballots (#11820)",
+   "pr": 11820,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "运行时与驱动",
+  "前端语言"
+ ],
+ "areas": [
+  "BACKEND",
+  "AMD",
+  "GPU",
+  "FRONTEND",
+  "NVIDIA"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
+  "python/test/unit/language",
+  "lib/Analysis",
+  "test/Conversion",
+  "test/TritonGPU/amd",
+  "python/test/gluon",
+  "test/TritonNvidiaGPU"
+ ],
+ "confidence": 0.96,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "5a5fa6358e4f",
+  "analyzed_at": "2026-12-14T09:04:33Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0060",
+   "name": "tl.histogram lowering 重写"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0032",
+   "name": "Histogram 优化与修复"
+  }
+ ]
+}

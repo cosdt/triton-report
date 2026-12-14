@@ -1,0 +1,141 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0086",
+ "project": "triton",
+ "name": "cache modifier 支持扩展",
+ "definition": "扩展 load/store 的 cache modifier：前端与 NVIDIA 启用 CS/CV 修饰符，GFX12（RDNA4 与 gfx1250）为 buffer 与 async load/store 启用 cache modifier 生成，并修复 RDNA3 上 modifier 未传播到 LLVM IR 的问题。包含前端与两后端启用；不包含其他代码生成调优。",
+ "what": "扩展 load/store 的 cache modifier 支持：NVIDIA 后端和前端启用 .cs/.cv，AMD 在 RDNA3 上修复 modifier 传播、在 GFX12 上为 buffer/async 操作生成 cache policy。",
+ "steps": [
+  "AMD 后端新增 getCtrlBitsForCacheModifierOnRDNA3，把 Triton cache modifier 映射到 RDNA3 的 GLC/SLC/DLC 控制位，修复 modifier 被忽略的问题（#9777）",
+  "前端 semantic.py 允许 load 的 cache_modifier 为 .cs，NVIDIA 后端在 LoadStoreOpToLLVM.cpp 输出 .cs/.cv（#9936）",
+  "GFX12（RDNA4/gfx1250）上为 buffer 与 async load/store 生成 cache policy，新增 getCtrlBitsForCacheModifierOn_GFX12（#10109）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9936 改了 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时 patch 上下文可能对不上；其余改动都在 AMD/NVIDIA 专属 lowering 里，昇腾不运行。",
+ "impact": {
+  "level": "medium",
+  "rationale": "semantic.py 中 cache_modifier 的校验列表新增了 .cs（映射到 ir.CACHE_MODIFIER.CS），该文件被 Ascend patch 直接修改，需要在 3.8.0 上重新应用 patch；昇腾后端本身不实现 cache modifier，不需要补 op 实现。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾后端没有 ttgir 阶段，#9777/#10109 的 AMD lowering 改动与昇腾无关；只有前端 semantic.py 的改动与昇腾 patch 相关。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 semantic.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/semantic.py"
+    ],
+    "detail": "#9936 修改了 semantic.py 中 cache_modifier 的校验逻辑（允许 .cs），重新应用 Ascend patch 时确认上下文能对上、无冲突或冲突可手工合并。"
+   },
+   {
+    "title": "验证前端语义检查在昇腾上的行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/"
+    ],
+    "detail": "跑昇腾 language / semantic 相关单元测试，确认 cache_modifier 校验改动不影响昇腾 kernel 的编译（昇腾不使用 .cs/.cv，只确认默认路径不回归）。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 pytest_ut / tla_ut 基础用例",
+   "tutorial 01-vector-add、02-fused-softmax 编译冒烟"
+  ],
+  "risks": [
+   "昇腾 patch 若恰好修改 semantic.py 中相邻的 load/store 校验逻辑，需要手工合并"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-03-21",
+ "last_seen": "2026-04-23",
+ "commits": [
+  {
+   "sha": "a357e1a77bbeb16b5b179942b7d8707e4d2ff985",
+   "date": "2026-03-21",
+   "title": "[AMD] Propagate buffer cache modifiers to LLVM IR for RDNA3 (#9777)",
+   "pr": 9777,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "88e8e52c1d27833a62bed70fdac3f4b329f8509a",
+   "date": "2026-04-20",
+   "title": "Improve cache modifiers support for loads (#9936)",
+   "pr": 9936,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "feade2ca09942856edb77a602649ab2fce422869",
+   "date": "2026-04-23",
+   "title": "[AMD][GFX12] Cache modifiers for buffer and async ops (#10109)",
+   "pr": 10109,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "前端语言",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "AMD",
+  "GFX12"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "python/test/unit/language",
+  "python/triton",
+  "test/TritonGPU/amd",
+  "python/triton/language",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "third_party/amd/python/test"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "60ce11172075",
+  "analyzed_at": "2026-12-14T05:48:03Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.7.0..v3.8.0/f-triton-v3.7.0..v3.8.0-0075"
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0075",
+   "name": "cache modifier 支持扩展"
+  }
+ ]
+}

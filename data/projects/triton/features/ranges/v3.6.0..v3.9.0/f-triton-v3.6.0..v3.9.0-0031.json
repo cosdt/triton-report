@@ -1,0 +1,259 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0031",
+ "project": "triton",
+ "name": "tl.cat 确定化并彻底移除 tt.CatOp",
+ "definition": "将 tl.cat 从 CatOp 改为 permute+reshape+join 的确定化实现（中途回退后重新落地），期间补充 CatOp 的合法性约束、verifier 与 lowering 支持，最终以破坏性变更彻底移除 tt.CatOp 并收紧 tl.cat 前置断言。不包含其他前端语义或 IR 改动。",
+ "what": "把 tl.cat 改为用 permute+reshape+join 的确定化实现，并在补充合法性约束与 verifier 后，以破坏性变更彻底删除 tt.CatOp、收紧 tl.cat 的形状断言。",
+ "steps": [
+  "#8854 重新落地确定化实现并删除 CatOp 及各层实现（ir.cc、semantic.py、TritonToTritonGPU、TritonGPUToLLVM、AMD RangeAnalysis）",
+  "#8878 因问题回退整个确定化改动，恢复 CatOp 与旧的 tl.cat 语义",
+  "#9163 在 TritonGPUToLLVM 中为 tt.cat 补充 broadcast layout 支持（LinearLayout 去广播寄存器）",
+  "#9312 为 tl.cat 新增 dim 参数并实现 can_reorder=False 路径",
+  "#9995 修正 CatOp 的合法性约束：isExpensiveCat 重命名为 isLegalCatEncoding，按非广播寄存器数重写判断（#9995）",
+  "#9996 为 CatOp 添加 verifier 与 verifyCatOpEncodingCompatibility 接口（#9996）",
+  "#11293 破坏性变更：彻底移除 tt.CatOp、create_cat binding 与所有 lowering pattern，tl.cat 忽略 can_reorder（#11293）",
+  "#11353 收紧 tl.cat 断言：要求两操作数形状完全一致（#11353）"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "上游最终删除了 tt.CatOp 与 create_cat binding，而昇腾代码里有 4 个文件引用 CatOp，且 tl.cat 的语义/断言改动落在被 Ascend patch 直接修改的 python/triton/language/core.py、semantic.py 以及 lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc 上，rebase 与代码修改都不可避免。",
+ "impact": {
+  "level": "high",
+  "rationale": "CatOp 被彻底删除后，昇腾引用 CatOp 的 C++/Python 代码（4 个文件）会编译失败或需要补处理；tl.cat 改为 permute+reshape+join 后昇腾自己的 lowering/pass 要确认这条组合路径可用；core.py、semantic.py、Ops.cpp、ir.cc 被 Ascend patch 直接修改，patch 必然冲突。",
+  "reasons": [
+   "ttir",
+   "language"
+  ],
+  "affected_components": [
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/include/Dialect",
+   "third_party/ascend/language/cann",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "tt.CatOp（TT_CatOp 定义与 CatOp::verify 删除）",
+   "python/src/ir.cc 的 create_cat binding",
+   "tl.cat / tl.core.cat（core.py 断言收紧、semantic.py cat 实现改为 permute+reshape+join）",
+   "DialectInferLayoutInterface::verifyCatOpEncodingCompatibility（先加后删）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线是 3.6.0，patch triton-ascend-3.6.0.patch 里的 core.py、semantic.py、Ops.cpp、ir.cc 修改都要在 CatOp 删除后的代码上重新对齐。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "清理昇腾代码中的 CatOp 引用",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/lib/TritonToGraph",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/ascend_ir.cc"
+    ],
+    "detail": "删除或改写昇腾 pass 与 Python 绑定中对 tt.CatOp 的匹配与转换逻辑（4 个文件），确认 tl.cat 生成的 permute+reshape+join 在昇腾 ttir 层 passes 中能正确处理和融合。"
+   },
+   {
+    "title": "同步 tl.cat 前端语义与断言",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/language/cann/extension/semantic.py",
+     "third_party/ascend/language/cann/extension/code_generator.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "检查昇腾 language 扩展与 patch 中对 tl.cat / can_reorder 的处理，去掉对已忽略的 can_reorder 的依赖，按上游新语义（同形状断言、任意 dim、permute+reshape+join）同步。"
+   },
+   {
+    "title": "在 3.9 基线上重放 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "patch 直接修改的 core.py、semantic.py、lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc 在本特性中改动很大（CatOp 定义、verifier、create_cat 全部删除），需要在新版本上重新应用并人工合并冲突。"
+   },
+   {
+    "title": "验证 tl.cat 在昇腾后端的功能与性能",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "跑上游与昇腾的 cat 相关测试（含 test_cat_shape_mismatch 等价用例），确认确定化实现不会在昇腾的 TritonToStructured/TritonToLinalg 路径上产生性能回退。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中 cat 相关用例",
+   "昇腾 pytest_ut 中 tl.cat / tl.join / tl.permute 相关测试",
+   "昇腾 tutorials 冒烟（06-fused-attention 等）"
+  ],
+  "risks": [
+   "tl.cat 由 CatOp 改为 permute+reshape+join 后，昇腾 lowering 可能无法像 CatOp 那样高效融合，产生性能回退",
+   "Ascend patch 与上游在 core.py/semantic.py/Ops.cpp/ir.cc 上的冲突合并可能引入语义偏差",
+   "can_reorder 被忽略后，依赖旧顺序假设的昇腾 kernel 结果可能变化"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-12-01",
+ "last_seen": "2026-08-21",
+ "commits": [
+  {
+   "sha": "20f5bc6ae9e06da35dfe0b7bdb322452c19d7217",
+   "date": "2025-12-01",
+   "title": "[RELAND][Triton] Make `tl.cat` deterministic by using permute+reshape+join and remove `CatOp` (#8854)",
+   "pr": 8854,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "36e8f65b731f0379ca1ea095ae33415ce0662878",
+   "date": "2025-12-02",
+   "title": "Revert \"[RELAND][Triton] Make `tl.cat` deterministic by using permute+reshape+join and remove `CatOp`\" (#8878)",
+   "pr": 8878,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "3a1b2713d95c87b18a693506ec671bbae58c37e3",
+   "date": "2026-01-07",
+   "title": "Broadcast support in cat (#9163)",
+   "pr": 9163,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4278d7fa2f5d005a99d8a42c59dac4242d2715b0",
+   "date": "2026-01-28",
+   "title": "[triton] Add `tl.cat(can_reorder=False)` implementation (#9312)",
+   "pr": 9312,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8324fad495375c41ef8d0efc034a36e3a3492fc8",
+   "date": "2026-04-15",
+   "title": "Fix constraints in isExpensiveCat (#9995)",
+   "pr": 9995,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e700f460bfdeac0b56e11d23a3a16bcdc75ba1b3",
+   "date": "2026-04-15",
+   "title": "Add a verifier for CatOp (#9996)",
+   "pr": 9996,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "8e1e807dc52ab97feb0f36a928eff6238f445c89",
+   "date": "2026-08-13",
+   "title": "[BC breaking] Remove CatOp and ignore can_reorder on tl.cat (#11293)",
+   "pr": 11293,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "c2698d07543514cf4f6837199cde5c37a40fec81",
+   "date": "2026-08-21",
+   "title": "[FRONTEND] Require identical operand shapes in `tl.cat` (#11353)",
+   "pr": 11353,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "前端语言",
+  "IR 定义"
+ ],
+ "areas": [
+  "TRITON",
+  "RELAND",
+  "BC BREAKING",
+  "FRONTEND"
+ ],
+ "paths": [
+  "test/TritonGPU/amd",
+  "lib/Dialect/TritonGPU/IR",
+  "python/triton/language",
+  "include/triton/Dialect/Triton",
+  "python/src",
+  "lib/Conversion/TritonGPUToLLVM",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/TritonGPU/Transforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "8d6f231ed17e",
+  "analyzed_at": "2026-12-14T09:04:31Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0019",
+   "name": "tl.cat 确定化实现"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0035",
+   "name": "CatOp 合法性约束与 verifier"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0024",
+   "name": "移除 tt.CatOp"
+  }
+ ]
+}

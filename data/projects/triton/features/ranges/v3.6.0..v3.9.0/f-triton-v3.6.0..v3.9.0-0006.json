@@ -1,0 +1,341 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0006",
+ "project": "triton",
+ "name": "NVIDIA warp specialization 编译流程持续演进",
+ "definition": "跨 v3.6~v3.9 持续完善 NVIDIA warp specialization 编译链路：重写 PartitionScheduling 并支持嵌套循环，把显式捕获与 partition 属性迁移到 WarpSpecializePartitionsOp 并配套验证，修复 TMEM/aref 插入、mbarrier 与寄存器分配、noinline 调用的 warp 上下文与共享内存偏移等一批正确性问题（含 barrier 对齐修复落地后又回退）。不包含 AMD 侧 WS 落地与 CLC 自动 WS 支持。",
+ "what": "跨 v3.6~v3.9 持续完善 NVIDIA warp specialization 编译链路：重写分区调度、支持嵌套循环与显式捕获迁移、修复一批正确性问题（含 barrier 对齐修复落地后又回退）。",
+ "steps": [
+  "完善 NVWS 的 TMEM/aref 插入与 stage/cluster 注释：#8797、#8883、#8978、#9007、#8950、#9114、#9212",
+  "支持嵌套循环并调整分区收集：#8687；让 WarpSpecializePartitionsOp 实现 RegionBranchInterface、暴露分区操作数并简化分析：#8799、#9023、#9133",
+  "修复 pipeliner/AutoWS、WS 数据分区与 if-split 元数据等正确性问题：#9131、#9147、#9111、#10560、#9800",
+  "重写 PartitionScheduling（#7312）并后续修依赖分析、资格检查、属性归属调整与元数据读取下沉 IR 层：#9716、#10191、#11067、#10058、#11181",
+  "修复 use-after-free、barrier 失效标记、寄存器分配、共享内存偏移、noinline warp 上下文、relayout 崩溃等：#9457、#9592、#10417、#11267、#11673、#11287、#11878",
+  "TMEM/barrier 对齐相关修复：#11525、#11710，其中 #11710 被 #11830 回退"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动集中在 third_party/nvidia（NVWS/Hopper）、lib/Dialect/TritonGPU 的 pass（PartitionScheduling、AllocateWarpGroups、WarpSpecialization）、TritonGPU 的 WarpSpecializePartitionsOp 定义和 TritonGPUToLLVM/NVGPUToLLVM lowering。昇腾没有 ttgir 阶段，不运行这些 pass 也不走这些 lowering；TritonGPU op 定义也不在昇腾依赖的 Triton dialect 头文件里。唯一被回退的只是 #11710 一个 PR，其余改动保留，reverted 不成立。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-11-21",
+ "last_seen": "2026-09-22",
+ "commits": [
+  {
+   "sha": "4b184cccbb42c3aa5f24e34c39c5358636b3e2bd",
+   "date": "2025-11-21",
+   "title": "patch workaround by correctly setting stage/cluster attrubtes (#8797)",
+   "pr": 8797,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a4b19bdaef726fd587e27988a2d16320409c42f4",
+   "date": "2025-12-02",
+   "title": "[WS] Nested loop support (#8687)",
+   "pr": 8687,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c5489ae4e166478723635ace6fdcc09778ae19d1",
+   "date": "2025-12-10",
+   "title": "Make WarpSpecializePartitionsOp implement RegionBranchInterface (#8799)",
+   "pr": 8799,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "81526ff5a7fcfa2533225f3f9e9e2b8047d9c402",
+   "date": "2025-12-11",
+   "title": "[WS] improve multibuffering acc logic (#8950)",
+   "pr": 8950,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8c204733da9dbf5b8f11fdba48320094cbae9e5b",
+   "date": "2025-12-13",
+   "title": "[WS] Variable naming fix in `LowerAref` (#8978)",
+   "pr": 8978,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cacbe595201343b5ff09d7b7b303a35923596a7d",
+   "date": "2025-12-18",
+   "title": "[WS] store asyncOp per partition (#9007)",
+   "pr": 9007,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f7f4e83d783265bf064bd8f6e179a77eb19ccbc8",
+   "date": "2025-12-20",
+   "title": "[WS] Correctly assign stage / cluster annotation to aref ops for a block-arg producer (#8883)",
+   "pr": 8883,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d3a4c78cb231c69f652a8fbfe6a087908881206f",
+   "date": "2025-12-23",
+   "title": "Properly expose arguments to WS partitions (#9023)",
+   "pr": 9023,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1d5a82737d1fa52bc613a258be3dbe921aa8ff15",
+   "date": "2025-12-28",
+   "title": "[nvws][insert_aref] Modify aref.get creation to filter results not in scheduled loop (#9114)",
+   "pr": 9114,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a0634334c5cd2b40646d7c05756445bee44d5dab",
+   "date": "2026-01-03",
+   "title": "Ensure NVWSDialect is loaded for NVGPUWarpSpecialization (#9131)",
+   "pr": 9131,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "67a90b3f78045febdaa53cef56fcc395997ea8eb",
+   "date": "2026-01-07",
+   "title": "[hopper][WS] Support tt.split/join in data partition (#456) (#9147)",
+   "pr": 9147,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7a0f43c3a45ca4a60bbb06bbc94807ee862748b0",
+   "date": "2026-01-07",
+   "title": "[TritonGPU][AutoWS] Fix autows when mixing TMA and non-TMA loads (#9111)",
+   "pr": 9111,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b6a5590cba0bbe3f411aaf0f095b654ddfeddcb7",
+   "date": "2026-01-07",
+   "title": "Pass explicit captures to WarpSpecializePartitionsOp (#9133)",
+   "pr": 9133,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "0cd582fe4645a146bd7c140806ecaae334fd676b",
+   "date": "2026-01-15",
+   "title": "Skip InsertTmemAref if function does not use WS (#9212)",
+   "pr": 9212,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "14031d221ba1401dc49a73565d3ff933c70a2d55",
+   "date": "2026-01-16",
+   "title": "[WS] Improved partition scheduling pass (#7312)",
+   "pr": 7312,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "35302c4747e1d1c4f9a8a94b1870ebca2d26ed18",
+   "date": "2026-02-13",
+   "title": "Fix use-after-free on deleted op in lowerKernelBarriers (#9457)",
+   "pr": 9457,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "84fe8d76ea02b6cc67e13cdbf05b7347b368d01d",
+   "date": "2026-02-26",
+   "title": "WSSpecialize to invalidate barriers it has initialized (#9592)",
+   "pr": 9592,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f325b9b501fc59e70e108ff5ad4693a26eba1809",
+   "date": "2026-03-17",
+   "title": "[NVIDIA][NVWS] Add eligibility checks for memory operations in partition scheduling (#9716)",
+   "pr": 9716,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3be1a23e2683067376a8b66fcef6de866bd93704",
+   "date": "2026-04-16",
+   "title": "Limit warp specialization partition attrs to WS pass (#10058)",
+   "pr": 10058,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ef0553085258766a9457f52a87b423be2d24cbd5",
+   "date": "2026-05-02",
+   "title": "Fix scaled MMA partition scheduling dependency (#10191)",
+   "pr": 10191,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "27b5f06e6a5d2c86c9450cd17ea118c43d5faf6e",
+   "date": "2026-06-04",
+   "title": "[BACKEND] Reserve registers for assert and print (#10417)",
+   "pr": 10417,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e0399390bbc6d5ebcc0d5d248d12d5af0c0c9d23",
+   "date": "2026-06-09",
+   "title": "[NVWS] Fix NVWS if-split partition metadata (#10560)",
+   "pr": 10560,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c119b55d678063c482f59129d2a1fcf9d8fb6c53",
+   "date": "2026-07-28",
+   "title": "[WS] Fix use-list iterator invalidation in cloneMultiPartitionDataOps (#11067)",
+   "pr": 11067,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "85246adb25f783cf2183f1fd6f84de75f3ce3c9c",
+   "date": "2026-08-05",
+   "title": "[NVWS] Move partition metadata readers to IR (#11181)",
+   "pr": 11181,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "52317baba7586b2143c0b274dd211b70e48f8e5f",
+   "date": "2026-08-11",
+   "title": "[GPU] Fix shared-memory offsets for non-inlined calls (#11267)",
+   "pr": 11267,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "58895270e6230491acc15fe7ba6d4c849e838db1",
+   "date": "2026-08-31",
+   "title": "[NVIDIA] Use non-aligned barrier before TMEM deallocation (#11525)",
+   "pr": 11525,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "543275d4fef9c7fd207aec3210b51d676bc59e85",
+   "date": "2026-09-11",
+   "title": "[GPU] Preserve warp context in noinline helpers (#11673)",
+   "pr": 11673,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d5b01f5b128c2d2309c0709ff74f1b9ebd3766ad",
+   "date": "2026-09-11",
+   "title": "Fix alignment of warp-specialized NVIDIA barriers (#11710)",
+   "pr": 11710,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2ff84c3ec392997b5fef81399ca21f1d868834bd",
+   "date": "2026-09-16",
+   "title": "Revert \"Fix alignment of warp-specialized NVIDIA barriers\" (#11830)",
+   "pr": 11830,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2fcb594d0e2e6c6c394dde5f8ef9bb274d909ab2",
+   "date": "2026-09-18",
+   "title": "Fix register allocation for padded warp groups (#11287)",
+   "pr": 11287,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0043f382292318f609249c2186930cca094be382",
+   "date": "2026-09-21",
+   "title": "Fix partition warp relayout for convert_layout (#11878)",
+   "pr": 11878,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "458129c97d3bfaaf055e5f29077f5099d1085388",
+   "date": "2026-09-22",
+   "title": "fix: add missing negation in WSDataPartition thenYieldArg check (#9800)",
+   "pr": 9800,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义",
+  "Proton"
+ ],
+ "areas": [
+  "WS",
+  "NVWS",
+  "NVIDIA",
+  "GPU",
+  "INSERT_AREF",
+  "HOPPER"
+ ],
+ "paths": [
+  "third_party/nvidia/lib/Dialect",
+  "lib/Dialect/TritonGPU/Transforms",
+  "test/TritonGPU",
+  "third_party/nvidia/hopper/lib",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/NVWS",
+  "lib/Dialect/TritonGPU/IR",
+  "include/triton/Dialect/TritonGPU"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "ebed0f046b72",
+  "analyzed_at": "2026-12-14T09:03:07Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0010",
+   "name": "NVIDIA warp specialization 持续演进"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0043",
+   "name": "warp specialization 分区属性与调度改进"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0036",
+   "name": "Warp specialization 与非内联函数调用修复"
+  }
+ ]
+}

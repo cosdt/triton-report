@@ -1,0 +1,159 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0058",
+ "project": "triton",
+ "name": "NVIDIA ptxas 版本按架构分档升级（Hopper+ 用 CUDA 13）",
+ "definition": "跨两个区间调整 NVIDIA 后端的 ptxas 版本选择：先尝试统一使用 ptxas 13.1.80 后回滚，随后改为按架构分档——sm_90 及以上（含 Hopper）使用 CUDA 13 ptxas、sm_90 以下沿用旧版，经一次回退后重新落地并保留。只涉及 ptxas 版本选择逻辑，不包含其他构建依赖变更。",
+ "what": "NVIDIA 后端按架构分档选择 ptxas：经一次统一到 13.1.80 的尝试回滚后，最终让 sm_90 及以上（含 Hopper）使用 CUDA 13 的 ptxas，sm_90 以下沿用旧版。",
+ "steps": [
+  "尝试让所有 NVIDIA target 统一使用 ptxas 13.1.80，删除 ptxas_blackwell knob 及 setup.py、build_helpers.py、CMakeLists.txt 中的相关逻辑（#10294）",
+  "因问题回滚 #10294，恢复 Blackwell 用 ptxas_blackwell、其余用 ptxas 的按架构选择（#10303）",
+  "把 get_ptxas / get_ptxas_version 改名为 get_ptxas_for_arch / get_ptxas_version_for_arch，并让 sm_90+ 改用 CUDA 13 ptxas（#11854）",
+  "回退 #11854，恢复原接口名和 arch >= 100 的分界（#11915）",
+  "重新落地：保留 get_ptxas / get_ptxas_version 接口名和 ptxas_blackwell knob，选择逻辑改为 arch < 90 用旧版、arch >= 90 用 CUDA 13 ptxas（#12035）"
+ ],
+ "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "特性的净改动只在 third_party/nvidia/backend/compiler.py 的 ptxas 选择逻辑上，昇腾不用；但成员 #10294 动了被 triton-ascend-3.6.0.patch 修改的顶层 CMakeLists.txt（该部分已被 #10303 回退，净 diff 为零），按规则命中 patch 文件算需要适配，实际只需确认 patch 在新基线上仍能干净应用。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#10294 清理 CMakeLists.txt 中 Blackwell 专用 ptxas 逻辑，虽被 #10303 回退、区间末 CMake 净变化为零，但该文件被 triton-ascend-3.6.0.patch 直接修改，同步上游时需重新应用 patch 并验证。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "low",
+  "context_note": "区间结束时 CMakeLists.txt 相对 3.6.0 无净变化，冲突风险仅来自中间提交的上下文漂移",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新基线上重新应用 triton-ascend-3.6.0.patch 的 CMakeLists.txt 部分",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "CMakeLists.txt",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "#10294 对 CMakeLists.txt 的改动已被 #10303 回退，净 diff 为零，只需确认 Ascend 目标的 patch 仍能干净应用，逻辑不改。"
+   },
+   {
+    "title": "验证昇腾构建不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "跑 setup_patch.py 应用 patch 并完成一次构建，确认 ptxas 相关改动（NVIDIA 专属）没有影响昇腾编译链路。"
+   }
+  ],
+  "tests": [
+   "运行 setup_patch.py 确认 patch 应用成功",
+   "构建 triton-ascend 并跑 third_party/ascend/tutorials 冒烟用例"
+  ],
+  "risks": [
+   "低：净 CMake 变化为零，仅存在 patch 上下文漂移导致 apply 失败的可能"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-05-12",
+ "last_seen": "2026-09-29",
+ "commits": [
+  {
+   "sha": "877dbaf823008845d672320ad4ddc7189ff1135f",
+   "date": "2026-05-12",
+   "title": "Use ptxas 13.1.80 for all NVIDIA targets (#10294)",
+   "pr": 10294,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "05dde6684d0b9409e9c182f49a30bbb3298ef758",
+   "date": "2026-05-13",
+   "title": "Revert \"Use ptxas 13.1.80 for all NVIDIA targets\" (#10303)",
+   "pr": 10303,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3f2facaa971d1f7a25242f587d486f767f17c71c",
+   "date": "2026-09-18",
+   "title": "[BACKEND] Use CUDA 13 ptxas for Hopper (#11854)",
+   "pr": 11854,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c0500c7b036c3092ef006def10067915eb02caf0",
+   "date": "2026-09-22",
+   "title": "Revert \"[BACKEND] Use CUDA 13 ptxas for Hopper\" (#11915)",
+   "pr": 11915,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a34c2ab7c9700e33085aedc732352e7ce4c7ddfc",
+   "date": "2026-09-29",
+   "title": "[BACKEND] Reland CUDA 13 ptxas for Hopper (#12035)",
+   "pr": 12035,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "构建与 CI"
+ ],
+ "areas": [
+  "BACKEND"
+ ],
+ "paths": [
+  "",
+  "third_party/nvidia/backend",
+  "cmake",
+  "python",
+  "python/triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "1c647229cf43",
+  "analyzed_at": "2026-12-14T09:04:52Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0081",
+   "name": "ptxas 版本统一尝试（已回滚）"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0045",
+   "name": "Hopper+ 使用 CUDA 13 ptxas"
+  }
+ ]
+}

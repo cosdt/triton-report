@@ -1,0 +1,224 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0022",
+ "project": "triton",
+ "name": "Gluon/dialect verifier 收紧与布局改进",
+ "definition": "收紧 Gluon 与 dialect 的 verifier 并改进错误信息：TMA 相关 op、NVMMASharedEncoding、MMA 布局查找，把 Python 侧校验迁移到 C++ verifier，新增 iisan 运行时插桩；同时包含 TMEM copy/async copy layout 等 lowering 修复与 PaddedShared 多 CTA、TMEM 线性布局打印等布局表示改进。不包含功能性的新 op 与 TMA im2col。",
+ "what": "收紧 Gluon 与 Triton/TritonGPU/TritonNvidiaGPU dialect 的 verifier（TMA、NVMMAShared、LinearEncoding、reduce/scan、MemDesc），改进错误信息，并顺带修复相关 lowering 的 miscompile 与布局表示。",
+ "steps": [
+  "让 Gluon 的 to_linear_layout 在打印场景支持 Blackwell TMEM 布局（#8682）",
+  "为 NVIDIA 后端 TMA op 增加编码校验（#8886），随后收紧 NVMMASharedEncoding、TMA、MMA/tcgen05/wgmma 布局查找的 verifier 并改进错误信息（#8981）",
+  "修复 TMEMCopyOp lowering 的地址计算 miscompile（or→add），增强 TMA swizzle/element 校验（#9018）",
+  "把 #8981 中 Gluon TMA gather/scatter 的 Python 侧断言迁移为 C++ op verifier，并修正过严的检查（#9033）",
+  "为 Triton dialect 的 reduce/scan op 增加 axis 与 rank 的 verifier（#9061）；拆分 CGAEncodingAttr::getDefault 并新增 MemDescType 布局校验（#9040）",
+  "重构 TMA op verifier、为 Gluon TMA 增加 iisan 插桩模式（#9112），收紧 LinearEncoding 校验（#9215），重构 PaddedSharedLayout 的多 CTA 表示（#9336）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9061、#9033、#9112 改了 lib/Dialect/Triton/IR/Ops.cpp（reduce/scan 新 verifier、gather 行列约束），#8682 等改了 python/src/ir.cc，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，patch 需要 rebase；reduce/scan 与 descriptor gather/scatter 的新 verifier 会在昇腾编译路径上生效，需验证昇腾生成的 IR 不会被新校验拒绝。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 与 ir.cc 被 Ascend patch 修改，上游在这些文件上加了 verifier 与绑定改动，patch 上下文冲突必须重新应用；新增的 reduce/scan axis/rank 校验和 gather/scatter 的 2D 单行约束在昇腾 make_ttir 前的 IR 校验阶段同样生效。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToLinalg"
+  ],
+  "upstream_interfaces": [
+   "lib/Dialect/Triton/IR/Ops.cpp 中 reduce/scan/gather 的 verifier",
+   "python/src/ir.cc 的布局绑定"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，patch 集 triton-ascend-3.6.0.patch 需在 3.7.0 上重新应用。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Traits.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ops.cpp / ir.cc / Traits.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游在 lib/Dialect/Triton/IR/Ops.cpp 新增 reduce/scan verifier、调整 gather 错误信息，在 python/src/ir.cc 改动布局相关绑定；重新应用 patch 并解决上下文冲突，逻辑不改。"
+   },
+   {
+    "title": "验证新 verifier 不拒绝昇腾生成的 IR",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "跑 unittest 与 tutorials，确认 reduce/scan 的 axis/rank 校验、gather/scatter 的 descriptor 2D 单行约束不会让昇腾 lowering（TritonToLinalg 的 DescriptorGatherOp/DescriptorReduceOp 路径）或 tla 生成的 kernel 编译失败。"
+   }
+  ],
+  "tests": [
+   "python -m pytest third_party/ascend/unittest/pytest_ut",
+   "跑 third_party/ascend/tutorials 全部示例",
+   "针对 tl.reduce / tl.gather / tensor descriptor 的昇腾单测"
+  ],
+  "risks": [
+   "新 verifier 对 gather/scatter 的约束（block 必须为 2D 且 1 行）可能拒绝昇腾 tla 或 TritonToLinalg 生成的 descriptor op，需要在昇腾侧调整 op 生成",
+   "patch rebase 时 Ops.cpp 冲突较多（上游在本区间多次改动同一文件）"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-11-22",
+ "last_seen": "2026-02-02",
+ "commits": [
+  {
+   "sha": "29009f1b136b738d354ffcb4e89c4bd3f2343832",
+   "date": "2025-11-22",
+   "title": "[GLUON] Allow TensorMemory layouts in `to_linear_layout` in the context of printing. (#8682)",
+   "pr": 8682,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "c3cac6a2fe5fc170629d6e9b2997f3608e6fb1c9",
+   "date": "2025-12-03",
+   "title": "[NVIDIA] Verify encodings on TMA ops (#8886)",
+   "pr": 8886,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "84214b65456249c92d3fdbe461ae0065f40e79e9",
+   "date": "2025-12-13",
+   "title": "[Gluon][Dialect] Tighten verifiers, add more helpful error messages (#8981)",
+   "pr": 8981,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "8f8064d7715bfb71036eeff65e1e3e0b81324f8a",
+   "date": "2025-12-18",
+   "title": "[Gluon][Dialect] More fixes and verifier improvements (#9018)",
+   "pr": 9018,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d25ba85aebceb341a9ac7ea00f1985e759287362",
+   "date": "2025-12-18",
+   "title": "Move gluon changes from #8981 into C++ verifiers (#9033)",
+   "pr": 9033,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5cf5e1d594c92df36b3b51ad7683ee11687bd05a",
+   "date": "2025-12-19",
+   "title": "[TRITONGPU][IR] Verify reduce/scan op axis value (#9061)",
+   "pr": 9061,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "61b6b57fe8e7a1f8ed296ef978ac7bc13b29848b",
+   "date": "2025-12-19",
+   "title": "[BACKEND] Fix uses of CGAEncodingAttr::getDefault (#9040)",
+   "pr": 9040,
+   "votes": "2/3",
+   "breaking": true
+  },
+  {
+   "sha": "eb647a8205ff230d0b2ca76ac7104d36ae9da441",
+   "date": "2026-01-07",
+   "title": "[Gluon] Tigthen + cleanup TMA op verifiers and add \"illegal instruction\" sanitize mode (#9112)",
+   "pr": 9112,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "9f8a10f1dbd021bb29f8a1f56d508254029e0bd4",
+   "date": "2026-01-14",
+   "title": "[LAYOUTS] Tighten LinearEncoding checks (#9215)",
+   "pr": 9215,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "07a4bff2e92c95c2884922b8e995086bbb222fe7",
+   "date": "2026-02-02",
+   "title": "[Gluon] Refactor multi-CTA support of PaddedSharedLayouts (#9336)",
+   "pr": 9336,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "Gluon",
+  "NVIDIA 后端",
+  "编译 pass"
+ ],
+ "areas": [
+  "GLUON",
+  "DIALECT",
+  "NVIDIA",
+  "TRITONGPU",
+  "IR",
+  "BACKEND"
+ ],
+ "paths": [
+  "python/triton/experimental/gluon",
+  "test/TritonGPU",
+  "test/TritonNvidiaGPU",
+  "lib/Dialect/TritonGPU/IR",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/TritonNvidiaGPU/IR",
+  "test/Hopper/WarpSpecialization"
+ ],
+ "confidence": 0.95,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "ec171e886578",
+  "analyzed_at": "2026-12-14T05:41:47Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.6.0..v3.7.0/f-triton-v3.6.0..v3.7.0-0016"
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0016",
+   "name": "Gluon/dialect verifier 收紧与布局改进"
+  }
+ ]
+}

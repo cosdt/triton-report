@@ -1,0 +1,273 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0012",
+ "project": "triton",
+ "name": "跨 CTA cluster barrier 与 proxy fence 插入",
+ "definition": "完善多 CTA kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：CTA/cluster 作用域区分、mbarrier release/acquire、双缓冲与 allocate 预留、from_cta arrive/expect 语义及若干正确性修复。包含 NVIDIA 多 CTA 同步插入相关改动；不包含 ConSan 对 barrier 的建模。",
+ "what": "完善 NVIDIA 多 CTA kernel 的 ClusterBarrierInsertion 与 ProxyFenceInsertion：CTA/cluster 作用域的 barrier 与 proxy fence、mbarrier 双缓冲与预留、from_cta 语义及一批跨 CTA 同步正确性修复。",
+ "steps": [
+  "放开 memdesc_subslice 沿 CTA 维度切分并让 NVIDIA/AMD lowering 处理 affine block offset（#10559）",
+  "为 warp-specialized cluster mbarrier 做双缓冲并为原子操作的 release/acquire 预留 mbarrier（#10669、#10914）",
+  "为多 CTA kernel 在退出前插入终止 cluster barrier，并让 ConSan 建模 cluster barrier 做死锁检测（#10656）",
+  "在 ProxyFenceInsertion 中区分 cluster 与 CTA 两级 fence 作用域，之后重写为基于 BufferRegionAnalysis 的单一 pass（#10843、#11128）",
+  "发出所有 mbarrier 的 .release/.acquire.cluster（#10922），因性能回退被回滚（#10972），再恢复其中的正确性部分并修复 barrier lowering 谓词处理（#10975）",
+  "为 arrive/expect 增加 from_cta 位掩码参数并把 cta_mask 改名 multicast_cta，Gluon 与 ConSan 同步（#10926）",
+  "新增 mbarrier 生命周期提升 pass 并抽取共享的 MBarrierUtilities（#10727）",
+  "移除 ClusterArriveOp/ClusterWaitOp，统一用 ClusterBarrierOp（#11051）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "特性本体几乎全在 lib/Dialect/TritonNvidiaGPU、third_party/nvidia、Gluon、ConSan 与 TritonGPUToLLVM，昇腾不用；但 #11128 改了被 triton-ascend-3.6.0.patch 直接修改的 python/triton/compiler/compiler.py（按 PID 缓存 module），patch 需要重新应用。",
+ "impact": {
+  "level": "medium",
+  "rationale": "唯一命中的是 Ascend patch 直接修改的 compiler.py；#10926 的 from_cta/multicast_cta 只在 TritonNvidiaGPU ops 与 Gluon 上，昇腾无调用点，diff 中出现的昇腾同名符号均为无关的同名字段。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend main 基于上游 3.6.0，本批属 v3.8..v3.9，跨多个版本 rebase。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 compiler.py 相关 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "python/triton/compiler/compiler.py",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游 #11128 在 compiler.py 中加入了按 PID 缓存 module 的逻辑，与 Ascend patch 对该文件的修改可能上下文冲突，重新 rebase patch，逻辑不变。"
+   },
+   {
+    "title": "验证昇腾编译流水线不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "跑昇腾 tutorials 与 pytest_ut，确认 make_ttir 流水线、缓存与编译结果与升级前一致。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/tutorials 全部示例",
+   "third_party/ascend/unittest/pytest_ut 编译相关用例"
+  ],
+  "risks": [
+   "compiler.py 的 PID 缓存改动若影响 AscendBackend 的编译缓存行为，需要昇腾侧验证缓存正确性"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-06-25",
+ "last_seen": "2026-08-28",
+ "commits": [
+  {
+   "sha": "558b640004f3708219b5e048f693ae8a977eb4c9",
+   "date": "2026-06-25",
+   "title": "[NVIDIA] Support local gather from multi-CTA subslices (#10559)",
+   "pr": 10559,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "24cefad68d271d594d7d66d86a37e8ab5fe6dcbc",
+   "date": "2026-06-27",
+   "title": "[NVIDIA] Double-buffer synthetic cluster barriers (#10669)",
+   "pr": 10669,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "8c8f04f6423311f3bee6dfbdccf5c6c38a8550df",
+   "date": "2026-07-09",
+   "title": "[NVIDIA] Synchronize multi-CTA kernels at exit (#10656)",
+   "pr": 10656,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "fbb15d2d5efb21c6c7890b7e1d3057a3083264e7",
+   "date": "2026-07-13",
+   "title": "[NVIDIA] Use cluster proxy fence for multi-CTA CLC (#10843)",
+   "pr": 10843,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "56cac4e804f7d71f56e1f74bcd8889bbd6a58eac",
+   "date": "2026-07-17",
+   "title": "[BACKEND] Emit .{release,acquire}.cluster in barrier ops (#10922)",
+   "pr": 10922,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "777b12dd6a3e8e60da5194fee8182a75482e7365",
+   "date": "2026-07-17",
+   "title": "[NVIDIA] Allocate WS mbarriers for atomic ordering (#10914)",
+   "pr": 10914,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "96bc7e783a19958182794f477d5f72f9a77d5924",
+   "date": "2026-07-19",
+   "title": "[BACKEND] Revert cluster-scoped ordering for all mbarriers (#10972)",
+   "pr": 10972,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "63f3fd78b7f871cf3ba25e409422e902e7d8eca5",
+   "date": "2026-07-20",
+   "title": "[BACKEND] Several cross-CTA synchronisation fixes (#10975)",
+   "pr": 10975,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ed9deeb5860bc20f2dd41d1a9357e54c223b81b6",
+   "date": "2026-07-21",
+   "title": "[MultiCTA] Add `from_ctas` to arrive / expect (#10926)",
+   "pr": 10926,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2062702ea69d77cf3b39c32a2eb87cb6b889d0d9",
+   "date": "2026-08-12",
+   "title": "[NVIDIA] Make ProxyFenceInsertion better (#11128)",
+   "pr": 11128,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "310241f824a4d8c80305f1b60d773c5e2f098003",
+   "date": "2026-08-13",
+   "title": "[TRITONGPU][NVIDIA] Hoist cross cta mbarrier invalidation/initialization out of loops (#10727)",
+   "pr": 10727,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9f81dba970af15ce61f8a91a8b44d52bec231584",
+   "date": "2026-08-13",
+   "title": "[DIALECT][NVIDIA] Remove ClusterArrive and ClusterWait operations from the Triton NVIDIA GPU dialect (#11051)",
+   "pr": 11051,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "e94782fb9de49a834cd64a36cbcba4dfd99c881b",
+   "date": "2026-08-17",
+   "title": "[NVIDIA] Fix phase race in cluster_barrier (#11334)",
+   "pr": 11334,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "dff2f7d03532e9ca0598c728c60c204ae7555fc9",
+   "date": "2026-08-22",
+   "title": "[MEMBAR] process share mem dependency for op with scratch buffer (#11396)",
+   "pr": 11396,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c55f21c069e662133a20252af52fbd45e73528bc",
+   "date": "2026-08-23",
+   "title": "[MEMBAR] Track aliased shared memory effects (#11411)",
+   "pr": 11411,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5c955485e4b8f9f44d0a9d2f17c8ca37f35d2196",
+   "date": "2026-08-24",
+   "title": "[MEMBAR] Improve cross CTA membar handling missing ops (#11401)",
+   "pr": 11401,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c0901bf1cc481116a54df08bad5721ec60393965",
+   "date": "2026-08-26",
+   "title": "[Membar] Preserve memory state across relaxed cluster barriers (#11462)",
+   "pr": 11462,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "2db093e69e8c94d718969d4c1693802b6aad974d",
+   "date": "2026-08-28",
+   "title": "[MEMBAR] Add cross-CTA load/store and gather/scatter utilities for improved memory access handling (#11479)",
+   "pr": 11479,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "编译 pass",
+  "IR 定义",
+  "插桩与 sanitizer"
+ ],
+ "areas": [
+  "NVIDIA",
+  "MEMBAR",
+  "BACKEND",
+  "MULTICTA",
+  "TRITONGPU",
+  "DIALECT"
+ ],
+ "paths": [
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "test/Conversion",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "test/TritonNvidiaGPU",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "python/test/gluon",
+  "python/examples/gluon",
+  "test/TritonGPU"
+ ],
+ "confidence": 0.93,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "5d06660f5261",
+  "analyzed_at": "2026-12-14T05:52:09Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.8.0..v3.9.0/f-triton-v3.8.0..v3.9.0-0006"
+ },
+ "sources": [
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0006",
+   "name": "跨 CTA cluster barrier 与 proxy fence 插入"
+  }
+ ]
+}

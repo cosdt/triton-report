@@ -1,0 +1,143 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0087",
+ "project": "triton",
+ "name": "PredicatedOpInterface 与谓词化 descriptor 流水",
+ "definition": "新增 PredicatedOpInterface 统一 mask/谓词处理，使软件流水的谓词合并可用于第三方 dialect，并在 AMD 侧据此对带谓词的 descriptor load/store 进行流水化。包含 interface 定义与 AMD 实现；不包含具体 op 的谓词 lowering。",
+ "what": "新增 PredicatedOpInterface 统一 mask/谓词处理，使软件流水的谓词合并可用于第三方 dialect，并在 AMD 侧据此对带谓词的 descriptor load/store 进行流水化。",
+ "steps": [
+  "在 TritonOpInterfaces.td 定义 PredicatedOpInterface，并为 LoadOp、StoreOp、AtomicRMWOp、AsyncCopyGlobalToLocalOp 及多个 NVIDIA barrier/tmem op 实现该接口，把 PipeliningUtility 中的特判改为通用接口处理（#9940）",
+  "为带 predicate/mask 的 AMD op 实现该接口，并在 AMD Pipeline 中通过接口给 AsyncTDM op 追加谓词（#9956）",
+  "在 AMD Pipeline pass 中支持对 predicate descriptor store op 的软件流水（#10276）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9940 改了 lib/Dialect/Triton/IR/Ops.cpp（为 LoadOp/StoreOp/AtomicRMWOp 等实现 PredicatedOpInterface），而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；接口符号本身昇腾代码没有调用点，其余 AMD/NVIDIA 改动昇腾用不到。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 被 Ascend patch 修改，上游在其中新增 PredicatedOpInterface 的实现，patch 上下文可能对不上需要重新应用；昇腾 C++ 不调用该接口，无需改自己的代码。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.7/3.8 时统一 rebase。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本 Ops.cpp 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "Ops.cpp 中新增了 PredicatedOpInterface 的 getPredicateOperand/setPredicateOperand 实现，rebase 时确认 patch 中对 LoadOp/StoreOp/AtomicRMWOp verifier/fold 的修改与新代码不冲突。"
+   },
+   {
+    "title": "回归验证 TTIR 编译",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑 Ascend 的 lit / pytest 单元测试和 tutorials，确认 make_ttir 阶段行为不变。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 的 lit 测试",
+   "tutorials 下的端到端示例"
+  ],
+  "risks": [
+   "Ops.cpp 冲突解决时误删上游新接口实现，导致 NVIDIA 之外路径编译异常（仅影响 patch 应用，风险低）"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-04-07",
+ "last_seen": "2026-05-12",
+ "commits": [
+  {
+   "sha": "a45fe34035809bf082999ee769937a34068e138e",
+   "date": "2026-04-07",
+   "title": "[DIALECT] Add `PredicatedOpInterface` interface (#9940)",
+   "pr": 9940,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0ff064ba95873ca9c076912c650145c237d558ba",
+   "date": "2026-04-14",
+   "title": "[AMD] Add PredicatedOpInterface to eligible AMD ops (#9956)",
+   "pr": 9956,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3e0cbc00fcfa59c3db0ebb8e7e37e2d2830a3544",
+   "date": "2026-05-12",
+   "title": "[AMD][gfx1250] Support predicate descriptor store for pipelining (#10276)",
+   "pr": 10276,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "IR 定义",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "AMD",
+  "DIALECT",
+  "GFX1250"
+ ],
+ "paths": [
+  "include/triton/Dialect/Triton",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "include/triton/Dialect/TritonGPU",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "lib/Dialect/Triton/IR",
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Dialect/TritonGPU/Transforms",
+  "lib/Dialect/TritonNvidiaGPU/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "4269d33c67c5",
+  "analyzed_at": "2026-12-14T05:48:03Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.7.0..v3.8.0/f-triton-v3.7.0..v3.8.0-0055"
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0055",
+   "name": "PredicatedOpInterface 与谓词化 descriptor 流水"
+  }
+ ]
+}

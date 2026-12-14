@@ -1,0 +1,334 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0008",
+ "project": "triton",
+ "name": "RemoveLayoutConversions 持续演进",
+ "definition": "跨 v3.6.0..v3.9.0 对 RemoveLayoutConversions pass 的持续改进：convert 提升与冲突处理、重物化（remat）代价模型与状态修复、前向/反向 layout 传播修复（含 scf.while）、sanitizer 的 disable-remat-splitting 选项，以及多次回退后重新落地的优化。仅含该 pass 及其 LayoutRematerialization 逻辑，不含 OptimizeThreadLocality 与 AMD SinkLayoutConversions。",
+ "what": "跨 v3.6.0..v3.9.0 对 TritonGPU RemoveLayoutConversions pass 的持续演进：convert 提升/冲突消解修复、重物化代价模型与状态修复、前向传播重构、sanitizer 用的 disable-remat-splitting 选项，以及多次回退后重新落地。",
+ "steps": [
+  "2025 上半年：改进重物化 slice 的稳健性并修复提升进条件分支时的 layout 冲突（#9019、#9083、#8291）",
+  "引入重物化代价模型：hoist over ext 前先评估 convert 成本，迭代判定 slice-only 值，reland 持久化已有 remat（#9194、#9245、#9020）",
+  "重构前向 layout 传播为原地改 encoding，并清理 backward remat 后的死 op、修复 encoding 冲突（#9463、#9511、#9953）",
+  "拆分末尾清理模式并容忍 SCF 不收敛；细化代价模型：纯寄存器重排免费、按每线程元素数放大成本、处理区域控制流（#10132、#10128、#10129、#9201）",
+  "修复 remat 状态：过期 remat 复用导致的静默误编译、rematMapping 悬垂指针、阻止前向传播穿过 efficient reshape、部分回退 #10516（#10646、#10706、#10593、#10815）",
+  "为 sanitizer 增加 disable-remat-splitting 选项（含 passes.cc 绑定与 FpSan exp 识别），并在禁用时保留安全提升；修复遗漏的 updateRematMapping（#10834、#11003、#11029）",
+  "调整 anchor 判定、去重 hoistConvert* 驱动函数、禁止对带写副作用 op 做 remat、修复 scf.while 的 layout 传播（#11275、#11291、#11001、#11558）",
+  "引入又回退 lane-degenerate layout 冲突消解优化；dot operand remat 复用先落地（#11538）、被回退（#11659）、后重新落地（#11309/#11395、#11940）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动几乎全部落在 lib/Dialect/TritonGPU/Transforms（RemoveLayoutConversions、Utility）及 TritonGPU 测试；昇腾后端没有 ttgir 阶段，不运行 RemoveLayoutConversions。#10834 触及 python/src/passes.cc 的 add_remove_layout_conversions 签名，但昇腾代码没有该 pass 的调用点，也没有 Ascend patch 命中这些文件。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-12-23",
+ "last_seen": "2026-09-28",
+ "commits": [
+  {
+   "sha": "280c4ad4a5b15c6204aa3c7757d5e927ec3858d7",
+   "date": "2025-12-23",
+   "title": "[NFC] Improve robustness of ext slice rematerialization (#9019)",
+   "pr": 9019,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d3a7dc30b8fda6f2d1d6a2fdee65adae4ed1b234",
+   "date": "2025-12-29",
+   "title": "Fix handling conflicting layouts when hoisting convert into conditionals (#9083)",
+   "pr": 9083,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6c3950bc6c51592eb029d16ef24f847640de9053",
+   "date": "2025-12-30",
+   "title": "Skip values with existing conversions in getConvertBackwardSlice (#8291)",
+   "pr": 8291,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a9cdb41e47f1a9832df15ff635083cd8686e5577",
+   "date": "2026-02-04",
+   "title": "Consider rematerialisation cost when hoisting over ext (#9194)",
+   "pr": 9194,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c3b8d7ca83f16898bad9a19e75c90d5a2c6f2cb4",
+   "date": "2026-02-16",
+   "title": "Iteratively determine ops that are only used in backward remat slice (#9245)",
+   "pr": 9245,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c682b31cb3c7b7a81f326e1ab09217cdae355061",
+   "date": "2026-02-17",
+   "title": "[BACKEND] Refactor forward layout propagation  (#9463)",
+   "pr": 9463,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ec77306bca6d4a4b157e979a363df7fe610e0363",
+   "date": "2026-03-09",
+   "title": "[Reland] Persist valid rematerialisations from slice creation (#9020)",
+   "pr": 9020,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "df14b75338e6f9b697856bbb2fb72e2a5095a27c",
+   "date": "2026-03-10",
+   "title": "Clean up dead operations immediately after backward remat (#9511)",
+   "pr": 9511,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "52c0ce55c188ec8deee9c82e584fb79a1b180d1f",
+   "date": "2026-04-09",
+   "title": "Handle conflicts with existing type during backward remat (#9953)",
+   "pr": 9953,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ca21b1b95798f632c03dfaeb8ad4c9a78506860c",
+   "date": "2026-04-29",
+   "title": "[TritonGPU] Split RemoveLayoutConversions cleanup; tolerate SCF non-convergence (#10132)",
+   "pr": 10132,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0a00f22e1034088ff9be60b8e7c30eea84084b89",
+   "date": "2026-04-30",
+   "title": "Treat pure register reorder as free in backward remat (#10128)",
+   "pr": 10128,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dc57615ac79806b8e5970237b54d1128e2ccaca3",
+   "date": "2026-05-09",
+   "title": "Account for duplicated elementwise ops in backward remat cost (#10129)",
+   "pr": 10129,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "25d2d2dbf7cea6b5bb1f4ffa98e857b0237b025d",
+   "date": "2026-05-11",
+   "title": "Handle region control flow in remat cost calculation (#9201)",
+   "pr": 9201,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3bb23dde71a3679f0ae3e9c1be6dcae1f4bff462",
+   "date": "2026-06-23",
+   "title": "Fix stale remat value reuse in RemoveLayoutConversions (#10646)",
+   "pr": 10646,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c18f1bae1dbb1c152e304111a6e78def58edb75f",
+   "date": "2026-06-24",
+   "title": "Fix dangling pointers in rematMapping (#10706)",
+   "pr": 10706,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "517f94e5c421bb8582a98e976787e7c8cd76dafc",
+   "date": "2026-07-01",
+   "title": "Block forward propagation through efficient reshapes (#10593)",
+   "pr": 10593,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1e92b02581262b3f8d1f9987b933da45d79eac63",
+   "date": "2026-07-08",
+   "title": "Partially revert #10516 (#10815)",
+   "pr": 10815,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d4e1336164f4d50fde7598151db9fa8ba2e09d61",
+   "date": "2026-07-13",
+   "title": "[SANITIZER] Avoid split rematerialization and handle exp (#10834)",
+   "pr": 10834,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "78c9b677f62ede95f5774bf01dec52e6bdedb2ec",
+   "date": "2026-07-22",
+   "title": "[TritonGPU] Preserve safe hoisting without remat splitting (#11003)",
+   "pr": 11003,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8a53c53187cfc2965f3b5c6b5841a9b8c369d2ae",
+   "date": "2026-07-27",
+   "title": "Fix missed updateRematMapping in backward remat (#11029)",
+   "pr": 11029,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7fc9cf6915a534386ae8749175f79391aee8772f",
+   "date": "2026-08-11",
+   "title": "Only anchor efficient layout reshapes (#11275)",
+   "pr": 11275,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e90faae67bfa4bcf8af29eb210bcdbb3151008fd",
+   "date": "2026-08-17",
+   "title": "[tritongpu] Deduplicate the three hoistConvert*() driver functions in RemoveLayoutConversions (#11291)",
+   "pr": 11291,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cbdbffe3e49e33ad493419f1fa736292e176c198",
+   "date": "2026-08-18",
+   "title": "[TRITONGPU] Avoid selecting lane-degenerate layouts in conflict resolution (#11309)",
+   "pr": 11309,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6e63cd07d69c858dada86c5177edad691ee41068",
+   "date": "2026-08-21",
+   "title": "Revert \"[TRITONGPU] Avoid selecting lane-degenerate layouts in conflict resolution\" (#11395)",
+   "pr": 11395,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d2bc7317906080547b870acf2acc9009c05c159a",
+   "date": "2026-08-31",
+   "title": "Block remat of non-pure ops (#11001)",
+   "pr": 11001,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0b1ef3be704d5f8f3e994c33cf8c0bc5ab2a98f7",
+   "date": "2026-09-02",
+   "title": "[BACKEND] Fix layout propagation for while-loop yields (#11558)",
+   "pr": 11558,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6e7587360478ae956f050816de99cb0361bb90db",
+   "date": "2026-09-04",
+   "title": "[TRITONGPU] Try reusing existing layout rematerialization before hoisting layout conversion  (#11538)",
+   "pr": 11538,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "27548a698478ce0c7b219ca30a41fa147a5fc144",
+   "date": "2026-09-09",
+   "title": "Revert \"[TRITONGPU] Try reusing existing layout rematerialization before hoisting layout conversion \" (#11659)",
+   "pr": 11659,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "92ff4362dadb301b729395bad07a756dfb1c3cc7",
+   "date": "2026-09-14",
+   "title": "Fix operand layouts when absorbing view conversions (#11758)",
+   "pr": 11758,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0d564c5bbf5f24ccf39fc28f9d7c44f58a50adb5",
+   "date": "2026-09-28",
+   "title": "[TritonGPU] Restore dot operand rematerialization reuse (#11940)",
+   "pr": 11940,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cd080ba98d2125af97911fee8a64bc2cfe3ad6d9",
+   "date": "2026-09-28",
+   "title": "Absorb compatible layouts into broadcasts (#11760)",
+   "pr": 11760,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义",
+  "插桩与 sanitizer",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "TRITONGPU",
+  "BACKEND",
+  "NFC",
+  "RELAND",
+  "SANITIZER"
+ ],
+ "paths": [
+  "lib/Dialect/TritonGPU/Transforms",
+  "test/TritonGPU",
+  "include/triton/Dialect/TritonGPU",
+  "python/test/unit/language",
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "python/src",
+  "python/test/unit/cuda"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "88a120be07d9",
+  "analyzed_at": "2026-12-14T09:03:25Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0022",
+   "name": "RemoveLayoutConversions pass 改进"
+  },
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0030",
+   "name": "RemoveLayoutConversions 持续重构"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0007",
+   "name": "RemoveLayoutConversions 重物化与转换消除改进"
+  }
+ ]
+}

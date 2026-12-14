@@ -1,0 +1,129 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0173",
+ "project": "triton",
+ "name": "前端切片索引语义收紧",
+ "definition": "收紧切片索引语义（BC-breaking）：所有维度已索引后再出现全切片时报 too many indices，None/newaxis 只增加输出维度，expand_dims 增加越界检查。不含其他前端修复。",
+ "what": "收紧前端切片索引语义：全维度索引后再出现全切片报 too many indices，None/newaxis 只增加输出维度，expand_dims 增加越界检查（BC-breaking）。",
+ "steps": [
+  "单步完成：core.py 追踪已索引源维度并在超限时抛 too many indices，None/newaxis 只增加输出维度，semantic.expand_dims 对越界 axis 抛 ValueError，新增回归测试（#10429）。"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动直接修改了被 Ascend patch（triton-ascend-3.6.0.patch）修改的 python/triton/language/core.py 和 semantic.py，patch 需要在新版本上 rebase；且语义收紧是 BC-breaking 默认行为变化，昇腾 tla/cann 扩展和测试里若有依赖旧语义的切片写法会开始报错。",
+ "impact": {
+  "level": "medium",
+  "rationale": "core.py 的切片索引追踪和 semantic.expand_dims 越界检查改了被 Ascend patch 直接修改的两个文件，patch 上下文需要重新应用；同时默认行为变化可能影响昇腾 language 扩展中复用上游 slice/expand_dims 语义的路径和现有 kernel 的切片写法。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.core tensor 切片语义（too many indices 检查）",
+   "triton.language.semantic.expand_dims 越界检查"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾 main 对应上游 3.6.0，该改动是 3.9.0 区间的破坏性变更，合并时与 language patch 的 rebase 一并进行。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 language patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "core.py 和 semantic.py 上游改动后，重新应用 Ascend patch 中对这两个文件的修改，确认切片索引语义改动与 patch 逻辑不冲突。"
+   },
+   {
+    "title": "检查昇腾扩展与测试中的切片写法",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "跑语言层单测和 tutorials，确认没有依赖旧语义（多余全切片、越界 expand_dims）的 kernel 开始报 too many indices / ValueError；若有则修正对应写法。"
+   }
+  ],
+  "tests": [
+   "上游 python/test/unit/language 中新增的切片索引回归测试",
+   "third_party/ascend/unittest/pytest_ut 语言层测试",
+   "tutorials 01~10 跑通"
+  ],
+  "risks": [
+   "昇腾已有 kernel（含用户代码）若用了多余全切片会在升级后报错，属预期的 BC-breaking 行为，需在发布说明中标注",
+   "patch rebase 时 core.py 的切片生成逻辑与昇腾 patch 上下文可能错位"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-09-24",
+ "last_seen": "2026-09-24",
+ "commits": [
+  {
+   "sha": "f394c9bb86b2eaca08b0e11c4cd397d19a56c693",
+   "date": "2026-09-24",
+   "title": "[BC-Breaking] Reject too many tensor slice indices (#10429)",
+   "pr": 10429,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "前端语言"
+ ],
+ "areas": [
+  "BC BREAKING"
+ ],
+ "paths": [
+  "python/triton/language",
+  "python/test/unit/language"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "8ee594e4ad1c",
+  "analyzed_at": "2026-12-14T05:53:44Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.8.0..v3.9.0/f-triton-v3.8.0..v3.9.0-0027"
+ },
+ "sources": [
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0027",
+   "name": "前端切片索引语义收紧"
+  }
+ ]
+}

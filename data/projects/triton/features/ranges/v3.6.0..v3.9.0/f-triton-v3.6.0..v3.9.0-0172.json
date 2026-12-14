@@ -1,0 +1,118 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0172",
+ "project": "triton",
+ "name": "默认关闭隐式浮点融合",
+ "definition": "把隐式 FP 融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 强制禁用。这是一个默认行为变更，不含其他前端语义改动。",
+ "what": "把隐式浮点融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 可强制禁用。",
+ "steps": [
+  "#11270 一步完成：knobs.py 把 default_fp_fusion 默认值改为 False 并新增 fp_fusion_enabled 与 TRITON_FORCE_DISABLE_FP_FUSION 环境变量（GetEnv.h 同步登记），NVIDIA/AMD 后端 compiler.py 的 enable_fp_fusion 默认改为 False 并经 knobs 解析，triton_kernels 显式设置 enable_fp_fusion=True 保持数值行为。"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "这是 fp 融合的默认行为变更。昇腾 backend/compiler.py 里有 enable_fp_fusion 的调用点，若不同步上游的默认值与 knobs.language.fp_fusion_enabled（含 TRITON_FORCE_DISABLE_FP_FUSION/TRITON_DEFAULT_FP_FUSION 环境变量）的解析方式，昇腾的默认数值行为和开关语义会与上游不一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "#11270 把 knobs.language.default_fp_fusion 默认改为 False，并让各后端的 enable_fp_fusion 经 knobs.language.fp_fusion_enabled 解析；昇腾的 backend/compiler.py 自己定义/消费 enable_fp_fusion，需要同步默认值和环境变量语义，否则昇腾上默认仍开融合、也不识别强制禁用的环境变量。",
+  "reasons": [
+   "pipeline"
+  ],
+  "affected_components": [
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/knobs.py"
+  ],
+  "upstream_interfaces": [
+   "knobs.language.default_fp_fusion（默认值变 False）",
+   "knobs.language.fp_fusion_enabled",
+   "TRITON_FORCE_DISABLE_FP_FUSION / TRITON_DEFAULT_FP_FUSION 环境变量",
+   "后端编译选项 enable_fp_fusion 的默认值"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾 backend/knobs.py 继承 triton.knobs.base_knobs，default_fp_fusion 机制变化会直接传入；昇腾基线是 3.6.0，需在 rebase 时一并合入 #11270 的 knobs 与 GetEnv.h 改动。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "同步昇腾后端 enable_fp_fusion 的默认值与解析方式",
+    "kind": "code",
+    "module": "pipeline",
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "把 AscendBackend 的 enable_fp_fusion 默认改为经 knobs.language.fp_fusion_enabled 解析（继承 default_fp_fusion=False，支持 TRITON_DEFAULT_FP_FUSION 恢与 TRITON_FORCE_DISABLE_FP_FUSION 强制禁用），与上游 NVIDIA/AMD 后端行为一致。"
+   },
+   {
+    "title": "验证昇腾上的数值与性能",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "合入 #11270 后在昇腾上跑 tutorial 与 pytest_ut，确认默认关融合后的数值/性能符合预期，并验证 TRITON_DEFAULT_FP_FUSION=1 / enable_fp_fusion=True 能恢复。"
+   }
+  ],
+  "tests": [
+   "python/triton 的 language 单测中 fp fusion 相关用例（test_unit/language）",
+   "third_party/ascend/unittest/pytest_ut 下与 matmul/softmax 数值相关的用例",
+   "third_party/ascend/tutorials 的 02-fused-softmax、03-matrix-multiplication 在开/关融合两种配置下跑通"
+  ],
+  "risks": [
+   "默认关融合可能改变昇腾算子的数值结果和性能，依赖隐式融合获得性能的 kernel 需用户显式开启",
+   "若昇腾 patch 对 enable_fp_fusion 的传递路径与上游不同，需确认该值确实传到昇腾自己的 passes 生效"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-09-23",
+ "last_seen": "2026-09-23",
+ "commits": [
+  {
+   "sha": "140c33fc3cc15593a408b740cc3ce042cc1544d8",
+   "date": "2026-09-23",
+   "title": "Disable floating-point fusion by default (#11270)",
+   "pr": 11270,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [],
+ "paths": [
+  "python/triton_kernels/triton_kernels",
+  "",
+  "include/triton/Tools/Sys",
+  "python/test/unit/language",
+  "python/test/unit",
+  "python/triton",
+  "python/triton_kernels/tests",
+  "third_party/amd/backend"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "a32270d06b50",
+  "analyzed_at": "2026-12-14T05:53:03Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.8.0..v3.9.0/f-triton-v3.8.0..v3.9.0-0018"
+ },
+ "sources": [
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0018",
+   "name": "默认关闭隐式浮点融合"
+  }
+ ]
+}

@@ -1,0 +1,192 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0048",
+ "project": "triton",
+ "name": "IR 规范化与折叠增强",
+ "definition": "增强 canonicalize：join/split 往返折叠与布局约束放宽、false 谓词操作擦除、BroadcastOp 布局约束放宽及 broadcast-reduce 与 dot 的 combine 泛化。不含 RemoveLayoutConversions 改动。",
+ "what": "增强 TTIR 的 canonicalize/combine：join/split 往返折叠、放宽 split/join/broadcast 的布局约束、擦除 false 谓词操作、并泛化及修复 broadcast-reduce→dot 的 combine。",
+ "steps": [
+  "泛化 broadcast-reduce 与 dot 的 combine，新增 reshape 折叠回 ExpandDims 源的 canonicalize（#10545）",
+  "放宽 split/join 的布局校验，verifyLayoutsAreEqual 增加 ignoreRegBroadcast，SplitOp 允许布局不完全等价（#10749）",
+  "为 tt.join/tt.split 增加 folder，折叠 split(join(a,b)) 与 join(split(x)) 往返（#10766）",
+  "修复多结果 reduce 被 CombineBroadcastMulReducePattern 错误折叠为 DotOp 的崩溃（#11683）",
+  "为带 false 谓词的 store 及 ttng barrier/TMA/TMEM 操作增加擦除式规范化（#11695）",
+  "放宽 BroadcastOp 布局约束：去掉 SameOperandsAndResultEncoding，新增 verifyBroadcastOpEncoding 接口并由 TritonGPU/Gluon 实现（#11759）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "Ops.cpp 与 Combine.cpp 被 triton-ascend-3.6.0.patch 直接修改，且 make_ttir 运行上游 combine pass，patch 需 rebase；#11759 给 BroadcastOp 去掉 SameOperandsAndResultEncoding 改为由 dialect 的 verifyBroadcastOpEncoding 校验，只有 TritonGPU/Gluon 实现了该接口，昇腾后端 dialect 需要补实现，否则 tt.broadcast 的校验行为会与上游不一致或失败。",
+ "impact": {
+  "level": "medium",
+  "rationale": "被 patch 修改的 Ops.cpp（新增 fold/canonicalize）和 Combine.cpp（broadcast-reduce-dot 泛化、getSingleCombiner 检查）都要 rebase；Dialect.h 新增 verifyBroadcastOpEncoding 虚接口，昇腾的 Ascend dialect 需实现自己的广播布局校验。",
+  "reasons": [
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/Dialect",
+   "third_party/ascend/include/Dialect"
+  ],
+  "upstream_interfaces": [
+   "BroadcastOp 布局校验（verifyBroadcastOpEncoding，Dialect.h 接口）",
+   "Combine.cpp broadcast-reduce-dot combine",
+   "JoinOp/SplitOp fold 与布局校验放宽"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，这批是 3.9 区间改动，跨版本 rebase 时 Ops.cpp/Combine.cpp 的 patch 冲突面会更大。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ops.cpp/Combine.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "在新版本上重新应用对 lib/Dialect/Triton/IR/Ops.cpp 和 lib/Dialect/Triton/Transforms/Combine.cpp 的 patch，确认与新增的 fold、getSingleCombiner、ReshapeOp 构造逻辑不冲突。"
+   },
+   {
+    "title": "为昇腾 dialect 实现 verifyBroadcastOpEncoding 并适配 join/split fold",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/include/Dialect",
+     "third_party/ascend/lib/Dialect"
+    ],
+    "detail": "BroadcastOp 不再带 SameOperandsAndResultEncoding，改为调用 dialect 接口 verifyBroadcastOpEncoding；昇腾需在 Ascend dialect 中实现该校验，否则 tt.broadcast 的 verifier 行为与上游不一致；同时确认 join/split 新 fold 和放宽后的布局校验不影响昇腾的 TritonToLinalg/Unstructure 对 SplitOp/JoinOp 的处理。"
+   },
+   {
+    "title": "验证 combine/canonicalize 变化在昇腾上的行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑昇腾的 lit/pytest 与教程用例，确认 make_ttir 阶段 combine 泛化、join/split 折叠、BroadcastOp 校验在昇腾后端不产生误编译或校验失败。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 lit 测试",
+   "tutorials/01~10 端到端用例",
+   "含 tl.broadcast、tl.join/split、tl.dot+broadcast-reduce 的 kernel 编译运行"
+  ],
+  "risks": [
+   "昇腾 dialect 若未实现 verifyBroadcastOpEncoding，含 tt.broadcast 的 kernel 可能校验失败或布局检查被跳过导致误编译",
+   "Combine 泛化在昇腾 lowering 下生成含 ReshapeOp 的 DotOp，昇腾 lowering 若不识别新形状会出错"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-07-01",
+ "last_seen": "2026-09-14",
+ "commits": [
+  {
+   "sha": "d1126b44549eaf63bf3a2103894629f426c4e491",
+   "date": "2026-07-01",
+   "title": "Generalize broadcast-reduce dot combine (#10545)",
+   "pr": 10545,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3f12c4582f97c2688146a7ebe17197ef5577ba8b",
+   "date": "2026-07-07",
+   "title": "Generalize split and join layout handling (#10749)",
+   "pr": 10749,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b734173ff239e6c6ddf330c4878bd408f423a002",
+   "date": "2026-08-30",
+   "title": "[TRITON] Fold split(join(a,b)) -> (a,b) and join(split(x)) -> x (#10766)",
+   "pr": 10766,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c19c127f054b4d0bdbbae2a62fb7c2a3d8d899ab",
+   "date": "2026-09-10",
+   "title": "[Triton] Don't fold a multi-result reduce in CombineBroadcastMulReducePattern (#11683)",
+   "pr": 11683,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "159bb8aeec5fa53179e485d40eb2b4dec9bd33ad",
+   "date": "2026-09-11",
+   "title": "[IR] Canonicalize operations with false predicates (#11695)",
+   "pr": 11695,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "51593ac6b6da36d68627e4f0b90c77a15661be8b",
+   "date": "2026-09-14",
+   "title": "Relax broadcast layouts (#11759)",
+   "pr": 11759,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义",
+  "Gluon"
+ ],
+ "areas": [
+  "TRITON",
+  "IR"
+ ],
+ "paths": [
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Triton/IR",
+  "test/Triton",
+  "test/TritonGPU",
+  "lib/Dialect/Triton/Transforms",
+  "lib/Dialect/Gluon/IR",
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Dialect/Gluon/Transforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "41fd63bd4280",
+  "analyzed_at": "2026-12-14T05:54:43Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.8.0..v3.9.0/f-triton-v3.8.0..v3.9.0-0054"
+ },
+ "sources": [
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0054",
+   "name": "IR 规范化与折叠增强"
+  }
+ ]
+}

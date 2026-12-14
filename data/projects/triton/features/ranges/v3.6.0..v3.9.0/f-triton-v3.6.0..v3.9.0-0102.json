@@ -1,0 +1,136 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0102",
+ "project": "triton",
+ "name": "fp4_padded descriptor 校验与 lowering",
+ "definition": "完善 fp4_padded tensor descriptor：修复 desc.shape 取值并加强描述符校验（128B swizzle、仅 Blackwell 支持），把 fp4 索引换算从中端 pass 移到各后端 lowering 以统一语义。不包含 MXFP 算子库改动。",
+ "what": "完善 fp4_padded tensor descriptor：修正 desc.shape 取值并加强校验（128B swizzle、仅 Blackwell），把 fp4 索引换算从中端移到各后端 lowering。",
+ "steps": [
+  "修复 fp4_padded 描述符的 desc.shape 取值并加强校验：TMAUtilities 改签名并报带位置的 type_error、Gluon 布局校验、NVIDIA driver 修正最后一维 shape（#9012）",
+  "把 TMA fp4_padded 索引换算从中端 pass 移到 TMALowering、LoadStoreOpToLLVM、LowerAref 等后端 lowering（#9082）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9012 修改了 python/src/ir.cc，而该文件被 triton-ascend-3.6.0.patch 直接修改，合入时 patch 需要 rebase；改动本身是 NVIDIA TMA/fp4 专属逻辑（TMAUtilities、Gluon _layouts、NVIDIA driver、TritonGPU/TritonNvidiaGPU lowering），昇腾代码没有 translateTMAIndices/isFp4Padded 等调用点，功能上无活。",
+ "impact": {
+  "level": "medium",
+  "rationale": "唯一与昇腾相关的是 ir.cc 的 patch 冲突：#9012 把 ir.cc 中的 assert 改为带 Location 的 type_error 并改 getTMASwizzleMode/getTMAElementType 签名，昇腾 patch 在同一文件，需重新应用；其余改动都在昇腾用不到的 Gluon/NVIDIA 后端/TritonGPU lowering 里。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/ascend_ir.cc"
+  ],
+  "upstream_interfaces": [
+   "python/src/ir.cc（patch 直接修改，内部 type_error / TMAUtilities 调用方式变化）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应 3.6.0，ir.cc 的 Ascend patch 需在该版本差异上重新应用。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 triton-ascend-3.6.0.patch 中对 python/src/ir.cc 的改动",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "#9012 改了 ir.cc 中 type_error 的构造和 TMAUtilities 的调用签名，上下文变化可能导致 patch 冲突；patch 里的逻辑不变，只需解决冲突重新应用。"
+   },
+   {
+    "title": "验证昇腾构建与 descriptor 相关测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新应用 patch 后编译 triton_ascend.cc/ascend_ir.cc 绑定，跑 descriptor / TensorDescType 相关单测（TritonToLinalg 的 DescriptorConverter 相关用例），确认 fp4 校验不影响昇腾路径。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下 descriptor / TritonToLinalg 相关 lit 与 pytest",
+   "tutorials 中 01-vector-add 等基础用例冒烟"
+  ],
+  "risks": [
+   "ir.cc patch 冲突解决不当可能导致绑定编译失败；fp4 校验逻辑昇腾路径不触及，语义风险低"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2025-12-18",
+ "last_seen": "2025-12-23",
+ "commits": [
+  {
+   "sha": "39b13511693dae67bf2c0bc44038d252905bded3",
+   "date": "2025-12-18",
+   "title": "[Frontend] Fix desc.shape values for fp4_padded tensor descriptors (#9012)",
+   "pr": 9012,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "db1f8c3de069eb52ef9878ad1f10faa851885b6c",
+   "date": "2025-12-23",
+   "title": "[Backend] Move TMA index translation from mid-end to lowerings (#9082)",
+   "pr": 9082,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "Gluon",
+  "运行时与驱动",
+  "编译 pass"
+ ],
+ "areas": [
+  "FRONTEND",
+  "BACKEND"
+ ],
+ "paths": [
+  "lib/Dialect/TritonNvidiaGPU/Transforms",
+  "include/triton/Dialect/TritonNvidiaGPU",
+  "python/triton/experimental/gluon",
+  "third_party/nvidia/backend",
+  "lib/Dialect/TritonGPU/Transforms",
+  "python/src",
+  "python/test/gluon",
+  ""
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "bb00767a5844",
+  "analyzed_at": "2026-12-14T05:41:43Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.6.0..v3.7.0/f-triton-v3.6.0..v3.7.0-0015"
+ },
+ "sources": [
+  {
+   "range": "v3.6.0..v3.7.0",
+   "id": "f-triton-v3.6.0..v3.7.0-0015",
+   "name": "fp4_padded descriptor 校验与 lowering"
+  }
+ ]
+}

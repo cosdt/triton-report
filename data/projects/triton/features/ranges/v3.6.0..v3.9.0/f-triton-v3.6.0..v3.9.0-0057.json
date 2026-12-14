@@ -1,0 +1,162 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0057",
+ "project": "triton",
+ "name": "allowReorder reshape 的编码推断与校验",
+ "definition": "让 allowReorder 的 reshape 始终推断 src/dst encoding，并校验 reshape 不会隐含跨线程/warp 的元素移动，其间经历回滚后重新落地。包含推断、校验及 revert/reland；不包含 RemoveLayoutConversions 的其他重构。",
+ "what": "让带 allowReorder 的 reshape 也始终推断 src/dst encoding 并校验不会隐含跨线程/warp 的元素移动，中途整体回滚后通过两个 RELAND 重新落地。",
+ "steps": [
+  "#9926 让 allowReorder reshape 也总是推断 src/dst encoding，并把 RemoveLayoutConversions 改为基于 efficientLayout 标记决定 remat。",
+  "#9905 利用推断结果在 verifier 中校验 allowReorder reshape，并移除 ViewOpToLLVM 的运行时报错。",
+  "#9983 整体回滚 #9926 与 #9905，恢复旧的接口签名与运行时检查。",
+  "#9997 重新落地编码推断（带 dstEnc hint、isExpensiveView 新重载、RemoveLayoutConversions 改用 efficientLayout 标记）。",
+  "#9998 重新落地校验：Ops.cpp 的 reshape verifier 即使带 allowReorder 也走编码推断与验证，并更新多个 MLIR 测试。"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动主要在昇腾用不到的 TritonGPU/Gluon/NVIDIA 路径，但 #9998 修改的 lib/Dialect/Triton/IR/Ops.cpp 的 reshape verifier 被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，必须 rebase；且 verifier 行为变化（allowReorder 不再跳过推断）可能影响昇腾 ttir 阶段 reshape 的校验结果。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 是昇腾 patch 直接修改的上游文件，verifier 逻辑变了，patch 上下文对不上要重新应用；同时需确认昇腾无 TritonGPU encoding 的 reshape 在新 verifier 下仍能通过（推断应原样返回）。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "triton::ReshapeOp verifier（lib/Dialect/Triton/IR/Ops.cpp）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，本区间为 v3.7.0..v3.8.0，Ops.cpp 的 patch 需在升级时一并 rebase",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ops.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游 reshape verifier 改为即使 allowReorder 也走编码推断与验证，patch 上下文变化，重新应用并保持昇腾原有修改。"
+   },
+   {
+    "title": "验证昇腾 ttir 阶段 reshape 校验不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑涉及 tl.reshape / allowReorder 的单元测试和 tutorials，确认无 encoding 的 TTIR reshape 在新 verifier 下不被误报。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 中 reshape / MemOpConverter 相关 lit 与 pytest",
+   "tutorials 中的 reshape 用例（如 02-fused-softmax、05-layer-norm）"
+  ],
+  "risks": [
+   "若上游 verifier 在无 TritonGPU encoding 时仍要求推断成功，昇腾 ttir 层 reshape 可能校验失败，需要进一步改 patch"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-04-06",
+ "last_seen": "2026-04-15",
+ "commits": [
+  {
+   "sha": "5f968786f493a89686794d188b0f8599781a9b24",
+   "date": "2026-04-06",
+   "title": "Infer src/dst of allowReorder reshapes (#9926)",
+   "pr": 9926,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "678608832e2eed6a2d29462cc08e5c105089bea8",
+   "date": "2026-04-07",
+   "title": "Verify allowReorder reshapes (#9905)",
+   "pr": 9905,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "c84e9d4ceaedf1578a4ed4953840c3ee10b15b7a",
+   "date": "2026-04-09",
+   "title": "Revert \"Infer src/dst of allowReorder reshapes (#9926)\"  and Revert \"Verify allowReorder reshapes (#9905)\"  (#9983)",
+   "pr": 9983,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "441faacc7bf15b85eeb522e2b8c6b7ed5c74e217",
+   "date": "2026-04-15",
+   "title": "[RELAND] Infer src/dst of allowReorder reshape (#9997)",
+   "pr": 9997,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ba1ed62e3b3ea09e8021a316ee82d51fa40617d6",
+   "date": "2026-04-15",
+   "title": "[RELAND] Verify allowReorder reshapes (#9998)",
+   "pr": 9998,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "Gluon",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "RELAND"
+ ],
+ "paths": [
+  "test/TritonGPU",
+  "lib/Dialect/TritonGPU/Transforms",
+  "test/TritonGPU/amd",
+  "lib/Dialect/Triton/IR",
+  "include/triton/Dialect/Triton",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/Gluon/IR",
+  "lib/Dialect/TritonGPU/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "432966d2b5c8",
+  "analyzed_at": "2026-12-14T05:48:03Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.7.0..v3.8.0/f-triton-v3.7.0..v3.8.0-0029"
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0029",
+   "name": "allowReorder reshape 的编码推断与校验"
+  }
+ ]
+}

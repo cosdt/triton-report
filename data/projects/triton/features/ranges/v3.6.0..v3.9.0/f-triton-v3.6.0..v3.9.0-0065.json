@@ -1,0 +1,161 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0065",
+ "project": "triton",
+ "name": "global scratch 分配统一（third_party_allocation）",
+ "definition": "统一 global_scratch_alloc 的分配逻辑，用 third_party_allocation 属性取代按 backend 区分的分配并删除 Proton 专用分配 pass；引入驱动提供的默认分配器让 FpSan/ConSan 不再需要自定义分配器，零大小跳过偏移计算并修复默认流初始化竞态。包含分配机制统一及 sanitizer 接入。",
+ "what": "统一 global_scratch_alloc 的分配逻辑：用 third_party_allocation 属性取代按 backend 区分（并删除 Proton 专用分配 pass），引入驱动提供的默认 profile scratch 分配器让 FpSan/ConSan 不再需要自定义分配器，并在零大小跳过偏移计算、修复默认流初始化竞态。",
+ "steps": [
+  "先做小优化：global scratch 分配大小为 0 时跳过 getGlobalScratchPtr() 的偏移计算（#9473）",
+  "统一分配机制：GlobalScratchAllocOp 移除 backend 字符串属性、新增 third_party_allocation 属性，删除 Proton 的 AllocateProtonGlobalScratchBufferPass，并适配 FpSanitizer/TritonInstrument/TMALowering 等创建点（#9536）",
+  "在运行时引入驱动提供的默认 profile scratch 分配器：新增 createThirdPartyScratchAlloc、allocate_default_profile_scratch、has_profile_allocator，sanitizer 不再要求自定义分配器（#9596）",
+  "修复默认流初始化竞态：stream 0 时改用设备默认流上下文执行 torch.zeros 清零 profile scratch（#10186）"
+ ],
+ "one_thing": "是",
+ "category": "refactor",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "分配机制的改动（GlobalScratchAllocOp 属性、TritonGPUToLLVM、NVIDIA/AMD driver）都在昇腾不走的 ttgir lowering 和硬件后端里，但 #9596 改动的 third_party/proton/proton/hooks/instrumentation.py 被 proton_patch.patch 直接修改，昇腾合入时必须 rebase 该 patch；昇腾自己的 profile_scratch（backend/launcher.py、launcher_src）与上游机制独立，无需改代码。",
+ "impact": {
+  "level": "medium",
+  "rationale": "特性触及的 third_party/proton/proton/hooks/instrumentation.py 是 proton_patch.patch 修改的 37 个 Proton 文件之一，上游改动会让 patch 上下文失效需要重新应用；GlobalScratchAllocOp/third_party_allocation 等符号在昇腾代码里没有调用点，昇腾不走 TritonGPUToLLVM，无需补实现。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/proton_patch.patch",
+   "third_party/ascend/lib/ProtonToHIVM"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，本特性落在 3.7→3.8 区间，rebase proton_patch.patch 时需对照 #9596 对 hooks/instrumentation.py 的改动。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/hooks/instrumentation.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 proton_patch.patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/proton_patch.patch",
+     "third_party/proton/proton/hooks/instrumentation.py"
+    ],
+    "detail": "上游 #9596 改了 proton/hooks/instrumentation.py（sanitizer 接入默认 profile scratch 分配器），proton_patch.patch 对该文件的 hunk 上下文需手工 rebase，patch 逻辑本身不变。"
+   },
+   {
+    "title": "验证昇腾 Proton 插桩与 profile scratch 路径",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/backend/launcher.py",
+     "third_party/ascend/backend/launcher_src/launcher_runtime.cpp"
+    ],
+    "detail": "昇腾自己的 profile_scratch 分配（launcher_src 里的 profile_scratch/align/size）不依赖上游 third_party_allocation 机制，合入后跑 Proton 相关测试确认无回归。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend 下 Proton 插桩相关用例（proton профиль采集）",
+   "跑 setup_patch.py 后的 dev 构建与 pytest 冒烟（tutorials 01/02）"
+  ],
+  "risks": [
+   "proton_patch.patch 的 instrumentation.py hunk 上下文冲突，需人工解决",
+   "若后续昇腾想复用上游默认 profile scratch 分配器（allocate_default_profile_scratch），NPUDriver 需另行适配，当前不依赖"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-02-16",
+ "last_seen": "2026-05-01",
+ "commits": [
+  {
+   "sha": "34bdc40c411a215d20fcb54ac6045a262fd33146",
+   "date": "2026-02-16",
+   "title": "[Backend] Skip global scratch offset computation when scratch size is zero (#9473)",
+   "pr": 9473,
+   "votes": "复核补入",
+   "breaking": false
+  },
+  {
+   "sha": "526cdf463adc79215157ff2013e631b12de52d26",
+   "date": "2026-02-25",
+   "title": "Unify backend allocations for global_scratch_alloc (#9536)",
+   "pr": 9536,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0585186147aeb2bbaea77f00681b40dab8aa8a4d",
+   "date": "2026-03-03",
+   "title": "Add driver-provided default allocator for profile scratch (#9596)",
+   "pr": 9596,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "5c0e7a077f8a87f302344a8b653402587edcf1da",
+   "date": "2026-05-01",
+   "title": "[RUNTIME] Initialize profile scratch on stream 0 (#10186)",
+   "pr": 10186,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "运行时与驱动",
+  "AMD 后端",
+  "IR 定义"
+ ],
+ "areas": [
+  "BACKEND",
+  "RUNTIME"
+ ],
+ "paths": [
+  "third_party/proton/Dialect/lib",
+  "lib/Conversion/TritonGPUToLLVM",
+  "test/Proton",
+  "lib/Dialect/TritonInstrument/IR",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "test/Proton/amd",
+  "third_party/amd/backend",
+  "third_party/nvidia/backend"
+ ],
+ "confidence": 0.95,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "a69a8d57d296",
+  "analyzed_at": "2026-12-14T05:48:03Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4,
+  "carried_from": "v3.7.0..v3.8.0/f-triton-v3.7.0..v3.8.0-0074"
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0074",
+   "name": "global scratch 分配统一（third_party_allocation）"
+  }
+ ]
+}

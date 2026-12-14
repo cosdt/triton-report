@@ -1,0 +1,247 @@
+{
+ "id": "f-triton-v3.6.0..v3.9.0-0069",
+ "project": "triton",
+ "name": "block pointer 全面弃用与移除",
+ "definition": "将 block pointer 先重写为纯前端实现并添加弃用警告，删除 IR 与 NVIDIA/AMD 后端中所有 tt.ptr<tensor<>> 相关 op、类型与 lowering；随后在下一版本彻底移除已废弃的前端支持（tl.advance、_block_ptr 及 boundary_check 逻辑），完成 BC-breaking 清理。不包含 AxisInfo 的 ReshapeOp 支持等其他前端 API 清理。",
+ "what": "把 block pointer 从 IR/后端实现改为纯前端（tensor of pointers）实现并加弃用警告，随后彻底移除 tl.advance、make_block_ptr 等 block pointer 支持与 tt.ptr<tensor<>> 相关 IR，属破坏性清理。",
+ "steps": [
+  "为 tl.make_block_ptr 加弃用警告，建议迁移到 TensorDescriptor / make_tensor_descriptor（#9667）",
+  "把 block pointer 重写为纯前端实现，删除 tt.ptr<tensor<>> 类型、MakeTensorPtr/Advance 等 op、rewrite-tensor-pointer pass 及 NVIDIA/AMD 后端 lowering（#9668）",
+  "前端实现中用 expand_dims 替代 reshape 构造坐标张量，便于 axis analysis（#9677）",
+  "彻底移除 block pointer 前端支持：删 _block_ptr、tl.advance、boundary_check/padding_option 参数及配套测试文档（#10833）"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#9668 删除了 tt.ptr<tensor<>> 类型、MakeTensorPtr/Advance op、isTensorPointerType 等辅助函数，并改动 Ops.cpp、Traits.cpp、TritonTypes.td、Combine.cpp、ir.cc——这些都是 Ascend patch 直接修改的文件；#10833 又改了 core.py/semantic.py 的 load/store 签名（去掉 boundary_check、padding_option），而昇腾 backend/reuse/operations.py 使用了 padding_option，ascend_interpreter.py 有 block pointer 相关实现要跟。",
+ "impact": {
+  "level": "high",
+  "rationale": "tt.ptr<tensor<>> 类型、MakeTensorPtr/AdvanceOp 及相关 trait 被删除，Ascend patch 直接改的 Ops.cpp/Traits.cpp/TritonTypes.td/Combine.cpp/ir.cc 上下文全变，需 rebase；load/store 的 boundary_check/padding_option 参数被移除，昇腾 reuse/operations.py、ascend_interpreter.py、language 扩展里的 block pointer 相关调用点要跟着删改；昇腾 C++ 里若引用被删 op/类型会编译失败。",
+  "reasons": [
+   "language",
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/reuse/operations.py",
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "tt.ptr<tensor<>> / PointerType tensor pointee",
+   "tt.make_tensor_ptr / tt.advance op",
+   "triton.language.load/store 的 boundary_check、padding_option 参数",
+   "tl.advance、_block_ptr、_is_block_ptr",
+   "RewriteTensorPointer pass 及 python/src/ir.cc 的相关绑定"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线 3.6.0 的 patch 直接修改了 Ops.cpp、Traits.cpp、TritonTypes.td、Combine.cpp、ir.cc、core.py、semantic.py、language/__init__.py、interpreter.py，本特性全部命中，rebase 量大。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Traits.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版本上 rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "include/triton/Dialect/Triton/IR/TritonTypes.td",
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "lib/Dialect/Triton/IR/Traits.cpp",
+     "lib/Dialect/Triton/Transforms/Combine.cpp",
+     "python/src/ir.cc",
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py"
+    ],
+    "detail": "block pointer 相关的 op、类型、pass 和前端代码被删，patch 里触及这些区域的 hunk 要在新基础上重写或丢弃。"
+   },
+   {
+    "title": "清理昇腾代码中的 block pointer 调用点与删除的 op/类型",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/backend/reuse/operations.py",
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/language/cann",
+     "third_party/ascend/language/tla"
+    ],
+    "detail": "load/store 不再有 boundary_check、padding_option 参数，_block_ptr/tl.advance 被删；排查 reuse/operations.py 的 padding_option、ascend_interpreter.py 的 tile_shape/block ptr 解释器实现以及 language 扩展中对 block pointer 的使用，迁移到 tensor of pointers 或 TensorDescriptor 路径。"
+   },
+   {
+    "title": "检查 C++ passes 对被删 op/类型的引用",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认昇腾各 pass 没有匹配 MakeTensorPtrOp/AdvanceOp 或 tt.ptr<tensor<>>；若有（如 DescriptorConverter/OpConverter 对 tensor pointer load/store 的处理），删除或改走新前端路径。"
+   },
+   {
+    "title": "跑 block pointer 相关测试与教程验证",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "确认教程与单测里无 make_block_ptr/tl.advance 残留，并跑 matmul/fused-attention 等用例验证新前端实现。"
+   }
+  ],
+  "tests": [
+   "python/triton 的 test_block_pointer 相关用例在昇腾上跑通",
+   "third_party/ascend/unittest/pytest_ut 与 tutorials 全量回归",
+   "C++ 全量编译（确认无被删 op/类型引用）"
+  ],
+  "risks": [
+   "纯前端 block pointer 实现依赖 axis analysis 处理 expand_dims 生成的指针张量，昇腾 AxisInfo/BlockAuto 路径可能性能回退",
+   "昇腾 interpreter / reuse 对 tensor of pointers 的 load/store 支持不完整，解释器或复用路径出错"
+  ]
+ },
+ "range": {
+  "from": "v3.6.0",
+  "to": "v3.9.0",
+  "from_sha": "85400f80bf859a34ad7a746ffda877faf80312ab",
+  "to_sha": "aad2a60d958f945420c5c40936b37d411fb02e89"
+ },
+ "first_seen": "2026-03-06",
+ "last_seen": "2026-07-15",
+ "commits": [
+  {
+   "sha": "2c62f85b43484ea329d69148503a89cf05f29edc",
+   "date": "2026-03-06",
+   "title": "Fix: emit a deprecation warning for make_block_ptr (#9667)",
+   "pr": 9667,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b939621a0256eae414ee0ec27d92512574c3d21f",
+   "date": "2026-03-07",
+   "title": "Rewrite block pointer to be python-only (#9668)",
+   "pr": 9668,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "439901df3fff5eff899ec65c1fe5252760eee927",
+   "date": "2026-03-09",
+   "title": "[block_ptr] Use expand_dims instead of reshape (#9677)",
+   "pr": 9677,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "9debefe44117a44c274b05033cfe9e4858883b86",
+   "date": "2026-07-15",
+   "title": "[BC breaking][FRONTEND] Remove block pointer support (#10833)",
+   "pr": 10833,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [
+  "BLOCK_PTR",
+  "BC BREAKING",
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/triton/language",
+  "include/triton/Dialect/Triton",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Dialect/Triton/IR",
+  "lib/Dialect/Triton/Transforms",
+  "python/test/unit/language",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Conversion/TritonToTritonGPU"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-14T08:57:07Z",
+  "model": "glm-5.4",
+  "pipeline": "union > cross-boundary merge",
+  "members_hash": "08bbae4524e3",
+  "analyzed_at": "2026-12-14T09:05:16Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ },
+ "sources": [
+  {
+   "range": "v3.7.0..v3.8.0",
+   "id": "f-triton-v3.7.0..v3.8.0-0026",
+   "name": "block pointer 移除 IR 支持、改为纯前端实现"
+  },
+  {
+   "range": "v3.8.0..v3.9.0",
+   "id": "f-triton-v3.8.0..v3.9.0-0023",
+   "name": "移除 block pointer 前端支持"
+  }
+ ]
+}
