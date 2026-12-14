@@ -29,8 +29,8 @@ from .store import range_member_shas as _store_range_member_shas, range_records 
 
 OTHER = "other"                      # feature_id of every commit that belongs to no feature
 ANALYSIS_FIELDS = ("what", "steps", "one_thing", "category", "reverted", "revert_note", "verdict", "verdict_reason", "impact", "adaptation")
-ANALYSIS_VERSION = 3        # bump when the analysis prompt or its post-processing changes: older answers are made again
-OTHER_ANALYSIS_VERSION = 1  # bump when the batch analysis of unassigned product-code PRs changes
+ANALYSIS_VERSION = 4        # bump when the analysis prompt or its post-processing changes: older answers are made again
+OTHER_ANALYSIS_VERSION = 2  # bump when the batch analysis of unassigned product-code PRs changes
 INDEX_FIELDS = ("id", "name", "what", "category", "verdict", "verdict_reason", "reverted", "revert_note", "layers", "areas",
                 "first_seen", "last_seen", "confidence", "one_thing")
 # how much a member's votes are worth for the feature's confidence
@@ -135,7 +135,7 @@ def index_entry(rec: dict) -> dict:
     return {k: rec.get(k) for k in INDEX_FIELDS} | {
         "commit_count": len(rec["commits"]),
         "adapt_level": (rec.get("impact") or {}).get("level"),
-        "adapt_reason": (rec.get("impact") or {}).get("reason"),
+        "adapt_reasons": list((rec.get("impact") or {}).get("reasons") or []),     # the upstream modules Ascend has to follow
         "effort": (rec.get("adaptation") or {}).get("effort"),
         "reverted": rec.get("reverted") is True}
 
@@ -175,7 +175,7 @@ def other_bucket(others: list[dict], table: dict[str, str],
             "product": product, "breaking": analysis.labels(r)["breaking"],
             "category": prev.get("category") if keep else None,
             "verdict": prev.get("verdict") if keep else None,
-            "reason": prev.get("reason") if keep else None,
+            "reasons": list(prev.get("reasons") or []) if keep else [],
             "verdict_reason": prev.get("verdict_reason") if keep else None,
             "patch_hits": prev.get("patch_hits") or [] if keep else [],
         }

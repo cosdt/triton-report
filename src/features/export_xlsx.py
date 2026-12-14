@@ -2,7 +2,7 @@
 
 1. ``Commit 全量明细``  every commit of the range (明确特性 / 小特性与单点变更 / 已回退尝试 /
                        非产品代码), one row per commit, with card summary, changes, diffstat,
-                       files, feature membership and Ascend adaptation verdict/reason/patch hits.
+                       files, feature membership and Ascend adaptation verdict/labels (upstream modules)/patch hits.
 2. ``明确特性汇总``      one row per feature (kept + reverted), with what, steps, Ascend verdict,
                        affected Ascend components, changed upstream interfaces, adaptation steps,
                        tests and risks.
@@ -22,7 +22,7 @@ from openpyxl.utils import get_column_letter
 from . import analysis, cards
 from .config import ProjectConfig
 from .store import read_commit_records, read_json
-from .vocab import CATEGORIES, REASONS
+from .vocab import CATEGORIES, KINDS, REASONS
 
 _ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _LEVEL_ZH = {"high": "高", "medium": "中", "low": "低"}
@@ -47,19 +47,30 @@ def _cat_label(code: str | None) -> str:
     return CATEGORIES[code][0] if code in CATEGORIES else ""
 
 
-def _reason_label(code: str | None) -> str:
-    return REASONS[code][0] if code in REASONS else ""
+def _codes(reasons) -> list[str]:
+    """The reason codes of a record: a list, or the single code an analysis before the labels
+    became a list left behind."""
+    return reasons if isinstance(reasons, list) else ([reasons] if reasons else [])
 
 
-def _is_substantive(verdict: str | None, reason: str | None) -> str:
+def _reason_label(reasons) -> str:
+    return "、".join(REASONS[c][0] for c in _codes(reasons) if c in REASONS)
+
+
+def _patch_only(reasons) -> bool:
+    """需要适配 for the patch reason alone: Ascend's code stays as it is."""
+    return _codes(reasons) == ["patch"]
+
+
+def _is_substantive(verdict: str | None, reasons) -> str:
     if not verdict:
         return ""
-    return "是" if (verdict == "需要适配" and reason != "patch") else "否"
+    return "是" if (verdict == "需要适配" and not _patch_only(reasons)) else "否"
 
 
-def _verdict_rank(verdict: str | None, reason: str | None) -> int:
+def _verdict_rank(verdict: str | None, reasons) -> int:
     if verdict == "需要适配":
-        return 0 if reason != "patch" else 1
+        return 1 if _patch_only(reasons) else 0
     if verdict == "不需要":
         return 2
     if verdict == "与昇腾无关":
@@ -99,7 +110,8 @@ def _fmt_adapt_steps(steps: list[dict] | None) -> str:
             continue
         files = ", ".join(s.get("files") or [])
         detail = _clean(s.get("detail"))
-        line = f"{i}. {_clean(s['title'])}"
+        kind = (f"[{KINDS[s['kind']]}" + (f" · {REASONS[s['module']][0]}" if s.get("module") in REASONS else "") + "]") if s.get("kind") in KINDS else ""
+        line = f"{i}. {kind + ' ' if kind else ''}{_clean(s['title'])}"
         if detail:
             line += f"：{detail}"
         if files:
@@ -114,14 +126,14 @@ COMMIT_HEADERS = [
     ("版本区间", 16), ("提交日期", 12), ("PR 号", 10), ("Commit SHA", 14), ("PR 标题", 42),
     ("归属类型", 16), ("所属特性", 28), ("特性类别", 12), ("层", 20), ("破坏性变更", 11),
     ("PR 概要", 42), ("具体改动", 44), ("代码改动量", 18), ("改动文件", 36),
-    ("昇腾结论", 12), ("适配原因", 12), ("是否实质适配", 12), ("影响等级 / 工作量", 15),
+    ("昇腾结论", 12), ("适配原因", 24), ("是否实质适配", 12), ("影响等级 / 工作量", 15),
     ("昇腾判断理由", 46), ("命中的 Ascend Patch", 36), ("所属特性 ID", 28),
 ]
 
 FEATURE_HEADERS = [
     ("版本区间", 16), ("特性 ID", 28), ("特性名称", 30), ("状态", 9), ("特性类别", 12),
     ("层", 22), ("PR 数", 9), ("起止日期", 22), ("做了什么", 44), ("分了几步", 48),
-    ("昇腾结论", 12), ("适配原因", 12), ("是否实质适配", 12), ("影响等级", 10), ("工作量", 9),
+    ("昇腾结论", 12), ("适配原因", 24), ("是否实质适配", 12), ("影响等级", 10), ("工作量", 9),
     ("昇腾判断理由", 46), ("涉及昇腾组件", 30), ("被改变的上游接口", 32), ("命中的 Ascend Patch", 36),
     ("适配步骤", 46), ("测试建议", 32), ("风险", 32),
 ]
@@ -135,7 +147,7 @@ def _build_rows(cfg: ProjectConfig, label: str, index: dict, feats: list[dict],
 
     def _feat_sort_key(f: dict):
         imp = f.get("impact") or {}
-        return (_verdict_rank(f.get("verdict"), imp.get("reason")),
+        return (_verdict_rank(f.get("verdict"), imp.get("reasons")),
                 _LEVEL_RANK.get(imp.get("level"), 9), -len(f.get("commits") or []), f["id"])
 
     kept_feats.sort(key=_feat_sort_key)
@@ -148,14 +160,14 @@ def _build_rows(cfg: ProjectConfig, label: str, index: dict, feats: list[dict],
         imp = f.get("impact") or {}
         ad = f.get("adaptation") or {}
         verdict = "已回退" if reverted else (f.get("verdict") or "")
-        reason = None if reverted else imp.get("reason")
+        reasons = [] if reverted else imp.get("reasons")
         span = f"{f.get('first_seen') or ''} ~ {f.get('last_seen') or ''}" if f.get("first_seen") else ""
         feature_rows.append({
             "values": [
                 label, f["id"], f["name"], "已回退" if reverted else "保留", _cat_label(f.get("category")),
                 "、".join(f.get("layers") or []), len(f.get("commits") or []), span,
                 f.get("what") or "", _fmt_steps(f.get("steps")),
-                verdict, _reason_label(reason), "" if reverted else _is_substantive(verdict, reason),
+                verdict, _reason_label(reasons), "" if reverted else _is_substantive(verdict, reasons),
                 "" if reverted else _LEVEL_ZH.get(imp.get("level"), ""),
                 "" if reverted else (ad.get("effort") or ""),
                 (f.get("revert_note") or "") if reverted else (f.get("verdict_reason") or ""),
@@ -177,7 +189,7 @@ def _build_rows(cfg: ProjectConfig, label: str, index: dict, feats: list[dict],
         imp = f.get("impact") or {}
         ad = f.get("adaptation") or {}
         verdict = "已回退" if reverted else (f.get("verdict") or "")
-        reason = None if reverted else imp.get("reason")
+        reasons = [] if reverted else imp.get("reasons")
         lvl_eff = ""
         if not reverted and (imp.get("level") or ad.get("effort")):
             parts = [x for x in (_LEVEL_ZH.get(imp.get("level")), ad.get("effort")) if x]
@@ -198,7 +210,7 @@ def _build_rows(cfg: ProjectConfig, label: str, index: dict, feats: list[dict],
                     "是" if breaking else "否",
                     card["summary"] if has_card else "", _fmt_steps(card.get("changes")) if has_card else "",
                     _fmt_diffstat(rec), _fmt_files(rec),
-                    verdict, _reason_label(reason), "" if reverted else _is_substantive(verdict, reason),
+                    verdict, _reason_label(reasons), "" if reverted else _is_substantive(verdict, reasons),
                     lvl_eff, vreason, patch_str, f["id"],
                 ],
                 "pr": c.get("pr"), "sha": c["sha"], "verdict": verdict, "breaking": bool(breaking),
@@ -211,7 +223,7 @@ def _build_rows(cfg: ProjectConfig, label: str, index: dict, feats: list[dict],
     prod_other = [p for p in other_prs if (p["product"] if "product" in p else p.get("layer") != "非产品代码")]
     nonprod_other = [p for p in other_prs if not (p["product"] if "product" in p else p.get("layer") != "非产品代码")]
     prod_other.sort(key=lambda p: (
-        _verdict_rank(p.get("verdict"), p.get("reason")),
+        _verdict_rank(p.get("verdict"), p.get("reasons")),
         0 if p.get("breaking") else 1,
         "" if not p.get("date") else "".join(chr(0x10FFFF - ord(ch)) for ch in p["date"]),
         -(p.get("pr") or 0),
@@ -222,7 +234,7 @@ def _build_rows(cfg: ProjectConfig, label: str, index: dict, feats: list[dict],
         has_card = cards.valid_card(card)
         layers = p.get("layers") or ([p["layer"]] if p.get("layer") else [])
         verdict = p.get("verdict") or ""
-        reason = p.get("reason")
+        reasons = p.get("reasons")
         commit_rows.append({
             "values": [
                 label, p.get("date") or rec.get("date") or "", f"#{p['pr']}" if p.get("pr") else "",
@@ -232,7 +244,7 @@ def _build_rows(cfg: ProjectConfig, label: str, index: dict, feats: list[dict],
                 p.get("summary") or (card["summary"] if has_card else ""),
                 _fmt_steps(card.get("changes")) if has_card else "",
                 _fmt_diffstat(rec), _fmt_files(rec),
-                verdict, _reason_label(reason), _is_substantive(verdict, reason), "",
+                verdict, _reason_label(reasons), _is_substantive(verdict, reasons), "",
                 p.get("verdict_reason") or "", _fmt_patch_hits(p.get("patch_hits")), "",
             ],
             "pr": p.get("pr"), "sha": p["sha"], "verdict": verdict, "breaking": bool(p.get("breaking")),
