@@ -20,7 +20,7 @@ import hashlib
 from collections import Counter
 from pathlib import Path
 
-from . import analysis, ascend_context, cards, catalog
+from . import analysis, ascend_context, cards, catalog, reverts
 from .config import MODEL_PRO, ProjectConfig
 from .vocab import vocabulary
 from .ingest import resolve_range
@@ -86,10 +86,12 @@ def build_feature(n: int, cfg: ProjectConfig, label: str, feat: dict, members: l
     trust = [_TRUST.get(status, 0.5) for _, status in members]
     dates = [r.get("date") for r, _ in members if r.get("date")]
     digest = members_hash(r["sha"] for r, _ in members)
-    prov = {"built_at": built_at, "model": MODEL_PRO, "pipeline": "cards > feature list > assignment > review",
+    prov = {"built_at": built_at, "model": MODEL_PRO,
+            "pipeline": "union > cross-boundary merge" if feat.get("sources") else "cards > feature list > assignment > review",
             "members_hash": digest}
-    prov.update({k: carried[k] for k in ("analyzed_at", "analysis_model", "context", "analysis_version") if carried and carried.get(k)})
-    return {
+    prov.update({k: carried[k] for k in ("analyzed_at", "analysis_model", "context", "analysis_version", "carried_from")
+                 if carried and carried.get(k)})
+    rec = {
         "id": fid, "project": cfg.name, "name": feat["name"], "definition": feat["definition"],
         **{k: (carried or {}).get(k) for k in ANALYSIS_FIELDS},
         "range": _range(label, from_sha, to_sha),
@@ -103,6 +105,22 @@ def build_feature(n: int, cfg: ProjectConfig, label: str, feat: dict, members: l
         "confidence": round(sum(trust) / len(trust), 2) if trust else None,
         "provenance": prov,
     }
+    if feat.get("sources"):
+        rec["sources"] = [{"range": s["range"], "id": s["id"], "name": s["name"]} for s in feat["sources"]]
+    return rec
+
+
+def _extract_carried(rec: dict, cfg: ProjectConfig, carried_from: str | None = None) -> dict | None:
+    prov = rec.get("provenance") or {}
+    answered = (rec.get("what") and rec.get("steps") and rec.get("category")
+                and (not cfg.has_ascend_analysis or rec.get("verdict") or rec.get("reverted") is True))
+    if not (answered and prov.get("members_hash") and prov.get("analysis_version") == ANALYSIS_VERSION):
+        return None
+    out = {**{k: rec.get(k) for k in ANALYSIS_FIELDS},
+           **{k: prov.get(k) for k in ("members_hash", "context", "analyzed_at", "analysis_model", "analysis_version")}}
+    if carried_from:
+        out["carried_from"] = carried_from
+    return out
 
 
 def load_carried(rdir: Path, cfg: ProjectConfig) -> dict[str, dict]:
@@ -112,14 +130,40 @@ def load_carried(rdir: Path, cfg: ProjectConfig) -> dict[str, dict]:
     out = {}
     for old in rdir.glob("f-*.json"):
         rec = read_json(old) or {}
-        prov = rec.get("provenance") or {}
-        answered = (rec.get("what") and rec.get("steps") and rec.get("category")
-                    and (not cfg.has_ascend_analysis or rec.get("verdict") or rec.get("reverted") is True))
-        complete = answered and prov.get("members_hash") and prov.get("analysis_version") == ANALYSIS_VERSION
-        if rec.get("name") and complete:
-            out[rec["name"]] = {**{k: rec.get(k) for k in ANALYSIS_FIELDS},
-                                **{k: prov.get(k) for k in ("members_hash", "context", "analyzed_at", "analysis_model", "analysis_version")}}
+        entry = _extract_carried(rec, cfg)
+        if rec.get("name") and entry:
+            out[rec["name"]] = entry
     return out
+
+
+def load_source_carried(cfg: ProjectConfig, from_ranges: list[str],
+                        records: list[dict]) -> tuple[dict[tuple[str, str], dict], dict[str, dict]]:
+    """For a composite range built by ``union``, carry over verified analyses of untouched
+    single-range features and unassigned product PRs from the source ranges -- skipping any
+    source feature whose members were touched by a revert or reland event outside its own
+    source range."""
+    ev = reverts.events(records)
+    feats: dict[tuple[str, str], dict] = {}
+    others: dict[str, dict] = {}
+    for src in from_ranges:
+        sdir = cfg.features_dir / "ranges" / src
+        sidx = read_json(sdir / "index.json") or {}
+        src_shas = set(sidx.get("commit_shas") or [])
+        ext_targets = {t for e in ev if e["sha"] not in src_shas for t in e["targets"]}
+        for old in sdir.glob("f-*.json"):
+            rec = read_json(old) or {}
+            if not rec.get("id"):
+                continue
+            member_prs = {c.get("pr") for c in rec.get("commits") or [] if c.get("pr") is not None}
+            if member_prs & ext_targets:
+                continue                          # touched by a cross-boundary revert/reland: re-analyse in the full window
+            entry = _extract_carried(rec, cfg, carried_from=f"{src}/{rec['id']}")
+            if entry:
+                feats[(src, rec["id"])] = entry
+        for p in (sidx.get("other_bucket") or {}).get("prs") or []:
+            if isinstance(p, dict) and p.get("sha") and p.get("product"):
+                others[p["sha"]] = p
+    return feats, others
 
 
 def carried_for(carried: dict | None, digest: str, context: str) -> dict | None:
@@ -194,6 +238,16 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
     if reviewed.get("range") not in (None, label):
         raise SystemExit(f"the review result is of range {reviewed['range']!r}, not {label!r}")
     records = range_records(cfg, label)
+    if reviewed.get("commit_shas"):
+        want = list(reviewed["commit_shas"])
+        if not records:
+            all_recs = read_commit_records(cfg.commits_dir)
+            missing = [s for s in want if s not in all_recs]
+            if missing:
+                raise SystemExit(f"{label}: {len(missing)} commits from union missing in {cfg.commits_dir}")
+            records = sorted((all_recs[s] for s in want), key=lambda r: (r.get("committed_at", ""), r["sha"]))
+        elif {r["sha"] for r in records} != set(want):
+            raise SystemExit(f"{label}: review commit_shas ({len(want)}) do not match range records ({len(records)})")
     if not records:
         raise SystemExit(f"{label}: no commit records in this range")
     by_pr: dict[int, dict] = {}
@@ -215,6 +269,11 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
     # single-version ranges) leaves their ``feature_id`` alone and holds the membership itself.
     owns = {r["sha"] for r in records if r.get("first_seen_range") == label}
     carried_other = {p["sha"]: p for p in ((old_index.get("other_bucket") or {}).get("prs") or []) if isinstance(p, dict) and p.get("sha")}
+    from_ranges = list(reviewed.get("from_ranges") or [])
+    src_carried: dict[tuple[str, str], dict] = {}
+    if from_ranges:
+        src_carried, src_other = load_source_carried(cfg, from_ranges, records)
+        carried_other.update(src_other)                   # keep composite-range unassigned PRs consistent with their source range
 
     # members per feature from the reviewed result
     members: dict[int, list[tuple[dict, str]]] = {}
@@ -236,8 +295,13 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
         if not group:
             continue                                  # a feature left without members is not written
         digest = members_hash(rec["sha"] for rec, _ in group)
-        features_out.append(build_feature(n, cfg, label, feat, group, carried_for(carried.get(feat["name"]), digest, context),
-                                          built_at, from_sha, to_sha))
+        sources = feat.get("sources") or []
+        prev = None
+        if len(sources) == 1:
+            prev = carried_for(src_carried.get((sources[0]["range"], sources[0]["id"])), digest, context)
+        if prev is None:
+            prev = carried_for(carried.get(feat["name"]), digest, context)
+        features_out.append(build_feature(n, cfg, label, feat, group, prev, built_at, from_sha, to_sha))
     others = [r for r in records if r["sha"] not in used]
 
     for old in rdir.glob("f-*.json"):                   # written anew below
@@ -259,6 +323,7 @@ def materialize(cfg: ProjectConfig, label: str, reviewed: dict) -> dict:
         "range": label, "project": cfg.name, "frozen": not label.endswith("HEAD"), "generated_at": built_at,
         "from_sha": from_sha, "to_sha": to_sha, "total_commits": len(records),
         "commit_shas": [r["sha"] for r in records],        # membership of the range (a commit may sit in several)
+        **({"from_ranges": from_ranges} if from_ranges else {}),
         "features": kept,
         "reverted": reverted,                      # attempts the release reverted back (filled in by the analysis)
         "vocab": vocabulary(),                     # the tags the dashboard shows, with their definitions
@@ -321,8 +386,27 @@ def rebuild_ranges(cfg: ProjectConfig) -> dict:
             "generated_at": index.get("generated_at"), "features": len(index.get("features", [])),
             "format": RANGE_FORMAT if new else 1,
             "from_date": min(a for a, _ in spans) if spans else None,
-            "to_date": max(b for _, b in spans if b) if spans else None})
+            "to_date": max(b for _, b in spans if b) if spans else None,
+            **({"stale_note": index["stale_note"]} if index.get("stale_note") else {})})
     out["ranges"].sort(key=lambda r: r["label"])
     out["updated_at"] = now_iso()
     write_json(cfg.ranges_file, out)
     return out
+
+
+def mark_stale(cfg: ProjectConfig, label: str, note: str | None) -> dict:
+    """Set or clear ``stale_note`` on one materialised range's ``index.json`` and refresh
+    ``_ranges.json`` so the dashboard shows the notice in both the selector and page header."""
+    rdir = cfg.features_dir / "ranges" / label
+    path = rdir / "index.json"
+    index = read_json(path)
+    if not index:
+        raise SystemExit(f"{label}: no index.json in {rdir}")
+    clean = str(note or "").strip()
+    if clean:
+        index["stale_note"] = clean
+    else:
+        index.pop("stale_note", None)
+    write_json(path, index)
+    rebuild_ranges(cfg)
+    return {"range": label, "stale_note": index.get("stale_note")}

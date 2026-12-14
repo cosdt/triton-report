@@ -184,6 +184,19 @@ def cmd_review(args) -> None:
     _write_result(args.out, "review", result, review.to_markdown(result, catalog.range_cards(cfg, label)))
 
 
+def cmd_union(args) -> None:
+    """Combine already-materialised ranges by union + one cross-boundary merge pass."""
+    from . import union
+    cfg = get_project(args.project)
+    label = resolve_range(cfg, args.range)[2]
+    from_ranges = [resolve_range(cfg, r)[2] for r in args.from_ranges]
+    result = union.run_union(cfg, label, from_ranges, votes=args.votes, workers=args.workers)
+    print(_usage())
+    _dump_raw(cfg, f"{label}_union", union.LAST_RAW)
+    _print(result["stats"])
+    _write_result(args.out, "review", result, union.to_markdown(result))
+
+
 def cmd_materialize(args) -> None:
     """Stage 5a: write the reviewed features of a range to disk (no LLM)."""
     from . import materialize
@@ -206,6 +219,14 @@ def cmd_export(args) -> None:
     from . import export_xlsx
     cfg = get_project(args.project)
     _print(export_xlsx.export_range(cfg, resolve_range(cfg, args.range)[2], out_path=args.out))
+
+
+def cmd_mark_stale(args) -> None:
+    """Mark (or clear) a range as stale in index.json and _ranges.json (no LLM)."""
+    from . import materialize
+    cfg = get_project(args.project)
+    note = None if args.clear else args.note
+    _print(materialize.mark_stale(cfg, resolve_range(cfg, args.range)[2], note))
 
 
 # --------------------------------------------------------------------------- the parser
@@ -259,6 +280,11 @@ def main(argv: list[str] | None = None) -> None:
                (["--miss-votes"], {"type": int, "default": 3, "help": "extra judgments of the unassigned PRs"}),
                (["--workers"], {"type": int, "default": 3, "help": "calls requested at the same time (3 is safe)"}),
                (["--out"], {"default": None, "help": "directory for review.json / .md (default: print)"})])
+    add("union", cmd_union, "build a composite range by union of materialised ranges + one cross-boundary merge pass", range_=True,
+        extra=[(["--from"], {"dest": "from_ranges", "nargs": "+", "required": True, "help": "source ranges already materialised, e.g. v3.6.0..v3.7.0 v3.7.0..v3.8.0"}),
+               (["--votes"], {"type": int, "default": 3, "help": "independent cross-boundary merge passes (default 3)"}),
+               (["--workers"], {"type": int, "default": 3, "help": "calls requested at the same time (3 is safe)"}),
+               (["--out"], {"default": None, "help": "directory for review.json / .md (default: print)"})])
     add("materialize", cmd_materialize, "stage 5a: write the reviewed features of a range to disk (no LLM)", range_=True,
         extra=[(["--review"], {"required": True, "help": "review.json written by the review command"})])
     add("analyze", cmd_analyze, "stage 5b: what each feature did, in which steps, and what it means for Ascend", range_=True,
@@ -266,6 +292,9 @@ def main(argv: list[str] | None = None) -> None:
                (["--force"], {"action": "store_true", "help": "answer every feature again"})])
     add("export", cmd_export, "export one range to Excel (.xlsx) next to index.json (no LLM)", range_=True,
         extra=[(["--out"], {"default": None, "help": "destination .xlsx path (default: <range dir>/export.xlsx)"})])
+    add("mark-stale", cmd_mark_stale, "set or clear stale_note on a range's index.json and _ranges.json (no LLM)", range_=True,
+        extra=[(["--note"], {"default": "旧数据未刷新", "help": "label shown in the range selector and page header"}),
+               (["--clear"], {"action": "store_true", "help": "remove stale_note from the range"})])
 
     args = parser.parse_args(argv)
     args.func(args)
