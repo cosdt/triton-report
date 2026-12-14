@@ -238,3 +238,17 @@ def test_a_pinned_ascend_commit_holds_the_analysis_still(tmp_path, monkeypatch):
     monkeypatch.delenv("FR_ASCEND_COMMIT")
     monkeypatch.setattr(ascend_context, "_META", None)
     assert ascend_context.snapshot()["commit"] == latest and ascend_context.baseline_version() == "3.7.0"
+
+
+def test_what_ascend_has_in_each_module_is_read_off_the_code(tmp_path, monkeypatch):
+    """2026-12-14: the analysis says of each upstream module what Ascend has there -- the classes
+    of upstream its code extends and the files its patch changes.  Both are read off the snapshot
+    every time; nothing about the Ascend side is written down to go stale."""
+    clone = _setup(tmp_path, monkeypatch)
+    (clone / "third_party/ascend/backend").mkdir(parents=True)
+    (clone / "third_party/ascend/backend/compiler.py").write_text("class AscendBackend(BaseBackend):\n    pass\n", encoding="utf-8")
+    (clone / "third_party/ascend/unittest").mkdir()
+    (clone / "third_party/ascend/unittest/t.py").write_text("class Fake(BaseBackend):\n    pass\n", encoding="utf-8")
+    assert ascend_context.derived_classes() == {"BaseBackend": [("AscendBackend", "backend/compiler.py")]}     # tests do not count
+    assert ascend_context.patched_by_module() == {
+        "language": ["python/triton/language/core.py"], "tools": ["bin/triton-opt.cpp", "third_party/proton/proton.hpp"]}

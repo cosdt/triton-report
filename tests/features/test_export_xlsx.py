@@ -9,8 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from src.features import export_xlsx, insight, materialize  # noqa: E402
 from src.features.llm import LLMResult  # noqa: E402
 from src.features.store import read_commit_records, read_json, write_json  # noqa: E402
-from test_insight import ANSWER, _rec_sha  # noqa: E402
+from test_insight import ANSWER, CODE, _rec_sha  # noqa: E402
 from test_materialize import LABEL, REVIEW, _setup  # noqa: E402
+
+TWO_MODULES = ANSWER | {"adaptation": {"effort": "M", "steps": [CODE, CODE | {"title": "同步 driver", "module": "driver"}], "tests": ["t1"], "risks": ["r1"]}}
 
 
 def test_export_range_writes_two_sheets_with_all_commits_and_features(tmp_path, monkeypatch):
@@ -29,10 +31,10 @@ def test_export_range_writes_two_sheets_with_all_commits_and_features(tmp_path, 
     def fake(messages, model, **kw):
         user = messages[-1]["content"]
         if "未归入任何大型主线特性" in user:
-            return {"judgments": [{"id": 1, "category": "api", "verdict": "需要适配", "reason": "interface", "verdict_reason": "改了核心签名"}]}, LLMResult("{}", model)
+            return {"judgments": [{"id": 1, "category": "api", "verdict": "需要适配", "work": "patch", "verdict_reason": "改了 core.py，要 rebase"}]}, LLMResult("{}", model)
         if "名称：乙" in user:
             return ANSWER | {"reverted": True, "revert_note": "#104 引入后回退"}, LLMResult("{}", model)
-        return ANSWER, LLMResult("{}", model)
+        return TWO_MODULES, LLMResult("{}", model)          # 甲 follows two modules
 
     monkeypatch.setattr(insight, "chat_json", fake)
     insight.run_analysis(cfg, LABEL, workers=1)
@@ -59,9 +61,10 @@ def test_export_range_writes_two_sheets_with_all_commits_and_features(tmp_path, 
     assert ws_c.cell(row101_idx, 3).hyperlink.target == "https://github.com/o/t/pull/101"
     assert ws_c.cell(row101_idx, 4).hyperlink.target.endswith(f"/commit/{_rec_sha(101)}")
     # Feature #101 inherits verdict / substantive / level-effort
-    assert by_pr["#101"][14] == "需要适配" and by_pr["#101"][15] == "接口变更" and by_pr["#101"][16] == "是" and by_pr["#101"][17] == "高 / M"
+    assert by_pr["#101"][14] == "需要适配" and by_pr["#101"][15] == "TTIR 定义与 pass、Driver / Launcher" and by_pr["#101"][16] == "是" and by_pr["#101"][17] == "高 / M"
     # Unassigned product PR #105 carries its own verdict, breaking flag, and patch hits
     assert by_pr["#105"][7] == "接口变更" and by_pr["#105"][9] == "是" and by_pr["#105"][14] == "需要适配"
+    assert by_pr["#105"][15] == "纯 patch 变更" and by_pr["#105"][16] == "否"            # only the patch applied again
     assert "python/triton/language/core.py (ascend.patch)" in by_pr["#105"][19]
     # Reverted feature commit #104 carries 已回退 and revert note
     assert by_pr["#104"][14] == "已回退" and by_pr["#104"][18] == "#104 引入后回退"
@@ -74,5 +77,6 @@ def test_export_range_writes_two_sheets_with_all_commits_and_features(tmp_path, 
     f_kept = [ws_f.cell(2, c).value for c in range(1, 23)]
     f_rev = [ws_f.cell(3, c).value for c in range(1, 23)]
     assert f_kept[2] == "甲" and f_kept[3] == "保留" and f_kept[6] == 3 and f_kept[10] == "需要适配" and f_kept[12] == "是"
-    assert "1. 补 lowering" in f_kept[19]
+    assert f_kept[11] == "TTIR 定义与 pass、Driver / Launcher"
+    assert "1. [改昇腾代码 · TTIR 定义与 pass] 补 lowering" in f_kept[19] and "2. [改昇腾代码 · Driver / Launcher] 同步 driver" in f_kept[19]
     assert f_rev[2] == "乙" and f_rev[3] == "已回退" and f_rev[10] == "已回退" and f_rev[15] == "#104 引入后回退"

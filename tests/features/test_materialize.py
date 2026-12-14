@@ -102,7 +102,7 @@ def test_materialize_writes_features_index_and_ledger(tmp_path, monkeypatch):
     assert index["frozen"] is True and index["range"] == LABEL and index["total_commits"] == 6
     assert [(f["id"], f["name"], f["commit_count"]) for f in index["features"]] == [
         ("f-t-v1.0.0..v2.0.0-0001", "甲", 3), ("f-t-v1.0.0..v2.0.0-0002", "乙", 1)]
-    assert set(index["features"][0]) == set(materialize.INDEX_FIELDS) | {"commit_count", "adapt_level", "adapt_reason", "effort", "reverted"}
+    assert set(index["features"][0]) == set(materialize.INDEX_FIELDS) | {"commit_count", "adapt_level", "adapt_reasons", "effort", "reverted"}
     assert index["reverted"] == [] and index["vocab"]["category"]["new"]["label"] == "新功能"
     assert materialize.split_reverted([{"id": "a"}, {"id": "b", "reverted": True}]) == ([{"id": "a"}], [{"id": "b", "reverted": True}])
     other = index["other_bucket"]
