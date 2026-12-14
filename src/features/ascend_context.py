@@ -21,6 +21,9 @@ runs on a developer's machine or in CI, whatever state the local clone is in.
                                        (``src/data/_extract_patches.py``)
 * ``patched_file_hits``             — which upstream files a feature touches that an Ascend
                                        patch also modifies (patch-conflict signal)
+* ``patched_by_module`` / ``derived_classes`` — what Ascend has in each upstream module it
+                                       follows: the files its patch changes there and the
+                                       classes it derives from upstream
 * ``baseline_version``              — the upstream version the Ascend snapshot is based on
 * ``context_version``               — identifies map + Ascend code + baseline + patch set; an
                                        analysis made against another version is not reused
@@ -37,6 +40,7 @@ from pathlib import Path
 
 from .config import ASCEND_CLONE, ASCEND_DATA_DIR
 from .store import now_iso, read_json, write_json
+from .vocab import modules_of
 
 ASCEND_BRANCH = "main"
 # ``FR_ASCEND_COMMIT`` pins the Ascend code every range of a comparison is analysed against,
@@ -372,6 +376,46 @@ def patched_file_hits(cat: dict, paths: list[str]) -> list[dict]:
         for t in pf.get("target_files", []):
             patched.setdefault(t["path"], []).append(pf["name"])
     return [{"path": p, "patches": patched[p]} for p in paths if p in patched]
+
+
+def patched_by_module(cat: dict | None = None) -> dict[str, list[str]]:
+    """``{module: [files]}`` of every upstream file an Ascend patch modifies -- where Ascend
+    has a hand in each module it follows (``vocab.MODULE_PATHS``)."""
+    cat = cat or patch_catalog()
+    return modules_of(t["path"] for pf in cat.get("patch_files", []) for t in pf.get("target_files", []))
+
+
+# ---------------------------------------------------------------- what Ascend builds on upstream
+
+_UPSTREAM_BASES = ("BaseBackend", "GPUDriver", "DriverBase", "CodeGenerator", "InterpreterBuilder")
+_CLASS = re.compile(r"^class\s+(\w+)\((\w+)\)", re.M)
+_DERIVED: tuple[str, dict] | None = None
+
+
+def derived_classes() -> dict[str, list[tuple[str, str]]]:
+    """The classes of the Ascend sources that extend a class of the upstream Python API, read
+    off the snapshot: ``{upstream base: [(Ascend class, file under third_party/ascend)]}``.  It
+    is what the analysis says about a module's counterpart on the Ascend side, so it is computed
+    from the code every time rather than written down and left to go stale."""
+    global _DERIVED
+    at = root()
+    if _DERIVED and _DERIVED[0] == str(at):
+        return _DERIVED[1]
+    base = at / "third_party/ascend"
+    out: dict[str, list[tuple[str, str]]] = {}
+    for p in sorted(base.rglob("*.py")) if base.is_dir() else []:
+        rel = p.relative_to(base).as_posix()
+        if p.relative_to(at).as_posix().startswith(_NOT_CALL_SITES):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in _CLASS.finditer(text):
+            if m.group(2) in _UPSTREAM_BASES:
+                out.setdefault(m.group(2), []).append((m.group(1), rel))
+    _DERIVED = (str(at), out)
+    return out
 
 
 def rules_for(map_: dict, paths: list[str]) -> list[dict]:

@@ -16,8 +16,11 @@ order and adds to the feature record:
                  ``reverts`` reads off the titles and PR bodies and on the cards;
                  ``revert_note`` says which PRs were reverted by which.
 * for triton only: ``verdict`` -- 需要适配 / 不需要 / 与昇腾无关, one answer, never "maybe" --
-                 with ``verdict_reason``; for 需要适配 an ``impact`` whose ``reason`` is one
-                 of ``vocab.REASONS`` (why Ascend has to adapt) and an ``adaptation``
+                 with ``verdict_reason``; for 需要适配 an ``impact`` whose ``reasons`` are the
+                 upstream modules Ascend has to follow (``vocab.REASONS``, several per feature)
+                 and an ``adaptation`` whose steps each say what they do.  The reasons are not
+                 chosen by the model: ``settle_patch`` reads them off the steps that change
+                 Ascend's code, and a feature that only needs its patch applied again is ``patch``.
 
 The model is given the facts ``ascend_context`` holds: the layout of triton-ascend, the
 hand-written path rules the feature triggers, the upstream files it touches that an Ascend
@@ -25,7 +28,7 @@ patch also modifies, the upstream version the Ascend snapshot is based on, and t
 change touches that occur in the Ascend sources -- an interface change only counts where
 Ascend has a call site, and the model cannot see call sites unless they are shown.
 
-The unassigned PRs flagged breaking (phase-1 label) get a verdict of their own, so that
+The product-code PRs outside every feature get a verdict of their own in batches, so that
 nothing a downstream backend has to know about is lost by being "not a feature".
 """
 from __future__ import annotations
@@ -39,7 +42,7 @@ from .config import MODEL_PRO, ProjectConfig
 from .llm import LLMError, chat_json
 from .materialize import ANALYSIS_VERSION, OTHER_ANALYSIS_VERSION, index_entry, rebuild_all_ranges, range_records, split_reverted
 from .store import now_iso, read_commit_records, read_json, write_json
-from .vocab import CATEGORIES, REASONS, vocabulary
+from .vocab import CATEGORIES, KINDS, MODULES, REASONS, is_unused, modules_of, vocabulary
 
 VERDICTS = ("需要适配", "不需要", "与昇腾无关")
 LEVEL_OF = {"与昇腾无关": ("none",), "不需要": ("low",), "需要适配": ("medium", "high")}
@@ -47,7 +50,7 @@ EFFORTS = ("S", "M", "L")
 RISKS = ("low", "medium", "high")
 PATCH_DIR = "third_party/ascend/patch"
 _PATCH_REASON = "改动了被 Ascend patch 直接修改的上游文件：{files}。合入时要 rebase patch。"
-_REBASE_STEP = {"title": "rebase Ascend patch", "files": [PATCH_DIR],
+_REBASE_STEP = {"title": "rebase Ascend patch", "kind": "patch", "module": None, "files": [PATCH_DIR],
                 "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"}
 MAX_STEPS = 8
 STEP_CHARS = 500
@@ -61,7 +64,7 @@ _SYSTEM = "你是 triton-ascend（Triton 的昇腾 NPU 后端）的资深维护�
 _VERDICT_RULES = (
     "- verdict：三选一，必须明确。\n"
     "  - 与昇腾无关：改动落在昇腾用不到的代码里——NVIDIA、AMD 专属的后端 / dialect / 硬件路径，昇腾不运行的上游 pass、"
-    "lowering 和分析（见上下文的编译流程），Gluon、上游 sanitizer、算子库，或是纯测试、文档、CI。\n"
+    "lowering 和分析（见上下文的编译流程），Gluon、上游 sanitizer、算子库（下面“昇腾不用的代码”列了目录），或是纯测试、文档、CI。\n"
     "  - 不需要：改动落在昇腾用得到的代码里（前端语言、运行时、昇腾依赖的接口），昇腾合入后就能用，不用改自己的代码，"
     "至多做验证。\n"
     "  - 需要适配：昇腾要改自己的后端、passes 或 patch 才能跟上：新增 op / API 要补实现，昇腾有调用点的接口变了要跟着改，"
@@ -70,14 +73,111 @@ _VERDICT_RULES = (
     "- 接口变化算不算需要适配，以“改动涉及的符号与昇腾代码的对照”为准：只有昇腾代码里出现过的、这次定义或签名变了的"
     "函数 / 类，才是昇腾有调用点的接口；昇腾代码里没有出现的名字，昇腾调不到，改名、改签名都不会让昇腾编译失败。"
     "只是包含了同一个头文件、用了同一个分析，不算。\n"
-    "- 这个特性改动的上游文件里，被 Ascend patch 直接修改的（上下文最后列出的那些），一律算需要适配；"
-    "除此之外没有别的适配工作时，reason 写 patch。\n"
+    "- 这个特性改动的上游文件里，被 Ascend patch 直接修改的（上下文最后列出的那些），一律算需要适配。\n"
     "- 判不准时问自己：昇腾合入这批上游代码、自己一行不改，昇腾上的对应测试或行为会不会与上游不一致或出错。"
     "会 → 需要适配；不会 → 不需要；改动只在昇腾用不到的代码里 → 与昇腾无关。\n"
 )
 _CALL_SITE_RULE = ("- 接口变化算不算需要适配，以“改动涉及的符号与昇腾代码的对照”为准：只有昇腾代码里出现过的、这次定义或"
                    "签名变了的函数 / 类，才是昇腾有调用点的接口；昇腾代码里没有出现的名字，昇腾调不到。只是包含了同一个"
                    "头文件，不算。\n")
+
+_UNUSED_TEXT = ("下面这些昇腾不用，改动只落在这里的，昇腾没有活要干：lib/Dialect/TritonGPU/、lib/Conversion/ 下的 "
+                "TritonToTritonGPU / TritonGPUToLLVM / TritonInstrumentToLLVM、lib/Dialect/TritonNvidiaGPU/、lib/Target/、"
+                "third_party/nvidia/、third_party/amd/、python/triton_kernels/，以及测试、教程、文档、基准。")
+
+# What the model is told about each module: where it is upstream, and when Ascend has work in it.
+# What Ascend has there -- the upstream classes it extends, the files its patch changes -- is
+# read off the snapshot by ``module_table``; nothing about the Ascend side is written down here.
+_MODULE_NOTES = {
+    "language": ("python/triton/language/：core.py 是张量和 op 的 Python 定义，semantic.py 是调用前的语义检查，"
+                 "另有 standard.py、math.py、random.py、target_info.py",
+                 "tl 的 op、dtype、语义或默认行为新增或改了，昇腾要补实现、改自己 patch 里的语义处理，或同步默认值"),
+    "ttir": ("include/triton/Dialect/Triton/IR/ 和 lib/Dialect/Triton/IR/（TritonOps.td、TritonTypes.td、TritonAttrDefs.td、"
+             "Ops.cpp、Types.cpp、Traits.cpp 等 op、类型、属性、trait 的定义与 verifier、fold）；"
+             "lib/Dialect/Triton/Transforms/ 和 include/triton/Dialect/Triton/Transforms/（TTIR 上的 pass：combine、"
+             "reorder_broadcast、loop_unroll、loop_peeling、LICM 等）；lib/Analysis/ 和 include/triton/Analysis/"
+             "（AxisInfo、Alias 等分析）；python/src/ir.cc、passes.cc（IR 和 pass 的 Python 绑定）",
+             "TTIR 的 op、类型、属性、trait 增删改，或 verifier、fold 的规则变了，昇腾要补或改对这些定义的处理"
+             "（lowering、自己的 pass、Python 绑定），或改自己 patch 里的定义；TTIR 上的 pass 或分析的行为、接口、"
+             "默认开关变了，昇腾要同步自己的 pass、改调用方式，或改 patch 里的逻辑"),
+    "codegen": ("python/triton/compiler/code_generator.py：把 @triton.jit 函数的 Python AST 翻译成 TTIR",
+                "AST 到 IR 的生成规则变了（constexpr、控制流、类型处理、新语法），昇腾要改自己的 patch 或 tla 的生成器"),
+    "pipeline": ("python/triton/compiler/compiler.py（compile()、各编译阶段的调度、CompiledKernel 的加载与启动）、"
+                 "python/triton/compiler/errors.py、python/triton/backends/compiler.py（后端基类 BaseBackend、GPUTarget）",
+                 "编译流程、阶段划分、编译选项的传递、CompiledKernel 的行为、编译钩子变了，昇腾要改 backend/compiler.py 或自己的 patch"),
+    "autotune": ("python/triton/runtime/autotuner.py：Autotuner、Config、autotune、Heuristics",
+                 "自动调优的流程、配置、测时方式、回调变了，昇腾要改自己的调优代码或 patch"),
+    "jit": ("python/triton/runtime/jit.py（JITFunction：签名特化、参数绑定、启动入口）、cache.py（缓存键、缓存目录）、"
+            "_async_compile.py（异步编译）、python/src/specialize.cc（参数特化的 C++ 实现）",
+            "特化规则、启动路径、缓存键、钩子变了，昇腾要同步"),
+    "driver": ("python/triton/backends/driver.py（DriverBase、GPUDriver）、python/triton/runtime/driver.py（驱动的选择与初始化）、"
+               "python/triton/runtime/build.py 和 _allocation.py（运行时编译加载扩展、内存分配器），以及各后端自己的 driver.py 和 launcher",
+               "设备管理、模块加载与卸载、启动器的参数封装、内存分配、驱动接口变了，昇腾的 driver / launcher 要跟着改"),
+    "tools": ("Proton（third_party/proton/）；解释器（python/triton/runtime/interpreter.py、python/src/interpreter.cc）；"
+              "AOT 编译与链接（python/triton/tools/ 的 compile.py、link.py 等）；命令行工具 bin/（triton-opt 等，含方言和 pass 的"
+              "注册 RegisterTritonDialects.h）；插件机制（lib/Tools/PluginUtils.cpp、include/triton/Tools/PluginUtils.h）；"
+              "Gluon（python/triton/experimental/gluon/、lib/Dialect/Gluon/）；sanitizer（python/triton/experimental/gsan/、"
+              "lib/Dialect/TritonInstrument/）；插桩钩子 python/triton/_instrumentation.py",
+              "昇腾接入的这些工具，接口或机制变了。只动了 Gluon、上游 sanitizer 而没碰昇腾共用代码的，昇腾没有活"),
+    "build": ("LLVM / MLIR 版本（cmake/、scripts/build-llvm-project.sh）；根目录和各目录的 CMakeLists.txt（目标与链接结构）；"
+              "C++ / Python 版本要求；Python 扩展的绑定框架（python/src/main.cc，例如 pybind11 换成 nanobind）；"
+              "打包（setup.py、pyproject.toml、python/build_helpers.py）；第三方依赖（如 third_party/f2reduce/）",
+              "上面任何一项变了，昇腾的构建脚本、CMake patch、绑定或 LLVM patch 要跟着改"),
+}
+_BASE_MODULE = {"BaseBackend": "pipeline", "GPUDriver": "driver", "DriverBase": "driver",
+                "CodeGenerator": "codegen", "InterpreterBuilder": "tools"}
+_MAX_PATCHED_LISTED = 8
+
+_STEP_RULES = (
+    "- verdict 是需要适配时，adaptation.steps 的每一步都要标 kind（三选一）：\n"
+    "  - patch：只是把 Ascend patch 在新版本上重新应用，patch 里的逻辑不改。\n"
+    "  - code：昇腾自己的代码、脚本要改，或者 patch 里的逻辑要改。这一步再填 module：跟的是哪个上游模块，单选，"
+    "填“昇腾要跟的上游模块”里的代码。\n"
+    "  - verify：只验证、跑测试、补测试，不改代码。\n"
+    "  昇腾适配的原因标签不用你填，脚本从这些步骤汇总：有 code 步骤，标签就是这些步骤的 module（可以不止一个）；"
+    "没有 code 步骤而命中了 patch 文件，标签就是 patch。\n"
+    "- module 按昇腾要跟的是哪块功能来判，不按 diff 所在的目录。diff 落在昇腾不用的代码里、但昇腾有对应的实现要跟着改的，"
+    "填对应的模块，并在 rationale 里写明昇腾的哪个文件要改。\n"
+    "- 只给昇腾真的有活要干的步骤标 code。特性动到了某个模块，但昇腾在那个模块上什么都不用做，不写这一步。\n"
+    "- knobs.py、_utils.py、__init__.py 这类公共小文件不单独算模块，按它服务的功能归。\n"
+    "- 几个模块都有活，就分几步写，每步一个模块。\n"
+    "- 所以：命中了 patch 文件、但昇腾代码不用改，就只有 patch 步骤和 verify 步骤，标签是 patch；"
+    "没有命中任何 patch 文件、又没有 code 步骤，就不能是需要适配。不自洽的回答会被退回重问。\n"
+)
+
+
+def module_table(cat: dict | None = None) -> str:
+    """The modules Ascend follows, as the model reads them: where each is upstream, what Ascend
+    has there (the upstream classes its code extends, the files its patch changes -- both read
+    off the snapshot) and when Ascend has work in it; then the ``patch`` case."""
+    cat = cat or ascend_context.patch_catalog()
+    patched = ascend_context.patched_by_module(cat)
+    derived: dict[str, list[tuple[str, str, str]]] = {}
+    for base, subs in ascend_context.derived_classes().items():
+        derived.setdefault(_BASE_MODULE.get(base, ""), []).extend((name, base, path) for name, path in subs)
+    lines = ["下面是昇腾要跟的上游模块。每个模块写三样：上游在哪、昇腾这边有什么、什么情况下昇腾在这个模块上有活要干。"]
+    for code in MODULES:
+        where, work = _MODULE_NOTES[code]
+        have = [f"昇腾的 {name}（{path}）继承上游的 {base}" for name, base, path in derived.get(code, [])]
+        files = patched.get(code, [])
+        if files:
+            have.append("Ascend patch 在这里改了 " + "、".join(files[:_MAX_PATCHED_LISTED])
+                        + (f" 等 {len(files)} 个文件" if len(files) > _MAX_PATCHED_LISTED else ""))
+        lines.append(f"- {code}（{REASONS[code][0]}）\n  上游：{where}\n"
+                     f"  昇腾：{'；'.join(have) or '见“昇腾上下文”里的既定事实和目录'}\n  有活要干：{work}")
+    lines.append(f"- patch（{REASONS['patch'][0]}）：{REASONS['patch'][1]}（上下文对不上），至多跑测试确认。")
+    return "\n".join(lines)
+
+
+def modules_line(paths: list[str]) -> str:
+    """Which modules the feature's files lie in, by path.  A hint for the model: a module is
+    chosen by what Ascend has to follow, not by the directory a diff sits in."""
+    code = [p for p in paths if not any(x in p for x in _NOT_PRODUCT)]
+    touched = modules_of(code)
+    unused = sum(1 for p in code if is_unused(p))
+    named = "、".join(f"{REASONS[m][0]}（{len(fs)} 个文件）" for m, fs in touched.items()) or "没有任何模块的文件"
+    return (f"按改动文件的路径看，这个特性动到的模块：{named}；落在昇腾不用的代码里的文件 {unused} 个。"
+            "这只是提示：模块按昇腾要跟的是哪块功能来判，不按文件的目录；动到了某个模块，不代表昇腾在上面有活。")
 
 
 # --------------------------------------------------------------------------- what the model reads
@@ -163,9 +263,11 @@ def symbol_evidence(changed: Counter, ascend_symbols: dict) -> str:
     return "\n".join(lines)
 
 
-def prompt(cfg: ProjectConfig, rec: dict, block: str, context: str = "", reverts_text: str = "") -> str:
+def prompt(cfg: ProjectConfig, rec: dict, block: str, context: str = "", reverts_text: str = "",
+           paths: list[str] | None = None) -> str:
     """The question for one feature: part one for every project, part two where the project
-    is analysed against Ascend."""
+    is analysed against Ascend.  ``paths`` are the files its members changed; when given, the
+    modules they lie in are pointed out to the model."""
     head = (f"下面是上游 {cfg.repo} 在区间 {rec['range']['from']}..{rec['range']['to']} 的一个特性，"
             "以及它的成员 PR 的卡片（按时间排序）。"
             + ("请回答两部分。\n\n" if cfg.has_ascend_analysis else "\n\n"))
@@ -189,26 +291,28 @@ def prompt(cfg: ProjectConfig, rec: dict, block: str, context: str = "", reverts
         "- level：none / low / medium / high，与 verdict 一致（与昇腾无关对应 none，不需要对应 low，"
         "需要适配对应 medium 或 high）。\n"
         "- verdict 是需要适配时，再写 impact 和 adaptation；否则这两项留空（null）。\n"
-        "  - impact.rationale；reason（这次适配最主要的原因，五选一，填代码："
-        + "；".join(f"{code} = {definition}" for code, (label, definition) in REASONS.items())
-        + "）；affected_components（third_party/ascend/ 下真实存在的文件或目录，照上下文列出的写）；"
+        "  - impact.rationale；affected_components（third_party/ascend/ 下真实存在的文件或目录，照上下文列出的写）；"
         "upstream_interfaces（被改变且昇腾有调用点的上游接口 / op / API）；patch_conflict_risk（low / medium / high）；"
         "context_note（与昇腾基线相关的依赖说明，没有就留空）。\n"
-        "  - adaptation.effort（S 一人日以内，M 数人到两周，L 更多）；steps（每步 title、files、detail）；"
+        "  - adaptation.effort（S 一人日以内，M 数人到两周，L 更多）；steps（每步 title、kind、module、files、detail）；"
         "tests（要跑或要补的测试）；risks。\n"
+        + _STEP_RULES +
+        "\n# 昇腾要跟的上游模块\n" + module_table() + "\n\n# 昇腾不用的代码\n" + _UNUSED_TEXT + "\n"
     )
     body = (f"\n# 特性\n名称：{rec['name']}\n定义：{rec['definition']}\n"
             f"成员数：{len(rec['commits'])}；主要的层：{', '.join(rec.get('layers') or [])}；"
-            f"涉及的主要目录：{', '.join(rec.get('paths') or [])}\n\n"
-            "# 成员 PR 的卡片（按时间）\n" + block + "\n\n")
+            f"涉及的主要目录：{', '.join(rec.get('paths') or [])}\n"
+            + (modules_line(paths) + "\n" if paths else "")
+            + "\n# 成员 PR 的卡片（按时间）\n" + block + "\n\n")
     common = '"what": "…", "steps": ["…"], "one_thing": "是", "category": "…", "reverted": false, "revert_note": ""'
     if not cfg.has_ascend_analysis:
         return head + one + body + "只输出 JSON：{" + common + "}"
     schema = ('只输出 JSON：{' + common +
               ', "verdict": "需要适配 | 不需要 | 与昇腾无关", "verdict_reason": "…", "level": "none | low | medium | high", '
-              '"impact": {"rationale": "…", "reason": "op | interface | behavior | patch | deps", "affected_components": ["…"], '
+              '"impact": {"rationale": "…", "affected_components": ["…"], '
               '"upstream_interfaces": ["…"], "patch_conflict_risk": "low | medium | high", "context_note": ""}, '
-              '"adaptation": {"effort": "S | M | L", "steps": [{"title": "…", "files": ["…"], "detail": "…"}], '
+              '"adaptation": {"effort": "S | M | L", "steps": [{"title": "…", "kind": "patch | code | verify", '
+              f'"module": "{" | ".join(MODULES)}（kind 为 code 时填，否则空字符串）", "files": ["…"], "detail": "…"}}], '
               '"tests": ["…"], "risks": ["…"]}}')
     return head + one + two + "\n# 昇腾上下文\n" + context + "\n\n" + body + schema
 
@@ -229,12 +333,23 @@ def _list(value, limit: int, each: int = 200) -> list[str]:
     return [_one(x, each) for x in (value if isinstance(value, list) else []) if _one(x, each)][:limit]
 
 
-def coerce(data, ascend: bool = True, exists=None, require_reason: bool = True) -> dict:
+def _step(s: dict) -> dict:
+    """One adaptation step as stored: what it does (``kind``), the one upstream module it
+    follows when it changes code, and the text the model wrote."""
+    kind = _one(s.get("kind"), 12).lower()
+    module = _one(s.get("module"), 20).lower()
+    return {"title": _one(s.get("title"), 120), "kind": kind if kind in KINDS else None,
+            "module": module if module in MODULES else None,
+            "files": _list(s.get("files"), 8, 160), "detail": _one(s.get("detail"), 400)}
+
+
+def coerce(data, ascend: bool = True, exists=None) -> dict:
     """The model's answer as stored.  Raises ``ValueError`` when a required answer is missing
     or not one of the allowed values -- an unclear verdict is not accepted.  ``exists`` (a path
     test) drops Ascend components the model made up.  A feature the model calls fully reverted
-    gets no verdict: it is not a capability of the release.  ``require_reason`` is dropped on
-    the re-ask, so that a feature is not left without what / steps over a missing tag."""
+    gets no verdict: it is not a capability of the release.  The steps keep the kind and module
+    the model gave, as they are: whether they fit the verdict and the patched files is judged
+    by ``settle_patch``, which needs those files."""
     data = data if isinstance(data, dict) else {}
     category = _one(data.get("category"), 20)
     out = {"what": _one(data.get("what")), "steps": _list(data.get("steps"), MAX_STEPS, STEP_CHARS),
@@ -256,23 +371,17 @@ def coerce(data, ascend: bool = True, exists=None, require_reason: bool = True) 
     imp = data.get("impact") if isinstance(data.get("impact"), dict) else {}
     ad = data.get("adaptation") if isinstance(data.get("adaptation"), dict) else {}
     risk = _one(imp.get("patch_conflict_risk"), 10)
-    reason = _one(imp.get("reason"), 20)
-    if verdict == "需要适配" and require_reason and reason not in REASONS:
-        raise ValueError(f"需要适配的 reason 不是五选一：{reason!r}")
     out.update({
         "verdict": verdict, "verdict_reason": _one(data.get("verdict_reason"), WHY_CHARS),
         "impact": None if verdict == "与昇腾无关" else {
-            "level": level, "rationale": _one(imp.get("rationale")),
-            "reason": reason if reason in REASONS else None,
+            "level": level, "rationale": _one(imp.get("rationale")), "reasons": [],
             "affected_components": [c for c in _list(imp.get("affected_components"), 12) if exists is None or exists(c)],
             "upstream_interfaces": _list(imp.get("upstream_interfaces"), 12),
             "patch_conflict_risk": risk if risk in RISKS else "low",
             "context_note": _one(imp.get("context_note"), 300)},
         "adaptation": None if verdict == "与昇腾无关" else {
             "effort": ad.get("effort") if ad.get("effort") in EFFORTS else ("S" if verdict == "不需要" else "M"),
-            "steps": [{"title": _one(s.get("title"), 120), "files": _list(s.get("files"), 8, 160),
-                       "detail": _one(s.get("detail"), 400)}
-                      for s in (ad.get("steps") or []) if isinstance(s, dict) and _one(s.get("title"), 120)][:12],
+            "steps": [_step(s) for s in (ad.get("steps") or []) if isinstance(s, dict) and _one(s.get("title"), 120)][:12],
             "tests": _list(ad.get("tests"), 10), "risks": _list(ad.get("risks"), 8)},
     })
     return out
@@ -282,52 +391,109 @@ def _patch_reason(hits: list[dict]) -> str:
     return _PATCH_REASON.format(files="、".join(f"{h['path']}（{', '.join(h['patches'])}）" for h in hits))
 
 
-def patch_verdict(verdict: str | None, reason: str, hits: list[dict],
-                  reason_code: str | None = None) -> tuple[str | None, str, str | None]:
-    """The same rule for a single PR outside every feature: ``(verdict, reason, reason code)``."""
-    code = reason_code if reason_code in REASONS else None
-    if not hits:
-        return verdict, reason, (None if code == "patch" else code) if verdict == "需要适配" else None
-    if verdict == "需要适配":
-        return verdict, reason, code or "patch"
-    own = f"模型只看改动本身时判的是「{verdict}」：{reason}" if verdict and reason and not reason.startswith("没有得到") else ""
-    return "需要适配", _patch_reason(hits) + ((" " + own) if own else ""), "patch"
+def _modules_of_steps(steps: list[dict]) -> list[str]:
+    """The upstream modules the steps that change Ascend's code follow, each once, in the order
+    of the steps.  Raises ``ValueError`` when a step does not say what it does or, for code,
+    which module it follows: a step of unknown kind cannot be labelled."""
+    for s in steps:
+        if s.get("kind") not in KINDS:
+            raise ValueError(f"适配步骤「{s.get('title')}」没有标 kind（只能是 patch / code / verify）")
+        if s["kind"] == "code" and not s.get("module"):
+            raise ValueError(f"要改昇腾代码的步骤「{s['title']}」没有填 module（跟的是哪个上游模块，单选）")
+    return list(dict.fromkeys(s["module"] for s in steps if s["kind"] == "code"))
 
 
-def settle_patch(out: dict, hits: list[dict]) -> dict:
-    """A feature that changes an upstream file an Ascend patch also modifies needs that patch
-    rebased, whatever the model said about Ascend: that is an adaptation, for the patch
-    reason.  Decided here and not by the model, which was not consistent about it (three
-    features with such a file were called irrelevant in one run and the same feature flipped
-    between runs)."""
-    imp = dict(out["impact"]) if out.get("impact") else {}
-    if not hits:
-        if imp.get("reason") == "patch":           # nothing patched was changed: that was not the reason
-            imp["reason"] = None
-        out["impact"] = imp or None
+def settle_patch(out: dict, hits: list[dict], strict: bool = True) -> dict:
+    """The Ascend label(s) of a feature that needs adaptation, decided here from its steps and
+    the patched files -- not chosen by the model, which was not consistent about either (it
+    called features ``patch`` whose steps changed Ascend's code, and called a patched file
+    irrelevant in one run and the same feature 需要适配 in the next).
+
+    * a step that changes Ascend's code names the upstream module it follows: those modules are
+      the labels, several per feature (``impact.reasons``);
+    * with no such step, a changed patched file still means adaptation, for ``patch`` alone:
+      Ascend's code stays as it is and only the patch has to be applied again.
+
+    An answer that contradicts itself raises ``ValueError`` and is asked for once more
+    (``strict``); on that second answer a 需要适配 with no work left to do is read as 不需要,
+    which is what that verdict means."""
+    if out.get("reverted"):
         return out
-    imp["patch_hits"] = hits
+    imp = dict(out["impact"]) if out.get("impact") else {}
+    ad = out.get("adaptation") if isinstance(out.get("adaptation"), dict) else {}
+    steps = list(ad.get("steps") or [])
     if out["verdict"] == "需要适配":
-        if imp.get("reason") not in REASONS:
-            imp["reason"] = "patch"
+        reasons = _modules_of_steps(steps)
+        if not reasons and hits:
+            reasons, steps = ["patch"], steps or [dict(_REBASE_STEP)]
+        elif not reasons:
+            if strict:
+                raise ValueError("没有改动任何被 Ascend patch 修改的上游文件，适配步骤里也没有要改昇腾代码的步骤，"
+                                 "不能是需要适配；请核对是不是不需要或与昇腾无关")
+            out["verdict"] = "不需要"
+            out["verdict_reason"] = " ".join(x for x in (
+                out.get("verdict_reason"), "脚本更正：没有要改昇腾代码的步骤，也没有 patch 命中，按定义属于不需要。") if x)
+            imp["level"] = "low"
+            reasons = []
+    elif not hits:
+        if strict and any(s.get("kind") == "code" for s in steps):
+            raise ValueError(f"结论是「{out['verdict']}」，适配步骤里却写了要改昇腾代码的步骤（kind = code）；"
+                             "请统一：要么是需要适配并给每一步标对 kind / module，要么去掉 code 步骤")
+        return out
+    else:                                   # a patched file changed: adaptation, whatever the model said
+        steps = [s for s in steps if s.get("kind") in KINDS]
+        reasons = _modules_of_steps(steps) or ["patch"]
+        if not any(s["kind"] == "patch" for s in steps):
+            steps.append(dict(_REBASE_STEP))
+        own = out.get("verdict_reason") or imp.get("rationale") or ""
+        reason = _patch_reason(hits)
+        out["verdict"], out["verdict_reason"] = "需要适配", reason
+        imp.update({
+            "level": "medium",
+            "rationale": ((own + " ") if own else "") + reason,      # what the model itself found, kept next to the fact
+            "affected_components": imp.get("affected_components") or [PATCH_DIR],
+            "upstream_interfaces": imp.get("upstream_interfaces") or [h["path"] for h in hits],
+            "patch_conflict_risk": imp.get("patch_conflict_risk") or "medium",
+            "context_note": imp.get("context_note", "")})
+    imp["reasons"] = reasons
+    if hits:
+        imp["patch_hits"] = hits
         if not imp.get("affected_components"):
             imp["affected_components"] = [PATCH_DIR]
-        out["impact"] = imp
-        return out
-    reason = _patch_reason(hits)
-    own = out["verdict_reason"] or imp.get("rationale") or ""
-    out["verdict"], out["verdict_reason"] = "需要适配", reason
-    imp.update({
-        "level": "medium",
-        "reason": imp["reason"] if imp.get("reason") in REASONS else "patch",
-        "rationale": ((own + " ") if own else "") + reason,      # what the model itself found, kept next to the fact
-        "affected_components": imp.get("affected_components") or [PATCH_DIR],
-        "upstream_interfaces": imp.get("upstream_interfaces") or [h["path"] for h in hits],
-        "patch_conflict_risk": imp.get("patch_conflict_risk") or "medium",
-        "context_note": imp.get("context_note", "")})
-    out["impact"] = imp
-    out["adaptation"] = out.get("adaptation") or {"effort": "S", "steps": [dict(_REBASE_STEP)], "tests": [], "risks": []}
+    out["impact"] = imp or None
+    if out["verdict"] == "需要适配" and steps != (ad.get("steps") or []):
+        ad = dict(ad)
+        ad.update({"steps": steps, "effort": ad.get("effort") or "S", "tests": ad.get("tests") or [], "risks": ad.get("risks") or []})
+        out["adaptation"] = ad
     return out
+
+
+def settle_pr(ans: dict, hits: list[dict], strict: bool = True) -> dict:
+    """One PR outside every feature, under the same rules as ``settle_patch``.  ``work`` is what
+    Ascend has to do for it -- apply the patch again (``patch``), change code (``code``, naming
+    one ``module``) or only verify (``verify``).  Returns ``{verdict, verdict_reason, reasons}``."""
+    verdict = _one(ans.get("verdict"), 20) or None
+    vreason = _one(ans.get("verdict_reason"), WHY_CHARS)
+    work, module = _one(ans.get("work"), 12).lower(), _one(ans.get("module"), 20).lower()
+    code = module if (work == "code" and module in MODULES) else None
+    if verdict == "需要适配":
+        if code:
+            reasons = [code]
+        elif hits:
+            reasons = ["patch"]
+        elif strict:
+            raise ValueError("没有命中任何 Ascend patch 文件，也没有要改昇腾代码的工作，不能是需要适配；请核对是不是不需要或与昇腾无关")
+        else:
+            verdict = "不需要"
+            vreason = f"{vreason} 脚本更正：没有要改昇腾代码的工作，也没有 patch 命中，按定义属于不需要。".strip()
+            reasons = []
+    elif hits:                               # a patched file changed: adaptation, whatever the model said
+        reasons = [code] if code else ["patch"]
+        own = f" 模型只看改动本身时判的是「{verdict}」：{vreason}" if verdict and vreason and not vreason.startswith("没有得到") else ""
+        verdict, vreason = "需要适配", _patch_reason(hits) + own
+    else:
+        reasons = []
+    return {"verdict": verdict, "verdict_reason": vreason, "reasons": reasons, "patch_hits": hits}
 
 
 def ascend_evidence(cfg: ProjectConfig, shas: list[str], paths: list[str]) -> str:
@@ -347,17 +513,12 @@ def analyze_feature(cfg: ProjectConfig, rec: dict, recs: dict[str, dict], events
     context = ascend_evidence(cfg, shas, paths) if ascend else ""
     messages = [{"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": prompt(cfg, rec, feature_block(rec, recs, cards.layers_for(cfg.name)), context,
-                                                   reverts.evidence(states))}]
+                                                   reverts.evidence(states), paths)}]
     known = ascend_context.exists if ascend else None
     hits = ascend_context.patched_file_hits(ascend_context.patch_catalog(), paths) if ascend else []
 
-    def settle(data, require_reason: bool) -> dict:
-        out = coerce(data, ascend, known, require_reason)
-        if out["reverted"]:
-            return out
-        if require_reason and not hits and (out.get("impact") or {}).get("reason") == "patch":
-            raise ValueError("这个特性没有改动任何被 Ascend patch 修改的上游文件，reason 不能填 patch；请核对是否真的需要适配或改选其他原因")
-        return settle_patch(out, hits)
+    def settle(data, strict: bool) -> dict:
+        return settle_patch(coerce(data, ascend, known), hits, strict)
 
     data, _ = chat_json(messages, model=MODEL_PRO, max_tokens=MAX_TOKENS, compact=_COMPACT)
     try:
@@ -410,7 +571,6 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
         except (LLMError, ValueError) as exc:
             return entry, rec, None, str(exc)[:200]
 
-    by_id = {e["id"]: e for e in entries}
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
         for entry, rec, out, error in ex.map(one, todo):           # written as each answer comes in
             if out is None:
@@ -423,12 +583,15 @@ def run_analysis(cfg: ProjectConfig, label: str, workers: int = 3, force: bool =
             rec["provenance"].update({"analyzed_at": now_iso(), "analysis_model": MODEL_PRO, "context": context,
                                       "analysis_version": ANALYSIS_VERSION})
             write_json(rdir / f"{rec['id']}.json", rec)
-            by_id[rec["id"]] = index_entry(rec)
             stats["analyzed"] += 1
             print(f"  {rec['id']} {('已回退' if out.get('reverted') else str(out.get('verdict') or '-')):<6} "
                   f"[{out.get('category') or '-'}] {rec['name']}", flush=True)
-    index["features"], index["reverted"] = split_reverted([by_id[e["id"]] for e in entries])
-    index["vocab"] = index.get("vocab") or vocabulary()
+    def listed(e: dict) -> dict:             # every entry of the list from its record on disk, answered now or earlier
+        rec = read_json(rdir / f"{e['id']}.json")
+        return index_entry(rec) if rec else e
+
+    index["features"], index["reverted"] = split_reverted([listed(e) for e in entries])
+    index["vocab"] = vocabulary()          # the tags the dashboard shows follow the code, not an earlier index
     if isinstance(index.get("stats"), dict):
         index["stats"]["features"] = len(index["features"])
         index["stats"]["reverted"] = len(index["reverted"])
@@ -478,7 +641,8 @@ def enrich_other_bucket(cfg: ProjectConfig, bucket: dict, recs: dict[str, dict])
             it.setdefault("layers", [] if not product else [it["layer"]] if it.get("layer") else [])
             it.setdefault("summary", "")
         it.setdefault("category", None)
-        it.setdefault("reason", None)
+        it.pop("reason", None)                     # the single reason of an earlier analysis: labels are a list now
+        it.setdefault("reasons", [])
         it.setdefault("patch_hits", [])
     bucket["product_count"] = sum(1 for p in prs if p.get("product"))
     bucket["non_product_count"] = len(prs) - bucket["product_count"]
@@ -500,7 +664,7 @@ def pr_symbol_line(cfg: ProjectConfig, sha: str, ascend_symbols: dict) -> str:
 
 def pr_patch_line(hits: list[dict]) -> str:
     if not hits:
-        return "   命中的 Ascend patch 文件：无（不要填 reason=patch）"
+        return "   命中的 Ascend patch 文件：无（没有命中，就不能只是重新应用 patch）"
     files = "、".join(f"{h['path']}（{', '.join(h['patches'])}）" for h in hits)
     return f"   命中的 Ascend patch 文件：{files}（一律算需要适配）"
 
@@ -509,7 +673,8 @@ def unassigned_prompt(cfg: ProjectConfig, items: list[dict], recs: dict[str, dic
                       context: str = "", hits_by_sha: dict[str, list[dict]] | None = None,
                       syms_by_sha: dict[str, str] | None = None) -> str:
     """Batch prompt for product-code PRs outside every main feature: category for all projects,
-    plus Ascend verdict / reason / verdict_reason (with per-PR patch & symbol evidence) for triton."""
+    plus Ascend verdict / work / module / verdict_reason (with per-PR patch & symbol evidence)
+    for triton."""
     ascend = cfg.has_ascend_analysis
     lines = []
     for i, it in enumerate(items, 1):
@@ -526,21 +691,26 @@ def unassigned_prompt(cfg: ProjectConfig, items: list[dict], recs: dict[str, dic
             f"- category（七选一，填代码）：{cats}。\n\n# PR\n" + "\n".join(lines)
             + '\n\n只输出 JSON：{"judgments": [{"id": 1, "category": "…"}]}'
         )
-    reasons = "；".join(f"{code} = {definition}" for code, (label, definition) in REASONS.items())
     return (
         "下面这些上游 Triton 的产品代码 PR 未归入任何大型主线特性（小特性、单点修复、独立清理或破坏性校验）。"
         "请逐个给出改动类别（category）和对昇腾的适配结论。\n\n"
         "# 昇腾上下文（这批 PR 共享的既定事实与区域规则；每条 PR 的 patch 命中与符号对照各自写在 PR 下方）\n"
-        + context + "\n\n# PR\n" + "\n".join(lines) + "\n\n"
+        + context + "\n\n# 昇腾要跟的上游模块\n" + module_table() + "\n\n# 昇腾不用的代码\n" + _UNUSED_TEXT + "\n\n# PR\n"
+        + "\n".join(lines) + "\n\n"
         f"- category（七选一，填代码）：{cats}。\n"
-        "- verdict（三选一，必须明确）：与昇腾无关（只涉及 NVIDIA/AMD 专属代码、昇腾不运行的 ttgir/lowering/sanitizer/Gluon/triton_kernels 等）；"
+        "- verdict（三选一，必须明确）：与昇腾无关（改动只落在“昇腾不用的代码”里，或是纯测试、文档）；"
         "不需要（改动落在昇腾用得到的代码里，合入后无需改昇腾代码，至多验证）；"
-        "需要适配（昇腾要改自己的后端、passes、接口调用或 rebase patch）。\n"
-        f"- reason：verdict 是需要适配时五选一（填代码：{reasons}）；否则填 null。每条 PR 只看它自己下面列出的 patch 命中：无命中时严禁填 patch。\n"
+        "需要适配（昇腾要改自己的代码或 patch 里的逻辑，或者要重新应用 patch）。\n"
         "- verdict_reason：一两句话，引用该 PR 的具体改动和昇腾上下文。\n"
+        f"- work：verdict 是需要适配时必填，三选一，填代码：patch = 只是重新应用 Ascend patch，昇腾代码不改；"
+        f"code = 昇腾自己的代码或 patch 里的逻辑要改，这时再填 module；verify = 只验证。verdict 不是需要适配时填 null。\n"
+        f"- module：work 是 code 时填，单选，填上游模块的代码（{' / '.join(MODULES)}）；按昇腾要跟的是哪块功能来判，"
+        "不按 diff 所在的目录。否则填 null。\n"
+        "- 原因标签由脚本定：work 是 code 就是 module，否则命中了 patch 文件就是 patch。每条 PR 只看它自己下面列出的 patch 命中："
+        "没有命中，就不能只是重新应用 patch；没有命中、work 也不是 code 的，不能是需要适配。\n"
         + _CALL_SITE_RULE +
         '\n每个 PR 都要输出，不要遗漏。只输出 JSON：{"judgments": [{"id": 1, "category": "…", "verdict": "…", '
-        '"reason": "op | interface | behavior | patch | deps | null", "verdict_reason": "…"}]}'
+        '"verdict_reason": "…", "work": "patch | code | verify | null", "module": "… | null"}]}'
     )
 
 
@@ -562,9 +732,8 @@ def parse_judgments(data, n: int, ascend: bool = True) -> dict[int, dict]:
             verdict = _one(item.get("verdict"), 20)
             if verdict not in VERDICTS:
                 continue
-            code = _one(item.get("reason"), 20)
             entry.update({"verdict": verdict, "verdict_reason": _one(item.get("verdict_reason"), WHY_CHARS),
-                          "reason": code if (verdict == "需要适配" and code in REASONS) else None})
+                          "work": _one(item.get("work"), 12).lower(), "module": _one(item.get("module"), 20).lower()})
         elif not entry["category"]:
             continue
         out[i] = entry
@@ -573,9 +742,10 @@ def parse_judgments(data, n: int, ascend: bool = True) -> dict[int, dict]:
 
 def judge_unassigned(cfg: ProjectConfig, bucket: dict, workers: int = 3, force: bool = False,
                      recs: dict[str, dict] | None = None) -> tuple[int, int]:
-    """Batch-analyse every unassigned product-code PR (category + Ascend verdict/reason/patch_hits)
-    so "小特性与单点变更" supports the exact same filters and Ascend grouping as main features.
-    Missing or invalid items in a batch are re-asked once; patched files are always enforced by script."""
+    """Batch-analyse every unassigned product-code PR (category + Ascend verdict / labels /
+    patch hits) so "小特性与单点变更" supports the exact same filters and Ascend grouping as main
+    features.  Missing or inconsistent items in a batch are re-asked once; a changed patched
+    file is always adaptation, by script."""
     recs = recs if recs is not None else read_commit_records(cfg.commits_dir)
     enrich_other_bucket(cfg, bucket, recs)
     ascend = cfg.has_ascend_analysis
@@ -595,6 +765,8 @@ def judge_unassigned(cfg: ProjectConfig, bucket: dict, workers: int = 3, force: 
     print(f"  [analyze:other] {len(todo)} unassigned product PRs in {len(batches)} batches", flush=True)
 
     def _valid(ans: dict | None, hits: list[dict]) -> bool:
+        """An answer that stands on its own: 需要适配 rests on a changed patched file or on code
+        work that names a module, and nothing else claims code work."""
         if not ans or not ans.get("category"):
             return False
         if not ascend:
@@ -602,9 +774,9 @@ def judge_unassigned(cfg: ProjectConfig, bucket: dict, workers: int = 3, force: 
         v = ans.get("verdict")
         if v not in VERDICTS:
             return False
-        if v == "需要适配" and not hits and ans.get("reason") not in (set(REASONS) - {"patch"}):
-            return False
-        return True
+        if v == "需要适配":
+            return bool(hits) or (ans.get("work") == "code" and ans.get("module") in MODULES)
+        return ans.get("work") != "code"
 
     def run_batch(batch: list[dict]) -> dict[str, dict]:
         hits_by_sha = {it["sha"]: (ascend_context.patched_file_hits(cat, paths_of(it)) if ascend else []) for it in batch}
@@ -615,7 +787,7 @@ def judge_unassigned(cfg: ProjectConfig, bucket: dict, workers: int = 3, force: 
         data, _ = chat_json([{"role": "system", "content": _SYSTEM}, {"role": "user", "content": prompt_text}],
                             model=MODEL_PRO, max_tokens=16000, compact=_COMPACT)
         got = parse_judgments(data, len(batch), ascend=ascend)
-        # Re-ask once for any dropped PR or false reason=patch / missing reason
+        # Re-ask once for any dropped PR or answer that does not stand on its own
         bad = [it for i, it in enumerate(batch, 1) if not _valid(got.get(i), hits_by_sha[it["sha"]])]
         if bad:
             print(f"  [analyze:other] re-asking {len(bad)} PR(s) in batch", flush=True)
@@ -631,10 +803,8 @@ def judge_unassigned(cfg: ProjectConfig, bucket: dict, workers: int = 3, force: 
             hits = hits_by_sha[it["sha"]]
             ans = by_sha_fix.get(it["sha"]) or got.get(i) or {}
             if ascend:
-                verdict, vreason, why = patch_verdict(ans.get("verdict"), ans.get("verdict_reason") or "没有得到明确的结论",
-                                                      hits, ans.get("reason"))
-                results[it["sha"]] = {"category": ans.get("category"), "verdict": verdict, "reason": why,
-                                      "verdict_reason": vreason, "patch_hits": hits,
+                results[it["sha"]] = {"category": ans.get("category"),
+                                      **settle_pr(ans | {"verdict_reason": ans.get("verdict_reason") or "没有得到明确的结论"}, hits, strict=False),
                                       "verdict_version": OTHER_ANALYSIS_VERSION, "context": context}
             else:
                 results[it["sha"]] = {"category": ans.get("category"), "verdict_version": OTHER_ANALYSIS_VERSION,
@@ -645,6 +815,7 @@ def judge_unassigned(cfg: ProjectConfig, bucket: dict, workers: int = 3, force: 
         for res_map in ex.map(run_batch, batches):
             for it in todo:
                 if it["sha"] in res_map:
+                    it.pop("reason", None)
                     it.update(res_map[it["sha"]])
     if ascend:
         ok = sum(1 for it in todo if it.get("verdict") and it.get("category"))
