@@ -163,7 +163,8 @@ data/
 | `commits[].votes` | `materialize` | 这个成员在归类阶段的投票结果：`3/3`、`2/3`、`裁定`（三次都不一致后对照裁定）、`复核补入` |
 | `layers` / `areas` / `paths` | `materialize` | 成员卡片的层、标题标签、改动目录各自的计数前几名 |
 | `confidence` | `materialize` | 成员投票可信度的平均（3/3 = 1.0，复核补入 0.8，2/3 = 0.67，裁定 0.5） |
-| `provenance.context` | `analyze` | 分析时依据的昇腾上下文版本（§8）。`members_hash`、`context` 与 `analysis_version` 都相同的特性，重建区间时分析原样保留；否则重新分析 |
+| `sources` | `materialize`（仅 `union`） | 跨版本并集合并区间的溯源列表：`[{"range", "id", "name"}]`（合并特性有多项，未合并单版本特性有一项） |
+| `provenance.context` | `analyze` | 分析时依据的昇腾上下文版本（§8）。`members_hash`、`context` 与 `analysis_version` 都相同的特性，重建区间时分析原样保留；跨版本并集里未参与合并且未被源区间外回退/重落地触及的单版本特性也会结转源区间分析（记 `provenance.carried_from`）；否则重新分析 |
 
 字段里不再有由成员标签推导的 `type` / `breaking` / `ascend_relevance`，也没有跨区间的 `continues`：特性类别由 `analyze` 基于成员整体直接判 `category`，跨区间延续要等开放区间的处理定了再说。
 
@@ -205,6 +206,8 @@ data/
   - `product: false`（`non_product_count`）：纯测试 / 文档 / CI / 打包脚本（`layer == "非产品代码"`），不做卡片、不做昇腾分析。
   区间里的每个 commit 要么在某个特性（`features` 或 `reverted`）里，要么在这里。
 - `frozen`：闭区间为 true，`..HEAD` 的开放区间为 false。
+- `from_ranges`（可选）：由 `union` 并集合并得到的跨版本区间列出其源区间列表（如 `["v3.6.0..v3.7.0", "v3.7.0..v3.8.0", "v3.8.0..v3.9.0"]`）。
+- `stale_note`（可选）：由 `mark-stale` 写入的过期标注（如 `"旧数据未刷新"`），同步进 `_ranges.json` 供看板在下拉框和页面顶部提示。
 
 ## 6. 分配账本 `_assignments.json` 与区间列表 `_ranges.json`
 
@@ -222,7 +225,7 @@ data/
 - 一个 commit 只属于一个特性：复核结果里同一个 PR 出现在两个特性时，`materialize` 拒绝落盘。
 - 区间目录被删掉后，下一次落盘会把该区间的项从账本里去掉。
 
-`_ranges.json`：`{"project", "ranges": [{"label", "frozen", "generated_at", "features", "format", "from_date", "to_date"}], "updated_at"}`，每次落盘或分析后从各区的 `index.json` 汇总。`format` 是 2 表示本流水线写的，1 表示旧聚类流水线留下的数据（看板只提示、不展示）。跨区间的特性总目录（原来的 `_catalog.json`）没有读者，不再生成。
+`_ranges.json`：`{"project", "ranges": [{"label", "frozen", "generated_at", "features", "format", "from_date", "to_date", "stale_note"?}], "updated_at"}`，每次落盘或分析后从各区的 `index.json` 汇总。`format` 是 2 表示本流水线写的，1 表示旧聚类流水线留下的数据（看板只提示、不展示）；带 `stale_note` 的区间在下拉框与页面顶部标出该说明。跨区间的特性总目录（原来的 `_catalog.json`）没有读者，不再生成。
 
 ## 7. 特性 ID
 
