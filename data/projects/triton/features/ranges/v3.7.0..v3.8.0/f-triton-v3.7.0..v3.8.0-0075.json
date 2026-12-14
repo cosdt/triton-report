@@ -3,30 +3,30 @@
  "project": "triton",
  "name": "cache modifier 支持扩展",
  "definition": "扩展 load/store 的 cache modifier：前端与 NVIDIA 启用 CS/CV 修饰符，GFX12（RDNA4 与 gfx1250）为 buffer 与 async load/store 启用 cache modifier 生成，并修复 RDNA3 上 modifier 未传播到 LLVM IR 的问题。包含前端与两后端启用；不包含其他代码生成调优。",
- "what": "扩展 load/store 的 cache modifier：前端与 NVIDIA 启用 .cs/.cv，AMD 修复 RDNA3 上的传播并在 GFX12 上启用 buffer/async 的 cache modifier 生成。",
+ "what": "扩展 load/store 的 cache modifier 支持：NVIDIA 后端和前端启用 .cs/.cv，AMD 在 RDNA3 上修复 modifier 传播、在 GFX12 上为 buffer/async 操作生成 cache policy。",
  "steps": [
-  "#9777 在 AMD 后端新增 getCtrlBitsForCacheModifierOnRDNA3，按 ISAFamily 分派，把 buffer cache modifier 正确传播到 RDNA3 的 LLVM IR，并补 FileCheck 测试。",
-  "#9936 在前端 semantic.py 允许 cache_modifier 为 .cs（映射到 ir.CACHE_MODIFIER.CS），NVIDIA 后端 LoadStoreOpToLLVM.cpp 输出 .cs/.cv，并补 CDNA3/CDNA4 测试。",
-  "#10109 在 GFX12（RDNA4、gfx1250）上为 buffer 与 async load/store 实际生成 cache policy（新增 getCtrlBitsForCacheModifierOn_GFX12），替换原来的未实现提示，并扩展测试。"
+  "AMD 后端新增 getCtrlBitsForCacheModifierOnRDNA3，把 Triton cache modifier 映射到 RDNA3 的 GLC/SLC/DLC 控制位，修复 modifier 被忽略的问题（#9777）",
+  "前端 semantic.py 允许 load 的 cache_modifier 为 .cs，NVIDIA 后端在 LoadStoreOpToLLVM.cpp 输出 .cs/.cv（#9936）",
+  "GFX12（RDNA4/gfx1250）上为 buffer 与 async load/store 生成 cache policy，新增 getCtrlBitsForCacheModifierOn_GFX12（#10109）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9936 修改了 python/triton/language/semantic.py（允许 .cs 并映射到 ir.CACHE_MODIFIER.CS），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；AMD/NVIDIA 后端与 Gluon 相关改动昇腾用不到。",
+ "verdict_reason": "#9936 改了 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时 patch 上下文可能对不上；其余改动都在 AMD/NVIDIA 专属 lowering 里，昇腾不运行。",
  "impact": {
   "level": "medium",
-  "rationale": "三个 PR 中只有 #9936 触及昇腾 patch 修改过的 semantic.py； 昇腾代码对 cache_modifier 的引用是运行时/复用层字段，不是本次改动定义或签名的上游接口，无逻辑适配，仅需 rebase。",
-  "reason": "patch",
+  "rationale": "semantic.py 中 cache_modifier 的校验列表新增了 .cs（映射到 ir.CACHE_MODIFIER.CS），该文件被 Ascend patch 直接修改，需要在 3.8.0 上重新应用 patch；昇腾后端本身不实现 cache modifier，不需要补 op 实现。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
-  "upstream_interfaces": [
-   "python/triton/language/semantic.py（cache_modifier 解析处）"
-  ],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾 main 基于上游 3.6.0，本区间为 v3.7.0..v3.8.0，同步上游时随整体升级一并 rebase。",
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾后端没有 ttgir 阶段，#9777/#10109 的 AMD lowering 改动与昇腾无关；只有前端 semantic.py 的改动与昇腾 patch 相关。",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -40,19 +40,31 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 中的 semantic.py 部分",
+    "title": "在新版本上重新应用 semantic.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/semantic.py"
     ],
-    "detail": "上游在 load 的 cache_modifier 校验处新增 .cs 分支并映射到 ir.CACHE_MODIFIER.CS；重新应用昇腾对 semantic.py 的 patch，确认上下文行无冲突，昇腾后端不实现 .cs 时语义与此前对未知 modifier 的处理保持一致即可。"
+    "detail": "#9936 修改了 semantic.py 中 cache_modifier 的校验逻辑（允许 .cs），重新应用 Ascend patch 时确认上下文能对上、无冲突或冲突可手工合并。"
+   },
+   {
+    "title": "验证前端语义检查在昇腾上的行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/"
+    ],
+    "detail": "跑昇腾 language / semantic 相关单元测试，确认 cache_modifier 校验改动不影响昇腾 kernel 的编译（昇腾不使用 .cs/.cv，只确认默认路径不回归）。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 cache modifier 相关用例",
-   "third_party/ascend/tutorials 基础用例编译冒烟"
+   "third_party/ascend/unittest 下的 pytest_ut / tla_ut 基础用例",
+   "tutorial 01-vector-add、02-fused-softmax 编译冒烟"
   ],
   "risks": [
-   "若昇腾 patch 恰好改动了 cache_modifier 校验附近代码，会产生合并冲突，需人工合并"
+   "昇腾 patch 若恰好修改 semantic.py 中相邻的 load/store 校验逻辑，需要手工合并"
   ]
  },
  "range": {
@@ -113,9 +125,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "60ce11172075",
-  "analyzed_at": "2026-12-08T13:18:35Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

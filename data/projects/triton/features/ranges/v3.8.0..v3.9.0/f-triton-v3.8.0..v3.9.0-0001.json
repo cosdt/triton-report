@@ -3,31 +3,33 @@
  "project": "triton",
  "name": "ConSan 并发 sanitizer 持续演进",
  "definition": "持续增强 ConcurrencySanitizer：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/cluster barrier/TMA/proxy fence/编译器 scratch 的读写与可见性，并多轮优化插桩编译与运行开销。包含 ConSan 分析、插桩代码生成、优化与相关 revert/reland；不包含 GSan/FpSan 与编译器 membar 分析的改动。",
- "what": "持续增强上游 ConSan（并发 sanitizer）：重做别名分析、建模 mbarrier/TMA/proxy fence/scratch 的读写可见性，并多轮优化插桩的编译与运行开销。",
+ "what": "持续增强上游 ConcurrencySanitizer（ConSan）：基于 linear layout 重做别名分析，建模 mbarrier/cp.async/TMA/cluster barrier/proxy fence/编译器 scratch 的读写与可见性，并多轮优化插桩开销。",
  "steps": [
-  "建模 fence-async-proxy、local_gather/scatter、atomic scatter 等 ttg 访存并限定 cluster 可见性范围（#10668、#10736、#10784、#10864）",
-  "引入编译器 scratch 追踪与逐 conversion 的强制 warp shuffle（#10879 合入后被 #10970 回退，后以 #11268、#11134 等形式重新落地）",
-  "同步多 CTA barrier 相位快照并基于 linear layout 重做细粒度别名分析（#11010、#10948）",
-  "融合 helper、追踪多播接收者、区分读者与观察者、按 phase 跟踪 mbarrier 发布、barrier 存储生命周期与 cp.async 完成追踪等一轮功能与正确性增强（#11138、#11162、#11175、#11202、#11200、#11216、#11229、#11244、#11310、#11354、#11436、#11626、#11852）",
-  "优化插桩编译/运行开销：流式清零、窄掩码、masked store、单缓冲/唯一槽切片视图（#11452、#11451、#11447、#11449、#11446、#11448、#11450、#11642）",
-  "将 ConSan 与 membar 从 TritonGPUToLLVM 解耦，新增 NVIDIA/AMD 独立 membar pass，scratch 检查在 #11533 禁用后由 #11857 带 PTXAS workaround 恢复（#11597、#11533、#11857）"
+  "扩展 ConSan 的建模能力：proxy fence、local gather/scatter、atomic scatter、cluster 可见性限定在 warp 分区（#10668、#10736、#10784、#10864）",
+  "尝试追踪编译器自有 shared scratch（#10879），因 no-inline 函数回归被整体回退（#10970），后改为按 op 属性的逐转换强制 warp shuffle 并重新落地跨函数调用与按 phase 的 barrier/scratch 追踪（#11134、#11268、#11310、#11244）",
+  "重做别名分析为基于 linear layout 的细粒度地址集合模型，并修复 TMA/多播/st.async 等一批竞争判定（#10948、#11162、#11175、#11202、#11200、#11216、#11626）",
+  "多轮优化插桩编译与运行开销：融合 helper、流式清零、窄掩码、切片更新、按观察者加载可见性等（#11138、#11229、#11452、#11451、#11447、#11449、#11446、#11448、#11450、#11642）",
+  "修复误报与临时禁用/恢复 scratch 检查、read/read proxy 误报等（#11852、#11533、#11857、#11354、#11436、#11459）",
+  "将 ConSan 与 membar 从 TritonGPUToLLVM 解耦，为 NVIDIA/AMD 新增独立 membar pass 并在 compiler.py 显式调度（#11597）"
  ],
  "one_thing": "是",
- "category": "new",
+ "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "ConSan 分析与插桩代码（TritonInstrument dialect、TritonGPUToLLVM lowering、NVIDIA/AMD 后端 pipeline）昇腾不接入，行为变化不传到昇腾；但该特性改动了 bin/RegisterTritonDialects.h，该文件被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，合入时需 rebase patch。",
+ "verdict_reason": "ConSan 本身是昇腾不接入的上游 sanitizer，分析/插桩代码与昇腾无关；但 #11597 新增 TritonNvidiaGPUMembar/TritonAMDGPUMembar pass 并改动了 bin/RegisterTritonDialects.h，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时 patch 会冲突，需重新应用 patch 以注册 Ascend dialect 与新增 pass。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一适配点是 RegisterTritonDialects.h 被 Ascend patch 修改，上游更新后 patch 需 rebase；ConSan/membar/分配等改动都在昇腾不运行的 ttgir 层与 GPU lowering。",
-  "reason": "patch",
+  "rationale": "唯一命中点是 #11597 对 bin/RegisterTritonDialects.h 的改动（新增 membar pass 注册），该文件在 Ascend patch 中被修改以注册 Ascend dialect，上下文对不上需 re-apply；其余 ConSan 改动全部在昇腾不用的 TritonInstrument / TritonGPU / NVIDIA / AMD 代码里。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch"
   ],
   "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾基线对应上游 3.6.0，跨多个版本的 patch 合并需整体 rebase，本特性只涉及 RegisterTritonDialects.h 一处",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到含本特性的版本时 triton-ascend-3.6.0.patch 中 RegisterTritonDialects.h 的 hunk 需手工 rebase；#10879 曾引入 TTI_ExperimentalSharedMemoryOffsetToI32Op 等又回退，合并时以 #11134/#11268 的最终形态为准。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -41,19 +43,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中 RegisterTritonDialects.h 的改动",
+    "title": "在新版本上重新应用 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch（bin/RegisterTritonDialects.h 部分）"
     ],
-    "detail": "上游在 RegisterTritonDialects.h 新增 membar 等 pass 注册后，重新应用 Ascend dialect 注册的 patch，确认无冲突或手工解决。"
+    "detail": "上游在该文件新增了 TritonNvidiaGPUMembar/TritonAMDGPUMembar 等 pass 注册，与 Ascend patch 注册 Ascend dialect 的 hunk 上下文重叠，需手工合并后重新生成 patch。"
+   },
+   {
+    "title": "验证 triton-opt 构建与 Ascend dialect 注册正常",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新构建后确认 triton-opt --list-dialects 包含 Ascend dialect，并跑 asc end lit/pytest 单测确认编译流程不受 ConSan 变更影响。"
    }
   ],
   "tests": [
-   "构建 triton-opt 并用 lit 跑 third_party/ascend/unittest 的 lit 测试，确认 Ascend dialect 注册正常",
-   "跑 tutorials 下的示例（如 01-vector-add.py）做冒烟验证"
+   "triton-opt 加载 Ascend dialect 的 lit 测试",
+   "third_party/ascend/unittest 的 pytest_ut / tla_ut 基础用例"
   ],
   "risks": [
-   "patch 冲突风险低，但需确认新增 pass 注册不影响 Ascend 的 pass pipeline"
+   "patch hunk 冲突合并时遗漏 Ascend pass 注册，导致 Ascend dialect 无法加载"
   ]
  },
  "range": {
@@ -372,9 +385,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a98750ee775b",
-  "analyzed_at": "2026-12-09T17:42:04Z",
+  "analyzed_at": "2026-12-14T05:51:49Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

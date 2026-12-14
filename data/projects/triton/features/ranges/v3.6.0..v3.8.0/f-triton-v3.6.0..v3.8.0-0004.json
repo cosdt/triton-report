@@ -3,38 +3,41 @@
  "project": "triton",
  "name": "Proton profiler",
  "definition": "持续改进 Proton profiler：CUDA graph capture、周期性转储与 phase 管理、get_data/clear_data API、ROCm 迁移 rocprofiler-sdk、后端注册机制与序列化性能。包含 Proton 及其与编译器接口的改动；不包含基准工具。",
- "what": "持续改进 Proton profiler：支持 CUDA graph capture、周期性转储与 phase 管理、get_data/clear_data API、ROCm 迁移 rocprofiler-sdk、后端注册机制和 msgpack 序列化性能优化。",
+ "what": "持续改进上游 Proton profiler：CUDA graph capture 与周期性转储/phase 管理、get_data/clear_data 等 Python API、后端注册机制、ROCm 迁移 rocprofiler-sdk 以及序列化性能优化。",
  "steps": [
-  "修复 AMD rocm7 升级后的 Proton 测试并实现 CircularStoreOp lowering，改进图分析支持 tensor metric（#8763, #8833）",
-  "补充 Chrome trace 时间戳、限制前端 metric 类型、修复 metric buffer 死锁并支持多设备（#8870, #8858, #8943）",
-  "实现 get_data / clear_data Python API，改进异常退出时仍保存 trace、丢弃无效时间 kernel（#8928, #8955, #8971, #8961）",
-  "大幅降低 graph profiling 的 deactivate/get_data 开销并新增 get_data_msgpack，重构 Data/Metric 接口与锁（#9030, #9058, #9069, #9070, #9132）",
-  "引入 phase 机制实现周期性转储与 metadata profiling（#9150, #9158, #9236, #9257, #9307, #9324）",
-  "支持向量 metric、Blackwell 低开销硬件 trace 与 cupti 13.1 升级，重构 graph 启动的静态上下文与 metric 存储（#9329, #9451, #9405, #9480, #9481, #9495）",
-  "重命名 module_unload 为 kernel_unload、完善 metadata kernel 元数据传递与 clc kernel 分析，修复若干 segfault 和多 stream 问题（#9542, #9551, #9575, #9648, #9702, #9796, #9775, #9768）",
-  "完善 trace 事件模型、metric buffer 尺寸 knob，统一 roofline metric dtype，按 seqId 关联 metric 记录并归组 metadata kernel（#9930, #9981, #10199, #10220, #10271, #10173）"
+  "修复 AMD 测试并改进 graph profiling 基础设施，新增 tensor metric、限制前端 metric 类型、加时间戳（#8763, #8833, #8870, #8858）",
+  "修复 metric buffer 死锁与多设备支持，新增 get_data/clear_data API，改进异常退出时的 trace 保存（#8943, #8928, #8955, #8971, #8961）",
+  "大幅降低 deactivate/get_data 与 graph 启动开销：引入 DataEntry、MetricSet、msgpack 输出、减少锁（#9030, #9132, #9405, #9257, #9480, #9481, #9768）",
+  "引入周期性转储与 phase 管理、metadata profiling、vector metrics、seqId 关联（#9150, #9158, #9236, #9329, #10220, #10271, #10326）",
+  "简化 profiler 接口、集中异常处理、引入 out-of-tree 后端注册机制（#9702, #9775, #10173, #10246）",
+  "构建与后端相关：cupti 13.1、rocprofiler-sdk 迁移与自定义路径、kernel_unload_hook 改名、各种 bugfix（#9451, #9704, #10144, #10502, #9542, #9307, #9324, #9551, #9575, #9648, #9796, #9930, #9981, #9069, #9070, #9740, #10199）",
+  "msgpack 序列化性能优化与 dump 代码整理、文档重组（#10393, #10394, #10395, #10396, #10397, #10406, #10499）"
  ],
- "one_thing": "基本是一件事（Proton profiler 的持续演进），但混入了一个与 Proton 无关的 Gluon AMD 修复（#9740）。",
+ "one_thing": "是",
  "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "Proton 的 InstrumentationProfiler.h、Session.h、Metric.h、TraceWriter.cpp、proton.py 等 37 个文件被 proton_patch.patch 直接修改以接入昇腾 MSPTI/CANN，这批 PR 大幅重构了这些文件（Data/Metric 接口、phase 管理、后端注册机制），必须 rebase patch；此外 #10246 引入的 ProfilerRegistration/DeviceRegistration/RuntimeRegistration 正是昇腾这种 out-of-tree 后端注册 Proton 支持的新机制。",
+ "verdict_reason": "该特性大规模重构了 Proton 内部接口（Data/Metric/Session/InstrumentationProfiler/Context/TraceData 等），而昇腾通过 proton_patch.patch 直接修改了其中 20+ 个文件（InstrumentationProfiler、Context.h、Metric.h、Session、TraceData、TraceWriter、Parser、proton.py 等）；同时 #9542 把 knobs/compiler 里的 module_unload_hook 改名为 kernel_unload_hook，而 jit.py、compiler.py 是昇腾 patch 直接修改的文件，rebase 时必然冲突。",
  "impact": {
   "level": "high",
-  "rationale": "proton_patch.patch 修改的 Proton 核心文件（InstrumentationProfiler、Session、Metric、TraceDataIO、proton.py、hooks 等）在本特性中被反复重构（doAddMetrics→addMetrics、addMetric→addMetrics/upsertMetric、phase 机制、后端注册化），patch 冲突几乎必然；#9542 还把 knobs.runtime.module_unload_hook 改名为 kernel_unload_hook，是编译器与 Proton 的接口变化。",
-  "reason": "patch",
+  "rationale": "proton_patch.patch 修改的 37 个 Proton 文件中大部分在本特性中被重构（如 doAddMetrics→addMetrics、addMetric→DataEntry 模型、Context 状态管理、异常处理集中化），patch 必须在新基线上重新应用并调整；lib/ProtonToHIVM 依赖 scopeId 等概念，需要确认与上游新数据模型一致。jit.py/compiler.py 中的 kernel_unload_hook 改名也命中昇腾 patch 文件。",
+  "reasons": [
+   "tools",
+   "jit"
+  ],
   "affected_components": [
    "third_party/ascend/patch",
-   "third_party/ascend/lib/ProtonToHIVM"
+   "third_party/ascend/lib/ProtonToHIVM",
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
    "knobs.runtime.kernel_unload_hook（原 module_unload_hook）",
-   "Proton BackendRegistration / ProfilerRegistration / DeviceRegistration / RuntimeRegistration",
-   "InstrumentationProfiler / Session / MetricBuffer 接口"
+   "InstrumentationProfiler/Context/Metric/Session 内部接口（proton_patch.patch 修改处）",
+   "libproton Python 绑定接口（get_data/clear_data/set_metric_kernels 等）"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "triton-ascend main 基于 3.6.0，proton_patch.patch 针对 3.6.0 版 Proton；升级到 3.8.0 时需整体重做该 patch。",
+  "context_note": "昇腾基线对应上游 3.6.0，proton_patch.patch 是基于 3.6.0 的 Proton 代码开发的，本特性几乎重写了 Proton 的 Data/Session/Profiler 层，patch rebase 工作量大。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/compiler.py",
@@ -186,45 +189,54 @@
   "effort": "L",
   "steps": [
    {
-    "title": "rebase proton_patch.patch 到 3.8.0 的 Proton 代码",
+    "title": "在新 Proton 基线上重新应用 proton_patch.patch（MSPTI/CANN 驱动、插桩 hook 接入）",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/proton_patch.patch"
     ],
-    "detail": "按新接口重写对 InstrumentationProfiler.h/.cpp、Session.h/.cpp、Metric.h、Runtime.h、Context.h、TraceData/TraceWriter、proton.py/profile.py/hooks 的改动：metric 添加接口已统一为 addMetrics/upsertMetric，phase 与 complete-phase 机制替代旧逻辑，异常改用 makeRuntimeError 等构造函数。"
+    "detail": "上游重构了 Data/Metric/Session/InstrumentationProfiler/Context/TraceData 等被 patch 修改的文件，需逐文件 rebase，将昇腾的 MSPTI profiler 注册、CANN 驱动接入、hook 逻辑移植到新接口（如 BackendRegistration 注册机制、addMetrics、DataEntry/phase 模型）。"
    },
    {
-    "title": "评估用 #10246 的注册机制替代 patch 内的硬编码接入",
+    "title": "昇腾 Profiler 接入适配新的后端注册机制与数据模型",
+    "kind": "code",
+    "module": "tools",
     "files": [
-     "third_party/ascend/patch/proton_patch.patch",
-     "third_party/ascend/lib/ProtonToHIVM/"
+     "third_party/ascend/lib/ProtonToHIVM/ProtonToHIVM.cpp",
+     "third_party/ascend/patch/proton_patch.patch 中昇腾专属 profiler/hook 代码"
     ],
-    "detail": "上游新增 Backend.h/BackendRegistration，允许 out-of-tree 后端注册 Profiler/Device/Runtime；可考虑把昇腾的 MSPTI/CANN 驱动接入从 patch 改为注册项，减少后续 patch 维护量（需验证 libproton 是否可作为外部库注册）。"
+    "detail": "#10246 引入 BackendRegistration 后，昇腾 profiler 应通过注册机制而非硬编码接入；scopeId/scopeIdToContextId 映射在 #9132/#9257/#9405 中被 DataEntry/phase 模型取代，ProtonToHIVM 与昇腾 hook 需对照新接口调整，并确认 metadata/graph scope 新语义（#9930, #10271）下输出正确。"
    },
    {
-    "title": "同步 kernel_unload_hook 改名",
+    "title": "同步 kernel_unload_hook 改名到昇腾 patch 与 backend",
+    "kind": "code",
+    "module": "jit",
     "files": [
-     "third_party/ascend/backend/compiler.py",
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/backend/compiler.py"
     ],
-    "detail": "#9542 将 knobs.runtime.module_unload_hook 改名为 kernel_unload_hook 并在 compiler.py 中更新调用点；昇腾 patch 修改了 compiler.py，rebase 时按新名字对齐，昇腾自己的 hooks 若引用旧名需改名。"
+    "detail": "#9542 将 module_unload_hook 改名为 kernel_unload_hook（jit.py、compiler.py 均是昇腾 patch 直接修改的文件），rebase 昇腾 patch 时同步改名，并检查 backend/compiler.py 是否有引用旧名。"
    },
    {
-    "title": "验证昇腾 ProtonToHIVM 与新 metric/seqId 机制兼容",
+    "title": "在昇腾上验证 Proton profile 全流程",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/lib/ProtonToHIVM/"
+     "third_party/ascend/unittest"
     ],
-    "detail": "#10220 起 metric 记录改为按 seqId 关联、记录头占一个 word；#9329 支持向量 metric。核对 ProtonToHIVM 生成的 instrumentation 代码与 circular layout parser 的记录格式是否一致。"
+    "detail": "验证 proton 命令行、instrumentation 模式、MSPTI 采样、get_data/clear_data/周期性转储在 NPU 上工作正常，trace 输出（新 lane 划分、metadata kernel 归组）与上游行为一致。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 中的 Proton 相关 lit/pytest",
-   "proton 的 test_profile.py / test_api.py / test_instrumentation.py 在昇腾上跑通",
-   "msprof/proton 端到端 profile 一个 tutorial kernel 并检查 trace 导出（含 get_data/clear_data/周期性转储）"
+   "proton CLI 对 tutorials 示例的 profile 端到端运行",
+   "instrumentation 模式的 unit test（对应上游 test_instrumentation.py 场景）",
+   "get_data/clear_data/periodic flushing 在 NPU session 上的行为测试",
+   "ProtonToHIVM 的 lit 单元测试"
   ],
   "risks": [
-   "53 个 PR 大幅重构 Proton 内部结构，patch rebase 工作量大且易引入隐蔽回归",
-   "proton_patch.patch 依赖的 CUPTI/Roctracer 风格接口在 ROCm 迁移 rocprofiler-sdk 后部分被删除，昇腾的 MSPTI 接入代码可能失去参照实现",
-   "向量 metric / seqId 记录格式变化可能使 ProtonToHIVM 生成的 instrumentation 与新 parser 不匹配，导致 profile 数据错位"
+   "Proton 内部模型（phase、DataEntry、seqId 关联）大幅重写，昇腾 MSPTI profiler 若未完全对齐新模型，可能出现数据丢失或崩溃",
+   "proton_patch.patch rebase 量大（20+ 文件、多轮重构），遗漏会导致编译失败或运行时 silent 错误",
+   "#8858 限制 metric 类型为 int64/double、#10199 规范化 roofline dtype，昇腾侧注册的 metric 类型若不符会被拒绝"
   ]
  },
  "range": {
@@ -691,9 +703,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6c4a875b28fc",
-  "analyzed_at": "2026-12-09T18:10:07Z",
+  "analyzed_at": "2026-12-14T05:56:17Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

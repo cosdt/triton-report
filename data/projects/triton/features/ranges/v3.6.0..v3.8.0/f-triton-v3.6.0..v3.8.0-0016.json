@@ -3,23 +3,37 @@
  "project": "triton",
  "name": "AMD gfx1250 TDM 支持",
  "definition": "为 gfx1250 端到端落地 Tensor Descriptor Memory：load/store/gather/scatter、谓词、cache modifier、L2 prefetch、多 CTA 与软件流水化并默认启用。包含 TDM 相关 AMD 后端与 Gluon 改动；不包含 NVIDIA descriptor 改动。",
- "what": "在 AMD gfx1250 后端端到端落地 Tensor Descriptor Memory（TDM）：load/store/gather/scatter、L2 prefetch、cache modifier、谓词、多 CTA/multicast、软件流水化，并最终把 TDM op 纯化、状态移入 update_tensor_descriptor，默认启用。",
+ "what": "在 AMD gfx1250 上端到端落地 Tensor Descriptor Memory（TDM）：load/store/gather/scatter、谓词、cache modifier、L2 prefetch、多 CTA/multicast、软件流水化并默认启用。",
  "steps": [
-  "基础能力：为 TDM load/store 增加 multi-CTA 与 multicast（#8790），host 侧 descriptor 扩展到 1D-5D 并抽取公共 TDMCommon.h（#8977、#8994），persistent WS f16 GEMM 示例（#8990）",
-  "L2 prefetch：后端新增 TDMPrefetchOp 及 lowering（#9086），Gluon 暴露 prefetch API（#9148）",
-  "默认启用：新增 ConvertToTensorOps pass 把 descriptor load/store 转成 TDM 并在 gfx1250 默认开启，pred 改为 I32（#9283）",
-  "gather/scatter 与 padding：新增 AsyncTDMScatter/Gather op 及 Gluon API（#9299、#9313），支持 padded shared layout（#9360、#9369、#10021），修正 OOB 与 CGA 偏移（#9341、#9371），waitcnt 按 intrinsic 数计算（#9352、#10115）",
-  "软件流水化：把 TDM 异步拷贝纳入 AMD 流水线（#9302），修复缓冲区竞争与 prefetch 谓词（#9720、#9586），descriptor gather 纳入 TDM 异步链（#10172），去掉多余 commit group、合并冗余 wait（#10215、#10230），流水化支持谓词 load/store（#10272、#10276）",
-  "功能补全：col-major 支持后又回退为仅 row-major（#9730、#10078），LL 维度顺序修复（#9762），gather 谓词（#9774）、Triton 级 descriptor_gather/scatter 的 TDM lowering 并放宽索引到 i16（#10157），cache modifier（#10169），布尔谓词（#10253），warp_used_hint（#10056），multi-CTA gather（#10674）",
-  "descriptor 演进与收尾：新增 update_tensor_descriptor op（#10225，后泛化到 1D-5D 并加 clamp_bounds #10587），stride 保留 48bit（#10287），负偏移按全 OOB 处理（#10310，clamp 实现优化 #10517），layout 校验先引入（#10372）被回退（#10558）后重新落地（#10568），最终 async copy/gather/scatter 纯化、状态移入 descriptor（#10598、#10685、#10617、#10686），另有 driver 索引修复（#9496）、NFC 改用 rocdl.global.prefetch（#9685）、descriptor 向量化表示（#10113）、verify 修复（#9918）、断言文案修复（#9725）"
+  "打基础：multi-CTA/multicast 与 host 侧 1D-5D descriptor（#8790、#8977、#8994），persistent WS GEMM 加 mbarrier 信号（#8990），并新增 TDM L2 prefetch 后端与 Gluon 暴露（#9086、#9148）",
+  "默认启用与补齐功能：新增 ConvertToTensorOps pass 按 supports_tdm 接入、pred 改 I32（#9283），补 async scatter/gather（#9299、#9313）、waitcnt 计算（#9352）、padded shared layout（#9360、#9369）、软件流水化支持（#9302）",
+  "一批正确性修复：OOB 形状调整（#9341、#9371）、host 索引错位（#9496）、L2 prefetch 谓词（#9586）、缓冲区竞争（#9720）、Gluon 断言（#9725）、col-major 支持后回退（#9730、#10078）、verify 与 LL 顺序修复（#9762、#9918）、负 offset 与 clamp 优化（#10310、#10517）",
+  "扩展能力：gather 谓词（#9774）、scatter padded layout（#10021）、LinearLayout warp 谓词（#10019）、向量化的内部 descriptor 表示（#10113）、waitcnt 重算（#10115）、tt.descriptor_gather/scatter Triton 级支持与 i16 索引放宽（#10157）、cache modifier（#10169）、descriptor gather 流水化并去掉 commit group、合并 wait（#10172、#10215、#10230）",
+  "descriptor 演进与收尾：布尔谓词（#10253）、update_tensor_descriptor op（#10225）并泛化到 1D-5D 加 clamp_bounds（#10587）、谓词化 load/store 流水（#10272、#10276）、48bit stride（#10287）、warp_used_hint（#10056）、TDM op 改纯并共享 descriptor（#10598、#10685、#10686）、gather 多 CTA（#10674）；encoding 校验 #10372 被 #10558 回退后又以 #10568 重新落地"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "绝大部分改动在 third_party/amd 与 Gluon，昇腾不运行；但特性触及被 Ascend patch 修改的 bin/RegisterTritonDialects.h，且 #10157 把 tt.descriptor_gather/scatter 的索引类型从 i32 放宽到 i16/i32（TritonOps.td），昇腾自己的 descriptor lowering 需要确认能处理 i16 索引。",
  "impact": {
+  "level": "medium",
+  "rationale": "bin/RegisterTritonDialects.h 在本特性里被改动且被 triton-ascend-3.6.0.patch 直接修改，合入时 patch 需 rebase；tt.descriptor_gather/scatter 的 verifier 放宽 i16 索引后，昇腾的 DescriptorConverter 若假定 i32 会在新输入上出错，需要核对或补 cast。",
+  "reasons": [
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonToGraph"
+  ],
+  "upstream_interfaces": [
+   "tt.descriptor_gather / tt.descriptor_scatter 索引类型放宽为 I16/I32（TritonOps.td verifier）",
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应上游 3.6.0，本特性跨 3.6.0..3.8.0，TritonOps.td 与 bin/ 的改动会在升级时与 Ascend patch 一起合入。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -27,32 +41,47 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "51 个 PR 几乎全部落在 third_party/amd（TritonAMDGPUToLLVM/Transforms/Dialect）和 Gluon 的 gfx1250 路径，昇腾不接入 AMD 后端也不接入 Gluon。少量触及上游公共代码的点——#10157 放宽 tt.descriptor_gather/scatter 的索引类型到 i16/i32（只放宽约束，未删接口），#9086/#10230 对 TritonGPU ModuleOp 查找和 PipeliningUtility 的微调——都在昇腾不运行的 ttgir/lowering 路径或向后兼容；diff 中的符号（cgaLayout、multicastMask、emitTDMOperation 等）在昇腾代码里均无调用点，也未触及被 Ascend patch 修改的文件。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "bin/RegisterTritonDialects.h"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在新版本上重新应用涉及 bin/RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "上游改动了 bin/RegisterTritonDialects.h，Ascend patch 对该文件的修改需要在新版本上 rebase 并确认 Ascend dialect 仍正确注册。"
+   },
+   {
+    "title": "核对昇腾 descriptor gather/scatter lowering 对 i16 索引的处理",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp"
+    ],
+    "detail": "#10157 放宽了 tt.descriptor_gather/scatter 的 x_offsets 到 i16/i32；检查昇腾的 descriptor lowering 是否假定 i32 索引，若是则对 i16 索引补 ext 到 i32（或在转换前统一 cast）。"
+   },
+   {
+    "title": "验证描述符类 op 在昇腾上的行为",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "跑昇腾的 descriptor 相关单测（unittest/Conversion、tla_ut 等），并补一个 i16 索引的 descriptor_gather 用例，确认与上游新 verifier 语义一致。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "third_party/ascend/unittest 下 descriptor/tensor_descriptor 相关测试",
+   "新增 i16 索引 descriptor_gather/descriptor_scatter 的昇腾用例",
+   "bin/triton-opt 构建 Ascend dialect 注册冒烟测试"
+  ],
+  "risks": [
+   "若昇腾 lowering 隐式假定 i32 索引，i16 输入可能产生错误代码而非编译报错",
+   "patch rebase 到新版本 RegisterTritonDialects.h 时上下文偏移，需要人工核对注册顺序"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -502,9 +531,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0bf752b43ccb",
-  "analyzed_at": "2026-12-09T18:10:58Z",
+  "analyzed_at": "2026-12-14T05:57:02Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

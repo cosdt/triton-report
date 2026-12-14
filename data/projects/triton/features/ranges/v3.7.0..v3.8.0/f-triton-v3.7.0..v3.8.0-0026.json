@@ -3,39 +3,40 @@
  "project": "triton",
  "name": "block pointer 移除 IR 支持、改为纯前端实现",
  "definition": "把 block pointer 完全重写为纯前端实现，删除 IR、编译 pass 及 NVIDIA/AMD 后端中所有 tt.ptr<tensor<>> 相关 op、类型和 lowering，并为 tl.make_block_ptr 添加弃用警告。包含前端重写、后端清理与配套修复；不包含 AxisInfo 的 ReshapeOp 支持。",
- "what": "把 block pointer 从 IR 支持改为纯前端（tensor of pointers）实现，并删除 tt.ptr<tensor<>> 相关 op/类型/低通与 pass，同时给 tl.make_block_ptr 加弃用警告。",
+ "what": "把 block pointer 从 IR 移到纯 Python 前端实现（tensor of pointers），删除 tt.ptr<tensor<>> 类型、make_tensor_ptr/advance 等 op、rewrite-tensor-pointer pass 及 NVIDIA/AMD 后端的相应 lowering，并给 tl.make_block_ptr 加弃用警告。",
  "steps": [
-  "先为 tl.make_block_ptr 加弃用警告，引导迁移到 TensorDescriptor（#9667）",
-  "删除 TT_MakeTensorPtrOp/AdvanceOp、tt.ptr<tensor<>> 类型、rewrite-tensor-pointer pass 与 NVIDIA/AMD lowering，并在 core.py/semantic.py 用纯 Python 重实现 block ptr（#9668）",
-  "在前端实现中用 expand_dims 替代 reshape 构造坐标张量（#9677）"
+  "先给 tl.make_block_ptr 加弃用警告，引导用户迁移到 TensorDescriptor / tl.make_tensor_descriptor（#9667）",
+  "再把 block pointer 重写为纯前端实现：core.py / semantic.py 用 tensor of pointers 实现 make/advance/load/store，同时删除 TT_MakeTensorPtrOp、TT_AdvanceOp、tt.ptr<tensor<>> 类型、rewrite-tensor-pointer pass 以及 NVIDIA/AMD lowering 中的相关分支（#9668）",
+  "最后把前端实现里构造坐标的 reshape 改成 expand_dims，便于 axis analysis 处理（#9677）"
  ],
  "one_thing": "是",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9668 删除了 tt.ptr<tensor<>>、TT_MakeTensorPtrOp/AdvanceOp 和 triton-rewrite-tensor-pointer pass，并改了 TritonTypes.td、Ops.cpp、Traits.cpp、Combine.cpp、ir.cc、core.py、semantic.py、interpreter.py——这些全是昇腾 patch 直接修改的文件；且昇腾 make_ttir 在 compiler.py 里注册运行 rewrite_tensor_descriptor_to_pointer（即该 pass），lib/TritonToLinalg 里还有处理 cache_modifier/padding_option/DescriptorConverter 的 block ptr 相关逻辑。",
+ "verdict_reason": "#9668 删除了 tt.ptr<tensor<>> 类型、make_tensor_ptr/advance op 和 RewriteTensorPointer pass，而 Ascend patch 直接修改了 TritonTypes.td、Ops.cpp、Traits.cpp、Combine.cpp、ir.cc、core.py、semantic.py、interpreter.py 这些被本特性改动的文件；昇腾自己的 TritonToLLVM / TritonToStructured 等 pass 也包含 Triton Dialect.h（136 个文件），若其中处理了 make_tensor_ptr/advance op 或 ptr<tensor> 类型必须跟着删改，make_ttir 中的 rewrite_tensor_descriptor_to_pointer 调用点也要确认不受 pass 删除影响。",
  "impact": {
-  "level": "high",
-  "rationale": "昇腾后端显式运行被删除的 rewrite-tensor-pointer pass，且 C++ 侧可能引用被删的 tt.ptr<tensor<>>/make_tensor_ptr/advance op；加上 8 个被 patch 修改的上游文件同时变动，必须同步适配。",
-  "reason": "op",
+  "level": "medium",
+  "rationale": "TTIR 删 op、删类型、删 pass，且被改文件几乎都被 Ascend patch 直接修改；昇腾 C++ 各 pass 包含 Triton Dialect.h，需要检查并移除对 make_tensor_ptr / advance / tt.ptr<tensor<>> 的处理，patch 需要在新版本上重做。",
+  "reasons": [
+   "ttir",
+   "pipeline"
+  ],
   "affected_components": [
-   "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/backend/ascend_interpreter.py",
-   "third_party/ascend/lib/TritonToLinalg",
-   "third_party/ascend/backend/reuse/operations.py",
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/op_dtype_config.py"
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/ascend_interpreter.py"
   ],
   "upstream_interfaces": [
-   "triton-rewrite-tensor-pointer pass（rewrite_tensor_descriptor_to_pointer）",
-   "tt.ptr<tensor<>> 类型",
-   "TT_MakeTensorPtrOp / TT_AdvanceOp",
-   "tl.make_block_ptr / tl.advance / block_ptr load/store 语义",
-   "PointerType 不再允许指向 ranked tensor"
+   "tt.ptr<tensor<>> 类型 / TritonTypes.td",
+   "TT_MakeTensorPtrOp / TT_AdvanceOp 等 op 定义",
+   "triton-rewrite-tensor-pointer pass",
+   "tl.make_block_ptr / block pointer 前端语义（core.py、semantic.py）"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾当前基线为上游 3.6.0，本特性来自 3.7..3.8，升级基线时 patch 必须整体 rebase。",
+  "context_note": "昇腾基线是上游 3.6.0，本特性在 3.7..3.8 区间，rebase patch 时 TritonTypes.td / Ops.cpp / Traits.cpp / Combine.cpp / ir.cc / core.py / semantic.py / interpreter.py 八个 patch 上下文都会受影响。",
   "patch_hits": [
    {
     "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
@@ -91,51 +92,55 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase 昇腾 patch 到新上游",
+    "title": "在新版本上重做 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "TritonTypes.td、Ops.cpp、Traits.cpp、Combine.cpp、ir.cc、core.py、semantic.py、interpreter.py 的昇腾 patch 都被本特性改动，需逐个重做并确认补丁不再引用 tt.ptr<tensor<>> 相关定义。"
+    "detail": "TritonTypes.td、Ops.cpp、Traits.cpp、Combine.cpp、ir.cc、core.py、semantic.py、interpreter.py 的 patch 上下文因本特性变动，需要重新应用并确认语义不变。"
    },
    {
-    "title": "调整 make_ttir 编排",
+    "title": "清理昇腾 pass 中对 make_tensor_ptr / advance / tt.ptr<tensor<>> 的处理",
+    "kind": "code",
+    "module": "ttir",
     "files": [
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLinalg",
+     "third_party/ascend/lib/TritonToGraph"
     ],
-    "detail": "移除已删除的 rewrite_tensor_descriptor_to_pointer pass 注册（及 add_rewrite_tensor_pointer 绑定），确认昇腾自身 ttir pass 不再假定存在 make_tensor_ptr/advance op。"
+    "detail": "这些 C++ pass 包含 Triton Dialect.h，若匹配 make_tensor_ptr / advance op 或 ptr<tensor> 类型，需删除相应分支，避免编译失败。"
    },
    {
-    "title": "清理 C++ 侧 block ptr 依赖",
+    "title": "检查 make_ttir 编译流程与前端 block pointer 行为",
+    "kind": "code",
+    "module": "pipeline",
     "files": [
-     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
-     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
-     "third_party/ascend/ascend_ir.cc",
-     "third_party/ascend/include/Dialect"
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/ascend_interpreter.py"
     ],
-    "detail": "核对 getPaddingAttr、cacheModifier、evictionPolicy 等处理路径是否依赖 tensor-pointer 类型或旧 op，改为处理前端生成的 tensor-of-pointers 形式。"
+    "detail": "确认 rewrite_tensor_descriptor_to_pointer pass 的注册与调用不受 pass 删除影响；纯前端 block pointer 现在生成 tensor of pointers，interpreter 和 reuse（operations.py 中 cache_modifier / padding_option 相关逻辑）需要与新语义对齐。"
    },
    {
-    "title": "同步 Python 侧行为",
+    "title": "跑 block pointer / descriptor 相关测试验证",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/backend/ascend_interpreter.py",
-     "third_party/ascend/backend/reuse/operations.py",
-     "third_party/ascend/backend/op_dtype_config.py",
-     "third_party/ascend/language"
+     "third_party/ascend/unittest"
     ],
-    "detail": "解释器与复用逻辑中 block ptr 相关的 tile_shape/dtype 处理改为与新前端实现一致，并验证 tl.make_block_ptr 弃用警告不影响昇腾教程/用例。"
+    "detail": "用 tl.make_block_ptr 和 make_tensor_descriptor 的用例验证编译与运行结果正确，确认弃用警告不影响现有测试。"
    }
   ],
   "tests": [
-   "python/test/language/test_block_pointer.py（或对应昇腾适配版）",
-   "third_party/ascend/unittest 的 Conversion/ 与 pytest_ut/ 中 block ptr、TritonToLinalg 相关用例",
-   "tutorials 02-fused-softmax / 05-layer-norm 等使用 block ptr 的教程端到端跑通",
-   "编译器 pass 编排单测确认 rewrite-tensor-pointer 已移除后无断链"
+   "含 make_block_ptr 的 vector-add / matmul / attention 教程用例",
+   "third_party/ascend/unittest 的 Conversion、reuse_ut、pytest_ut 相关用例",
+   "interpreter 模式下的 block pointer 用例"
   ],
   "risks": [
-   "昇腾 patch 与 #9668 的大面积删除冲突，rebase 工作量和出错面较大",
-   "前端重写后的 block ptr 生成 tensor-of-pointers IR，昇腾 TritonToLinalg/HFusion 路径对其优化（如 padding、cache modifier）效果可能退化",
-   "解释器/复用逻辑若未同步，昇腾上 block ptr 程序结果可能与上游不一致"
+   "昇腾 AxisInfo / BlockAuto 基于上游 AxisInfo，纯前端实现用 expand_dims 是为了让 axis analysis 能处理，昇腾相关分析需验证能得出正确的可模拟结论",
+   "前端改生成 tensor of pointers 后，昇腾下优化的 load/store 模式可能变化，性能需回归",
+   "patch 上下文冲突多（8 个被 patch 文件同时被改），rebase 工作量大"
   ]
  },
  "range": {
@@ -196,9 +201,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "29e4116e072f",
-  "analyzed_at": "2026-12-08T13:16:11Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

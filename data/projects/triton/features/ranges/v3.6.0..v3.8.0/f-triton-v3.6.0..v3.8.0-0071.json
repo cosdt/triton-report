@@ -3,31 +3,34 @@
  "project": "triton",
  "name": "Autotuner 改进",
  "definition": "改进 Autotuner：配置裁剪到单一配置时跳过基准测试、None 参数钩子修复、新增 AutotuneListener 回调。仅含 autotune 逻辑；不包含缓存与异步编译。",
- "what": "对 Autotuner 做三项改进：新增 AutotuneListener 决策回调、修复 None 参数下 restore/reset 钩子报错、裁剪到单一配置时跳过基准测试。",
+ "what": "改进 Autotuner：新增 AutotuneListener 回调钩子、修复 None 参数在 restore/reset 钩子中的报错、配置裁剪到单一配置时跳过基准测试。",
  "steps": [
-  "在 knobs.autotuning 中新增 AutotuneListener 回调协议与配置项，并在 autotuner.py 的 fresh benchmark 和磁盘缓存命中后触发（#10125）",
-  "修复 _pre_hook/_post_hook 在参数为 None 时 AttributeError 的问题，跳过 None 的 zero_()/clone()（#10295）",
-  "prune_configs_by 裁剪到单一配置时直接写入缓存、跳过 benchmark，并补回归测试（#10413）"
+  "在 knobs.autotuning 中新增 AutotuneListener 回调协议，并在 autotuner.py 的基准测试和磁盘缓存命中路径上触发它（#10125）",
+  "修复 _pre_hook/_post_hook 对 None 参数执行 zero_()/clone() 报 AttributeError 的问题，跳过 None 条目并只恢复实际保存的拷贝（#10295）",
+  "当 prune_configs_by 把配置集裁剪到只剩一个配置时直接选用该配置、不再做基准测试（#10413）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "三步都改了 python/triton/runtime/autotuner.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；昇腾自己的 runtime/autotuner.py 沿用 pre_hook/restore_value 等模式，None 跳过和单配置跳过 benchmark 的行为修复昇腾合入后可直接受益。",
+ "verdict_reason": "python/triton/runtime/autotuner.py 被 triton-ascend-3.6.0.patch 直接修改，这三个 PR 都改了这个文件，patch 必须在新版本上重新应用；另外昇腾自己的 backend/runtime/autotuner.py 复刻了上游的 pre_hook/post_hook 逻辑（restore_value、zero_），None 参数的同类缺陷很可能也存在，需要同步修复。",
  "impact": {
   "level": "medium",
-  "rationale": "改动集中在被 Ascend patch 直接修改的 runtime/autotuner.py（_pre_hook/_post_hook 重写、pruned_configs 单配置路径、listener 调用点），rebase 3.6.0 patch 时这些 hunk 大概率冲突；新符号（AutotuneListener、used_cached_result、restore_copies）昇腾没有调用点，无需补实现。",
-  "reason": "patch",
+  "rationale": "autotuner.py 是 Ascend patch 直接修改的文件，#10125/#10295/#10413 都改了它，rebase patch 是硬性工作；昇腾 runtime/autotuner.py 里有自己的 restore_value/zero_ 钩子实现，应同步 #10295 的 None 跳过修复，#10413 的单配置跳过也可按需同步到昇腾的 ubtuner/autotuner 路径。",
+  "reasons": [
+   "autotune"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/backend/runtime/autotuner.py"
   ],
   "upstream_interfaces": [
-   "python/triton/runtime/autotuner.py 的 _pre_hook/_post_hook 与 run 髄道路径（被 patch 修改）"
+   "python/triton/runtime/autotuner.py（被 patch 修改的 Autotuner 钩子逻辑）",
+   "knobs.autotuning.listener（新增 AutotuneListener 钩子）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 当前基于上游 3.6.0，合入这批改动需同步更新 triton-ascend-3.6.0.patch 中 autotuner.py 的 hunk。",
+  "context_note": "昇腾基于 3.6.0 基线，三个 PR 都落在基线之后的 autotuner.py 上，与 Ascend patch 的同一区域重叠。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/autotuner.py",
@@ -38,10 +41,44 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
-  "steps": [],
-  "tests": [],
-  "risks": []
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ascend 对 autotuner.py 的 patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "解决 triton-ascend patch 与 #10125/#10295/#10413 在 python/triton/runtime/autotuner.py 上的冲突，patch 逻辑本身不改。"
+   },
+   {
+    "title": "同步 None 参数跳过与单配置跳过到昇腾 autotuner",
+    "kind": "code",
+    "module": "autotune",
+    "files": [
+     "third_party/ascend/backend/runtime/autotuner.py"
+    ],
+    "detail": "检查昇腾 backend/runtime/autotuner.py 中的 pre_hook/post_hook 实现，对 None 参数跳过 zero_()/clone() 并只恢复保存过的拷贝（对应 #10295）；评估是否同步 #10413 的单配置直接选用逻辑。"
+   },
+   {
+    "title": "验证 autotune 行为与回归测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/autotune_ut"
+    ],
+    "detail": "补/跑 test_restore_with_none 与 test_pruned_single_config_skips_benchmark 的昇腾版本，确认 patch 后 autotune 正常。"
+   }
+  ],
+  "tests": [
+   "autotune_ut 下的回归测试（含 None 参数 restore 场景）",
+   "test_pruned_single_config_skips_benchmark 对应的昇腾用例"
+  ],
+  "risks": [
+   "patch 冲突解决不当可能丢掉昇腾在 autotuner.py 上的自定义逻辑",
+   "昇腾 ubtuner 路径若不同步单配置跳过，行为与上游 autotune 不一致"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -94,9 +131,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "9647d63039a9",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T05:59:04Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

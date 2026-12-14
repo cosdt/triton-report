@@ -3,27 +3,30 @@
  "project": "triton",
  "name": "tl.expect_zero 原语",
  "definition": "新增 tl.expect_zero 原语标注预期下溢为零的值：常规编译为 no-op、debug 构建断言为零、FpSan 下替换为 where(mask,0,x)，并暴露给 Gluon。仅包含该原语；不包含 FpSan 其他改动。",
- "what": "新增 tl.expect_zero 原语，标注预期下溢为零的值：常规编译为 no-op、debug 构建断言为零、FPSAN 下替换为 where(mask,0,x)，并暴露给 Gluon。",
+ "what": "新增 tl.expect_zero 原语，标注预期下溢为零的值：常规编译为 no-op、debug 构建断言为零、FpSan 下替换为 where(mask,0,x)，并暴露给 Gluon。",
  "steps": [
-  "单个 PR #10330 完成：在 triton/language/core.py 新增 expect_zero builtin（按 instrumentation_mode 选择保留/断言/替换），在 language/__init__.py 与 gluon/language 导出，并补充 test_fpsan / test_debug / test_compile_only 测试。"
+  "新增 tl.expect_zero(x, mask, _semantic=None) builtin（core.py），按 instrumentation_mode 选择保留/断言/替换，并在 language/__init__.py 与 gluon/language 导出，补上 test_fpsan/test_compile_only/test_debug 测试（#10330）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动直接修改了被 Ascend patch（triton-ascend-3.6.0.patch）修改的 python/triton/language/core.py 和 language/__init__.py，需要 rebase patch；新原语本身是纯 Python 侧的 no-op/语义层逻辑，昇腾合入后无需实现新 op。",
+ "verdict_reason": "改动落在 python/triton/language/core.py 和 __init__.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，rebase 时 patch 上下文要对齐；功能本身是纯 Python builtin，昇腾侧默认 no-op，昇腾代码没有 expect_zero 的调用点，不用改自己的实现。",
  "impact": {
   "level": "medium",
-  "rationale": "expect_zero 在常规编译下是恒等返回，不涉及 IR/op 变化，昇腾运行时不需要补实现；但 core.py 与 __init__.py 是 Ascend patch 直接修改的文件，升级时必须 rebase patch 并解决冲突。",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language"
+  "rationale": "新增 op 只改了上游被 Ascend patch 修改的 core.py/__init__.py，需要重新应用 patch；不接入 FpSan 的昇腾路径上该原语是 no-op，无需补实现。",
+  "reasons": [
+   "patch"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 对应上游 3.6.0，升级到含 #10330 的版本时 patch 需要同步更新。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "tl.expect_zero（新增，昇腾无调用点）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend 基线为 3.6.0，需先把 patch 集升级到 3.8.0 再核对这两处上下文。",
   "patch_hits": [
    {
     "path": "python/triton/language/__init__.py",
@@ -43,27 +46,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到含 expect_zero 的上游版本",
+    "title": "在新版本上重新应用涉及 core.py/__init__.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "triton-ascend patch 修改了 python/triton/language/core.py 和 __init__.py，上游在同文件新增 expect_zero 定义与导出，rebase 时解决上下文冲突，保留昇腾自己的导出和修改。"
+    "detail": "把对 python/triton/language/core.py 和 __init__.py 的 Ascend patch 在 3.8.0 基线上 rebase，确认 expect_zero 新增处不与 patch 冲突；patch 逻辑不变。"
    },
    {
-    "title": "验证 expect_zero 在昇腾后端为 no-op",
+    "title": "验证 tl.expect_zero 在昇腾后端为 no-op 且现有 language 测试通过",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/unittest"
     ],
-    "detail": "确认常规编译路径下 expect_zero(x, mask) 恒等返回 x、不引入新 IR，昇腾 kernel 不受影响；昇腾不接入 FPSAN，相关分支不会触发。"
+    "detail": "跑上游 test_compile_only 相关用例和昇腾 language 单测，确认新增 builtin 在昇腾编译路径下正常（默认 instrumentation_mode 下为 no-op）。"
    }
   ],
   "tests": [
-   "跑 tutorials/ 下的示例确认编译正常",
-   "python/triton 的 test_compile_only.py 中 expect_zero 相关用例",
-   "pytest_ut/ 冒烟测试"
+   "上游 python/test/unit/language 的 compile-only 用例",
+   "third_party/ascend/unittest 下的 language/tla 相关单测"
   ],
   "risks": [
-   "patch 冲突处理不当可能丢失昇腾在 core.py/__init__.py 中的自定义导出"
+   "core.py 被 patch 修改，新增 expect_zero 附近若上下文重合需手工合并"
   ]
  },
  "range": {
@@ -106,9 +112,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "21a6d8bd0645",
-  "analyzed_at": "2026-12-08T13:19:51Z",
+  "analyzed_at": "2026-12-14T05:50:55Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

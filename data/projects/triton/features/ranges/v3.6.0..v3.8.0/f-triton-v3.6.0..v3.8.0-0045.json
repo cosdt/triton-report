@@ -3,20 +3,31 @@
  "project": "triton",
  "name": "Cluster Launch Control（CLC）",
  "definition": "在 Gluon/Blackwell 上实现 CLC persistent kernel 动态工作窃取：新增 Gluon API 与 ttng op、multicast 标志自动推断、相关校验与示例。包含 CLC 及配套示例；不包含通用 multi-CTA 机制。",
- "what": "在 Gluon/Blackwell 上实现 CLC persistent kernel 动态工作窃取：新增 Gluon API 与 ttng op、lowering 到 PTX clusterlaunchcontrol，并自动推断 multicast 标志。",
+ "what": "在 Gluon/Blackwell（SM100+）上实现 Cluster Launch Control 的 persistent kernel 动态工作窃取：新增 ttng CLC op、Gluon API 与 PTX lowering，并自动推断 multicast 标志。",
  "steps": [
-  "新增 TTNG CLC op（TryCancel/LoadResult 等）、Gluon blackwell clc API 与 Blackwell lowering（#9361）",
-  "加 2-CTA matmul 示例，加强 CLC result buffer 校验（#9546）",
-  "回退 #9546 的 layout 校验与 ClusterArriveRelaxed 改动（#9569）",
-  "删除显式 multicast 属性，改为按 numCTAs 自动推断（#10051）"
+  "#9361 新增 TTNG CLC op（CLCTryCancel/CLCLoadResult 等）、Gluon blackwell clc API 与绑定，以及到 PTX 的 lowering 和教程。",
+  "#9546 补充 2-CTA matmul 示例，加强 CLC result buffer 校验（int64、长度 2*numCTAs），lowering 细节调整。",
+  "#9569 回退 #9546 的 result layout 校验改动，简化校验并改回 ClusterArriveOp，同步更新示例和测试。",
+  "#10051 从 CLCTryCancelOp 删除 multicast 属性，改为按 numCTAs>1 自动推断（API 破坏性变更）。"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/src/ir.cc（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "改动几乎全部落在昇腾不用的 Gluon/TritonNvidiaGPU 路径，但 #9361 在 python/src/ir.cc 中添加了 get_int128_ty 等绑定，而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，按规则命中 patch 文件需在新版本上重新应用 patch；昇腾代码本身无需改动。",
  "impact": {
+  "level": "medium",
+  "rationale": "#9361 在 python/src/ir.cc 新增 CLC 相关 builder 绑定（如 get_int128_ty），该文件被 Ascend patch 直接修改，rebase 时可能冲突；CLC op 与 lowering 本身在昇腾不用的 Gluon/NvidiaGPU 代码里。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，ir.cc 的 patch 需在 3.8.0 上重新应用。",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -24,32 +35,36 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "改动集中在 TritonNvidiaGPU dialect、NVIDIA 后端 BarrierOpToLLVM lowering、Gluon API 与示例；昇腾不接入 Gluon，也不运行 TritonGPU/NVGPU lowering，昇腾代码里没有出现任何相关符号（CLCTryCancelOp 等）；ir.cc 虽被 patch 修改，但本次只新增 CLC/GLuon 绑定，昇腾无调用点。 改动了被 Ascend patch 直接修改的上游文件：python/src/ir.cc（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "python/src/ir.cc"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在新上游版本上重新应用 ir.cc 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch"
+     "third_party/ascend/patch/triton-ascend-*.patch"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "python/src/ir.cc 新增了 CLC 相关绑定，需确认 triton-ascend patch 中对 ir.cc 的修改能干净地重新应用，解决上下文冲突。"
+   },
+   {
+    "title": "验证绑定与测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/ascend_ir.cc"
+    ],
+    "detail": "重新应用 patch 后编译 triton._C.libtriton，跑昇腾单测确认 Python 绑定（ir / passes）工作正常。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "编译 triton._C.libtriton 并运行 third_party/ascend/unittest 下的基础 lit/pytest 测试"
+  ],
+  "risks": [
+   "ir.cc patch 冲突解决不当可能导致绑定缺失或编译失败"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -119,9 +134,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "9e69841c205b",
-  "analyzed_at": "2026-12-09T18:12:20Z",
+  "analyzed_at": "2026-12-14T05:57:43Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

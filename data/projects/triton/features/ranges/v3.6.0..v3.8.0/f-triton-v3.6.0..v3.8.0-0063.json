@@ -3,31 +3,39 @@
  "project": "triton",
  "name": "tensordesc 类型重构",
  "definition": "重构 tt.tensordesc 类型：去掉内部 tensor 包装，直接由 shape/elementType/sharedLayout 组成，模式从 descriptor 类型推断，参数分解生成有意义名字并补充 verifier。包含类型重构及后端适配；不包含 TMA op 语义改动。",
- "what": "重构 tt.tensordesc 类型：去掉内部 tensor 包装，直接由 shape/elementType/sharedLayout 组成，参数分解生成有意义名字并补 verifier。",
+ "what": "重构 tt.tensordesc 类型，去掉内部 tensor 包装，直接由 shape/elementType/sharedLayout 组成，并为分解出的参数生成有意义的名字、补上 verifier。",
  "steps": [
-  "#9587：tensor descriptor 参数分解时生成有意义参数名（FuncArgRenamer，RewriteTensorDescriptorToPointer pass）。",
-  "#9851：TensorDescType 去掉内部 tensor 类型，改为 shape/elementType/sharedLayout 直接组成，各处 getBlockType() 改为 getShape()/getElementType()/getSharedLayout()，并更新 ir.cc 绑定与测试。",
-  "#9984：为 TensorDescType 添加 verifier，禁止包裹 RankedTensorType，解析改用 getChecked。"
+  "#9587：descriptor 参数分解时给新参数起有意义的名字（shape.i、stride.i 等后缀），新增 FuncArgRenamer 并接入 RewriteTensorDescriptorToPointer pass",
+  "#9851：去掉 tensordesc 类型里的内部 tensor 包装，类型语法改为 !tt.tensordesc<128x64xf16,#shared>，各处 getBlockType() 换成 getShape()/getElementType()/getSharedLayout()，同步 ir.cc 绑定与各后端 lowering",
+  "#9984：清除残留的嵌套 tensor 标注，为 TensorDescType 添加 verifier（禁止包裹 RankedTensorType），解析路径改用 getChecked"
  ],
  "one_thing": "是",
  "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "TensorDescType 定义（TritonTypes.td，被 Ascend patch 修改）与 Ops.cpp、python/src/ir.cc 都在本特性中被改；昇腾 TritonToLinalg/DescriptorConverter.cpp 等使用 getBlockType/getSignlessBlockType/TensorDescType，需改为 getShape/getElementType/getSharedLayout 并 rebase patch。",
+ "verdict_reason": "TensorDescType 的定义和访问接口变了（去掉 getBlockType()，改 getShape/getElementType/getSharedLayout，且 verifier 禁止包裹 tensor），而昇腾 lib/TritonToLinalg/DescriptorConverter.cpp 等文件直接使用 getBlockType/TensorDescType/getSignlessBlockType；并且改动的 TritonTypes.td、Ops.cpp、ir.cc 都是 Ascend patch 直接修改的文件，RewriteTensorDescriptorToPointer 又是昇腾 make_ttir 运行的 pass。",
  "impact": {
   "level": "medium",
-  "rationale": "TensorDescType 的 IR 定义和访问接口变了，昇腾有调用点（DescriptorConverter 等），且 TritonTypes.td/Ops.cpp/ir.cc 被 patch 直接修改。",
-  "reason": "op",
+  "rationale": "昇腾 C++（TritonToLinalg 的 DescriptorConverter 等）对 tensordesc 类型的访问方式要跟着新接口改，TritonTypes.td/Ops.cpp/ir.cc 的 patch 要 rebase",
+  "reasons": [
+   "ttir"
+  ],
   "affected_components": [
+   "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+   "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+   "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+   "third_party/ascend/ascend_ir.cc",
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "TensorDescType",
-   "getBlockType/getSignlessBlockType"
+   "TensorDescType::getBlockType()",
+   "TensorDescType::getShape()/getElementType()/getSharedLayout()",
+   "FunctionTypeConversion.h 的 FuncArgRenamer",
+   "RewriteTensorDescriptorToPointer pass"
   ],
-  "patch_conflict_risk": "medium",
-  "context_note": "",
+  "patch_conflict_risk": "high",
+  "context_note": "triton-ascend 基于 3.6.0，TritonTypes.td、Ops.cpp、ir.cc 的 Ascend patch 都要在这批改动之后重新应用",
   "patch_hits": [
    {
     "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
@@ -53,29 +61,46 @@
   "effort": "M",
   "steps": [
    {
-    "title": "更新昇腾 TensorDescType 使用点",
+    "title": "在新版本上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "lib/TritonToLinalg/DescriptorConverter.cpp",
-     "lib/TritonToLinalg/TritonToLinalgPass.cpp"
-    ],
-    "detail": "把 getBlockType()/嵌套 tensor 用法改为 getShape()/getElementType()/getSharedLayout()，更新 tensordesc 的 parse/print 与 type converter。"
-   },
-   {
-    "title": "rebase Ascend patch",
-    "files": [
+     "include/triton/Dialect/Triton/IR/TritonTypes.td",
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "python/src/ir.cc",
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "TritonTypes.td、Ops.cpp、ir.cc 均被本特性改动，重放 patch 解决冲突并重新生成绑定。"
+    "detail": "triton-ascend-3.6.0.patch 里对这三个文件的 hunk 在 tensordesc 类型重构后上下文对不上，需要 rebase，逻辑不改。"
+   },
+   {
+    "title": "更新昇腾对 tensordesc 类型的访问代码",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+     "third_party/ascend/lib/TritonToLinalg/CanonicalizeDebugLocationsPass.cpp"
+    ],
+    "detail": "把对 TensorDescType 的 getBlockType()/getSignlessBlockType() 等用法改为 getShape()/getElementType()/getSharedLayout()，并确认构造 tensordesc 类型时不再用 tensor 包装（verifier 会拒绝）。"
+   },
+   {
+    "title": "验证 descriptor 相关 pass 与测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/Conversion/",
+     "third_party/ascend/unittest/pytest_ut/"
+    ],
+    "detail": "跑 descriptor / make_tensor_descriptor 相关的 lit 与 pytest 用例，确认 RewriteTensorDescriptorToPointer 在昇腾 make_ttir 中正常，分解参数命名正确。"
    }
   ],
   "tests": [
-   "unittest/Conversion 与 lit 测试中 tensordesc 相关用例",
-   "tutorial 06/09 等使用 tensor descriptor 的端到端用例"
+   "test/Triton/rewrite-tensor-descriptor-to-pointer.mlir",
+   "third_party/ascend/unittest/Conversion 下 descriptor 相关 lit 测试",
+   "pytest_ut 中 make_tensor_descriptor 相关用例"
   ],
-  "risks": [
-   "tensordesc 语法变化导致昇腾 .mlir 测试与 AscendNPU-IR 解析不匹配",
-   "patch 冲突合并时破坏昇腾自定义类型逻辑"
-  ]
+  "risks": []
  },
  "range": {
   "from": "v3.6.0",
@@ -138,9 +163,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "62cbcf236b0c",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T05:58:44Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

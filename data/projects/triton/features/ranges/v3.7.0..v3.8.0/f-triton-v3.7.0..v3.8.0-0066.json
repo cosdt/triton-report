@@ -3,36 +3,40 @@
  "project": "triton",
  "name": "triton_to_gluon_translator 工具建设",
  "definition": "重构并持续完善 Triton 到 Gluon 的自动翻译工具：新包结构（kernel 切片、稳定拓扑排序）、补齐更多 tl API 翻译、Hopper 与 AMD 目标支持、别名导入与虚拟环境处理等修复。包含该工具的全部迭代；不包含 Gluon 语言本身的其他改动。",
- "what": "把 Triton 到 Gluon 的自动翻译工具 triton_to_gluon_translator 重建为新包结构并持续补全（kernel 切片、更多 tl API、Hopper/AMD 目标、import 别名处理）。",
+ "what": "重构并持续完善 Triton 到 Gluon 的自动翻译工具 triton_to_gluon_translator（切片、拓扑排序、AMD/Hopper 目标、别名导入等），并顺带对前端 semantic/core 和 code_generator 做了少量通用修复。",
  "steps": [
-  "重建翻译器：删除旧 triton_to_gluon_translater，新增 slice_kernel、stable_toposort、translator 及 translator_helpers（#9570）",
-  "清理 helpers 的 builtin 使用，改用 gluon.constexpr_function，并顺带改了 semantic.py 的 store/atomic 指针广播和 core.py 的 _unwrap_if_constexpr（#9751）",
-  "补 import 绑定处理、tl.reduce/max/min 翻译与 hopper 的 fence_async_shared（#9878）",
-  "新增 AMD（gfx1250/CDNA3/4）后端支持，引入 TranslatorTarget 并给 API 加 target 参数（#9717）",
-  "mask 转 tensor、修复 tl_obj_* 辅助函数、参数注解重写钩子，又改了 semantic.py（#10069）",
-  "增加 Hopper（sm90）支持并按目标拆分 helpers；同时改了 code_generator.py 的参数规范化以对 tuple 递归应用 constexpr（#10089）",
-  "修 stdlib/site-packages 检测以支持虚拟环境（#10582），修别名导入解析（#10652）"
+  "重构翻译器包：删除旧 triton_to_gluon_translater，新增 slice_kernel、stable_toposort、scoped_dict 等模块并重写 Translator 与 RewriteFn（#9570）",
+  "清理 translator_helpers 的 builtin 用法改用 gluon.constexpr_function，顺带在 semantic.py 新增 _broadcast_ptr_val_mask 统一 store/atomic 的指针/值/mask 广播校验、core.py 增加 _unwrap_if_constexpr（#9751）",
+  "上游一批修复：slice_kernel 的 import 绑定处理、tl.reduce/max/min 翻译、hopper fence_async_shared（#9878）",
+  "增加 AMD 后端支持：amd_helpers、TranslatorTarget 枚举、translate_kernels/translate_paths 传递 target 参数，并修复 ir.cc getTensorDescMetadata 崩溃（#9717）",
+  "继续修复：semantic.py 把 mask 转为 tensor 并校验 bool 类型，nvidia_helpers 增加 tensor descriptor gather/scatter，slice_kernel 增加 RewriteSpec 与参数注解重写钩子（#10069）",
+  "增加 Hopper 支持：hopper_helpers、按目标拆分 helpers，code_generator.py 参数规范化对 tuple 参数递归应用 constexpr，slice_kernel 过滤 stdlib/site-packages 来源（#10089）",
+  "工具修复两则：修复 venv 下 base site-packages 的 stdlib 检测（#10582）、修复别名导入解析 resolve_name_ref 与 GlobalValue.wrap 接口（#10652）"
  ],
- "one_thing": "是",
- "category": "new",
+ "one_thing": "是：主体是 triton_to_gluon_translator 工具的迭代；#9751/#10069 对 semantic.py/core.py 的小改动是为该工具服务的顺带修复，仍在同一件事范围内。",
+ "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "主体是昇腾不接入的 Gluon 翻译工具，但 #9751、#10089、#10069 顺带改了 python/triton/language/semantic.py、core.py 和 python/triton/compiler/code_generator.py，这三个文件都被 triton-ascend-3.6.0.patch 直接修改，合入时必须 rebase patch。",
+ "verdict_reason": "工具主体（translator 包、Gluon helpers、AMD/Hopper 目标）昇腾不用；但 #9751/#10069 在 python/triton/language/semantic.py 新增 _broadcast_ptr_val_mask（mask 转 tensor 并校验 bool 类型、校验指针形状）、#9751 在 core.py 加 _unwrap_if_constexpr、#10089 在 code_generator.py 改参数规范化（tuple 参数递归 constexpr），这三个文件都被 triton-ascend-3.6.0.patch 直接修改，昇腾的 TLACodeGenerator 和 cann/tla 扩展直接 import 这些模块，必须 rebase patch 并验证 store/atomic 语义变化。",
  "impact": {
   "level": "medium",
-  "rationale": "翻译工具本身与昇腾无关；但同一批 PR 改了 Ascend patch 直接修改的三个上游文件，rebase patch 是必须的适配工作。",
-  "reason": "patch",
+  "rationale": "semantic.py 的 store/atomic 指针/值/mask 广播与校验规则变了，code_generator.py 的 tuple 参数 constexpr 递归规范化变了，昇腾 patch 直接改这两个文件和 core.py，rebase 时上下文冲突；昇腾 tla code_generator 继承上游 CodeGenerator，行为变化会传递到昇腾编译。",
+  "reasons": [
+   "language"
+  ],
   "affected_components": [
-   "third_party/ascend/patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "python/triton/language/semantic.py",
-   "python/triton/language/core.py",
-   "python/triton/compiler/code_generator.py"
+   "python/triton/language/semantic.py（_broadcast_ptr_val_mask，store/atomic 语义）",
+   "python/triton/language/core.py（_unwrap_if_constexpr）",
+   "python/triton/compiler/code_generator.py（参数规范化，TLACodeGenerator 的基类）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "semantic.py 的 _broadcast_ptr_val_mask 与 code_generator.py 的参数 constexpr 递归规范化是昇腾共用的前端语义变化，rebase 后需做行为验证。",
+  "context_note": "昇腾基线对应上游 3.6.0，这些改动在 3.7~3.8 区间，升级时 patch 需整体 rebase。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -55,37 +59,45 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含本批改动的前端文件",
+    "title": "rebase triton-ascend-3.6.0.patch 中 semantic.py / core.py / code_generator.py 的改动",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "python/triton/language/semantic.py",
-     "python/triton/language/core.py",
-     "python/triton/compiler/code_generator.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "解决 semantic.py 的 _broadcast_ptr_val_mask、core.py 的 _unwrap_if_constexpr 与 code_generator.py tuple 参数 constexpr 递归规范化同昇腾 patch 的冲突，保持昇腾 cann/tla 语言扩展行为不变。"
+    "detail": "把昇腾对这三个文件的 patch 在含 _broadcast_ptr_val_mask、_unwrap_if_constexpr、tuple constexpr 递归规范化的新版本上重新应用，解决上下文冲突，patch 逻辑不改。"
    },
    {
-    "title": "验证昇腾前端语义不受影响",
+    "title": "核对昇腾 tla/cann 扩展对 store/atomic 语义与新参数规范化的适配",
+    "kind": "code",
+    "module": "language",
     "files": [
-     "third_party/ascend/language/cann",
-     "third_party/ascend/language/tla",
+     "third_party/ascend/language/tla/code_generator.py",
+     "third_party/ascend/language/cann/extension/semantic.py",
      "third_party/ascend/backend/op_dtype_config.py"
     ],
-    "detail": "确认 store/atomic 的指针/mask 广播校验和参数 constexpr 规范化在昇腾 kernel 上行为正确，op_dtype_config 的 atomic_add 等配置不受影响。"
+    "detail": "TLACodeGenerator 继承上游 CodeGenerator，确认 tuple 参数递归 constexpr 不会破坏 tla 的参数处理；cann 扩展的 store/atomic 路径若绕过或复用 _broadcast_ptr_val_mask，需同步 mask 转 tensor 与 bool 校验的行为。"
+   },
+   {
+    "title": "验证 store/atomic 与参数规范化的行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑昇腾语言层与 store/atomic 相关测试，确认 mask 广播校验、tuple constexpr 参数的行为与上游一致。"
    }
   ],
   "tests": [
-   "python/test/unit/language 的语义测试（昇腾可跑部分）",
-   "third_party/ascend/tutorials 全部教程",
-   "third_party/ascend/unittest/pytest_ut 中涉及 store/atomic 与 constexpr 参数的用例",
-   "language/cann、tla 的单测（tla_ut）"
+   "third_party/ascend/unittest/pytest_ut 与 tla_ut 中涉及 tl.store/tl.atomic_* 与 constexpr tuple 参数的用例",
+   "对照上游 python/test/unit/language 的 test_frontend.py 中 store/atomic mask 相关用例在昇腾上跑"
   ],
   "risks": [
-   "semantic.py 的指针形状校验更严格，昇腾扩展里构造 pointer/mask 的路径可能触发新的报错",
-   "patch 冲突解决不当会悄悄丢掉昇腾 patch 的语义"
+   "semantic.py 的 mask 必须 bool 的校验可能让昇腾现有 kernel（用 int mask）报错",
+   "TLACodeGenerator 若覆盖了参数规范化相关方法，基类行为变化可能与 tla 语义不一致"
   ]
  },
  "range": {
@@ -189,9 +201,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "da524da31176",
-  "analyzed_at": "2026-12-08T13:18:18Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

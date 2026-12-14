@@ -3,33 +3,24 @@
  "project": "triton",
  "name": "ConSan 缓冲区别名检查",
  "definition": "ConSan sanitizer 的持续工作：引入 BufferRegionAnalysis 并构建 AliasingMatrix 支持缓冲区别名检查，优化编译时间，修复死锁误报，改进 TMEM 分配识别，并在启用时关闭溢出检查。不包含其他 sanitizer。",
- "what": "为 ConSan sanitizer 增加缓冲区别名检查能力，并修复死锁误报、优化编译时间。",
+ "what": "为上游 ConSan 并发 sanitizer 增加缓冲区别名检查（BufferRegionAnalysis + AliasingMatrix），并改进 tmem 分配识别、死锁误报和编译时间，启用时关闭溢出检查。",
  "steps": [
-  "改进 tmem 分配识别（#8787）",
-  "引入 BufferRegionAnalysis 分析 shmem/tmem 缓冲区域，重构 FunctionBuilder（#8837）",
-  "ConSan 启用时在 NVIDIA 后端关闭溢出检查（#8940）",
-  "基于 BufferRegion 构建 AliasingMatrix，新增带 length/pred 的可见性检查（#8939）",
-  "修复死锁误报：mbarrier.expect 计为一次 arrive（#9046）",
-  "无明显别名时不生成 alias matrix，编译时间降约 15%（#9240）"
+  "改进插桩转 LLVM 时对 tensor memory 分配的识别，改用 memory space 判断覆盖所有 tmem 分配（#8787）",
+  "新增独立的 BufferRegionAnalysis（include/triton/Analysis/BufferRegion.h、lib/Analysis/BufferRegion.cpp），并重构 FunctionBuilder 接口（#8837）",
+  "基于 BufferRegion 构建 AliasingMatrix，替换 BufferDescriptors/MemDescToI32 等 instrument op 并扩展 NVIDIA op 接口，支持缓冲区别名检查（#8939）",
+  "ConSan 启用时在 NVIDIA 后端关闭溢出检查，避免干扰 WS 等 pass（#8940）",
+  "修复死锁误报：BarrierExpect 记为一次 arrive，tma.async_copy 的 barrier 计数改为 0（#9046）",
+  "优化编译时间：buffer 明显不别名时不生成 alias matrix，新增 hasNonTrivialAliasing 标记与缓存路径（#9240）"
  ],
  "one_thing": "是",
- "category": "new",
+ "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "patch_hits": [
-   {
-    "path": "bin/RegisterTritonDialects.h",
-    "patches": [
-     "triton-ascend-3.6.0.patch"
-    ]
-   }
-  ],
   "level": "medium",
-  "reason": "patch",
-  "rationale": "改动集中在 TritonInstrument dialect、ConcurrencySanitizer、TritonInstrumentToLLVM lowering 和 lib/Analysis/BufferRegion，全部是昇腾不接入的上游 ConSan sanitizer 与 NVIDIA 后端路径；昇腾不运行这些 pass，也不用 BufferRegionAnalysis；diff 中的符号（BufferRegionAnalysis、AliasingMatrix 等）均不在昇腾代码中出现，也未触及被 Ascend patch 修改的文件。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "全部改动落在 ConSan sanitizer（TritonInstrument dialect、lib/Dialect/TritonInstrument、TritonInstrumentToLLVM lowering）和 NVIDIA 后端（third_party/nvidia/backend/compiler.py）里；昇腾明确不接入上游 sanitizer，新增的 BufferRegionAnalysis 也不是昇腾 BlockAuto 使用的 AxisInfo，被 patch 的文件清单中也没有命中本特性的文件。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -37,19 +28,32 @@
    "bin/RegisterTritonDialects.h"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": ""
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
-  "effort": "S",
   "steps": [
    {
     "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch"
     ],
     "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
+  "effort": "S",
   "tests": [],
   "risks": []
  },
@@ -136,9 +140,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "d9fea53c3bf7",
-  "analyzed_at": "2026-12-09T17:41:28Z",
+  "analyzed_at": "2026-12-14T05:41:32Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

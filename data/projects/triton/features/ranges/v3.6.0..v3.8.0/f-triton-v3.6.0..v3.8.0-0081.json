@@ -3,12 +3,12 @@
  "project": "triton",
  "name": "解释器补齐与修复",
  "definition": "解释器的功能补齐与正确性修复：实现 tl.dot_scaled、修复 maximum/minimum/clamp/argmax 的 NaN 语义与 JIT 对齐、fp8 类型、bool 隐式转换与移位 dtype 修复。仅含解释器改动；不包含 JIT 路径。",
- "what": "让上游解释器的行为与 JIT 对齐并补齐缺失功能：实现 tl.dot_scaled，修复 maximum/minimum/clamp/argmax/argmin 的 NaN 语义、fp8 变体类型、bool 隐式转换、移位操作数被篡改等问题，并做类型标注与 numpy 2.4 适配等清理。",
+ "what": "补齐并修复 Triton 解释器：实现 tl.dot_scaled，修正 NaN 语义、bool 隐式转换、fp8 新类型、算术移位等与 JIT 路径不一致的问题。",
  "steps": [
-  "先做类型标注与效率清理，统一 typing、复用指针数据（#9072），并适配 numpy 2.4.0 的 __index__ 标量要求（#9172）",
-  "修复 _implicit_cvt 中 Python bool 走 int 路径的问题，补上 fp8e5b16/fp8e4b8 在 _new_to_ir 中的分派（#9565、#9643）",
-  "在解释器中实现 tl.dot_scaled，并把 deduceScaleFactor 重构为基于 shape 数组的独立函数，ir.cc 与 semantic.py 改为传 shape（#10311）",
-  "把 argmax/argmin 与 maximum/minimum/clamp 的 NaN 语义改为与 JIT 一致，含 tie_break_left=False 的路径（#10298、#10333、#10699）",
+  "先做解释器代码清理与 typing/效率整理（#9072），并适配 numpy 2.4.0 的 __index__ 标量转换（#9172）",
+  "修复解释器的类型与 dtype 问题：Python bool 在 _implicit_cvt 中走 int 路径（#9565）、_new_to_ir 缺 fp8e5b16/fp8e4b8（#9643）",
+  "在解释器中实现 tl.dot_scaled，并把 deduceScaleFactor 重构为基于 shape 的独立函数（#10311）",
+  "修复 NaN 语义与 JIT 对齐：argmax/argmin 用 nanarg 系列（#10298）、maximum/minimum/clamp 跳过 NaN（#10333）、tie_break_left=False 的 argmin/argmax（#10699）",
   "修复算术移位就地修改操作数 dtype 的问题（#10509）"
  ],
  "one_thing": "是",
@@ -16,22 +16,26 @@
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "昇腾的 ascend_interpreter.py 建在上游 interpreter.py 之上（InterpreterBuilder、ReduceOps.apply_impl 等），上游 NaN 语义与 dot_scaled 的行为变化需要昇腾同步；且 interpreter.py、semantic.py、Ops.cpp、ir.cc 都被 triton-ascend-3.6.0.patch 直接修改，#10311 还改了 Dialect.h 里 dot_scaled 相关接口，patch 必然要 rebase。",
+ "verdict_reason": "#10311 改了 Dialect.h 里 deduceScaleFactor 的签名（改为基于 shape 数组）、ir.cc 和 semantic.py 的调用方式，并给 InterpreterBuilder 新增 create_dot_scaled 等接口；昇腾的 AscendInterpreterBuilder 继承上游 InterpreterBuilder，且 interpreter.py、semantic.py、ir.cc、Ops.cpp 都被 Ascend patch 直接修改，rebase 和行为对齐（NaN 语义、bool/fp8 处理）都要求昇腾跟着改。",
  "impact": {
   "level": "medium",
-  "rationale": "四个被 patch 修改的上游文件在本特性中都有改动，升级基线后 patch 必然冲突；同时解释器行为变化（NaN、dot_scaled、移位）需要验证 ascend_interpreter.py 与上游保持一致。",
-  "reason": "patch",
+  "rationale": "interpreter.py/semantic.py/ir.cc/Ops.cpp 均被 triton-ascend-3.6.0.patch 修改，需要 rebase；deduceScaleFactor 签名变化和 InterpreterBuilder 新增 create_dot_scaled 会影响昇腾的 AscendInterpreterBuilder；解释器 NaN/fp8/bool 行为变化需与昇腾解释器路径保持一致。",
+  "reasons": [
+   "tools",
+   "language"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/ascend_interpreter.py"
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/language/cann/extension/semantic.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "InterpreterBuilder / interpreter.py（被 patch 修改）",
-   "semantic.py（被 patch 修改）",
-   "ir.cc、Ops.cpp 中的 deduceScaleFactor（被 patch 修改）"
+   "triton::deduceScaleFactor（Dialect.h/Ops.cpp，签名改为 shape 数组）",
+   "InterpreterBuilder.create_dot_scaled（新解释器 op 接口）",
+   "_implicit_cvt 的 bool 处理、ReduceOps 的 nanarg 路径"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "deduceScaleFactor 改为基于 shape 数组后，若昇腾 patch 在 Ops.cpp/ir.cc 附近有改动需按新签名 rebase；昇腾代码没有直接调用 deduceScaleFactor。",
+  "context_note": "昇腾基线是上游 3.6.0，这批解释器改动落在 3.6.0 之后，patch 中的 interpreter.py/semantic.py/ir.cc/Ops.cpp 段落需要按新上下文重新应用。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -63,29 +67,52 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到新基线",
+    "title": "在 rebase 时重新应用 Ascend patch 中 interpreter.py / semantic.py / ir.cc / Ops.cpp 的改动",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "interpreter.py、semantic.py、Ops.cpp、ir.cc 均有上游改动，需解决冲突并确认 deduceScaleFactor 重构后 patch 中的对应位置仍然成立。"
+    "detail": "deduceScaleFactor 重构和解释器改动会使这四个文件的 patch hunk 上下文变化，需在新版本上重新应用并确认逻辑一致。"
    },
    {
-    "title": "对齐 ascend_interpreter.py 的语义",
+    "title": "让 AscendInterpreterBuilder 跟上上游解释器接口与语义",
+    "kind": "code",
+    "module": "tools",
     "files": [
-     "third_party/ascend/backend/ascend_interpreter.py"
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/language/cann/extension/semantic.py"
     ],
-    "detail": "昇腾解释器复用/覆盖了 apply_impl、argmin/argmax combine、min_max 等路径，需同步 NaN-skipping 语义（nanargmin/nanargmax、fmax/fmin、clamp 按 propagate_nan 分派）和算术移位不再就地修改操作数的行为；评估是否需要补 tl.dot_scaled 的解释器支持。"
+    "detail": "继承的 InterpreterBuilder 若依赖 create_dot_scaled、create_maxnumf/create_minnumf/create_clampf 的 NaN 语义或 _implicit_cvt 的 bool 处理，需在 Ascend 解释器里补齐或对齐（含 nanarg 的 argmax/argmin 路径）。"
+   },
+   {
+    "title": "对齐 deduceScaleFactor 调用方式（如昇腾语言扩展有调用）",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/language/cann/extension/semantic.py"
+    ],
+    "detail": "semantic.py 中 dot_scaled 的 scale 形状推断改为传 shape 而非 IR handle；昇腾 patch 过的 semantic 处理需同步。"
+   },
+   {
+    "title": "运行解释器相关单测验证",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/"
+    ],
+    "detail": "跑上游新增的 test_fp8_new_variants_interpreter、test_argmax_argmin_with_nan、test_propagate_nan(interpreter) 等对应测试，确认昇腾解释器行为一致。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 interpreter 标记的 test_propagate_nan、test_argmax_argmin_with_nan、test_argmax_argmin_tie_break_fast_with_nan",
-   "test_fp8_new_variants_interpreter 与 dot_scaled 的解释器测试在 NPU 解释器下的对应版本",
-   "third_party/ascend 下的 pytest_ut / device_ut 回归"
+   "python/test/unit/language/test_core.py 的 test_propagate_nan（interpreter 标记）、test_argmax_argmin_* with NaN 系列",
+   "test_fp8_new_variants_interpreter",
+   "昇腾自己的 interpreter 相关 pytest_ut"
   ],
   "risks": [
-   "patch 在 interpreter.py 与 Ops.cpp 上冲突较多，rebase 时容易把昇腾自己的解释器扩展改丢",
-   "昇腾解释器若不同步 NaN 语义，同一 kernel 在解释器与 NPU JIT 下结果会不一致"
+   "昇腾 AscendInterpreterBuilder 未覆盖新的 create_dot_scaled 时，dot_scaled 在解释器模式下行为与 JIT 不一致",
+   "patch rebase 后 deduceScaleFactor 的昇腾自定义逻辑（若有）与新签名不匹配导致编译失败",
+   "NaN 语义变化可能改变昇腾解释器模式下现有测试的期望值"
   ]
  },
  "range": {
@@ -193,9 +220,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "24cc7667ba0d",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T05:59:43Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

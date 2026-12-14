@@ -3,31 +3,34 @@
  "project": "triton",
  "name": "AMD buffer op 与指针优化",
  "definition": "围绕 ConvertToBufferOps/CanonicalizePointers 的持续工作：wave-uniform 偏移拆分到 soffset（含安全性分析与越界修复）、64 位偏移、RDNA4/gfx1250 buffer atomic 启用、OptimizeBufferOpPtr 与多个误编译修复。包含这三个 pass 的改动；不包含异步拷贝路径。",
- "what": "在 AMD 后端持续完善 ConvertToBufferOps / CanonicalizePointers：为 RDNA4/gfx1250 启用 buffer atomic，新增 OptimizeBufferOpPtr 与 soffset 拆分（含安全性分析），并修复一批偏移处理误编译。",
+ "what": "围绕 AMD 后端 ConvertToBufferOps/CanonicalizePointers 两个 pass 的持续改进：启用更多架构的 buffer atomic、支持 64 位偏移、新增 OptimizeBufferOpPtr 与 uniform 偏移拆分到 soffset（含安全性分析及多个误编译修复）。",
  "steps": [
-  "为 RDNA4 启用 buffer atomic 并移除规避 llc bug 的 hack（#8778、#8907）",
-  "修复 CanonicalizePointers 的一系列问题：uniformSum 为空崩溃、arith.select/fat pointer 处理、MakeTensorDescOp 支持（#8991、#9228、#8779）",
-  "引入 buffer op 的 contiguity 提示，并新增 OptimizeBufferOpPtr pass 把循环内地址增量前移到 base pointer（#9089、#8464）",
-  "补 TargetInfo 能力查询、i64 偏移支持、buffer_load_to_local 校验、分支间 FatPtrAttrs 合并（#9512、#9619、#9541、#9727、#9744）",
-  "修复 LLVM lowering 侧缺陷：分配分析函数用错、i64 偏移 SSA dominance、float atomic intrinsic 名、多前驱块重复转换（#9811、#9912、#10340、#10369）",
-  "把 wave-uniform 偏移拆分到 SGPR soffset，并连续收紧 AnnotateBufferOpSplitSafety 的非负性分析修复越界误编译（#10362、#10450、#10498、#10673、#10690、#10535、#10109）"
+  "启用与清理：为 RDNA4/gfx1250 启用 buffer atomic，并移除 LLVM 侧已修复的 BufferOp hack（#8778、#8907、#9744）",
+  "CanonicalizePointers 的一批修复：修 null uniformSum 崩溃、支持 MakeTensorDescOp、更鲁棒地处理 arith.select、不同 base/offset 分支的合并、多前驱块的越界断言、张量条件下的指针 select（#8991、#9228、#8779、#9541、#10369、#10535）",
+  "ConvertToBufferOps 的能力扩展：引入 contiguity 提示、支持 i64 偏移（含后续 SSA dominance 修复）、buffer_load_to_local 的架构校验、能力检查重构到 TargetInfo、新增 OptimizeBufferOpPtr pass 优化循环内地址增量（#9089、#9619、#9912、#9512、#9727、#8464）",
+  "uniform 偏移拆分到 soffset：新增 UniformityAnalysis 与 AnnotateBufferOpSplitSafety pass，随后连修三个安全性/正确性漏洞（addi 叶子误判、透明包装失效、OOB 哨兵回绕、不安全拆分收紧）（#10362、#10450、#10498、#10673、#10690）",
+  "零散修复与改进：修 LDS scratch 分配函数用错、GFX12 cache modifier、float atomic max/min intrinsic 名（#9811、#10109、#10340）"
  ],
  "one_thing": "是",
  "category": "perf",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "全部逻辑在 third_party/amd 的 TritonAMDGPUTransforms / TritonAMDGPUToLLVM，昇腾不运行；但 #10362 在 bin/RegisterTritonDialects.h 注册新 pass TritonAMDGPUAnnotateBufferOpSplitSafety，而该文件被 triton-ascend-3.6.0.patch 直接修改。",
+ "verdict_reason": "23 个 PR 的逻辑改动全部落在 third_party/amd 下，昇腾不运行这些 pass；但 #10362 在 bin/RegisterTritonDialects.h 注册新 pass，而该文件被 triton-ascend-3.6.0.patch 直接修改，patch 需要在新版本上重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一冲突点是 RegisterTritonDialects.h 被 Ascend patch 修改以注册 Ascend dialect，上游又在此文件新增 AMD pass 注册，需 rebase patch；昇腾代码里出现的 ModuleAxisInfoAnalysis、DataFlowSolver 等符号在这次改动中接口未变。",
-  "reason": "patch",
+  "rationale": "上游在 bin/RegisterTritonDialects.h 注册了 TritonAMDGPUAnnotateBufferOpSplitSafety pass，该文件是 Ascend patch 注册 Ascend dialect 的地方，上下文对不上需 rebase；昇腾自己的代码无需改动。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch"
   ],
-  "upstream_interfaces": [],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h（pass 注册列表）"
+  ],
   "patch_conflict_risk": "low",
-  "context_note": "基线为上游 3.6.0，triton-ascend-3.6.0.patch 修改了 bin/RegisterTritonDialects.h；同步到 3.8.0 时该处大概率是纯文本冲突，保留双方注册即可。",
+  "context_note": "triton-ascend main 对应上游 3.6.0，升级到 3.8.0 时 triton-ascend-3.6.0.patch 需整体 rebase。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -41,21 +44,31 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase RegisterTritonDialects.h 上的 Ascend patch",
+    "title": "在新版本上重新应用 RegisterTritonDialects 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "bin/RegisterTritonDialects.h"
     ],
-    "detail": "把 Ascend dialect 的注册保留在新版 RegisterTritonDialects.h 上，同时不丢掉上游新增的 TritonAMDGPUAnnotateBufferOpSplitSafety pass 注册；重新生成发布 patch。"
+    "detail": "上游在注册列表里新增了 AMD 的 pass 条目，把注册 Ascend dialect 的 patch 段落挪到新的上下文上重放即可，逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 启动与 Ascend dialect 注册",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新构建后跑 Ascend 的 lit 单元测试，确认 Ascend passes 仍被正确注册，triton-opt 行为不变。"
    }
   ],
   "tests": [
-   "third_party/ascend/build/setup_patch.py 应用 patch 干净通过",
-   "triton-opt 启动可注册全部 dialect（bin/TritonOpt 表单检查）",
-   "跑 third_party/ascend/unittest 的 lit 与 tutorials 01–03 冒烟"
+   "重新构建后运行 third_party/ascend/unittest 的 lit 测试",
+   "跑 tutorials 下的示例 kernel 做冒烟验证"
   ],
   "risks": [
-   "仅文本冲突风险，低；若 patch 上下文行因上游改动偏移需手工对齐"
+   "RegisterTritonDialects.h 的 patch 上下文冲突，属常规 rebase，风险低。"
   ]
  },
  "range": {
@@ -279,9 +292,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "d6671c10c5dd",
-  "analyzed_at": "2026-12-09T18:11:06Z",
+  "analyzed_at": "2026-12-14T05:57:06Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

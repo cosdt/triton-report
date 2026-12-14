@@ -5,25 +5,27 @@
  "definition": "为 Gluon 前端与 JIT 添加可变参数支持并导出 GluonJITFunction。这是独立的新语言/运行时能力；不包含其他 JIT 改动。",
  "what": "为 Gluon 前端与 JIT 添加可变参数（varargs）支持，并导出 GluonJITFunction。",
  "steps": [
-  "在 code_generator.py 中支持函数签名的 vararg 参数（tuple 包装为 tl tuple），在 gluon/__init__.py 与 _runtime.py 中导出 GluonJITFunction，并修改 jit.py 的参数名生成以支持 VAR_POSITIONAL 参数、简化 triton_to_gluon_translator（合入 #9863）。"
+  "为 Gluon 前端与 JIT 添加 varargs 支持（code_generator 处理 VAR_POSITIONAL 签名并把 tuple 包装为 tl tuple，jit.py 参数名生成支持 VAR_POSITIONAL，gluon/_runtime 导出 GluonJITFunction，简化 triton_to_gluon_translator），合入 #9863"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "该 PR 修改了 code_generator.py 和 jit.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，昇腾 rebase patch 时需要跟进；但昇腾不接入 Gluon，运行时行为本身无需逻辑改动。",
+ "verdict_reason": "功能本身是 Gluon 专属能力（昇腾不接入 Gluon，TLACodeGenerator 也不需要 varargs），但改动落在被 Ascend patch 直接修改的 python/triton/compiler/code_generator.py 和 python/triton/runtime/jit.py 上，升级到 3.8 时 patch 需要 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "改动的上游文件 code_generator.py 与 jit.py 被 Ascend patch 直接修改，patch 需 rebase；vararg 参数在 code_generator 中的新增处理（含 name_param 等签名变化）昇腾无调用点，不需补实现。",
-  "reason": "patch",
+  "rationale": "#9863 修改了 code_generator.py（签名 vararg 处理、tuple 包装）和 jit.py（VAR_POSITIONAL 参数名生成），这两个文件都被 triton-ascend-3.6.0.patch 直接修改，上游变更会使 patch 上下文失效；昇腾代码本身无调用点要改。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/language/tla/code_generator.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾后端 import triton.compiler.code_generator，vararg 支持会随合入自动可用，但需确认昇腾 make_ttir 与 patch 中的 code_generator 改动不冲突。",
+  "context_note": "昇腾基线为 3.6.0，rebase 时该特性与同区间其他 code_generator/jit.py 改动叠加，冲突面可能更大。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -43,21 +45,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新的 code_generator.py / jit.py",
+    "title": "在新版本上重新应用 Ascend patch 中 code_generator.py 与 jit.py 的改动",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/compiler/code_generator.py",
      "python/triton/runtime/jit.py"
     ],
-    "detail": "将 patch 中对 code_generator.py 与 jit.py 的改动应用到含 varargs 支持的新版本上，解决可能的上下文冲突，保持昇腾原有 patch 逻辑不变。"
+    "detail": "把 patch 按上游新上下文 rebase，确认昇腾对签名处理与 JIT 参数绑定的改动与 varargs 逻辑不冲突；不需要为昇腾实现 varargs。"
+   },
+   {
+    "title": "回归验证昇腾编译与 JIT 启动",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "跑 tutorials 与 unittest 中的 jit/tla 相关测试，确认 TLACodeGenerator 继承上游 CodeGenerator 后编译行为不变。"
    }
   ],
   "tests": [
-   "运行 patch 应用脚本 setup_patch.py 确认无冲突",
-   "跑昇腾 tutorials 与 pytest_ut 回归，确认编译与运行行为不变"
+   "python/triton 语言与 jit 相关的昇腾适配单元测试（third_party/ascend/unittest/pytest_ut）",
+   "tutorials/01-vector-add.py、03-matrix-multiplication.py 冒烟"
   ],
   "risks": [
-   "code_generator.py 中参数处理逻辑变化可能导致 patch 上下文冲突，需要手工合并"
+   "code_generator.py 同区间改动多，patch 冲突解决时可能误伤昇腾 tla 相关逻辑"
   ]
  },
  "range": {
@@ -99,9 +110,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "c8b31fe4248f",
-  "analyzed_at": "2026-12-08T13:18:19Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

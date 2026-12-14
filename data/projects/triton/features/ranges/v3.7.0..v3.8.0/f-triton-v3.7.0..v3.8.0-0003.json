@@ -3,32 +3,32 @@
  "project": "triton",
  "name": "GSan（GlobalSanitizer）能力建设",
  "definition": "为 GSan 补齐核心插桩能力：tl.load/store、atomic、TMA/cp.async、AsyncTMAReduce 插桩，hook PyTorch 分配器的 shadow memory 分配器，以及 symmetric memory 与 fabric handle 导出。包含插桩 pass、设备端运行库与分配器；不包含 ConSan/FpSan。",
- "what": "为上游 GSan（GlobalSanitizer）从零补齐核心能力：tl.load/store、atomic、TMA/cp.async、AsyncTMAReduce 的插桩 pass 与设备端运行库，hook PyTorch 分配器的 shadow memory 分配器，以及 symmetric memory / fabric handle 导出和多节点支持。",
+ "what": "为上游 GSan（GlobalSanitizer）补齐核心插桩能力：tl.load/store、atomic、TMA/cp.async、AsyncTMAReduce 的插桩 pass 与 lowering，hook PyTorch 分配器的 shadow memory 分配器，以及 symmetric memory / fabric handle 导出和一批修复。",
  "steps": [
-  "构建准备：LLVM 构建流程启用 clang 以编译 GSanLibrary.cu（#9642）",
-  "实现 shadow memory 分配器，hook PyTorch 分配 API，并重构 triton/runtime/build.py 的 so 编译 API（#9478）",
-  "实现 tl.load/tl.store 插桩：新增 TritonInstrumentGlobalSanitizer pass、GSan runtime op 与 GSanToLLVM lowering，以及 Python 端 allocator/stream 同步（#9568）",
-  "扩展 op 覆盖：部分支持 TMA 与 cp.async（#9699），支持 atomic（#9700），把 AsyncTMAReduce 建模为原子访问（#10053）",
-  "设备运行库改进：改用 clang 内建替代 cuda-stdlib（#9829），去掉系统头依赖（#9951）",
-  "性能与正确性修复：用 AxisInfo 合并 sub-word shadow 更新（#9832），修 warp specialized 死锁（#9786）、分区调用丢插桩状态（#10641）、分配器 allocSize 误用（#10197）及若干杂项 bug（#10576）",
-  "多 GPU / 多节点能力：symmetric memory API（#9493）、fabric handle 导出（#10579）、cuMemHandle 指针区间导出（#10578）、多节点拓扑 configure/freeze_config（#10577）"
+  "补齐基础：为 tl.load/tl.store 插桩新增 GlobalSanitizer pass、runtime op 与 GSanToLLVM lowering，并配套 Python allocator、stream 同步与 GSanLibrary.cu 运行时库（#9568）；实现 hook PyTorch 内存分配 API 的 shadow memory 分配器（#9478）；在 LLVM 构建中启用 clang 以编译 GSanLibrary.cu（#9642）",
+  "扩展插桩覆盖：部分支持 TMA 与 cp.async（#9699）、支持 atomic RMW/CAS 插桩（#9700）、把 AsyncTMAReduceOp 建模为原子访问（#10053）",
+  "分配器与多设备能力：新增 symmetric memory API 支持跨进程导出导入句柄（#9493）、支持导出 fabric handle（#10579）、增加 cuMemHandle 指针区间导出辅助（#10578）、支持多节点拓扑的 configure/freeze_config（#10577）",
+  "正确性与性能修复：修复 warp specialized 内核死锁（#9786）、用 AxisInfo 去重 sub-word shadow 更新（#9832）、修复 warp-specialized 分区内函数调用丢失插桩状态（#10641）",
+  "构建与实现细节：去掉 cuda-stdlib 依赖改用 clang intrinsics（#9829）、设备端 runtime 不依赖系统头（#9951）、修复 node->size/allocSize 误用（#10197）及杂项 bug（#10576）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "GSan 本身昇腾不接入（python/triton/experimental/gsan、TritonInstrument pass、TritonInstrumentToLLVM、Allocation 分析昇腾都不用），#9832 只是在 TritonGPUToLLVM 侧新增 AxisInfo 传参、AxisInfo 接口本身没变；但 #9829 改了顶层 CMakeLists.txt，而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+ "verdict_reason": "GSan 本身（python/triton/experimental/gsan、TritonInstrument dialect、TritonInstrumentToLLVM、NVIDIA 后端）是昇腾不接入的代码，插桩逻辑对昇腾无关；但 #9829、#9951 等改了上游顶层 CMakeLists.txt，而该文件被 triton-ascend-3.6.0.patch 直接修改（加入 Ascend 目标），昇腾 patch 需要在新版本上重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一与昇腾相关的适配点是 #9829 对 CMakeLists.txt 的改动（移除 cuda-stdlib 依赖、调整 nvidia CMake），昇腾 patch 在同一文件加入 Ascend 目标，rebase 时可能有上下文冲突；其余改动都落在昇腾不用的 GSan/NVIDIA 专属代码里。",
-  "reason": "patch",
+  "rationale": "改动主要落在昇腾不用的 GSan/TritonInstrument/NVIDIA 路径，昇腾代码无需改动；唯一命中的是上游顶层 CMakeLists.txt（移除 cuda-stdlib 依赖、GSan 目标调整），与 Ascend patch 修改的是同一文件。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "triton-ascend 基线为 3.6.0，向 3.8.0 升级时该 patch 需随 CMakeLists.txt 变化 rebase",
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 当前基线为 3.6.0，升到 3.8.0 时需在含 GSan 构建目标的新 CMakeLists.txt 上重打 triton-ascend-3.6.0.patch。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -42,20 +42,33 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase 顶层 CMakeLists.txt 上的 Ascend patch",
+    "title": "在新版 CMakeLists.txt 上重放 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "CMakeLists.txt"
+     "CMakeLists.txt",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 Ascend 目标相关的 patch hunk 重新应用到含 GSan/cuda-stdlib 改动的 CMakeLists.txt，确认 Ascend 构建目标仍被加入且不受 nvidia 工具链版本改动影响。"
+    "detail": "把加入 Ascend 目标的 patch 重新应用到含 GSanLibrary / clang 构建改动的顶层 CMakeLists.txt，逻辑不变，只解决上下文冲突。"
+   },
+   {
+    "title": "验证构建与既有测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新构建 triton-ascend 并跑 unittest/pytest_ut，确认 GSan 相关的 CMake 改动（如移除 cuda-stdlib）不影响昇腾目标；确认昇腾后端不启用 GSan 时行为不变。"
    }
   ],
   "tests": [
-   "重新构建 triton-ascend，确认 patch 干净应用、Ascend 目标正常编译",
-   "跑 third_party/ascend/unittest 中的 lit / pytest 冒烟用例"
+   "完整构建（setup_patch.py 应用 patch 后 cmake 构建）",
+   "third_party/ascend/unittest 下的 lit 与 pytest 用例",
+   "tutorials/01-vector-add 等冒烟脚本"
   ],
   "risks": [
-   "CMakeLists.txt 的 hunk 上下文变化导致 patch 应用失败，需手工合并"
+   "GSan 引入的新 CMake 目标可能与 Ascend 自定义目标产生链接或顺序冲突",
+   "LLVM 构建新增 clang 产物，若昇腾复用上游 LLVM 构建脚本需确认产物兼容"
   ]
  },
  "range": {
@@ -230,9 +243,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "2292726ebb4c",
-  "analyzed_at": "2026-12-08T13:15:06Z",
+  "analyzed_at": "2026-12-14T05:43:33Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,31 +3,36 @@
  "project": "triton",
  "name": "AMD warp specialization",
  "definition": "为 AMD gfx1250 落地 warp specialization：把 ttg.warp_specialize lower 到 LLVM，公共 WS lowering 工具下沉到 TritonGPUToLLVM。包含落地与后续修复；不包含 NVIDIA NVWS pass 改进。",
- "what": "为 AMD gfx1250 后端落地 warp specialization（把 ttg.warp_specialize lower 到 LLVM），并把 NVIDIA 侧的公共 WS lowering 工具下沉到通用 TritonGPUToLLVM。",
+ "what": "为 AMD gfx1250 落地 warp specialization：把 ttg.warp_specialize lower 到 LLVM，并把公共 WS lowering 工具下沉到 TritonGPUToLLVM，随后修复若干 lowering 问题。",
  "steps": [
-  "抽取公共工具：把 warp specialization lowering 的公共逻辑从 NVIDIA 后端移到 TritonGPUToLLVM，新增 WarpSpecializeUtility，Gluon 的 worker_num_regs 改为可选（#8914）",
-  "为 AMD 暴露工具：新增 getWarpGroupStartWarpId，把 TritonAMDGPUToLLVMTypeConverter 抽到独立头文件（#8968）",
-  "主体落地：新增 TritonAMDGPUConvertWarpSpecializeToLLVM pass 并接入 AMD 流水线，调整相关 op 的 legal 状态与 BarrierOp lowering（#8947）",
-  "修复 gpu::BarrierOp 在 gfx1250 上的 lowering（#9416）",
-  "修复 TensorDescType capture 的 shared memory 大小计算（#9506）",
-  "用 ROCDL op 替换 LLVM intrinsic 调用（NFC，#10439），并在 make_llir 前无条件 reconcile unrealized casts 修复普通 kernel 崩溃（#10666）"
+  "#8914 把 NVIDIA 的 warp specialization lowering 公共工具抽取到通用 TritonGPUToLLVM（WarpSpecializeUtility），Gluon 的 worker_num_regs 改为可选",
+  "#8968 暴露 getWarpGroupStartWarpId 等工具函数和 TritonAMDGPUToLLVMTypeConverter，为 AMD 做准备",
+  "#8947 新增 TritonAMDGPUConvertWarpSpecializeToLLVM pass 并接入 AMD 编译流水线，支持 gfx1250 warp specialization",
+  "#9416 修复 gfx1250 上 gpu::BarrierOp 的 lowering（ROCDL::SBarrierOp 匹配、按 ISA 版本判断屏障 lowering）",
+  "#9506 修复 TensorDescType 的 shared memory 大小计算，避免 WS capture 分配低估导致 LDS 重叠",
+  "#10439 NFC 用 ROCDL op 替换 llvm intrinsic 调用",
+  "#10666 在 make_llir 前无条件 reconcile unrealized casts，修复普通 kernel 的崩溃"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "功能主体在 AMD 后端、TritonGPUToLLVM 和 Gluon，昇腾都不用；但 #8947 新增 pass 时改动了 bin/RegisterTritonDialects.h，这个文件被 triton-ascend-3.6.0.patch 直接修改用于注册 Ascend dialect，升级时要 rebase patch。",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
   "level": "medium",
-  "rationale": "WarpSpecializeOp 等 op 的 legality 设置、AllocateWarpGroups、AMD 转换 pass 都在昇腾不运行的 TritonGPUToLLVM 路径上；python/src/passes.cc 只是新增 add_reconcile_unrealized_casts 包装，昇腾不调用；唯一的适配点是 patch 过的 bin/RegisterTritonDialects.h 随新 pass 注册发生变化。",
-  "reason": "patch",
+  "rationale": "改动集中在 third_party/amd、lib/Conversion/TritonGPUToLLVM、TritonGPU dialect 和 Gluon，这些都是昇腾不走、也不接入的代码路径；python/src/passes.cc 只是新增 AMD 用的 pass 绑定（add_reconcile_unrealized_casts），昇腾不调用，昇腾 patch 文件也没有被触及。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "triton-ascend-3.6.0.patch 在 RegisterTritonDialects.h 中追加 Ascend dialect 注册；#8947 在同文件新增 AMD warp specialize pass 注册，rebase 时通常只是上下文行冲突。",
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -38,23 +43,20 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 部分",
+    "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch"
     ],
-    "detail": "上游在 RegisterTritonDialects.h 新增 TritonAMDGPUConvertWarpSpecializeToLLVM 的 pass 注册，昇腾 patch 在同处注册 Ascend dialect；重新生成或调整 patch 的上下文行，保持 Ascend dialect 注册不丢失。"
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
-  "tests": [
-   "重新应用 patch 后构建 triton-opt / libtriton，确认 Ascend dialect 注册生效",
-   "跑 third_party/ascend/tutorials 基本用例和 unittest 中的 lit 测试做冒烟验证"
-  ],
-  "risks": [
-   "patch 上下文冲突导致 Ascend dialect 注册遗漏，构建通过但运行时找不到 dialect/pass"
-  ]
+  "effort": "S",
+  "tests": [],
+  "risks": []
  },
  "range": {
   "from": "v3.6.0",
@@ -148,9 +150,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8a334ab2e440",
-  "analyzed_at": "2026-12-09T18:10:48Z",
+  "analyzed_at": "2026-12-14T05:56:48Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

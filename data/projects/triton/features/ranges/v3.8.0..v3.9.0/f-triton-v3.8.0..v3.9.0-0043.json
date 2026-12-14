@@ -3,36 +3,40 @@
  "project": "triton",
  "name": "解释器与 GPU 语义对齐",
  "definition": "让解释器行为与编译版一致：int1 回绕、整数归约/直方图溢出回绕与 bin 边界、原生 FMA、umulhi、位取反、tf32 舍入、while 条件求值、atomic_load/store 参数修复。只含解释器改动。",
- "what": "让 TRITON_INTERPRET=1 的解释器在整数回绕、归约/直方图溢出、FMA、umulhi、位取反、tf32 舍入、while 条件求值和 atomic_load/store 等语义上与 GPU 编译版保持一致。",
+ "what": "让 TRITON_INTERPRET 解释器的行为与编译后的 GPU 语义一致，修复 int1 回绕、整数归约/直方图溢出与 bin 边界、FMA 双重舍入、umulhi 有符号、无符号取反、while 条件求值、atomic_load/store 参数、tf32 舍入等一系列解释器缺陷。",
  "steps": [
-  "修复解释器 int1 加减法按 mod 2 回绕，与 GPU 一致（#10923）",
-  "修复直方图把等于 num_bins 的值计入最后一个 bin 的边界错误（#11194）",
-  "修复有符号操作数的 umulhi 计算和无符号整数位取反的处理（#11390、#11210）",
-  "修复 while 循环中 tl.condition 未被求值的问题（#11403）",
-  "修复 tl.fma 双重舍入，先用 Fraction 精确模拟（#11424），随后在 interpreter.cc 中实现原生 float32/float64 FMA 并替换 Fraction 实现（#11641）",
-  "修复整数归约溢出抛 OverflowError，改为回绕（#11531）",
-  "修复 create_atomic_load/create_atomic_store 参数数量不匹配导致的 TypeError（#11676）",
-  "让解释器在 host TensorDescriptor 加载时遵循 round_f32_to_tf32 做 tf32 舍入（#11751）"
+  "修复 int1 加减法按 mod 2 回绕（#10923）",
+  "修复 histogram 把等于 num_bins 的值计入最后一个 bin（#11194）",
+  "修复 umulhi 有符号操作数和无符号按位取反（#11390、#11210）",
+  "让 while 循环中的 tl.condition 可被求值（#11403）",
+  "先用 Fraction 精确舍入修复 tl.fma 双重舍入（#11424），后在 interpreter.cc 中为 f32/f64 实现原生 FMA 替换之（#11641）",
+  "修复 tl.sum 整数溢出抛 OverflowError、atomic_load/store 参数数量不匹配、descriptor load 遵循 round_f32_to_tf32（#11531、#11676、#11751）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "10 个 PR 的核心改动都落在 python/triton/runtime/interpreter.py（被 triton-ascend-3.6.0.patch 直接修改）和 interpreter.cc（昇腾 C++ 绑定建在其上的 python/src 绑定层）；昇腾的 backend/ascend_interpreter.py 继承上游 InterpreterBuilder/TensorHandle 并使用 _interpreter 模块，patch 需要 rebase 并验证昇腾解释器与上游行为一致。",
+ "verdict_reason": "所有改动都在 python/triton/runtime/interpreter.py（#11641 还动了 interpreter.cc），而 interpreter.py 被 triton-ascend-3.6.0.patch 直接修改；昇腾的 AscendInterpreterBuilder（backend/ascend_interpreter.py）继承上游 InterpreterBuilder，这些方法（binary_op、create_atomic_load/store、create_descriptor_load 等）的实现和内部辅助结构变了，patch 需要在新版本上重新应用并验证子类行为一致。",
  "impact": {
   "level": "medium",
-  "rationale": "interpreter.py 被 Ascend patch 直接修改，本特性大量改动该文件的 binary_op、histogram、umulhi、reduce、fma、create_atomic_load/store、create_descriptor_load 等实现，需 rebase patch；同时 interpreter.cc 新增 fma_array 绑定，昇腾 ascend_interpreter.py 子类依赖这些上游接口，需验证对齐。",
-  "reason": "patch",
+  "rationale": "interpreter.py 是 Ascend patch 直接修改的上游文件，且 AscendInterpreterBuilder 继承上游 InterpreterBuilder，这些解释器语义修复落在昇腾复用的代码里。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/backend/ascend_interpreter.py"
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "triton/runtime/interpreter.py（InterpreterBuilder.binary_op、ReduceScanOpInterface、create_atomic_load/store、create_descriptor_load、TensorDescHandle）",
-   "triton._C.libtriton interpreter 绑定（interpreter.cc 的 fma_array / fma_fp32 / fma_fp64）"
+   "InterpreterBuilder.binary_op",
+   "InterpreterBuilder.create_atomic_load",
+   "InterpreterBuilder.create_atomic_store",
+   "InterpreterBuilder.create_descriptor_load",
+   "_interpreter.fma_fp32/fma_fp64（interpreter.cc 新增绑定）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，合入 3.9.0 时本特性与 patch 对 interpreter.py 的改动（如 Ascend 自定义 dtype/semantic 扩展）可能在同一函数上冲突。",
+  "context_note": "昇腾基线是 3.6.0，这批改动在 3.8/3.9 区间，升级基线时 patch 必然要 rebase；#11641 在 interpreter.cc 新增 fma_array C++ 模板和 _interpreter 绑定，昇腾若自行构建解释器扩展需确认绑定可用。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/interpreter.py",
@@ -43,40 +47,36 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到包含本特性的 interpreter.py",
+    "title": "在新基线上重新应用 Ascend 对 interpreter.py 的 patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/runtime/interpreter.py"
     ],
-    "detail": "逐 hunk 核对 patch 在 interpreter.py 上的改动与本特性的 binary_op/reduce/fma/atomic 改动是否冲突，重新生成 patch。"
+    "detail": "patch 改过的 interpreter.py 在区间内被 10 个 PR 大量修改（binary_op、histogram、umulhi、invert、create_atomic_load/store、descriptor load 等），rebase 时要保证昇腾 patch 的逻辑与这些上游修复不冲突。"
    },
    {
-    "title": "验证 ascend_interpreter.py 与上游新语义一致",
+    "title": "验证 AscendInterpreterBuilder 与上游新语义一致",
+    "kind": "verify",
+    "module": null,
     "files": [
      "third_party/ascend/backend/ascend_interpreter.py"
     ],
-    "detail": "该文件继承上游 InterpreterBuilder/TensorHandle，检查其覆写的方法是否仍与上游一致（int1 回绕、整数归约回绕、umulhi、位取反、fma、atomic_load/store 参数、tf32 舍入），必要时同步修正。"
-   },
-   {
-    "title": "同步运行解释器相关单测",
-    "files": [
-     "third_party/ascend/unittest/pytest_ut/",
-     "python/test/unit/language/test_core.py"
-    ],
-    "detail": "在昇腾上跑 TRITON_INTERPRET=1 的 int1_bin_op_wraparound、test_math_fma_op、test_umulhi、test_atomic_load_store、reduce 溢出等用例，确认行为与 GPU 一致。"
+    "detail": "逐项核对昇腾子类覆盖/复用的方法：int1 回绕、整数归约回绕、直方图 bin 边界、fma（新 _interpreter.fma_fp32/fma_fp64 绑定是否可用）、umulhi 有符号、无符号取反、while 的 tl.condition、atomic_load/store 参数；跑昇腾解释器单测。"
    }
   ],
   "tests": [
-   "TRITON_INTERPRET=1 下跑 test_core.py 中 int1_bin_op_wraparound、test_math_fma_op、test_umulhi、histogram、atomic_load_store、整数 reduce 溢出用例",
-   "third_party/ascend/unittest/pytest_ut 中解释器相关测试"
+   "TRITON_INTERPRET=1 下跑上游 test_core.py 新增用例（test_int1_bin_op_wraparound、test_math_fma_op、test_umulhi、histogram、test_atomic_load_store 等）",
+   "third_party/ascend/unittest 中涉及 ascend_interpreter 的用例",
+   "tla/cann 语言在解释器模式下的基本 op 测试"
   ],
   "risks": [
-   "patch 与本特性在同一函数上冲突导致 rebase 后行为偏差",
-   "ascend_interpreter.py 覆写的方法未同步上游修复，导致 TRITON_INTERPRET=1 结果与设备端不一致",
-   "fma 绑定迁移到 interpreter.cc 后，若昇腾构建未包含新的绑定层会导致 fma_fp32/fma_fp64 缺失"
+   "patch 与上游改动冲突较多，rebase 后可能遗漏昇腾原有的语义处理",
+   "#11641 把 fma 移到 interpreter.cc 的 C++ 绑定，若昇腾的解释器扩展构建方式不同，_interpreter.fma_fp32/fma_fp64 可能不可用，需要在 ascend_interpreter.py 里兜底"
   ]
  },
  "range": {
@@ -189,9 +189,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "95cb61b8bbb3",
-  "analyzed_at": "2026-12-09T17:45:12Z",
+  "analyzed_at": "2026-12-14T05:54:16Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

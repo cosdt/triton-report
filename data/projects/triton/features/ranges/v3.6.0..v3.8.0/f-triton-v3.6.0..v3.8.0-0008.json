@@ -3,38 +3,38 @@
  "project": "triton",
  "name": "Gluon 语言与工具链",
  "definition": "持续完善 Gluon 前端语言：varargs、layout get_view、异步 API 重命名、shared gather/scatter 与 local atomic RMW、TMEM API、cluster fence、verifier 收紧、文档与示例。包含 Gluon 前端及其 verifier；不包含 triton_to_gluon 翻译器与后端专属 lowering。",
- "what": "在 v3.6.0..v3.8.0 区间持续完善 Gluon 前端语言：新增 varargs、layout get_view、local gather/scatter 与 local atomic RMW、TMEM/cluster fence/TMA atomic API，重命名 async API，收紧 verifier 并补文档示例。",
+ "what": "在上游 3.6.0 到 3.8.0 期间持续完善 Gluon 前端语言（varargs、get_view、异步 API 重命名、shared gather/scatter 与 local atomic RMW、TMEM/cluster fence 等），并收紧相关 IR verifier。",
  "steps": [
-  "早期完善布局与类型检查：to_linear_layout 支持 TMEM 打印（#8682）、_semantic 参数默认 None（#8909）",
-  "收紧 TMA/MMA/dialect verifier 并把 Python 侧校验迁入 C++，修复 TMEMCopyOp 地址计算误编译（#8981、#9018、#9033、#9112）",
-  "新增 shared memory 的 local gather/scatter（#8480）、shared_atomic_add 并泛化为 local_atomic_scatter_rmw（#10100、#10183），补操作数广播与 CGA 放宽（#10293、#10296）",
-  "新增布局与前端能力：layout get_view（#9270）、PaddedSharedLayout 改用 CGALayout（#9336）、3d FMA dot（#9501）、tmem_load 自动推断寄存器布局（#9594）、varargs 与 GluonJITFunction（#9863）、TMA atomic 与 async API 重命名（#10040、#10083）",
-  "新增 NVIDIA/AMD 后端专属 API 与修复：cluster fence（#9076）、AMD cluster barrier（#9206）、AMD buffer_store AutoLayout（#9353）、RDNA 测试修复（#9664）、local_store_async（#10357）、AMD local_atomic_scatter_rmw lowering（#10348）、amdg.extract_slice（#10557）",
-  "零散修复与文档：scf.yield 编码传播（#9729）、split auto layout（#9865）、constexpr None/bool 解包（#10179、#10219）、layoutToGluon CGA 修复（#10392）、SharedLinearLayout.shape 修复（#10633）、MoE 示例与 clamp（#10047）、Gluon 文档（#10101）"
+  "收紧 Gluon/dialect 的 verifier 并改进错误信息，修复 TMEMCopyOp 的 miscompile（#8981、#9018、#9033、#9112）",
+  "为 Gluon 增加共享内存 2D tensor 的 local gather/scatter，并逐步泛化为 local_atomic_scatter_rmw、支持广播与多后端 lowering（#8480、#10100、#10183、#10293、#10296、#10348）",
+  "暴露更细粒度的 cluster fence 与 TMA 原子操作、异步存储（NVIDIA 与 AMD 各自暴露，#9076、#9206、#10040、#10357）",
+  "完善布局相关 API：TMEM 打印布局、get_view、PaddedSharedLayout 多 CTA 重构、tmem_load 自动推断寄存器布局、SharedLinearLayout.shape 修复（#8682、#9270、#9336、#9594、#10392、#10633）",
+  "前端与运行时改进：varargs 支持并导出 GluonJITFunction、异步拷贝 API 重命名为 async_load/async_store、_semantic 默认 None、split 的 auto layout 修复、dot_scaled/associative_scan 的 constexpr 解包（#9863、#10083、#8909、#9865、#10219、#9664、#9729、#9501、#10179、#10557、#9353）",
+  "补充文档与示例（#10101、#10047）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "大部分改动在 Gluon 前端与 NVIDIA/AMD 后端 lowering（昇腾不接入），但 #9863 改了 code_generator.py 与 jit.py（均为 Ascend patch 直接修改的文件），且 #9033/#9112 改了 lib/Dialect/Triton/IR/Ops.cpp（同样被 patch 修改），需要 rebase；#10219 还改了 semantic.py 中 dot_scaled/associative_scan 的参数解包（也被 patch 修改），昇腾 language 直接 import。",
+ "verdict_reason": "绝大多数改动落在昇腾不用的 Gluon/NVIDIA/AMD 代码里，但特性触碰了被 Ascend patch 直接修改的上游文件：#9863 改 code_generator.py 和 jit.py（varargs 与参数名生成）、#10219 改 semantic.py（dot_scaled/associative_scan 的 constexpr 解包）、#9033/#9112 改 lib/Dialect/Triton/IR/Ops.cpp（TMA/gather verifier），这些 patch 需要在新版本上重新应用并验证。",
  "impact": {
   "level": "medium",
-  "rationale": "特性中 #9863（varargs）、#9033/#9112（gather/TMA verifier）、#10219（constexpr 解包）触及 code_generator.py、jit.py、lib/Dialect/Triton/IR/Ops.cpp、semantic.py、ir.cc 等 Ascend patch 直接修改的上游文件；Gluon 本身与 NVIDIA/AMD 后端 lowering 昇腾不用，无需实现新 op。",
-  "reason": "patch",
+  "rationale": "改动的功能本身（Gluon、TMA、cluster fence、TMEM）昇腾不接入，但 Ops.cpp、code_generator.py、semantic.py、jit.py 都被 triton-ascend-3.6.0.patch 直接修改，rebase 时上下文可能对不上；#10219 在 semantic.py 中对 dot_scaled 的 fast_math/lhs_k_pack/rhs_k_pack 做 _unwrap_if_constexpr，昇腾 patch 若在同一段 semantic 逻辑上有改动需要确认行为一致。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/compiler.py",
-   "third_party/ascend/language"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "lib/Dialect/Triton/IR/Ops.cpp 的 gather 行列校验",
-   "code_generator.py 的函数签名解析",
-   "jit.py 的参数名生成",
-   "semantic.py 的 dot_scaled/associative_scan 参数处理"
+   "lib/Dialect/Triton/IR/Ops.cpp 中的 TMA/gather verifier",
+   "python/triton/compiler/code_generator.py 的函数签名处理（varargs）",
+   "python/triton/runtime/jit.py 的参数名生成",
+   "python/triton/language/semantic.py 的 dot_scaled/associative_scan 参数解包"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，升级到 3.8.0 时需整体 rebase triton-ascend-3.6.0.patch；新增的 TTG/TritonNvidiaGPU op 不会影响昇腾，因为昇腾不运行 ttgir 阶段。",
+  "context_note": "昇腾 main 对应上游 3.6.0，这批改动是向 3.8.0 升级时 rebase triton-ascend-3.6.0.patch 的一部分。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -72,22 +72,33 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新上游",
+    "title": "在升级到 3.8.0 基线时重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "在 code_generator.py、jit.py、semantic.py、lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc 上重新应用昇腾 patch，解决与 #9863、#10219、#9033/#9112 的上下文冲突；varargs 与 constexpr 解包逻辑昇腾无需实现，仅需确认 patch 后行为一致。"
+    "detail": "Ops.cpp 的 TMA verifier 重构、code_generator.py 的 varargs 支持、jit.py 的参数名生成、semantic.py 的 dot_scaled/associative_scan 解包与 Ascend patch 在同一批文件上，rebase 时逐个 hunk 核对，保证 patch 逻辑不变。"
+   },
+   {
+    "title": "验证昇腾编译与 language 行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut",
+     "third_party/ascend/language"
+    ],
+    "detail": "升级后跑 language 相关单测，确认 dot_scaled（fast_math、k_pack）与 associative_scan（reverse）传 constexpr bool 的行为与上游一致；确认 varargs 签名不会影响昇腾现有 jit 路径；Gluon 相关改动无需测试（昇腾不接入 Gluon）。"
    }
   ],
   "tests": [
-   "跑 third_party/ascend/unittest 全量 lit/pytest",
-   "跑 tutorials 01~10 端到端",
-   "重点回归 dot_scaled 与 associative_scan 相关用例"
+   "昇腾 language/dot_scaled/associative_scan 相关 pytest",
+   "third_party/ascend/unittest/pytest_ut 基础回归",
+   "tutorial 中使用 constexpr 参数的 kernel 冒烟测试"
   ],
   "risks": [
-   "patch 冲突解决不当可能导致昇腾 language 语义与上游 tl 不一致",
-   "jit.py 参数名生成改动可能影响昇腾 launcher 的签名生成，需端到端验证"
+   "semantic.py 的参数解包与昇腾 patch 中的语义处理若在同一段代码，rebase 后可能出现行为细微差异",
+   "Ops.cpp verifier 收紧可能让昇腾侧（含 Ascend 扩展 op 的 verify 复用逻辑）依赖的辅助函数签名变化（如 getTMABlockShape 迁移）导致编译失败，需在 rebase 时确认"
   ]
  },
  "range": {
@@ -394,9 +405,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "9d7082aeef91",
-  "analyzed_at": "2026-12-09T18:10:12Z",
+  "analyzed_at": "2026-12-14T05:56:18Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

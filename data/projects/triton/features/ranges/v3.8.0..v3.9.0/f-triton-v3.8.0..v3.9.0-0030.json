@@ -3,27 +3,29 @@
  "project": "triton",
  "name": "TensorDescriptor stride 对齐校验",
  "definition": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验，并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 类型问题。只含 descriptor 对齐校验改动。",
- "what": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐的编译期/运行期校验，并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 类型问题。",
+ "what": "为 device 侧 make_tensor_descriptor 增加 16 字节非连续 stride 对齐校验（编译期静态检查 + iisan 插桩模式下的设备端断言），并修复 Gluon Hopper TMA 对齐检查的 signed/unsigned 标量提升问题。",
  "steps": [
-  "#10931：在 semantic.py 新增静态 stride 16 字节对齐的编译期 ValueError 检查和 iisan 模式下的设备端断言，并接入 Gluon Hopper TMA 路径。",
-  "#11706：修复 Gluon Hopper TMA 对齐检查中常量被装箱导致 unsigned 坐标检查失败的问题，改用 Python 标量做 __mod__/__eq__。"
+  "#10931：在 semantic.py 新增 _check_tensor_descriptor_alignment_static 与 _iisan_check_tensor_descriptor_alignment，并在 Gluon nvidia/hopper/tma.py 的 descriptor 路径中调用，附测试更新（破坏性变更）",
+  "#11706：修复 Gluon Hopper TMA 对齐检查中常量过早装箱为 signed tensor 导致 unsigned 坐标检查失败的问题，改用 Python 标量做 __mod__/__eq__"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#10931 修改了 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，合入时需要 rebase patch；新增的 _check_tensor_descriptor_alignment_static / _iisan_check_tensor_descriptor_alignment 在昇腾代码中没有调用点，Gluon Hopper 路径昇腾不接入，其余无需改逻辑。",
+ "verdict_reason": "新增的两个检查函数只在 Gluon nvidia/hopper/tma.py 中被调用，昇腾不接入 Gluon，行为上不受影响、昇腾代码不用改；但改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，patch 需要在新版本上重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "semantic.py 是昇腾 patch 直接修改的上游文件，本次改动在其中新增了 stride 对齐校验函数并在 make_tensor_descriptor 的 device 路径中调用，patch 合并时可能冲突；昇腾自身代码不调用这些新函数，Gluon Hopper TMA 改动昇腾用不到。",
-  "reason": "patch",
+  "rationale": "新增的 _check_tensor_descriptor_alignment_static / _iisan_check_tensor_descriptor_alignment 及其调用点都在昇腾不用的 Gluon Hopper 路径，昇腾代码里也没有这些符号；但 semantic.py 是 Ascend patch 直接修改的文件，合入时 patch 上下文冲突要 rebase。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾当前基线为 3.6.0，本改动来自 3.9.0 区间，升级基线时随语义文件一起 rebase。",
+  "context_note": "昇腾基线对应上游 3.6.0，3.9.0 区间的 semantic.py 改动需在升级 patch 时一并处理",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -37,21 +39,28 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 stride 对齐校验的 semantic.py",
+    "title": "在升级到 3.9.0 时重新应用 semantic.py 上的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "合并 patch 时保留昇腾对 semantic.py 的修改，同时不丢上游新增的 _check_tensor_descriptor_alignment_static 与 _iisan_check_tensor_descriptor_alignment 调用；注意昇腾语言扩展对 make_tensor_descriptor 的调用是否依赖非 16 字节对齐 stride。"
+    "detail": "#10931 在 semantic.py 新增两个对齐检查函数，patch 中该文件的 hunk 上下文可能对不上，需 rebase；patch 逻辑不变。"
+   },
+   {
+    "title": "验证昇腾侧 make_tensor_descriptor 行为不变",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "确认昇腾的 device 侧 make_tensor_descriptor 路径没有调用新检查、编译与运行正常。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_tensor_descriptor.py 对应的昇腾适配测试",
-   "third_party/ascend/language/cann 相关 descriptor 单测（pytest_ut）",
-   "tutorials 中 04-low-memory-dropout 等使用 descriptor 的示例跑通验证"
+   "跑 third_party/ascend 下 tensor descriptor 相关的 pytest_ut / tutorials 用例",
+   "确认 semantic.py patch 应用后 language 相关单测通过"
   ],
   "risks": [
-   "昇腾 device 侧 make_tensor_descriptor 若原本允许非 16 字节对齐 stride，新校验会在编译期抛 ValueError，成为对昇腾用户的破坏性变更，可能需要在昇腾路径上放宽或关闭该校验。"
+   "若昇腾后续想在非 Gluon 的 device make_tensor_descriptor 路径启用同样的 16 字节 stride 校验，需要自行接入新检查函数；当前不接入则行为与上游 Gluon 路径不一致，但昇腾本就不走该路径"
   ]
  },
  "range": {
@@ -101,9 +110,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f797f910b2ec",
-  "analyzed_at": "2026-12-09T17:44:15Z",
+  "analyzed_at": "2026-12-14T05:53:58Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

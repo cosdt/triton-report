@@ -3,29 +3,29 @@
  "project": "triton",
  "name": "PredicatedOpInterface",
  "definition": "引入统一的谓词（mask）操作接口 PredicatedOpInterface，使流水线谓词合并可复用于第三方 dialect，并在 AMD 通过接口给 AsyncTDM 追加谓词。仅含该接口及其 AMD 应用；不包含 TMA interface。",
- "what": "在 Triton 层引入统一的谓词操作接口 PredicatedOpInterface，让软件流水里的谓词合并可对任意实现该接口的 op 通用处理，并在 AMD 侧通过该接口给 AsyncTDM op 追加谓词。",
+ "what": "引入统一的谓词（mask）操作接口 PredicatedOpInterface，使流水线谓词合并可复用于第三方 dialect，并在 AMD 后端通过该接口给 AsyncTDM op 追加谓词。",
  "steps": [
-  "新增 PredicatedOpInterface（get/setPredicateOperand 等方法），为 LoadOp、StoreOp、AtomicRMWOp、AsyncCopyGlobalToLocalOp 及多个 NVIDIA barrier/tmem op 实现，并把 PipeliningUtility 的特判改为走接口（#9940）",
-  "为 AMD 的 BufferLoad/BufferAtomicRMW 等 op 声明并实现该接口，Pipeline.cpp 中通过接口给 AsyncTDMCopyGlobalToLocalOp / AsyncTDMGatherOp 合并 mask（#9956）"
+  "在 TritonOpInterfaces.td 定义 PredicatedOpInterface，为 LoadOp/StoreOp/AtomicRMWOp/AsyncCopyGlobalToLocalOp 及 NVIDIA barrier/tmem op 实现该接口，并把 PipeliningUtility 中的特判改为走接口（#9940）",
+  "在 AMD TritonAMDGPUOps.td 和 Dialect.cpp 中为 BufferLoad/BufferStore/AsyncTDM 等 op 实现该接口，并在 Pipeline 中通过接口给 AsyncTDM op 合并 mask（#9956）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9940 为 LoadOp/StoreOp/AtomicRMWOp 实现接口，改动落在被 triton-ascend-3.6.0.patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp 上，patch 需 rebase；接口本身是新增，昇腾代码没有调用点，流水线合并在昇腾不运行的 TritonGPU pass 和 AMD 后端里。",
+ "verdict_reason": "接口本身对昇腾是纯新增、昇腾代码里没有调用点，pred 合并逻辑落在昇腾不用的 TritonGPU/NVIDIA/AMD 路径；但 #9940 改了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp，需要在新版本上重新应用 patch。",
  "impact": {
   "level": "medium",
-  "rationale": "Ops.cpp 新增 PredicatedOpInterface 的实现（LoadOp/StoreOp/AtomicRMWOp 等），而该文件被 Ascend patch 修改，需要 rebase；可选地为昇腾自己的带 mask op 实现该接口不是必需的，因为昇腾不运行上游 TritonGPU 流水线。",
-  "reason": "patch",
+  "rationale": "PredicatedOpInterface 是新增的 op interface，昇腾不调用它，也没有谓词合并 pass；唯一的适配工作是 Ops.cpp 上的 Ascend patch 要在新增 getPredicateOperand/setPredicateOperand 实现之后 rebase。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/lib/TritonToStructured"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [],
-  "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应 3.6.0，此改动在 3.6.0 之后，升级基线时 patch 中对 Ops.cpp 的修改需要重新应用。",
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend main 基线为上游 3.6.0，合入 #9940 后需在 Ops.cpp 上重新应用 patch",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -39,28 +39,31 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch",
+    "title": "在 3.8.0 基线上重新应用 Ops.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "重新应用对 lib/Dialect/Triton/IR/Ops.cpp 的修改，确认与新增的 PredicatedOpInterface 实现（getPredicateOperand/setPredicateOperand）不冲突。"
+    "detail": "#9940 在 Ops.cpp 为 LoadOp/StoreOp/AtomicRMWOp/AsyncCopyGlobalToLocalOp 增加了 PredicatedOpInterface 的实现方法，若 patch 上下文冲突需手工 rebase，patch 逻辑不变。"
    },
    {
-    "title": "验证 Triton op 相关编译与行为",
+    "title": "验证 TTIR 层编译与 ttir pass 测试",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/TritonToLLVM"
+     "third_party/ascend/unittest/Conversion",
+     "third_party/ascend/unittest/lit.cfg.py"
     ],
-    "detail": "接口是 TableGen 新增，不改变现有 accessor 签名；重新编译昇腾 C++，跑现有单元测试确认 LoadOp/StoreOp/AtomicRMWOp 路径不受影响。"
+    "detail": "跑昇腾 lit 单元测试和 tutorial，确认新增接口不影响 make_ttir 的上游 pass（combine/reorder_broadcast/loop_unroll）行为。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 下 Conversion / lit 测试",
-   "tutorials 中 01-vector-add、04-low-memory-dropout（含 mask 的 load/store）"
+   "third_party/ascend/unittest 下的 lit 测试",
+   "third_party/ascend/tutorials 的 01-vector-add / 02-fused-softmax 端到端运行"
   ],
   "risks": [
-   "patch 与 Ops.cpp 新增代码上下文重叠导致应用失败或冲突解决时漏改",
-   "TableGen 重新生成后接口方法名与昇腾 Dialect 内同名方法无冲突，但需确认构建通过"
+   "Ops.cpp 上 patch 上下文冲突的概率低但非零，需人工确认 patch 后的 diff 语义不变"
   ]
  },
  "range": {
@@ -115,9 +118,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "57a90f346236",
-  "analyzed_at": "2026-12-09T18:12:56Z",
+  "analyzed_at": "2026-12-14T05:58:06Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

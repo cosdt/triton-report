@@ -3,49 +3,63 @@
  "project": "triton",
  "name": "默认关闭隐式浮点融合",
  "definition": "把隐式 FP 融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 强制禁用。这是一个默认行为变更，不含其他前端语义改动。",
- "what": "把隐式浮点融合（enable_fp_fusion）的默认值从开启改为关闭，并提供 TRITON_DEFAULT_FP_FUSION / TRITON_FORCE_DISABLE_FP_FUSION 环境变量控制。",
+ "what": "把隐式浮点融合改为默认关闭，可通过 enable_fp_fusion=True 或 TRITON_DEFAULT_FP_FUSION=1 恢复，TRITON_FORCE_DISABLE_FP_FUSION=1 可强制禁用。",
  "steps": [
-  "单步完成：knobs.py 将 language.default_fp_fusion 默认改为 False 并新增 fp_fusion_enabled 与强制禁用环境变量，NVIDIA/AMD 的 compiler.py 改为经 knobs 解析 enable_fp_fusion 默认值，triton_kernels 显式设置 enable_fp_fusion=True 保持数值行为（#11270）"
+  "#11270 一步完成：knobs.py 把 default_fp_fusion 默认值改为 False 并新增 fp_fusion_enabled 与 TRITON_FORCE_DISABLE_FP_FUSION 环境变量（GetEnv.h 同步登记），NVIDIA/AMD 后端 compiler.py 的 enable_fp_fusion 默认改为 False 并经 knobs 解析，triton_kernels 显式设置 enable_fp_fusion=True 保持数值行为。"
  ],
  "one_thing": "是",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "昇腾 backend/compiler.py 中有 enable_fp_fusion 调用点（作为 kernel 编译选项），上游把默认值改为经 knobs.language.fp_fusion_enabled 解析（默认 False）；昇腾若不同步改默认值，合入后行为会与上游不一致（昇腾仍默认开启融合），且用不到新的 TRITON_FORCE_DISABLE_FP_FUSION 控制。",
+ "verdict_reason": "这是 fp 融合的默认行为变更。昇腾 backend/compiler.py 里有 enable_fp_fusion 的调用点，若不同步上游的默认值与 knobs.language.fp_fusion_enabled（含 TRITON_FORCE_DISABLE_FP_FUSION/TRITON_DEFAULT_FP_FUSION 环境变量）的解析方式，昇腾的默认数值行为和开关语义会与上游不一致。",
  "impact": {
   "level": "medium",
-  "rationale": "默认行为变更落在昇腾共用的 knobs.language.default_fp_fusion 上，昇腾 compiler.py 中的 enable_fp_fusion 默认值需跟随改为经 knobs.language.fp_fusion_enabled 解析，才能与上游语义一致；knobs.py 昇腾不复制，无需 rebase。",
-  "reason": "behavior",
+  "rationale": "#11270 把 knobs.language.default_fp_fusion 默认改为 False，并让各后端的 enable_fp_fusion 经 knobs.language.fp_fusion_enabled 解析；昇腾的 backend/compiler.py 自己定义/消费 enable_fp_fusion，需要同步默认值和环境变量语义，否则昇腾上默认仍开融合、也不识别强制禁用的环境变量。",
+  "reasons": [
+   "pipeline"
+  ],
   "affected_components": [
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/backend/compiler.py",
+   "third_party/ascend/backend/knobs.py"
   ],
   "upstream_interfaces": [
-   "knobs.language.default_fp_fusion / fp_fusion_enabled",
-   "enable_fp_fusion 编译选项默认值"
+   "knobs.language.default_fp_fusion（默认值变 False）",
+   "knobs.language.fp_fusion_enabled",
+   "TRITON_FORCE_DISABLE_FP_FUSION / TRITON_DEFAULT_FP_FUSION 环境变量",
+   "后端编译选项 enable_fp_fusion 的默认值"
   ],
   "patch_conflict_risk": "low",
-  "context_note": "昇腾基线对应上游 3.6.0，此变更在 3.8→3.9 区间，升级时随 knobs.py 一并引入。"
+  "context_note": "昇腾 backend/knobs.py 继承 triton.knobs.base_knobs，default_fp_fusion 机制变化会直接传入；昇腾基线是 3.6.0，需在 rebase 时一并合入 #11270 的 knobs 与 GetEnv.h 改动。"
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "同步 enable_fp_fusion 默认值到昇腾后端",
+    "title": "同步昇腾后端 enable_fp_fusion 的默认值与解析方式",
+    "kind": "code",
+    "module": "pipeline",
     "files": [
      "third_party/ascend/backend/compiler.py"
     ],
-    "detail": "将 enable_fp_fusion 的默认值从 True 改为 False，或改为引用 knobs.language.fp_fusion_enabled()，与 NVIDIA/AMD 后端一致；若昇腾后端有依赖融合默认开启的调优/数值基线，需评估是否显式置 True。"
+    "detail": "把 AscendBackend 的 enable_fp_fusion 默认改为经 knobs.language.fp_fusion_enabled 解析（继承 default_fp_fusion=False，支持 TRITON_DEFAULT_FP_FUSION 恢与 TRITON_FORCE_DISABLE_FP_FUSION 强制禁用），与上游 NVIDIA/AMD 后端行为一致。"
+   },
+   {
+    "title": "验证昇腾上的数值与性能",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "合入 #11270 后在昇腾上跑 tutorial 与 pytest_ut，确认默认关融合后的数值/性能符合预期，并验证 TRITON_DEFAULT_FP_FUSION=1 / enable_fp_fusion=True 能恢复。"
    }
   ],
   "tests": [
-   "python/test/unit/language 中与 enable_fp_fusion 相关的用例在昇腾上的对应适配",
-   "验证 TRITON_DEFAULT_FP_FUSION=1 与 TRITON_FORCE_DISABLE_FP_FUSION=1 在昇腾 kernel 上生效",
-   "tutorial 03-matrix-multiplication / 05-layer-norm 数值结果回归"
+   "python/triton 的 language 单测中 fp fusion 相关用例（test_unit/language）",
+   "third_party/ascend/unittest/pytest_ut 下与 matmul/softmax 数值相关的用例",
+   "third_party/ascend/tutorials 的 02-fused-softmax、03-matrix-multiplication 在开/关融合两种配置下跑通"
   ],
   "risks": [
-   "昇腾既有 kernel 的数值基线在默认关闭融合后变化，依赖隐式融合性能的用例可能回退",
-   "若昇腾代码以 enable_fp_fusion=True 作为默认前提做过优化，行为可能与预期不一致"
+   "默认关融合可能改变昇腾算子的数值结果和性能，依赖隐式融合获得性能的 kernel 需用户显式开启",
+   "若昇腾 patch 对 enable_fp_fusion 的传递路径与上游不同，需确认该值确实传到昇腾自己的 passes 生效"
   ]
  },
  "range": {
@@ -88,9 +102,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a32270d06b50",
-  "analyzed_at": "2026-12-09T17:43:25Z",
+  "analyzed_at": "2026-12-14T05:53:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

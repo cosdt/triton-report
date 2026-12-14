@@ -3,30 +3,36 @@
  "project": "triton",
  "name": "triton-ext 插件接口调整",
  "definition": "把基于 TRITON_PLUGIN_PATHS 环境变量的插件加载替换为显式 .extend_with()/extend_dialects_with() API，并统一 pass/builder 函数的 add_/create_ 前缀。只含 triton-ext 接口改动。",
- "what": "把 triton-ext 插件机制从 TRITON_PLUGIN_PATHS 环境变量隐式加载改为显式 .extend_with()/extend_dialects_with() API，并统一 pass 函数 add_ 前缀和自定义 op builder 的 create_ 前缀。",
+ "what": "把 triton-ext 插件机制从 TRITON_PLUGIN_PATHS 环境变量加载改为显式 .extend_with()/extend_dialects_with() API，并统一 pass/builder 的 add_/create_ 前缀",
  "steps": [
-  "为 libtriton.passes.* 的 pass 函数统一加上 add_ 前缀，并同步插件示例与测试（#10737）",
-  "为 libtriton.ir.builder.* 中自定义 op 的 builder 统一加上 create_ 前缀，更新 DialectPlugin 示例（#10754）",
-  "用显式的 extend_with / extend_dialects_with 绑定替换 TRITON_PLUGIN_PATHS 环境变量加载，移除 loadPlugins()，调整测试（#10775）"
+  "为 libtriton.passes 的 pass 函数统一加 add_ 前缀并同步示例与测试（#10737）",
+  "为自定义 op builder 统一加 create_ 前缀并更新 DialectPlugin 示例（#10754）",
+  "移除环境变量插件加载，新增 extend_with / extend_dialects_with 显式加载 API（#10775，破坏性变更）"
  ],
  "one_thing": "是",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#10754 修改了 python/src/ir.cc 中自定义 op builder 函数的注册逻辑（拼接 create_ 前缀），而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，昇腾 rebase 到 3.9 时该 patch 必须重新对齐；昇腾自己通过 triton_ascend.cc / ascend_ir.cc 注册 op，不使用 TRITON_PLUGIN_PATHS，逻辑上不需要新增适配。",
+ "verdict_reason": "改动直接修改了 python/src/ir.cc 和 passes.cc，而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改；昇腾的自定义 op 注册（create_custom_op、ascend_ir.cc）建在上游 ir.cc 的 op builder 绑定之上，插件注册路径和命名规则变化需要 rebase patch 并确认昇腾扩展的注册方式不受破坏性变更影响。",
  "impact": {
   "level": "medium",
-  "rationale": "改动只涉及 triton-ext 插件接口（TritonPlugin、loadPlugins、add_/create_ 前缀），昇腾代码里没有这些调用点；但 python/src/ir.cc 被 Ascend patch 直接修改，#10775 移除 loadPlugins() 调用、#10754 改 ir.cc 中 builder 注册，rebase patch 时会有冲突风险。",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/ascend_ir.cc",
-   "third_party/ascend/triton_ascend.cc"
+  "rationale": "ir.cc 是 Ascend patch 直接修改的文件，#10754 和 #10775 都改了 ir.cc 中自定义 op builder 注册和插件加载逻辑（loadPlugins 被移除、新增 extend_dialects_with）；昇腾合入后必须在 3.9 上重新应用 ir.cc 的 patch，并检查昇腾自己的 create_custom_op/addOp 注册路径是否仍与新前缀规则一致。",
+  "reasons": [
+   "patch"
   ],
-  "upstream_interfaces": [],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/ascend_ir.cc",
+   "third_party/ascend/language/cann"
+  ],
+  "upstream_interfaces": [
+   "libtriton.ir.builder 的自定义 op builder 注册（ir.cc）",
+   "create_custom_op",
+   "load_dialects"
+  ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，ir.cc 上的 Ascend patch（自定义 op 注册相关）与本次 create_ 前缀改动落在同一区域。",
+  "context_note": "昇腾当前基线是上游 3.6.0，本特性属于 3.9 区间，需在整体升级到 3.9 时一并 rebase triton-ascend-3.6.0.patch 中针对 ir.cc 的部分",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -40,29 +46,43 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase ir.cc 上的 Ascend patch",
+    "title": "在新版本上重新应用 ir.cc / passes.cc 相关的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "python/src/ir.cc"
+     "python/src/ir.cc",
+     "python/src/passes.cc"
     ],
-    "detail": "对照 #10754（自定义 op builder 注册加 create_ 前缀）和 #10775（移除 loadPlugins()、新增 extend_dialects_with 绑定）后的 ir.cc，重新应用 Ascend patch，确认昇腾自定义 op（ascend_ir.cc 中 create_custom_op 等）注册路径不受影响。"
+    "detail": "上游在 ir.cc 中把插件 builder 统一加 create_ 前缀、用 extend_dialects_with 替换 loadPlugins；rebase Ascend patch 时确认昇腾新增的 op builder 绑定没有和新的命名/注册逻辑冲突"
    },
    {
-    "title": "验证昇腾 op 注册与 pass 注册行为不变",
+    "title": "核对昇腾自定义 op 注册路径与新命名规则的一致性",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/triton_ascend.cc",
-     "third_party/ascend/ascend_ir.cc"
+     "third_party/ascend/ascend_ir.cc",
+     "third_party/ascend/language/cann/extension/custom_op.py",
+     "third_party/ascend/language/cann/extension/builder.py"
     ],
-    "detail": "确认昇腾仍走自己的绑定注册 op 与 pass，不依赖 TRITON_PLUGIN_PATHS / libtriton.passes 的 add_ 前缀命名。"
+    "detail": "确认昇腾的 create_custom_op/addOp 走自己的绑定而非上游插件路径，不受 TRITON_PLUGIN_PATHS 移除和 add_/create_ 前缀规则影响；如受影响则按新规则改名"
+   },
+   {
+    "title": "运行语言与算子相关单测验证",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑 tla_ut / custom_op 等单测，确认编译和自定义 op 端到端行为不变"
    }
   ],
   "tests": [
-   "python/test/unit/language 或 ascend 对应的 op 注册单测（custom_op 单测）",
-   "unittest/custom_op",
-   "tutorials/01-vector-add.py 等示例冒烟"
+   "third_party/ascend/unittest 下的 custom_op、tla_ut 单测",
+   "tutorial 中使用 extern functions 的用例（07-extern-functions.py）"
   ],
   "risks": [
-   "patch 冲突合并时误改了昇腾自定义 op 注册逻辑，导致 cann/tla 扩展 op 不可用"
+   "Ascend patch 在 ir.cc 的上下文与上游改动区域重叠，rebase 需人工确认语义",
+   "若昇腾侧有依赖环境变量方式的扩展加载（未发现），会成为破坏性变更"
   ]
  },
  "range": {
@@ -121,9 +141,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "768ee4443948",
-  "analyzed_at": "2026-12-09T17:46:08Z",
+  "analyzed_at": "2026-12-14T05:54:59Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

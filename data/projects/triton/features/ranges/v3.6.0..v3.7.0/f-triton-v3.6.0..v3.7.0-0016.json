@@ -3,34 +3,37 @@
  "project": "triton",
  "name": "Gluon/dialect verifier 收紧与布局改进",
  "definition": "收紧 Gluon 与 dialect 的 verifier 并改进错误信息：TMA 相关 op、NVMMASharedEncoding、MMA 布局查找，把 Python 侧校验迁移到 C++ verifier，新增 iisan 运行时插桩；同时包含 TMEM copy/async copy layout 等 lowering 修复与 PaddedShared 多 CTA、TMEM 线性布局打印等布局表示改进。不包含功能性的新 op 与 TMA im2col。",
- "what": "收紧 Gluon 与 Triton/TritonGPU/TritonNvidiaGPU dialect 的 verifier（TMA op、NVMMASharedEncoding、LinearEncoding、reduce/scan axis、MemDescType）并把 Python 侧校验迁移到 C++，同时附带 TMA/TMEM lowering 修复和 PaddedShared/TMEM 线性布局表示改进。",
+ "what": "收紧 Gluon 与 Triton/TritonGPU/TritonNvidiaGPU dialect 的 verifier（TMA、NVMMAShared、LinearEncoding、reduce/scan、MemDesc），改进错误信息，并顺带修复相关 lowering 的 miscompile 与布局表示。",
  "steps": [
-  "#8682 让 Gluon 的 to_linear_layout 在打印场景支持 TensorMemory 布局",
-  "#8886 为 NVIDIA TMA op 增加 encoding 校验（verifyTMAEncoding）",
-  "#8981 收紧 NVMMASharedEncoding/TMA/MMA 布局查找的 verifier，getTMABlockShape、DotOpMmaSmemLoader 改为可失败接口，并在 Gluon TMA 加 Python 断言",
-  "#9018 修复 TMEMCopyOp lowering 的 miscompile（or→add），TMA swizzle/element 类型检查改为 FailureOr，扩展 tcgen05_commit 参数",
-  "#9033 把 #8981 的 Gluon TMA gather/scatter Python 断言迁移到 C++ verifier（verifyGatherScatterOp）",
-  "#9061 为 Triton dialect 的 reduce/scan op 新增 axis 越界与 rank 一致性 verifier",
-  "#9040 拆分 CGAEncodingAttr::getDefault 为 get1CTALayout/get1DLayout，新增 MemDescType 布局校验并支持多 CTA barrier 分配",
-  "#9112 重构 TMA op verifier，Gluon TMA 新增 iisan 非法指令插桩模式"
+  "让 Gluon 的 to_linear_layout 在打印场景支持 Blackwell TMEM 布局（#8682）",
+  "为 NVIDIA 后端 TMA op 增加编码校验（#8886），随后收紧 NVMMASharedEncoding、TMA、MMA/tcgen05/wgmma 布局查找的 verifier 并改进错误信息（#8981）",
+  "修复 TMEMCopyOp lowering 的地址计算 miscompile（or→add），增强 TMA swizzle/element 校验（#9018）",
+  "把 #8981 中 Gluon TMA gather/scatter 的 Python 侧断言迁移为 C++ op verifier，并修正过严的检查（#9033）",
+  "为 Triton dialect 的 reduce/scan op 增加 axis 与 rank 的 verifier（#9061）；拆分 CGAEncodingAttr::getDefault 并新增 MemDescType 布局校验（#9040）",
+  "重构 TMA op verifier、为 Gluon TMA 增加 iisan 插桩模式（#9112），收紧 LinearEncoding 校验（#9215），重构 PaddedSharedLayout 的多 CTA 表示（#9336）"
  ],
- "one_thing": "是，成员都围绕 dialect/Gluon verifier 收紧及配套的布局表示与 lowering 修复",
+ "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动触及 lib/Dialect/Triton/IR/Ops.cpp（#9033、#9061 新增 gather 错误信息与 reduce/scan verifier），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；且 reduce/scan verifier 作用于昇腾 make_ttir 产出的 ttir op，行为需要验证。其余 TritonGPU/TritonNvidiaGPU/Gluon 改动昇腾用不到。",
+ "verdict_reason": "#9061、#9033、#9112 改了 lib/Dialect/Triton/IR/Ops.cpp（reduce/scan 新 verifier、gather 行列约束），#8682 等改了 python/src/ir.cc，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，patch 需要 rebase；reduce/scan 与 descriptor gather/scatter 的新 verifier 会在昇腾编译路径上生效，需验证昇腾生成的 IR 不会被新校验拒绝。",
  "impact": {
   "level": "medium",
-  "rationale": "Ops.cpp 被 Ascend patch 修改且本次新增 reduce/scan verifier 与 gather 错误信息，rebase 后还要验证昇腾 ttir 不会被新 verifier 误报",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/compiler.py"
+  "rationale": "Ops.cpp 与 ir.cc 被 Ascend patch 修改，上游在这些文件上加了 verifier 与绑定改动，patch 上下文冲突必须重新应用；新增的 reduce/scan axis/rank 校验和 gather/scatter 的 2D 单行约束在昇腾 make_ttir 前的 IR 校验阶段同样生效。",
+  "reasons": [
+   "patch"
   ],
-  "upstream_interfaces": [],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToLinalg"
+  ],
+  "upstream_interfaces": [
+   "lib/Dialect/Triton/IR/Ops.cpp 中 reduce/scan/gather 的 verifier",
+   "python/src/ir.cc 的布局绑定"
+  ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 对应上游 3.6.0，升级到 3.7.0 时随 patch 集一起 rebase",
+  "context_note": "昇腾基线为上游 3.6.0，patch 集 triton-ascend-3.6.0.patch 需在 3.7.0 上重新应用。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -53,30 +56,36 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到 3.7.0",
+    "title": "在新版本上重新应用 Ops.cpp / ir.cc / Traits.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "Ops.cpp 中新增的 ReduceOp/ScanOp verifier 和 gather 错误信息可能与 patch 改动冲突，手工合并并保留昇腾 patch 逻辑"
+    "detail": "上游在 lib/Dialect/Triton/IR/Ops.cpp 新增 reduce/scan verifier、调整 gather 错误信息，在 python/src/ir.cc 改动布局相关绑定；重新应用 patch 并解决上下文冲突，逻辑不改。"
    },
    {
-    "title": "验证新 verifier 对昇腾 ttir 的影响",
+    "title": "验证新 verifier 不拒绝昇腾生成的 IR",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
     ],
-    "detail": "跑 tutorials 与 lit/pytest 单测，确认昇腾 make_ttir 产出的 reduce/scan op 的 axis 与 rank 满足新 verifier（尤其 block_auto/dynamic CV 生成的 op）"
+    "detail": "跑 unittest 与 tutorials，确认 reduce/scan 的 axis/rank 校验、gather/scatter 的 descriptor 2D 单行约束不会让昇腾 lowering（TritonToLinalg 的 DescriptorGatherOp/DescriptorReduceOp 路径）或 tla 生成的 kernel 编译失败。"
    }
   ],
   "tests": [
-   "third_party/ascend/tutorials 全部示例",
-   "third_party/ascend/unittest 的 lit 测试与 pytest_ut"
+   "python -m pytest third_party/ascend/unittest/pytest_ut",
+   "跑 third_party/ascend/tutorials 全部示例",
+   "针对 tl.reduce / tl.gather / tensor descriptor 的昇腾单测"
   ],
   "risks": [
-   "昇腾 pass 生成的 reduce/scan 若 axis 越界或 rank 不一致，之前不报错现在会编译失败"
+   "新 verifier 对 gather/scatter 的约束（block 必须为 2D 且 1 行）可能拒绝昇腾 tla 或 TritonToLinalg 生成的 descriptor op，需要在昇腾侧调整 op 生成",
+   "patch rebase 时 Ops.cpp 冲突较多（上游在本区间多次改动同一文件）"
   ]
  },
  "range": {
@@ -199,9 +208,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "ec171e886578",
-  "analyzed_at": "2026-12-09T17:41:28Z",
+  "analyzed_at": "2026-12-14T05:41:47Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,33 +3,38 @@
  "project": "triton",
  "name": "NVIDIA multiCTA/2-CTA 支持",
  "definition": "为 NVIDIA 后端与 Gluon 建立多 CTA 能力：TMA/mbarrier multicast、CTALayout twoCTADim、multi-CTA convert_layout/gather/scatter、cross-CTA reduce 等。包含 IR、lowering 与 Gluon API；不包含 ConSan 对多 CTA 的建模与 CLC。",
- "what": "为 NVIDIA 后端与 Gluon 建立完整的 multi-CTA（含 2-CTA MMA、TMA multicast、跨 CTA reduce/gather/scatter、mbarrier 广播语义）支持。",
+ "what": "为 NVIDIA 后端与 Gluon 建立多 CTA（multicta / 2-CTA）能力：TMA multicast、gather/scatter、mbarrier 广播语义、cross-CTA reduce 及相关 verifier。",
  "steps": [
-  "#8684 为 Gluon 增加 multicta/2-CTA 基础：CTALayout twoCTADim、MMAv5 lowering 泛化",
-  "#8986 移除 2CTA MMA lowering 里的 cluster 同步 workaround，Gluon 提供显式 cluster barrier（#8986）",
-  "#9040 拆分 CGAEncodingAttr::getDefault 为 get1CTALayout/get1DLayout，新增 MemDescType 布局校验，barrier 分配支持多 CTA",
-  "#9005、#9475、#9510 实现 TMA multicast 与 mbarrier 的多 CTA 到达/expect/broadcast 语义并修复 cluster barrier 判定",
-  "#9125、#8922、#9460、#9584 支持 M=64 2CTA 模式与 tcgen05.cp 2CTA Block Scale MMA，并简化 getClusterCTAId",
-  "#9663、#9941、#9977 修正 cross-CTA reduction 启发式，收紧 TMA multicast verifier，为 TMA gather/scatter 增加 multicast 支持",
-  "#10168、#10196、#10319、#10324 简化 mbarrier.expect lowering，修复 tcgen05_mma_scaled 的 barrier 计数，允许广播 memdesc subslice 与 2CTA kernel 内单 CTA barrier",
-  "#10477、#10472、#10647 修复 multicta atomicCAS，为 local_gather/scatter 增加多 CTA 支持并重构 block-local 地址计算"
+  "为 Gluon 增加 multicta 与 2-CTA 支持：CTALayout 增加 twoCTADim，泛化 MMAv5 lowering，并移除 2CTA 的 cluster 同步 workaround（#8684、#8986）",
+  "重构 CGA 布局辅助函数：删除 CGAEncodingAttr::getDefault，新增 get1CTALayout/get1DLayout，并增加 MemDescType 布局校验（#9041、#8922、#9125）",
+  "为 TMA 增加 multicast 支持，扩展 barrier memdesc 按 CTA 分配，实现 mbarrier.arrive 广播语义并修复 cluster barrier 逻辑（#9005、#9475、#9510、#9584）",
+  "实现 2CTA Block Scale MMA（tcgen05.cp）、修正 cross-CTA reduction 启发式，并收紧 TMA multicta verifier（#9460、#9663、#9941）",
+  "扩展 multi-CTA 能力面：TMA gather/scatter 的 multicast、简化 mbarrier.expect lowering、修复 multicast barrier 计数、允许广播 CTA memdesc subslice 与 two_ctas=False barrier（#9977、#10168、#10196、#10319、#10324）",
+  "补齐 local 访问的多 CTA 路径：multicta atomicCAS、local_gather/scatter 跨 CTA 支持，以及广播下避免跨 CTA 访问的布局重构（#10477、#10472、#10647）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "该特性几乎全部落在昇腾用不到的 NVIDIA 后端、Gluon 与 TritonGPU/TritonNvidiaGPU IR 及 lowering，昇腾代码里也没有 CGAEncodingAttr、getTwoCtas 等调用点；但 #9040 等改动了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp 与 Traits.cpp，需要 rebase patch。",
+ "verdict_reason": "绝大多数改动落在昇腾用不到的 TritonNvidiaGPU/NVIDIA backend/TritonGPUToLLVM/Gluon 路径上，但特性改动了被 Ascend patch（triton-ascend-3.6.0.patch）直接修改的 lib/Dialect/Triton/IR/Ops.cpp 与 Traits.cpp（如 LayoutEncodingTrait 新增 getRank），合入时 patch 需要在新版本上重新应用并验证。",
  "impact": {
   "level": "medium",
-  "rationale": "改动的上游文件中 lib/Dialect/Triton/IR/Ops.cpp、Traits.cpp 被 triton-ascend-3.6.0.patch 直接修改，合并后需要 rebase；逻辑上昇腾不使用多 CTA 能力。",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  "rationale": "lib/Dialect/Triton/IR/Ops.cpp 与 Traits.cpp 是 Ascend patch 直接修改的文件，本特性（如 #8922 新增 LayoutEncodingTrait::getRank、#10319 改 TritonGPU Ops.cpp）触及其上下文，需要 rebase patch；符号对照显示昇腾代码没有对 CGAEncodingAttr/CTALayout 等的调用点，无需补实现。",
+  "reasons": [
+   "patch"
   ],
-  "upstream_interfaces": [],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/Dialect",
+   "third_party/ascend/include/Dialect"
+  ],
+  "upstream_interfaces": [
+   "lib/Dialect/Triton/IR/Ops.cpp（patch 文件上下文变化）",
+   "lib/Dialect/Triton/IR/Traits.cpp（patch 文件上下文变化）"
+  ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 当前基于上游 3.6.0，合并到 3.8.0 时该 patch 需整体 rebase",
+  "context_note": "triton-ascend 基线为上游 3.6.0，合入 v3.6.0..v3.8.0 时 triton-ascend-3.6.0.patch 需要在 Ops.cpp/Traits.cpp 上重新应用。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -49,19 +54,33 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 中对 Ops.cpp / Traits.cpp 的修改",
+    "title": "在新版本上重新应用 Ascend patch（Ops.cpp / Traits.cpp）",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "lib/Dialect/Triton/IR/Traits.cpp"
     ],
-    "detail": "把 patch 中针对 lib/Dialect/Triton/IR/Ops.cpp、Traits.cpp 的 hunk 重新应用到含 #9040 等 multi-CTA 改动的上游版本上，解决上下文冲突；不需要实现任何 multi-CTA 逻辑。"
+    "detail": "本特性改动了这两个被 patch 修改的文件（含 LayoutEncodingTrait 相关改动），合入时按新上下文重排 patch，patch 逻辑本身不变。"
+   },
+   {
+    "title": "验证昇腾编译与测试不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新构建并跑 unittest（含 Analysis、Conversion 等 lit 测试）与 tutorials，确认 ttir 层 passes（combine/reorder_broadcast 等）和 C++ 后端在新 Ops.cpp/Traits.cpp 上正常。"
    }
   ],
   "tests": [
-   "重新构建 triton-ascend 并跑 tutorials/ 下的示例",
-   "跑 unittest/ 中受 Ops.cpp/Traits.cpp patch 影响的 lit 测试"
+   "third_party/ascend/unittest 下的 lit/pytest 测试",
+   "third_party/ascend/tutorials 端到端示例"
   ],
   "risks": [
-   "patch 冲突解决时可能误丢昇腾对 Triton op/trait 的自定义修改，导致 ttir 阶段行为变化"
+   "patch 冲突时需人工确认上下文，误排可能改变昇腾 patch 的语义",
+   "多 CTA 相关的 TritonGPU/TritonNvidiaGPU 变更不影响昇腾，但若昇腾 patch 上下文与之相邻可能产生合并噪声"
   ]
  },
  "range": {
@@ -264,9 +283,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "302bfb343d6e",
-  "analyzed_at": "2026-12-09T18:12:20Z",
+  "analyzed_at": "2026-12-14T05:57:35Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

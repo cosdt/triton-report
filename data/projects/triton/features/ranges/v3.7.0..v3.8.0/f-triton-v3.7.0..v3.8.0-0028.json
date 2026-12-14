@@ -3,39 +3,38 @@
  "project": "triton",
  "name": "constexpr 注解与解包改进",
  "definition": "改进 constexpr 处理：支持独立裸注解表达式（含 walrus 与元组赋值）、修复 constexpr 参数传 tuple 的元素级标注、把 constexpr 解包统一移到 core.py 层并修复 wmma_scaled 标量 scale 解包崩溃。仅包含 constexpr 机制相关；不包含 @aggregate。",
- "what": "改进 constexpr 机制：支持独立裸注解表达式（含 walrus、元组赋值），修复 constexpr 参数传 tuple 的元素级标注，把 constexpr 解包统一移到 core.py 层，并修复 wmma_scaled 标量 scale 解包崩溃。",
+ "what": "改进 constexpr 处理：把 constexpr 解包统一到 core.py 层，支持裸注解表达式（含 walrus 与元组赋值），并修复 constexpr 参数传 tuple 时的元素级标注和 wmma_scaled 标量 scale 解包崩溃。",
  "steps": [
-  "修复 Gluon 中 wmma_scaled 用标量 scale 时 deduce scale factor 崩溃（#9788）",
-  "在 Gluon 与 tl 语义层对 associative_scan reverse、dot_scaled 的 fast_math / k_pack 等 constexpr bool 参数做解包（#10219）",
-  "把 constexpr 解包统一移到 core.py 层，在进入 semantic 前完成，并简化 Gluon 与 semantic.py 的零散解包（#10227）",
-  "code_generator 引入 pending_annotations 机制与 visit_NamedExpr，支持裸注解、walrus 与元组目标的 constexpr 注解（#10322）",
-  "新增 normalize_value / constexpr_type，修复 constexpr 参数传 tuple 的元素级标注，并重构 jit.py 的 local_names 收集（#10451）"
+  "先修复 Gluon/semantic 层的零散问题：wmma_scaled 标量 scale 时 deduce scale factor 崩溃（#9788），并在 semantic 与 gluon _semantic 中对 constexpr bool 参数做解包（#10219）",
+  "把 constexpr 解包统一前移到 core.py 层，简化 semantic 与 gluon 中的零散解包（#10227）",
+  "在 code_generator.py 引入 pending_annotations 机制和 visit_NamedExpr，支持裸注解表达式、walrus 与元组目标的 constexpr 注解（#10322）",
+  "修复 constexpr 参数传 tuple 的元素级 constexpr 标注问题，新增 normalize_value/constexpr_type，并重构 jit.py 的 local_names 收集逻辑（#10451）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动的 code_generator.py、core.py、semantic.py、jit.py 均被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；同时 #10322/#10451 改变了 code_generator 的注解与参数规范化行为，昇腾自己的 language/cann/extension/code_generator.py、tla/code_generator.py、backend/dtype_guard.py 等对 visit_Assign、_is_triton_value、_unwrap_if_constexpr 的调用需验证兼容。",
+ "verdict_reason": "改动的 code_generator.py、core.py、semantic.py、jit.py 全部被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，需 rebase；且 pending_annotations/visit_NamedExpr/normalize_value 改变了 CodeGenerator 的注解与参数处理规则，昇腾的 TLACodeGenerator（language/tla/code_generator.py）继承上游 CodeGenerator，需同步其重写的 visit 方法。",
  "impact": {
   "level": "medium",
-  "rationale": "四个被改的上游文件都在 Ascend patch 的直接修改范围内（code_generator.py、core.py、semantic.py、jit.py），rebase patch 是必需的；另外前端 constexpr 注解/解包的行为变化会传导到昇腾的 language 扩展与自定义 code_generator。",
-  "reason": "patch",
+  "rationale": "四个被改的上游文件都在 Ascend patch 直接修改清单里；同时 code_generator 的注解/constexpr 处理机制变了，昇腾继承该生成器的 tla code_generator 和 dsl 分析（visit_Assign、NamedExpr 相关代码）要对照确认。",
+  "reasons": [
+   "codegen"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language/cann/extension/code_generator.py",
    "third_party/ascend/language/tla/code_generator.py",
-   "third_party/ascend/backend/dtype_guard.py",
-   "third_party/ascend/language/tla/cube.py"
+   "third_party/ascend/backend/runtime/autoparser.py",
+   "third_party/ascend/backend/runtime/dsl_analysis/load_dependency_analyzer.py",
+   "third_party/ascend/patch/"
   ],
   "upstream_interfaces": [
-   "python/triton/compiler/code_generator.py（visit_Assign、pending_annotations 相关逻辑）",
-   "python/triton/language/core.py 的 _unwrap_if_constexpr 及 dot 等接口签名",
-   "python/triton/runtime/jit.py 的 local_names 收集逻辑",
-   "python/triton/language/semantic.py 的 dot_scaled / scale 处理"
+   "CodeGenerator.visit_Assign / visit_AnnAssign 的注解处理（pending_annotations 机制）",
+   "normalize_arg / normalize_value 的 constexpr 参数包装",
+   "jit.py 中 local_names 收集逻辑"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0，需随 3.7/3.8 升级一并 rebase 该 patch。",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，本批属于 3.7→3.8 的改动，rebase 时与 3.6.0.patch 中 code_generator/core/semantic/jit 的改动可能冲突。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -67,42 +66,45 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含本特性的上游版本",
+    "title": "在新版本上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-*.patch",
+     "python/triton/compiler/code_generator.py",
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py",
+     "python/triton/runtime/jit.py"
     ],
-    "detail": "code_generator.py 新增 pending_annotations、visit_NamedExpr、normalize_value / constexpr_type，jit.py 重构 local_names 收集，均为 patch 直接修改的热点文件，冲突风险高，需逐块合并并保留昇腾原有改动语义。"
+    "detail": "code_generator.py、core.py、semantic.py、jit.py 均被 patch 直接修改，需在新基线上解决冲突并重新应用，patch 逻辑本身不改。"
    },
    {
-    "title": "同步昇腾自己的 code_generator 扩展",
+    "title": "同步 TLACodeGenerator 的注解与 constexpr 处理",
+    "kind": "code",
+    "module": "codegen",
     "files": [
-     "third_party/ascend/language/cann/extension/code_generator.py",
-     "third_party/ascend/language/tla/code_generator.py",
-     "third_party/ascend/backend/dtype_guard.py"
+     "third_party/ascend/language/tla/code_generator.py"
     ],
-    "detail": "这些子类/调用点覆盖或依赖 visit_Assign、_is_triton_value、_unwrap_if_constexpr，需对照上游新增的注解记录（pending_annotations）与 tuple 元素级 constexpr 规范化行为，确认 walrus / 元组赋值 / constexpr tuple 参数在昇腾扩展下行为一致。"
+    "detail": "上游 CodeGenerator 新增 pending_annotations、visit_NamedExpr、normalize_value/constexpr_type，TLACodeGenerator 继承上游生成器并重写了部分 visit 方法（如 visit_Assign），需对照上游确认裸注解、walrus、constexpr tuple 参数在 TLA 路径下行为一致；backend/runtime/autoparser.py 与 dsl_analysis/load_dependency_analyzer.py 中 visit_Assign/NamedExpr 相关逻辑也要核对是否需要同样处理注解。"
    },
    {
-    "title": "验证 language 层解包行为",
+    "title": "验证 constexpr 行为与回归",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/language/cann",
-     "third_party/ascend/language/tla",
-     "third_party/ascend/backend/op_dtype_config.py"
+     "third_party/ascend/unittest/pytest_ut/",
+     "third_party/ascend/tla_ut/"
     ],
-    "detail": "core.py 层统一在进入 semantic 前 unwrap constexpr（fast_math、out_dtype、format 等），确认昇腾 cann/tla 的 dot 等扩展对收到的参数类型假设仍成立，必要时调整其对 constexpr 参数的处理。"
+    "detail": "跑上游 constexpr 相关单测（bare annotation、constexpr tuple 参数、dot/associative_scan 的 constexpr 参数）和昇腾 tla/语言单测，确认昇腾路径行为与上游一致。"
    }
   ],
   "tests": [
-   "跑上游 constexpr 相关单元测试（python/test/unit/language 中 test_core / constexpr / annotation 相关用例）在昇腾后端上的对应版本",
-   "third_party/ascend/unittest/pytest_ut 与 custom_op 下的语言层测试",
-   "tla_ut 与 tutorials 中带 constexpr 参数（含 tuple constexpr）的 kernel 冒烟",
-   "裸注解 + walrus / 元组赋值在 cann/tla kernel 中的手动用例"
+   "python/test/unit/language 中 constexpr、注解、tuple 参数相关测试",
+   "third_party/ascend/unittest/tla_ut 和 pytest_ut 中的 language/codegen 测试"
   ],
   "risks": [
-   "patch 冲突集中在 code_generator.py 与 jit.py，合并时可能丢失昇腾原有 patch 逻辑",
-   "pending_annotations 机制改变了 visit_Assign 的执行路径，昇腾扩展的 code_generator 若未同步可能在带注解 kernel 上行为与上游不一致",
-   "constexpr tuple 元素级标注（constexpr_type）改变了传给 kernel 的参数形态，依赖旧形态（constexpr(builtin.tuple)）的昇腾运行时分析（如 load_dependency_analyzer、dsl/source.py 的 local_names 使用）可能受影响"
+   "TLACodeGenerator 若不同步 pending_annotations 机制，tla 下裸注解/walrus constexpr 行为与上游不一致",
+   "constexpr tuple 参数改为元素级 constexpr 后，昇腾 cann/tla 自定义 op 的参数处理若依赖旧的 builtin.tuple 包装可能受影响"
   ]
  },
  "range": {
@@ -179,9 +181,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "4eac28168deb",
-  "analyzed_at": "2026-12-08T13:16:28Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

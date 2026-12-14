@@ -3,31 +3,30 @@
  "project": "triton",
  "name": "TMA im2col 模式端到端支持",
  "definition": "为 TMA 启用 im2col 模式：AsyncTMACopyGlobalToLocalOp 支持 TensorDescIm2ColType 的 LLVM lowering、Gluon DSL 端到端支持（Python API 到运行时 descriptor 创建）与教程示例。包含该系列全部 PR；不包含 TMA gather/scatter。",
- "what": "在 NVIDIA 后端为 TMA 启用 im2col 模式：AsyncTMACopyGlobalToLocalOp 的 LLVM lowering、Gluon 的 TensorDescriptorIm2Col API 与运行时 descriptor 填充，外加教程示例。",
+ "what": "为 NVIDIA TMA 增加 im2col 模式的端到端支持：LLVM lowering、Gluon API 与运行时 descriptor 创建、教程示例。",
  "steps": [
-  "先做 IR 与 lowering：新增 TMAMode 枚举，为 AsyncTMACopyGlobalToLocalOpConversion 增加 im2col 分支，PTX 加 .im2col 后缀，元数据加 is_im2col（#9322）",
-  "再做 Gluon 端到端：新增 TensorDescriptorIm2Col 类与类型，重构 tensor_descriptor_type 基类结构，特化签名发射 tensordesc_im2col，NVIDIA driver 运行时 fill_tma_descriptor_im2col（#9391）",
-  "最后补教程并把 TritonGPU IR 中 TensorDescType 判断改为 TensorDescInterface（#9406）"
+  "为 AsyncTMACopyGlobalToLocalOp 增加 im2col 模式的 LLVM lowering 与 TMAMode 接口（#9322）",
+  "在 Gluon DSL 增加 TensorDescriptorIm2Col API、特化签名与 NVIDIA driver 运行时填充 descriptor（#9391）",
+  "新增 Gluon im2col 教程并放宽 TritonGPU IR 的 TensorDesc 类型判断（#9406）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 NVIDIA lowering、Gluon 与 TritonGPU pass，昇腾都不接入；但 #9391 把 python/triton/language/__init__.py 里的 tensor_descriptor_type 重构为基类/子类结构并增加 tensordesc_im2col 解析，而该文件被 triton-ascend-3.6.0.patch 直接修改，昇腾 language 扩展也 import 它，需要 rebase patch 并验证类型解析不受影响。",
+ "verdict_reason": "功能本身落在昇腾不用的 NVIDIA TMA lowering、Gluon 和 NVIDIA driver 里；但 #9391 修改了被 Ascend patch 直接修改的 python/src/ir.cc（元数据增加 is_im2col）和 python/triton/language/__init__.py（tensordesc_im2col 类型解析），按规则 patch 需要在新版本上重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "功能本身（NVIDIA TMA im2col、Gluon API、TritonGPUToLLVM lowering）昇腾用不到，但没有新增昇腾要实现的 op；唯一适配点是被 Ascend patch 直接修改的 python/triton/language/__init__.py 上 tensor_descriptor_type 结构变化。",
-  "reason": "patch",
+  "rationale": "昇腾不接入 TMA im2col 能力，但 #9391 改动的 ir.cc 与 language/__init__.py 是 triton-ascend-3.6.0.patch 直接修改的文件，rebase 时可能产生冲突，需要重新应用 patch 并验证。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language"
+   "third_party/ascend/patch"
   ],
-  "upstream_interfaces": [
-   "tensor_descriptor_type（python/triton/language/__init__.py 中被重构为基类/子类结构）"
-  ],
+  "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为 3.6.0，language/__init__.py 在 patch 中有改动，rebase 时需保留昇腾 extra 注册逻辑并适配新的类型基类结构",
+  "context_note": "昇腾基线为 3.6.0，ir.cc 与 language/__init__.py 上的 Ascend patch 需在新版本重放；im2col 相关符号在昇腾代码中无调用点。",
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -47,28 +46,33 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 中 language/__init__.py 的改动",
+    "title": "在新版本上重新应用 Ascend patch（ir.cc、language/__init__.py）",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/src/ir.cc",
+     "python/triton/language/__init__.py"
     ],
-    "detail": "把 patch 对 tensor_descriptor_type / 类型解析的改动迁移到 _tensor_descriptor_type_base 基类结构之上，确认 triton.language.extra（cann/tla）的注册与类型还原（tensordesc 签名解析）仍正确。"
+    "detail": "把涉及 ir.cc 和 language/__init__.py 的 Ascend patch 在合入 #9391 后的上游代码上重新应用，解决上下文冲突，patch 逻辑不改。"
    },
    {
-    "title": "回归验证 language 与 tla/cann 扩展",
+    "title": "验证合入后昇腾编译与语言扩展正常",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/language",
      "third_party/ascend/unittest"
     ],
-    "detail": "跑 tla_ut、custom_op 与基础 e2e 测试，确认 descriptor 类型解析行为未变。"
+    "detail": "跑昇腾单元测试和 tutorial，确认 tensor_descriptor / tensordesc 类型解析与现有 TLA、cann 扩展不受 im2col 特化签名和类型解析改动影响。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_tensor_descriptor.py 类相关用例（如有对应昇腾适配）",
-   "third_party/ascend/unittest/tla_ut、custom_op 用例",
-   "tutorials/01~10 端到端跑通"
+   "python/test/unit/language/test_core.py（tensordesc 相关）",
+   "third_party/ascend/unittest/pytest_ut 与 tutorials 01-03 冒烟"
   ],
   "risks": [
-   "tensor_descriptor_type 结构变化若与 patch 冲突处理不当，可能导致 TMA descriptor 签名解析或 extra op 注册失效"
+   "language/__init__.py 中 tensordesc_im2col 类型解析与昇腾 language patch 上下文冲突",
+   "specialize.cc 的签名格式变化若昇腾 patch 有相关改动需确认兼容"
   ]
  },
  "range": {
@@ -130,9 +134,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "4b0f9dee73c9",
-  "analyzed_at": "2026-12-08T13:17:20Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

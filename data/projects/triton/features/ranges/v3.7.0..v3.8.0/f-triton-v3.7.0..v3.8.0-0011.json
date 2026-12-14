@@ -3,17 +3,28 @@
  "project": "triton",
  "name": "AMD OptimizeBufferOpPtr pass",
  "definition": "新增 OptimizeBufferOpPtr pass，把循环中 buffer 操作的地址增量从 offset 计算转移到 base pointer，减少重复计算并降低寄存器压力。这是独立的新 pass；不包含 CanonicalizePointers。",
- "what": "AMD 后端新增 OptimizeBufferOpPtr pass，把循环中 buffer 操作的地址增量从 offset 计算转移到 base pointer，减少重复计算与寄存器压力。",
+ "what": "AMD 后端新增 OptimizeBufferOpPtr pass，把循环中 buffer 操作的地址增量从 offset 计算移到 base pointer，降低寄存器压力。",
  "steps": [
-  "新增 TritonAMDGPUOptimizeBufferOpPtr pass（OptimizeBufferOpPtr.cpp），在 Passes.td、triton_amd.cc、compiler.py 中注册并接入 ttgpuir，passes.h 中新增嵌套 FuncOp 的 pass 包装宏，附带 mlir 与 Python 测试（#8464）。"
+  "新增 TritonAMDGPUOptimizeBufferOpPtr pass 并在 Passes.td / triton_amd.cc / compiler.py 中注册接入，同时在 bin/RegisterTritonDialects.h 注册入口、python/src/passes.h 新增带嵌套 FuncOp 的 pass 包装宏，并补 MLIR 与 Python 测试（#8464）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "pass 本体完全落在昇腾不用的 third_party/amd 和 TritonGPU 路径，昇腾不需要实现；但该 PR 改了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（注册 AMD pass 的位置），昇腾合入时 patch 会冲突，需重新应用。python/src/passes.h 只是新增宏，昇腾绑定的既有 API 不变。",
  "impact": {
+  "level": "medium",
+  "rationale": "AMD 专属 pass 对昇腾无功能影响，但 bin/RegisterTritonDialects.h 被 triton-ascend-3.6.0.patch 直接修改，上游在该文件新增 AMD pass 注册会与 Ascend patch 冲突；passes.h 的新宏（ADD_FUNC_PASS_WRAPPER_0）昇腾无调用点。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.8.0 时该 patch 需整体 rebase",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -21,32 +32,36 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "新增 pass 位于 third_party/amd/lib/TritonAMDGPUTransforms，是 AMD 后端专属的 lowering 优化，昇腾没有 ttgir 阶段也不运行 AMD 的 pass；python/src/passes.h 中新增的宏（ADD_FUNC_PASS_WRAPPER_0 等）昇腾代码没有调用点，且该文件不在昇腾 patch 修改的文件清单中。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "bin/RegisterTritonDialects.h"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在新版 RegisterTritonDialects.h 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch"
+     "bin/RegisterTritonDialects.h",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "上游在该头文件新增了 AMD pass 的注册，把 Ascend dialect / pass 的注册 patch 在新上下文上重新应用，逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 与 Ascend pass 注册正常",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "合入后构建 triton-opt，跑昇腾 lit / pytest 单测确认 Ascend dialect 与 pass 注册不受影响。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "构建通过（triton-opt 链接 RegisterTritonDialects）",
+   "third_party/ascend/unittest 下的 lit 与 pytest 基线用例"
+  ],
+  "risks": [
+   "patch 上下文冲突可能导致 Ascend pass 注册漏掉，需构建后核对 --help 列表"
+  ]
  },
  "range": {
   "from": "v3.7.0",
@@ -89,9 +104,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "2833b4b2ab4d",
-  "analyzed_at": "2026-12-08T13:15:25Z",
+  "analyzed_at": "2026-12-14T05:43:46Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

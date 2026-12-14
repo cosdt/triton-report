@@ -3,27 +3,29 @@
  "project": "triton",
  "name": "AMD PrepareIfCombining pass",
  "definition": "新增并修复 AMD PrepareIfCombining pass，使 canonicalizer 能合并相邻同条件 scf.if，且仅在同一 block 内配对 if。",
- "what": "AMD 后端新增 PrepareIfCombining pass，把位于同条件 scf.if 之间的操作移走以便 canonicalizer 合并相邻 if，并修复为仅在同一个 block 内配对 if。",
+ "what": "AMD 后端新增 TritonAMDGPUPrepareIfCombining pass，把同条件相邻 scf.if 之间的操作移走让 canonicalizer 能合并它们，并修复为只在同一 block 内配对 if。",
  "steps": [
-  "新增 TritonAMDGPUPrepareIfCombining pass 并接入 AMD 编译流程（compiler.py、triton_amd.cc），同时删除 ReorderInstructions 中不再需要的 moveUpTranspose，补 mlir 测试：#9253",
-  "修复该 pass 把嵌套 if 与父 if 错误配对的问题，改为按父 block 分组、只在同一 block 内配对：#9731"
+  "新增 PrepareIfCombining pass（PrepareIfCombining.cpp、Passes.td），在 AMD compiler.py 和 triton_amd.cc 中接入，同时从 ReorderInstructions 删除 moveUpTranspose，并新增 mlir 测试（#9253）",
+  "修复 pass 错误地把嵌套 if 与父 if 配对的问题，改为按父 block 用 DenseMap 分组、只在同一 block 内配对相邻 if（#9731）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "pass 本身只在 third_party/amd 的 AMD 后端路径里，昇腾不运行；但该特性触及了被 triton-ascend-3.6.0.patch 修改的 bin/RegisterTritonDialects.h（pass 注册相关），按规则需 rebase patch，无逻辑适配。diff 里的 isPure、properlyDominates、getNextNode 等符号只是通用 MLIR API 的使用，昇腾侧没有签名变化。",
+ "verdict_reason": "功能本身完全落在 third_party/amd 和 AMD 测试里，昇腾代码不用改；但 #9253 改动了 bin/RegisterTritonDialects.h 以注册新 pass，该文件被 triton-ascend-3.6.0.patch 直接修改，需要在新版本上重新应用 patch。",
  "impact": {
   "level": "medium",
-  "rationale": "bin/RegisterTritonDialects.h 被 Ascend patch 修改以注册 Ascend dialect，本特性新增 pass 的注册改动落在该文件附近，需要 rebase patch；PrepareIfCombining pass 本身昇腾不用。",
-  "reason": "patch",
+  "rationale": "改动触及 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（新增 AMD pass 的注册），rebase 时上下文可能对不上；昇腾代码没有对这些新符号的调用点，无需改代码。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为 3.6.0，本特性在其后合入，升级到 3.7/3.8 时随整体 rebase 处理。",
+  "context_note": "昇腾基线对应上游 3.6.0，该改动在 3.6.0 之后，rebase dev patch 时需重新应用 RegisterTritonDialects.h 上的 Ascend dialect 注册部分。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -37,20 +39,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在新版本上重新应用 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "bin/RegisterTritonDialects.h"
+     "bin/RegisterTritonDialects.h",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游升级后重新应用 triton-ascend patch 到 RegisterTritonDialects.h，确认 Ascend dialect 注册与新增的 AMD pass 注册行不冲突，不改逻辑。"
+    "detail": "上游在该文件新增了 AMD PrepareIfCombining pass 的注册，把 Ascend dialect / pass 的注册 patch 在新上下文上重新应用并确认生成成功。"
+   },
+   {
+    "title": "验证 triton-opt 与昇腾编译流程不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "重新构建后跑 bin/triton-opt 的 dialect 注册检查和昇腾的基本编译测试（unittest/pytest_ut、tutorials 的 vector-add 等），确认注册无冲突。"
    }
   ],
   "tests": [
-   "third_party/ascend/build/setup_patch.py 能干净应用 patch",
-   "编译 bin/triton-opt 并跑 unittest/ 的 lit 测试确认 Ascend dialect 仍注册"
+   "构建 bin/triton-opt 并检查 Ascend dialect 注册正常",
+   "跑 third_party/ascend/unittest/pytest_ut 基础编译用例",
+   "跑 tutorials/01-vector-add.py 冒烟测试"
   ],
   "risks": [
-   "patch 上下文行因新增 pass 注册而偏移，需人工调整 hunk"
+   "RegisterTritonDialects.h 上游新增注册行与 Ascend patch 上下文冲突，需手工合并"
   ]
  },
  "range": {
@@ -99,9 +111,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "067749b66add",
-  "analyzed_at": "2026-12-09T18:11:17Z",
+  "analyzed_at": "2026-12-14T05:57:15Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

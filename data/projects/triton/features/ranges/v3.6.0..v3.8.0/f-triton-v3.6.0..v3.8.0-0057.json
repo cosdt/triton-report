@@ -3,39 +3,37 @@
  "project": "triton",
  "name": "AxisInfo 分析改进",
  "definition": "改进 AxisInfo 整除性/连续性分析：有符号常量与移位正确性修复、加减法规则、全局可除性、ReshapeOp 支持、SelectOp 修正及第三方扩展接口。包含 AxisInfo 及其消费者；不包含前端改动。",
- "what": "系统改进 AxisInfo 整除性/连续性分析的正确性与能力（加减法/reshape/select/全局可除性规则、移位与有符号常量修复），并把 AxisInfoAnalysis 暴露为可被第三方后端继承扩展的接口。",
+ "what": "系统改进 AxisInfo 整除性/连续性分析的正确性与精度，并把分析类暴露到头文件供第三方后端继承扩展。",
  "steps": [
-  "修复未访问 operand 的处理并简化 map 填充（#8758、#8800）",
-  "增强加减法整除性推导（#9297）",
-  "新增 ReshapeOp 分析（#9670）",
-  "把 AxisInfoAnalysis 移入头文件、允许第三方后端继承扩展，AMD AxisInfoExt 改为继承实现（#9736）",
-  "canonicalize ptr_to_int->add->int_to_ptr 为 addptr，让 AxisInfo 能跟踪连续性（#9971）",
-  "修复有符号常量与移位正确性（#9613）",
-  "钳制 SelectOp 的 divisibility（#10359）",
-  "引入全局可除性概念并用于 reshape 分析（#10575）"
+  "修复未访问 operand 的处理方式（#8758），并 NFC 简化 axisInfoMap 填充（#8800）",
+  "增强加减法的整除性推导（#9297），新增 ReshapeOp 的 AxisInfo visitor（#9670）",
+  "把 AxisInfoAnalysis 移入 AxisInfo.h，支持第三方后端继承扩展，AMD 改用新机制（#9736，破坏性）",
+  "为 IntToPtrOp 添加 ptr_to_int->add->int_to_ptr → addptr 的 canonicalize，便于 AxisInfo 跟踪连续性（#9971）",
+  "修复有符号常量、未知/越界移位的正确性问题（#9613）",
+  "修复 SelectOp 在 tensor-cond 下高估 divisibility（#10359），引入 global divisibility 并用于 reshape 分析（#10575）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9736 把 AxisInfoAnalysis 从匿名空间移到 AxisInfo.h、删除了原回调机制并改为继承扩展；昇腾 BlockAuto 的 lib/BlockAuto/Analysis.cpp 直接使用 ModuleAxisInfoAnalysis（上下文明确 AxisInfo 接口变化要昇腾跟着改）。另外 #9971 修改了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp 和 TritonOps.td（IntToPtrOp 开启 hasCanonicalizer），patch 需要 rebase。",
+ "verdict_reason": "#9737/#9736 把 AxisInfoAnalysis 移到 AxisInfo.h 并移除原回调机制，昇腾 lib/BlockAuto/Analysis.cpp 直接使用 ModuleAxisInfoAnalysis/getAxisInfo 等，需核对新接口；且 #9971 改动了被 Ascend patch 修改的 lib/Dialect/Triton/IR/Ops.cpp，patch 需 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾 BlockAuto/Analysis.cpp 直接用上游 AxisInfo（ModuleAxisInfoAnalysis、getAxisInfo、getContiguity 等），#9736 改变了类的定义位置与扩展机制；#9971 改了被 patch 修改的 Ops.cpp/TritonOps.td。",
-  "reason": "interface",
+  "rationale": "AxisInfoAnalysis 类位置与扩展机制变化（#9736），昇腾 BlockAuto 的 Analysis.cpp 依赖 ModuleAxisInfoAnalysis、DataFlowSolver 等接口；Ops.cpp 被 Ascend patch 修改，#9971 在其上新增 canonicalize 模式，patch 需重新应用。",
+  "reasons": [
+   "ttir"
+  ],
   "affected_components": [
    "third_party/ascend/lib/BlockAuto/Analysis.cpp",
-   "third_party/ascend/include/BlockAuto/",
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "AxisInfoAnalysis（移入 AxisInfo.h，loadDefaultAnalysis，删除原回调机制）",
-   "ModuleAxisInfoAnalysis（构造与扩展方式变化）",
-   "triton::IntToPtrOp canonicalization（Ops.cpp / TritonOps.td 被 patch 修改）"
+   "triton::AxisInfoAnalysis（移入 AxisInfo.h，ModuleAxisInfoAnalysis 扩展回调机制变化）",
+   "AxisInfo::getDivisibility / getContiguity / getConstancy 等访问接口行为（#10575 global divisibility 改变推导结果）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为 3.6.0，#9736 为破坏性变更；若昇腾此前通过被删除的回调机制注入自定义 AxisInfo 逻辑（如 AxisInfoAnalysisExt 类似物），需改为继承。",
+  "context_note": "triton-ascend 基线为 3.6.0，本特性在 3.6.0 之后，patch triton-ascend-3.6.0.patch 中 Ops.cpp 的 hunk 需在新版本上重新应用",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -49,29 +47,41 @@
   "effort": "M",
   "steps": [
    {
-    "title": "适配 AxisInfoAnalysis 接口重排",
-    "files": [
-     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
-     "third_party/ascend/include/BlockAuto/"
-    ],
-    "detail": "合入 #9736 后检查 BlockAuto 对 ModuleAxisInfoAnalysis 的使用方式，若用了被删除的回调机制则改为继承 AxisInfoAnalysis 注入 visitor；同时确认 #8758/#9297/#9613/#10359/#10575 的行为变化（如未访问 operand 跳过、全局可除性、负常量处理）下 BlockAuto 的连续性/整除性结论仍正确。"
-   },
-   {
-    "title": "rebase Ascend patch",
+    "title": "在新版本上重新应用涉及 Ops.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "#9971 在 Ops.cpp 新增 IntToPtrOp 的 canonicalization 模式并改 TritonOps.td，与 patch 对 Ops.cpp 的修改可能冲突，需要 rebase 并确认昇腾 ttir 阶段的 canonicalize（make_ttir 跑 cse/canonicalize 等）引入 IntToPtrOp 重写后结果正确。"
+    "detail": "#9971 在 lib/Dialect/Triton/IR/Ops.cpp 新增 IntToPtrOp 的 canonicalize 模式，与 patch 的 hunk 可能冲突，rebase 即可，逻辑不变。"
+   },
+   {
+    "title": "适配 BlockAuto 对 AxisInfo 新接口的使用",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+    ],
+    "detail": "核对 #9736 之后 AxisInfoAnalysis 移入头文件、ModuleAxisInfoAnalysis 构造/扩展机制的变化，修改 Analysis.cpp 中的调用；确认 #10575 global divisibility 与 #9613/#10359 的保守化对 BlockAuto 结论的影响，必要时调整昇腾基于 AxisInfo 的推导。"
+   },
+   {
+    "title": "验证编译与 AxisInfo 相关测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/Analysis/",
+     "third_party/ascend/unittest/BlockBatching/"
+    ],
+    "detail": "跑 BlockAuto / Analysis 相关单测与教程端到端，确认 AxisInfo 语义变化（SelectOp 钳制、ReshapeOp 支持、signed constant 修复）没有引起昇腾 pass 行为回归。"
    }
   ],
   "tests": [
-   "python tutorials 与 unittest 中使用 block pointer / reshape / select 的用例（test-alignment 对应的昇腾 BlockAuto 单测）",
-   "third_party/ascend/unittest/Analysis/、BlockBatching 相关测试",
-   "TritonToLinalg/BlockPtrAnalysis 相关 lit 测试，验证 int_to_ptr canonicalize 后向量化正确"
+   "third_party/ascend/unittest/Analysis、BlockBatching 下的 lit/pytest 测试",
+   "tutorials 01-05 端到端冒烟"
   ],
   "risks": [
-   "AxisInfo 规则变保守或变乐观都会影响 BlockAuto 的切块/自动 blockify 决策，需回归性能与正确性",
-   "IntToPtrOp canonicalization 改变 ttir 形态，昇腾 BlockPtrAnalysis/PtrAnalysis 对 ptr_to_int/int_to_ptr 模式的匹配可能失效"
+   "AxisInfo 结果变保守或变精确都会影响 BlockAuto 的自动分块决策，可能改变昇腾生成的 kernel 性能",
+   "Ops.cpp patch 与 #9971 的 canonicalize 改动合并出错会引入编译错误"
   ]
  },
  "range": {
@@ -186,9 +196,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "295716cce866",
-  "analyzed_at": "2026-12-09T18:13:12Z",
+  "analyzed_at": "2026-12-14T05:58:15Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,41 +3,42 @@
  "project": "triton",
  "name": "Triton 插件机制（triton-ext）",
  "definition": "建设 out-of-tree 插件机制：addPass 支持字符串选项、TRITON_EXT_ENABLED 构建开关、版本校验、C ABI 的 PluginInfo 与多插件支持、顶层 Python DSL 自定义 op 扩展及加载失败修复。包含插件机制的全部演进；不包含普通 MLIR Python 绑定扩展。",
- "what": "为 Triton 建设完整的 out-of-tree 插件机制（triton-ext）：通过 C ABI 的 PluginInfo 加载外部 dialect / pass / 自定义 op，支持字符串 pass 参数、多插件、版本校验与构建开关。",
+ "what": "建成 Triton 的 out-of-tree 插件机制（triton-ext）：通过 C ABI 的 PluginInfo 加载外部 dialect、pass 与自定义 op，带字符串参数的 addPass、版本校验与 TRITON_EXT_ENABLED 构建开关。",
  "steps": [
-  "修复插件加载失败时错误信息为乱码的问题（#9687）",
-  "为插件 addPass API 增加字符串参数列表，支持带选项的 pass（#9691）",
-  "支持 out-of-tree 的顶层 Python DSL 自定义 op 及其 lowering（#9626）",
-  "引入 TRITON_EXT_ENABLED 构建开关控制 libtriton 符号可见性与示例插件构建，移除 LLVM_BUILD_SHARED_LIBS（#9783）",
-  "重构为传递单个 PluginInfo* 指针、完全依赖 C ABI，支持多插件与 TRITON_PLUGIN_PATHS（#9748）",
-  "修复 TritonOpBuilder 添加 op 时丢失返回值的问题，并纳入 python/src 头文件到安装产物（#9864、#9847）",
-  "为插件增加 Triton 版本校验与 TRITON_PLUGIN_VERSION_CHECK 控制（#9937）"
+  "修复插件库加载失败时报错乱码（createStringError/Twine 误用），合入 #9687",
+  "为插件 addPass API 增加字符串参数列表并更新绑定与示例，合入 #9691",
+  "增加顶层 Python DSL 自定义 op 扩展（registerCustomOps、tritonAddPluginCustomOp 等），合入 #9626",
+  "引入 TRITON_EXT_ENABLED 构建开关、移除 LLVM_BUILD_SHARED_LIBS，合入 #9783",
+  "重构为单个 PluginInfo* 的 C ABI 并支持多插件（TRITON_PLUGIN_PATHS），更新 RegisterTritonDialects.h、ir.cc、passes.cc，合入 #9748",
+  "修复 TritonOpBuilder 丢返回值（args[0] 结果槽位），合入 #9864",
+  "增加插件版本校验（TRITON_PLUGIN_VERSION_CHECK、tritonVersion），合入 #9937",
+  "将 python/src 头文件纳入安装产物并把 Dump.hpp/GetEnv.hpp 改名为 .h，合入 #9847"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "特性直接改动了被 Ascend patch 修改的 CMakeLists.txt、bin/RegisterTritonDialects.h 和 python/src/ir.cc（#9783 的 TRITON_EXT_ENABLED 开关与 CMake 改动、#9748 的 RegisterTritonDialects.h 改为 loadPlugins、#9626/#9864 的 ir.cc 改动），昇腾 patch 必须 rebase；#9847 还把 GetEnv.hpp 等重命名为 .h，而昇腾的 include/Utils/DebugUtils.h、TritonAscendOps.cpp 等多处 include 了 GetEnv.hpp，需要同步修改。",
+ "verdict_reason": "改动直接修改了被 Ascend patch 改过的 CMakeLists.txt、bin/RegisterTritonDialects.h、python/src/ir.cc（#9748/#9626/#9847/#9783），昇腾的 triton-ascend-3.6.0.patch 在这些文件上必然冲突要 rebase；但插件机制的符号（TritonPlugin、loadPlugins、TRITON_PLUGIN_PATHS 等）昇腾代码没有调用点，逻辑本身不用昇腾实现。",
  "impact": {
   "level": "medium",
-  "rationale": "被 patch 修改的三个上游文件均在本特性内变动，rebase patch 时需重新对齐 Ascend dialect/pass 的注册代码（RegisterTritonDialects.h 的注册逻辑被 #9748 改为 loadPlugins 形式）；同时 GetEnv.hpp→GetEnv.h 的重命名会让昇腾 C++ 编译失败。",
-  "reason": "patch",
+  "rationale": "#9748 重写了 bin/RegisterTritonDialects.h 的 dialect/pass 注册路径（改用 loadPlugins），#9626/#9864 改了 python/src/ir.cc（registerCustomOps、args[0] 返回槽位），#9783/#9847 改了顶层 CMakeLists.txt——这三个文件都在 Ascend patch 里，rebase 时要把 Ascend dialect 注册和 ir.cc 的改动移植到新结构上。GetEnv.hpp 改名为 GetEnv.h 影响所有包含者，但昇腾自己的 include/Utils/DebugUtils.h 里的 GetEnv 是本地实现，不依赖上游头。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch",
-   "third_party/ascend/include/Utils/DebugUtils.h",
-   "third_party/ascend/lib/Dialect/TritonAscend/IR/TritonAscendOps.cpp",
-   "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
-   "third_party/ascend/ascend_ir.cc"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py",
+   "third_party/ascend/ascend_ir.cc",
+   "third_party/ascend/triton_ascend.cc"
   ],
   "upstream_interfaces": [
-   "CMakeLists.txt（Ascend 目标）",
-   "bin/RegisterTritonDialects.h（Ascend dialect 注册）",
-   "python/src/ir.cc（TritonOpBuilder 绑定、create_custom_op）",
-   "GetEnv.hpp → GetEnv.h"
+   "bin/RegisterTritonDialects.h（patch 直接修改）",
+   "python/src/ir.cc / ir.h（patch 直接修改，昇腾绑定建在其上）",
+   "CMakeLists.txt（patch 直接修改）"
   ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾基线为上游 3.6.0，合入 3.7.0..3.8.0 时 triton-ascend-3.6.0.patch 需整体 rebase；TRITON_EXT_ENABLED 默认关闭不影响昇腾自身注册路径。",
+  "context_note": "昇腾基线 3.6.0，升级 3.8.0 时该 patch 需整体 rebase；插件机制是新增能力，昇腾也可考虑用它替代部分 patch，但不是必需。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -63,43 +64,36 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新的 CMakeLists.txt / RegisterTritonDialects.h / ir.cc",
+    "title": "在 3.8.0 上重新应用 Ascend patch，把 dialect/pass 注册合入 loadPlugins 新结构",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "CMakeLists.txt（patch 目标）",
-     "bin/RegisterTritonDialects.h（patch 目标）",
-     "python/src/ir.cc（patch 目标）"
+     "bin/RegisterTritonDialects.h",
+     "python/src/ir.cc",
+     "CMakeLists.txt"
     ],
-    "detail": "#9783 在 CMakeLists.txt 引入 TRITON_EXT_ENABLED 并移除 LLVM_BUILD_SHARED_LIBS；#9748 把 RegisterTritonDialects.h 改为 loadPlugins 注册；#9626/#9864 改了 ir.cc 的 TritonOpBuilder 绑定。需重新生成对应 patch，保留 Ascend dialect/pass 注册和 create_custom_op 等昇腾改动，并确认与上游 registerCustomOps 不冲突。"
+    "detail": "#9748 把 RegisterTritonDialects.h 改为 loadPlugins 注册路径，patch 里注册 Ascend dialect/pass 的 hunk 要按新结构重放；ir.cc 的 Ascend patch 在 registerCustomOps/args[0] 改动之后重放；CMake 加入 Ascend 目标的 hunk 在 TRITON_EXT_ENABLED 改动后重放。逻辑不变，只是 rebase。"
    },
    {
-    "title": "跟进 python/src 头文件重命名（.hpp → .h）",
+    "title": "验证编译与测试",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/include/Utils/DebugUtils.h",
-     "third_party/ascend/lib/Dialect/TritonAscend/IR/TritonAscendOps.cpp",
-     "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp"
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
     ],
-    "detail": "#9847 将 GetEnv.hpp 重命名为 GetEnv.h，昇腾多处 #include 该头文件，需更新 include 路径。"
-   },
-   {
-    "title": "验证 Ascend 编译链路不受插件加载逻辑影响",
-    "files": [
-     "third_party/ascend/build/setup_patch.py",
-     "third_party/ascend/backend/compiler.py"
-    ],
-    "detail": "TRITON_EXT_ENABLED 默认关闭时上游会跳过插件加载并打印一次警告；确认昇腾构建下 triton-opt / python 绑定照常注册 Ascend dialect，无多余警告或加载失败。"
+    "detail": "全量重编 + lit 单测 + tutorials，确认 Ascend dialect/pass 注册路径（triton-opt 与 libtriton）行为不变。"
    }
   ],
   "tests": [
-   "python/test/unit/plugins（上游）在昇腾构建下可编译通过",
-   "third_party/ascend/unittest 全量 lit/pytest 回归",
-   "tutorials 01-vector-add、05-layer-norm 端到端冒烟",
-   "language/cann 自定义 op 扩展（create_custom_op）相关 tla_ut/cann 测试"
+   "lit 单测（third_party/ascend/unittest）",
+   "tutorials 端到端",
+   "python -c 'import triton; from triton._C.libtriton import ir' 冒烟"
   ],
   "risks": [
-   "RegisterTritonDialects.h 注册逻辑被 #9748 重写，patch 上下文冲突需手工合并，可能遗漏 Ascend dialect 注册",
-   "ir.cc 中 TritonOpBuilder 返回值约定（#9864 operands[0] 槽位）变化可能影响昇腾 tla_builder.cc / ascend_ir.cc 对上游 ir.cc API 的使用",
-   "移除 LLVM_BUILD_SHARED_LIBS 可能改变 libtriton 链接方式，需确认 AscendNPU-IR 子仓库与 Proton 构建不受影响"
+   "ir.cc 被 #9626/#9864 结构性改动，Ascend patch 中的 create_custom_op 等绑定 hunk 可能需要手工重放",
+   "若构建开启 TRITON_EXT_ENABLED，确认不影响 Ascend 目标的链接"
   ]
  },
  "range": {
@@ -202,9 +196,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "61352967f23a",
-  "analyzed_at": "2026-12-08T13:19:25Z",
+  "analyzed_at": "2026-12-14T05:50:55Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

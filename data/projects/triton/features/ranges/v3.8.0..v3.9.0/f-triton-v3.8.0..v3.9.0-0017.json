@@ -3,32 +3,35 @@
  "project": "triton",
  "name": "AMD scaled matmul 与 compact scales",
  "definition": "让 fp4 scaled_upcast/scaled_dot 在 CDNA4/CDNA5 上支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked Gluon API，并修复 XF32 MFMA、DecomposeAMDScaledBlocked 等路径问题。只含 AMD 缩放矩阵乘相关改动。",
- "what": "让 AMD CDNA4/CDNA5 的 fp4 scaled_upcast/scaled_dot 支持 compact scales，新增 scaled_downcast 与 load_shared_fp4_repacked 等 Gluon AMD API，并修复 XF32 MFMA、k_pack 传递、NaN 保留等 AMD 缩放矩阵乘问题。",
+ "what": "让 AMD CDNA4/CDNA5 的 fp4/fp8 scaled matmul 支持 compact scales，新增 scaled_downcast、load_shared_fp4_repacked 等 Gluon API 并修复相关 lowering 问题",
  "steps": [
-  "放宽 fp4 scaled_upcast 支持 compact scales：新增 computeScaleLayout、放宽 Gluon 形状检查并泛化 lowering（#10979）",
-  "在 Gluon 新增 load_shared_fp4_repacked 与 MXFP4/MXFP8 的 scaled_downcast，新增 TritonAMDGPU op 并把 UpcastFpOpInterface 泛化为 CastFpOpInterface（#11149、#11377）",
-  "让 CDNA4 的 scaled_upcast 也支持 compact scales，并修复 scale 到 intrinsic 映射的越界；收紧 scaled_dot 的 CGA layout verifier（#11442、#11443）",
-  "修复 AccelerateMatmul 转置 dot_scaled 丢失 k_pack 的崩溃，并让 RDNA 改走 DecomposeAMDScaledBlocked（#11613、#11629）",
-  "新增 scaled_upcast_fp4 的 scale layout 推导 helper 并按架构导出（#11470、#11657）",
-  "修复 XF32 MFMA 小 K 的 kWidth 越界、保留 TF32 输入的 NaN，并为 dot 分解生成合法的 packed scaled_upcast 布局与 EfficientLayoutOpInterface（#11727、#11783、#11909）"
+  "放开 fp4 scaled_upcast 的 compact scales（Gluon 检查、TritonAMDGPU op verifier 与 lowering），并新增 load_shared_fp4_repacked Gluon API（#10979、#11149）",
+  "新增 MXFP4/MXFP8 的 scaled_downcast op 与 Gluon API，把 UpcastFpOpInterface 泛化为 CastFpOpInterface（#11377）",
+  "在 CDNA4 scaled_upcast 中支持 compact scales 并修复寄存器零基越界，收紧 scaled_dot scales 的 CGA layout verifier（#11442、#11443）",
+  "修复 AccelerateMatmul 转置 dot_scaled 丢失 k_pack 标志的崩溃，RDNA 改走 DecomposeAMDScaledBlocked（#11613、#11629）",
+  "新增 scaled_upcast fp4 scale layout 推导 helper 并在各架构模块导出（#11470、#11657）",
+  "修复 XF32 MFMA 小 K 越界与 TF32 NaN 保留问题，为 dot 分解直接生成 packed scaled_upcast 布局并新增 EfficientLayoutOpInterface（#11727、#11783、#11909）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动几乎全部落在 AMD 后端、TritonAMDGPU dialect、TritonGPU pass（AccelerateMatmul/AccelerateAMDMatmul）和 Gluon，昇腾不运行；但收紧 DotScaledOp verifier（#11443）触及 lib/Dialect/Triton/IR/Ops.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase。",
+ "verdict_reason": "改动主体在昇腾不用的 AMD 后端 / TritonGPU / Gluon 代码里，但 #11909 在 lib/Dialect/Triton/IR/Ops.cpp 中把 GatherOp/ReshapeOp 的 getEfficientLayout 收敛到新增的 EfficientLayoutOpInterface，而该文件被 triton-ascend-3.6.0.patch 直接修改，合入时 patch 需要重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾没有 ttgir 阶段、不接入 Gluon 与 AMD dialect，接口变化（CastFpOpInterface、ScaledUpcastFp4Op、EfficientLayoutOpInterface 等）昇腾均无调用点；唯一适配工作是 Ops.cpp 上 patch 的 rebase，并验证 DotScaledOp verifier 收紧不影响昇腾的 dot_scaled 处理。",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib/TritonToLinalg"
+  "rationale": "唯一的适配点是 Ops.cpp 与 Ascend patch 的上下文冲突；昇腾代码没有出现 ScaledUpcastFp4Op、CastFpOpInterface 等被改符号的调用点，也不运行 AccelerateMatmul 等 ttgir pass。",
+  "reasons": [
+   "patch"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，合入 3.9 时需整体 rebase patch，Ops.cpp 的 DotScaledOp verifier 改动与昇腾 patch 可能冲突。",
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "EfficientLayoutOpInterface（GatherOp/ReshapeOp getEfficientLayout 收敛，lib/Dialect/Triton/IR/Ops.cpp）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.9.0 时需整体 rebase patch，Ops.cpp 的冲突是其中之一。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -42,20 +45,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 Ops.cpp verifier 改动的新基线",
+    "title": "在含 EfficientLayoutOpInterface 改动的 Ops.cpp 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "lib/Dialect/Triton/IR/Ops.cpp"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "解决 #11443 对 DotScaledOp verifier（verifyDotScaledOpEncodingCompatibility）的修改与昇腾 patch 在同一文件的冲突，保持昇腾对 Ops.cpp 的既有改动语义不变。"
+    "detail": "上游在 Ops.cpp 中把 GatherOp/ReshapeOp 的 getEfficientLayout 收敛到新接口，patch 的上下文可能对不上，需在新基线上重新应用，逻辑不变。"
+   },
+   {
+    "title": "验证昇腾后端编译与测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "rebase 后构建 triton-ascend，跑 lit 单元测试与教程冒烟，确认 TTIR 定义变化未影响昇腾 passes。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 下 dot_scaled / mixed precision 相关的 lit 与 pytest 用例",
-   "tutorials/08-grouped-gemm.py、06-fused-attention.py 冒烟"
+   "昇腾 lit 单元测试（third_party/ascend/unittest）",
+   "教程 01-vector-add / 02-fused-softmax 冒烟"
   ],
   "risks": [
-   "DotScaledOp verifier 收紧后，昇腾 lowering 中产生的 dot_scaled 编码若与新 verifier 不兼容会在 ttir 阶段报错"
+   "Ops.cpp 若在 patch 中改动区域与 getEfficientLayout 重构重叠，需手工合并上下文。"
   ]
  },
  "range": {
@@ -191,9 +204,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "6cbde0ecf36d",
-  "analyzed_at": "2026-12-09T17:43:17Z",
+  "analyzed_at": "2026-12-14T05:52:51Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,30 +3,33 @@
  "project": "triton",
  "name": "tl.clamp 支持整数",
  "definition": "让 tl.clamp 从仅支持浮点扩展到支持整数类型。只含该算子类型扩展。",
- "what": "让 tl.clamp 支持整数类型，此前只支持浮点。",
+ "what": "让 tl.clamp 从仅支持浮点扩展到支持整数类型，整型分支展开为 minimum(maximum(x, min), max)。",
  "steps": [
-  "在 semantic.py 的 clamp 中为整型 dtype 增加分支，展开为 minimum(maximum(x, min), max)，并补充 test_core / test_frontend / Gluon test_frontend 测试（#12005）"
+  "在 python/triton/language/semantic.py 中为 tl.clamp 增加整型 dtype 分支，并更新 test_core.py、test_frontend.py 及 Gluon 的 test_frontend.py 测试（#12005）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需 rebase patch；昇腾 language 扩展直接 import semantic，rebase 后无需额外逻辑改动。",
+ "verdict_reason": "改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时上下文可能冲突；且昇腾 language/tla/scalar.py、backend/reuse 里的 propagate_nan 相关代码调用 tl.clamp 语义，需确认整型分支与昇腾 patch 的语义处理一致。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一改动的上游文件 semantic.py 是 Ascend patch 直接修改的文件，合入后要 rebase patch；clamp 的整型分支本身是前端展开，昇腾复用上游语义即可，op_dtype_config 如有 clamp 的 dtype 约束需顺带核对。",
-  "reason": "patch",
+  "rationale": "semantic.py 是 Ascend patch 直接修改的文件，上游在 clamp 语义处新增整型分支，patch 在该文件重新应用时可能对不上上下文；昇腾 tla/scalar.py 与 reuse/dsl 对 propagate_nan 的使用需验证整型路径。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language",
-   "third_party/ascend/backend/op_dtype_config.py"
+   "third_party/ascend/language/tla/scalar.py",
+   "third_party/ascend/backend/reuse/dsl/uses.py",
+   "third_party/ascend/backend/reuse/operations.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "triton.language.semantic.clamp"
+   "triton.language.semantic 中 tl.clamp 的语义检查（新增整型分支）"
   ],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾 main 基于上游 3.6.0，升级到 3.9 时随整体 rebase 一并处理",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，该改动在 3.8→3.9 区间，rebase patch 时需带上",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -40,20 +43,35 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 #12005 的 semantic.py",
+    "title": "在合入该改动后重新应用 Ascend patch 到 semantic.py",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/language/semantic.py"
     ],
-    "detail": "把 Ascend patch 重新应用到新的 semantic.py，确认 clamp 整型分支与 patch 不冲突；检查昇腾 language/op_dtype_config 中是否有 clamp 的 dtype 白名单需要放开整型。"
+    "detail": "上游在 clamp 语义函数中新增整型分支，检查 triton-ascend patch 对 semantic.py 的改动（涉及 is_int、TypeError 等昇腾代码引用的符号）能否干净套用，冲突则手工 rebase。"
+   },
+   {
+    "title": "验证昇腾侧 tl.clamp 整型路径与 propagate_nan 行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/language/tla/scalar.py",
+     "third_party/ascend/backend/reuse/dsl/uses.py",
+     "third_party/ascend/backend/reuse/operations.py"
+    ],
+    "detail": "跑 tl.clamp 的整型/浮点单测，确认 tla/scalar.py 与 reuse 中 propagate_nan 相关调用在新语义下行为不变。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 clamp 相关用例",
-   "tutorials 冒烟测试"
+   "python/test/unit/language/test_core.py 中的 clamp 测试在 NPU 上通过",
+   "third_party/ascend/unittest 下 reuse 相关单测",
+   "补充 tl.clamp 整型的昇腾用例（如缺失）"
   ],
   "risks": [
-   "昇腾 patch 若恰好改到 clamp 附近会产生文本冲突，需人工合并"
+   "patch 对 semantic.py 的上下文与新增整型分支邻近，rebase 冲突需人工确认语义",
+   "整型 clamp 在昇腾 lowering 路径（minimum/maximum 展开）上未经充分验证，可能有 dtype 边界问题"
   ]
  },
  "range": {
@@ -91,9 +109,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0bd9d09e9167",
-  "analyzed_at": "2026-12-09T17:44:15Z",
+  "analyzed_at": "2026-12-14T05:53:58Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

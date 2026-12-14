@@ -3,27 +3,29 @@
  "project": "triton",
  "name": "AMD SinkLayoutConversions pass",
  "definition": "新增独立的 TritonAMDGPUSinkLayoutConversions pass，将 ConvertLayoutOp 下沉以减少共享内存。",
- "what": "为 AMD 后端新增独立的 TritonAMDGPUSinkLayoutConversions pass，将 ConvertLayoutOp 下沉以减少共享内存分配，替代原先在 ReorderInstructions 中的做法。",
+ "what": "为 AMD 后端新增独立的 TritonAMDGPUSinkLayoutConversions pass，把 ConvertLayoutOp 下沉以减少共享内存，替代 ReorderInstructions 中的旧逻辑。",
  "steps": [
-  "新增 TritonAMDGPUSinkLayoutConversions pass：实现 SinkLayoutConversions.cpp、Passes.td 定义与 CMake 注册，从 ReorderInstructions 中删除旧逻辑，并在 AMD compiler.py、triton_amd.cc 与 bin/RegisterTritonDialects.h 中接入注册入口（#9168）"
+  "新增 SinkLayoutConversions.cpp 和 Passes.td 中的 pass 定义，从 ReorderInstructions 删除旧逻辑，并在 compiler.py、triton_amd.cc 和 RegisterTritonDialects.h 中接入和注册（#9168）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动本身是 AMD 专属 pass（TritonAMDGPUTransforms），昇腾不运行；但 #9168 在 bin/RegisterTritonDialects.h 中添加了新 pass 的注册入口，而该文件被 triton-ascend-3.6.0.patch 直接修改用于注册 Ascend dialect，合入上游时需要 rebase 这份 patch。",
+ "verdict_reason": "功能本身全在 AMD 后端，昇腾不用；但 bin/RegisterTritonDialects.h 被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，上游在该文件新增 AMD pass 注册入口后，patch 需要重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "AMD 专属的 pass 与 python 接口昇腾均无调用点；唯一交集是 bin/RegisterTritonDialects.h 被 Ascend patch 修改，上游在该文件新增注册行，rebase patch 即可，无需改逻辑。",
-  "reason": "patch",
+  "rationale": "#9168 在 bin/RegisterTritonDialects.h 中新增 TritonAMDGPUSinkLayoutConversions 的注册入口，而该文件被 Ascend patch 直接修改（注册 Ascend dialect），rebase 时上下文可能冲突；昇腾自身代码无需改动。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
    "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "low",
-  "context_note": "基线为上游 3.6.0，升级到含 #9168 的版本时需同步更新发布 patch 与 dev patch",
+  "context_note": "昇腾基线对应上游 3.6.0，#9168 是 3.6.0 之后的改动，需在升级到新版本时一并 rebase patch。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -37,19 +39,31 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到含新注册入口的 RegisterTritonDialects.h",
+    "title": "在新版本上重新应用涉及 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "bin/RegisterTritonDialects.h"
     ],
-    "detail": "上游在 bin/RegisterTritonDialects.h 中新增 createTritonAMDGPUSinkLayoutConversions / registerTritonAMDGPUSinkLayoutConversions 注册，可能与 Ascend dialect 注册行相邻导致 patch 冲突；重新应用并验证 setup_patch.py 能干净应用。"
+    "detail": "上游在 RegisterTritonDialects.h 新增了 AMD pass 的注册行，patch 中的 Ascend dialect 注册上下文可能变化，重新应用即可，逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 构建与 Ascend dialect 注册正常",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "应用 patch 后构建 triton-opt，确认 Ascend dialect 与各 pass 注册无编译错误。"
    }
   ],
   "tests": [
-   "运行 python third_party/ascend/build/setup_patch.py 确认 patch 干净应用",
-   "构建 triton-opt 并确认 Ascend dialect 注册正常（跑一个 tutorial 编译）"
+   "构建 bin/triton-opt 成功",
+   "运行 third_party/ascend/unittest 中基础的 lit / pytest 用例确认编译流程正常"
   ],
   "risks": [
-   "注册行相邻导致的上下文冲突，纯文本冲突风险低"
+   "patch 上下文冲突风险低，仅为注册头文件的行级变化"
   ]
  },
  "range": {
@@ -91,9 +105,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "cccea803a7dd",
-  "analyzed_at": "2026-12-09T18:11:19Z",
+  "analyzed_at": "2026-12-14T05:57:15Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

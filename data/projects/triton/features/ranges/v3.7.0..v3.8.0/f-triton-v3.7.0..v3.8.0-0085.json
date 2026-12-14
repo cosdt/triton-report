@@ -3,24 +3,25 @@
  "project": "triton",
  "name": "CompiledKernel 显式卸载模块",
  "definition": "允许显式卸载已编译的 kernel module：CompiledKernel 被 GC 回收时调用 cuModuleUnload/hipModuleUnload，修复 HIP module 耗尽错误。这是独立的运行时行为变更；不包含其他运行时修复。",
- "what": "让 CompiledKernel 在 GC 回收时通过 driver 的 unload_module（cuModuleUnload/hipModuleUnload）显式卸载 kernel module，修复 HIP module 耗尽错误。",
+ "what": "CompiledKernel 被 GC 回收时显式卸载 kernel module（cuModuleUnload/hipModuleUnload），修复 HIP module 耗尽错误。",
  "steps": [
-  "#9444：compiler.py 为 CompiledKernel 新增 __del__，经 knobs.runtime.module_unload_hook 调用 driver.active.utils.unload_module；knobs.py 新增该 hook；NVIDIA/AMD 驱动分别实现 unload_module。"
+  "新增 CompiledKernel.__del__，通过 knobs.runtime.module_unload_hook 调 driver.active.utils.unload_module，并在 NVIDIA/AMD driver 中实现该接口（#9444）"
  ],
  "one_thing": "是",
- "category": "fix",
+ "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "compiler.py 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；且 CompiledKernel.__del__ 会在 GC 时调用 driver.active.utils.unload_module，昇腾 driver 的 utils 若没有该接口，kernel 对象回收时会抛 AttributeError（或在 C++ launcher 路径上行为与上游不一致）。",
+ "verdict_reason": "compiler.py 新增的 __del__ 会调用 driver.active.utils.unload_module，昇腾 NPUDriver 的 utils 没有该接口，kernel 对象被回收时会抛 AttributeError；且 compiler.py 被 Ascend patch 直接修改，需要 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "patch 直接修改的 compiler.py 变了要 rebase；同时昇腾 driver.utils 缺少 unload_module，GC 路径会报错或需要实现等价的模块卸载。",
-  "reason": "patch",
+  "rationale": "上游 CompiledKernel.__del__ 依赖每个 driver 实现 unload_module；昇腾 driver.py 需补该接口（可先做 no-op 或真正释放 runtime module），同时 triton-ascend-3.6.0.patch 对 compiler.py 的改动要在新版本上重新应用。",
+  "reasons": [
+   "driver"
+  ],
   "affected_components": [
-   "third_party/ascend/patch",
    "third_party/ascend/backend/driver.py",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
    "CompiledKernel.__del__",
@@ -28,7 +29,7 @@
    "knobs.runtime.module_unload_hook"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.8.0 时需随 patch 一起 rebase。",
+  "context_note": "昇腾基线为上游 3.6.0，合入 3.7/3.8 时该变更与 patch 中 compiler.py 的改动可能冲突。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/compiler.py",
@@ -42,35 +43,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase compiler.py 上的 Ascend patch",
+    "title": "rebase Ascend patch 到含 __del__ 的 compiler.py",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "python/triton/compiler/compiler.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把对 compiler.py 的 Ascend 修改重新应用到含 __del__ 和 module_unload_hook 调用的新版本上。"
+    "detail": "把对 python/triton/compiler/compiler.py 的 patch 在新版本重新应用，处理与新增 __del__ 的冲突。"
    },
    {
-    "title": "为昇腾 driver 实现 unload_module 或让 __del__ 安全跳过",
+    "title": "为昇腾 driver 实现 unload_module",
+    "kind": "code",
+    "module": "driver",
     "files": [
      "third_party/ascend/backend/driver.py"
     ],
-    "detail": "在 driver.active.utils 提供 unload_module（可调用 aclrt 卸载 module 或空实现），保证 CompiledKernel GC 时不会 AttributeError；确认 Ascend launcher/module 生命周期允许提前卸载。"
-   },
-   {
-    "title": "验证 knobs.runtime.module_unload_hook 机制",
-    "files": [
-     "third_party/ascend/backend/knobs.py"
-    ],
-    "detail": "确认继承 base_knobs 后 module_unload_hook 正常注册，无需额外改动。"
+    "detail": "在 NPUDriver 的 utils 中新增 unload_module（释放对应 runtime module 或安全的 no-op），避免 CompiledKernel 被 GC 时报 AttributeError。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 与 tutorials 跑一遍，重点观察 kernel 对象被 GC 后再次调用/重复编译不报错",
-   "长跑循环编译场景确认无 module 资源泄漏与卸载时序问题"
+   "合入后跑 tutorials 基本用例，确认 kernel 对象回收无异常",
+   "补一个 GC 回收 CompiledKernel 的单测，确认 unload_module 被安全调用"
   ],
   "risks": [
-   "昇腾侧若提前卸载 module 而 launcher 仍持有函数句柄，可能导致后续 launch 失败",
-   "__del__ 中访问已析构的解释器对象时的 Python 终止化时序问题"
+   "__del__ 中调用 driver.active 在解释器退出阶段可能出问题，需保证昇腾实现幂等且不抛异常"
   ]
  },
  "range": {
@@ -112,9 +108,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "13ab9c97d3b8",
-  "analyzed_at": "2026-12-08T13:19:31Z",
+  "analyzed_at": "2026-12-14T05:50:55Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

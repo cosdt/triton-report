@@ -3,48 +3,18 @@
  "project": "triton",
  "name": "CUDA 后端去除对 torch 的硬依赖",
  "definition": "使 CUDA 后端可以在完全不依赖 torch 的情况下使用 Triton，并加入相应测试。这是独立的新能力；不包含运行时其他修复。",
- "what": "让 CUDA 后端在完全不依赖 torch 的情况下也能使用 Triton，并加入测试。",
+ "what": "让 CUDA 后端在没有 torch 的环境下也能使用 Triton，并加入相应测试。",
  "steps": [
-  "#9578：specialize.cc 改为从已加载模块字典查找 torch.Tensor 而非主动 import torch；NVIDIA driver.c 新增 ensureCudaContext 等无 torch 的上下文/流管理函数；driver.py 无 torch 时加载 libcuda.so.1，并新增 test_no_torch_dispatch 测试。"
+  "单一 PR #9578 完成：specialize.cc 改为从已加载模块字典里查 torch.Tensor 类而不主动 import torch；NVIDIA driver.c/driver.py 新增 ensureCudaContext、流/设备管理等函数，支持无 torch 时直接走 libcuda.so.1，并加入 test_no_torch_dispatch 测试。"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
- "verdict": "需要适配",
- "verdict_reason": "specialize.cc 中 torch.Tensor 的查找方式改了，该逻辑昇腾后端同样依赖（autotuner/驱动按 torch.Tensor 判定张量），需要同步验证；且对应区域（python/src）与昇腾 launcher/driver 相关，被 patch 直接修改的文件列表中未列出 specialize.cc 但其行为影响昇腾共用的 specialize 路径。",
- "impact": {
-  "level": "medium",
-  "rationale": "specialize.cc 的 torch.Tensor 判定逻辑从主动 import 改为查已加载模块字典，昇腾走同一条 specialize 路径；若昇腾侧在无 torch 或延迟 import torch 的场景下运行，判定可能失效，需要验证并在必要时让昇腾 driver 提前确保 torch 已加载。",
-  "reason": "behavior",
-  "affected_components": [
-   "third_party/ascend/backend/driver.py"
-  ],
-  "upstream_interfaces": [
-   "python/src/specialize.cc torch.Tensor 查找逻辑"
-  ],
-  "patch_conflict_risk": "low",
-  "context_note": ""
- },
- "adaptation": {
-  "effort": "S",
-  "steps": [
-   {
-    "title": "验证 specialize 的 torch.Tensor 判定在昇腾驱动路径下仍生效",
-    "files": [
-     "third_party/ascend/backend/driver.py"
-    ],
-    "detail": "确认昇腾 driver 导入流程中 torch 已被加载，保证 specialize.cc 从 loaded_modules 字典能取到 torch.Tensor；若不能，在 driver 里提前 import torch。"
-   }
-  ],
-  "tests": [
-   "python/test/unit/runtime/test_no_torch_dispatch 在昇腾上的对应测试",
-   "third_party/ascend/unittest 设备 ut 冒烟"
-  ],
-  "risks": [
-   "无 torch 场景下张量判定退化，导致 specialize 结果错误（静默性能/语义问题）"
-  ]
- },
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动主体在 third_party/nvidia/backend/driver.c、driver.py 和 libcuda 加载逻辑，昇腾不使用；python/src/specialize.cc 的改动只是把主动 import torch 换成从 sys.modules 里查 torch.Tensor 类，昇腾没有对这条路径的调用点改动，且该文件不在 Ascend patch 直接修改的清单里，行为对昇腾等价。",
+ "impact": null,
+ "adaptation": null,
  "range": {
   "from": "v3.7.0",
   "to": "v3.8.0",
@@ -80,9 +50,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8fd83565c66e",
-  "analyzed_at": "2026-12-08T13:19:25Z",
+  "analyzed_at": "2026-12-14T05:50:55Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

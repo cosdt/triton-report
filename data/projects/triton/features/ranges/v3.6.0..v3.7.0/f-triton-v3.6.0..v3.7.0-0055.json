@@ -3,26 +3,28 @@
  "project": "triton",
  "name": "运行时缓存损坏容错",
  "definition": "让运行时缓存读取时能处理损坏的缓存组文件而不是抛出异常。不包含缓存机制的其他改动。",
- "what": "让运行时缓存读取损坏的缓存组（grp）文件时返回 None 而不是抛出异常。",
+ "what": "让运行时缓存读取能容忍损坏的缓存组文件，出错时返回 None 而不是抛异常。",
  "steps": [
-  "#8923 在 python/triton/runtime/cache.py 中把 grp 组文件的 open+json.load 包进 try/except，出错返回 None。"
+  "在 python/triton/runtime/cache.py 中把缓存组文件的读取包进 try/except，出错返回 None（#8923）。"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动落在 python/triton/runtime/cache.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；改动涉及的 grp_filepath/grp_data 在昇腾代码中没有调用点，逻辑上无需其他适配。",
+ "verdict_reason": "改动的 python/triton/runtime/cache.py 被 triton-ascend-3.6.0.patch 直接修改，昇腾合入时需在新版本上重新应用 patch；改动本身（grp 文件读取容错）昇腾没有调用点，后端代码不用改。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一改动的上游文件 cache.py 被 Ascend patch 直接修改，rebase 时要确认 patch 与新增的 try/except 不冲突；昇腾运行时 import triton.runtime.cache，合入后自动获得该容错行为。",
-  "reason": "patch",
+  "rationale": "cache.py 是 Ascend patch 直接修改的文件，上游在该文件加了 try/except 读取缓存组，patch 上下文可能对不上，需要 rebase patch；grp_filepath/grp_data 等符号昇腾代码中无调用点。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "",
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 当前基线为上游 3.6.0，本 PR 在 3.6.0..3.7.0 区间内，升级时需同步。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/cache.py",
@@ -36,21 +38,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 #8923 的 cache.py",
+    "title": "在新版 cache.py 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/runtime/cache.py"
     ],
-    "detail": "把对 cache.py 的昇腾 patch 重新应用到带 try/except 的新版本上，确认 get_cache_group_file 等改动点无冲突，必要时重新生成 patch 文件。"
+    "detail": "把 Ascend 对 runtime/cache.py 的 patch 在含 #8923 改动的上游新版本上重新应用，逻辑不变。"
+   },
+   {
+    "title": "验证缓存行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑昇腾缓存相关测试，确认 patch 后缓存读写与损坏容错行为正常。"
    }
   ],
   "tests": [
-   "运行 runtime/cache 相关的 pytest（test_cache、test_autotuner）",
-   "跑 tutorials/01-vector-add.py 与 02-fused-softmax.py 验证缓存读写正常",
-   "验证昇腾 own 的编译复用（backend/reuse）在缓存文件损坏时不抛异常"
+   "运行昇腾侧缓存相关单元测试，确认编译缓存命中与损坏文件容错不回归"
   ],
   "risks": [
-   "patch 冲突处理不当可能把昇腾在 cache.py 中的定制覆盖掉，需 diff 核对 rebase 结果"
+   "patch 上下文冲突导致应用失败，需手工合并"
   ]
  },
  "range": {
@@ -87,9 +98,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "4169358e490e",
-  "analyzed_at": "2026-12-09T17:41:28Z",
+  "analyzed_at": "2026-12-14T05:42:47Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

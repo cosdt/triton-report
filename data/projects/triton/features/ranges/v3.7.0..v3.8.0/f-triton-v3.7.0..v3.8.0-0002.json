@@ -3,37 +3,36 @@
  "project": "triton",
  "name": "FpSan 浮点 sanitizer 落地",
  "definition": "引入 FpSan：把浮点 op 替换为整数语义等价实现，覆盖 MMA（dot/wgmma/tcgen05/two-CTA/scaled）、libdevice 与 batched dot 等插桩，并在 AMD 上启用。包含 FpSanitizer pass、IR op 与各后端支持；不包含 ConSan 与 GSan。",
- "what": "落地 FpSan 浮点 sanitizer：通过 TritonInstrument 的 FpSanitizer pass 把浮点 op（含 dot/wgmma/tcgen05/scaled/batched MMA、libdevice、exp/sin/cos 等）替换为整数语义等价实现，并在 AMD/NVIDIA 后端启用。",
+ "what": "落地 FpSan 浮点 sanitizer：把浮点 op（含 MMA、wgmma、tcgen05、libdevice、batched dot 等）替换为整数语义等价实现，用于验证 kernel 算法等价性，并在 AMD/NVIDIA 上启用。",
  "steps": [
-  "引入基础 FpSanitizer pass、后端接入与测试，修复 warp specialization 崩溃，在 AMD 启用（#9337、#9415、#9455）",
-  "扩展覆盖范围：MFMA/WMMA dot 修复、extern_elementwise、DotScaled/FpToFp/Fp4ToFp、tcgen05_mma_scaled、exp/exp2、cos/sin、fmin/fmax、wgmma、batched matmul、negf、two-CTA MMAv5（#9655、#9645、#9714、#9743、#9858、#10005、#10039、#10112、#10118、#10306、#10461；#10455 误合并后被 #10460 回退，#10461 重新落地）",
-  "修复正确性与稳定性问题：tmem 写丢失、tmem copy 布局崩溃、scratch 同步 barrier、pattern 失败显式报错、TMEM 仿真正确性、sliced scratch layout、NaN payload 位（#9869、#10000、#10046、#10055、#10090、#10542、#10572、#10548）",
-  "改进代数性质与插桩实现：可逆位混合、libdevice 别名识别、exp 闭式优化（#9943、#10570、#10561）",
-  "把 embed/unembed 做成独立 IR op 并在 LLVM lowering 展开，新增 tti.dot_i8 加速 MMA 仿真、experimental_local_gather 直接加载 shared 操作数、codegen 前 canonicalize GEP（#10232、#10233、#10466、#10533、#10473、#10527、#10493）",
-  "测试向量化加速（#10016）"
+  "引入 FpSanitizer pass 与基本框架：二元/一元浮点 op、dot 的整数域仿真，tmem 替换为 global scratch，并注册 add_fp_sanitizer（#9337、#9415）",
+  "在 AMD 上启用 FpSan：global scratch 分配、driver/launcher 传递、MFMA/WMMA 下 dot 仿真修复（#9455、#9655、#9714）",
+  "扩展 op 覆盖面：extern_elementwise/libdevice、DotScaled/FpToFp/Fp4ToFp、tcgen05_mma_scaled、exp/exp2/cos/sin、fmin/fmax、wgmma、batched matmul、arith.negf 及 libdevice 别名识别（#9645、#9743、#9858、#10005、#10039、#10112、#10118、#10306、#10570、#10561）",
+  "修复正确性与稳定性：barrier 同步、WS 下 tmem 映射、编码不匹配崩溃、pattern 失败改为显式报错、TMEM 仿真正确性、NaN payload 位（#9869、#9943、#10000、#10046、#10055、#10090、#10542、#10548）",
+  "IR 与性能优化：embed/unembed 做成独立 IR op（TritonInstrument）、i8 MMA 分解与 tti.dot_i8、GEP canonicalize、shared 操作数直接加载、sliced layout 工具函数（#10232、#10233、#10466、#10493、#10473、#10527、#10572、#10533、#10016）",
+  "two-CTA MMAv5 支持：#10455 误合并后被 #10460 回退，随后以 #10461 重新落地"
  ],
  "one_thing": "是",
- "category": "new",
+ "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "FpSan 本身昇腾不接入（不接入上游 sanitizer），但 #9714 在 bin/RegisterTritonDialects.h、#10232/#10466 在 lib/Dialect/Triton/IR/Ops.cpp 有改动，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，合入时要 rebase patch；#10466 把 dot 的 verifyDims 上移到 DotOpInterface 并新增 tti.dot_i8 op，需确认昇腾 TritonToLinalg 等使用 dot op 的代码在接口变化后仍能编译。",
+ "verdict_reason": "FpSan 本身昇腾不接入（昇腾用自己的 --enable-sanitizer），但该特性改了被 Ascend patch 直接修改的上游文件 bin/RegisterTritonDialects.h（注册 registerTritonAMDGPUFpSanitizer）和 lib/Dialect/Triton/IR/Ops.cpp（新增 PushFPSanThroughViewPattern 等 pattern，#10466 还动了 DotOpInterface 相关逻辑），昇腾 patch 在新版本上必须重新应用并验证编译。",
  "impact": {
   "level": "medium",
-  "rationale": "上游 sanitizer 本体与昇腾无关，但 RegisterTritonDialects.h 与 Ops.cpp 是昇腾 patch 直接修改的文件，本次有改动需 rebase；DotOpInterface 的接口调整需要验证昇腾 dot op 处理代码。",
-  "reason": "patch",
+  "rationale": "两个被 Ascend patch 直接修改的上游文件 RegisterTritonDialects.h 与 Ops.cpp 在本特性中发生变化，昇腾合入后 patch 需 rebase；FpSan pass 本身昇腾不运行，无需实现。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch",
-   "third_party/ascend/lib/TritonToLinalg",
-   "third_party/ascend/triton_ascend.cc"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
-   "DotOpInterface（verifyDims 上移，#10466）",
-   "RegisterTritonDialects.h（新增 registerTritonAMDGPUFpSanitizer 等）",
-   "lib/Dialect/Triton/IR/Ops.cpp（FPSan canonicalize pattern，#10232）"
+   "RegisterTritonDialects.h 的 pass/dialect 注册集合（Ascend patch 在此注册 Ascend dialect）",
+   "lib/Dialect/Triton/IR/Ops.cpp（Ascend patch 修改的 getCanonicalizeDir/combine 相关区域）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应 3.6.0，FpSan 大部分新增代码在 TritonInstrument dialect 与 NVIDIA/AMD lowering，昇腾不编译不运行，不需要实现。",
+  "context_note": "triton-ascend 基线对应上游 3.6.0，rebase triton-ascend-3.6.0.patch 到 3.8.0 时这两处是已知冲突点。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -53,29 +52,32 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到含 FpSan 的上游",
+    "title": "在新版本上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-*.patch",
+     "bin/RegisterTritonDialects.h",
+     "lib/Dialect/Triton/IR/Ops.cpp"
     ],
-    "detail": "解决 RegisterTritonDialects.h（新注册 TritonInstrument/AMD FpSanitizer）和 Ops.cpp（新增 PushFPSanThroughViewPattern 等 pattern）上的冲突，保留昇腾注册 Ascend dialect 与自身 Ops.cpp 改动。"
+    "detail": "将注册 Ascend dialect 的 patch 重新应用到 RegisterTritonDialects.h（新增的 registerTritonAMDGPUFpSanitizer 注册行保留，不冲突或简单上下文对齐），Ops.cpp 中 Ascend patch 修改的 canonicalize 逻辑与新加的 PushFPSanThroughViewPattern 等 pattern 共存即可，逻辑不改。"
    },
    {
-    "title": "验证 dot op 接口变化",
+    "title": "验证编译与回归测试",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
-     "third_party/ascend/lib/Dialect"
+     "third_party/ascend/unittest"
     ],
-    "detail": "#10466 把 DotOp/WarpGroupDotOp/TCGen5MMAOp 的 verifyDims 上移到 DotOpInterface 并新增 tti.dot_i8 op；确认昇腾各 TritonTo* pass 对 tt.dot 的处理在新接口下编译通过，无需实现 tti.dot_i8。"
+    "detail": "rebase 后构建 triton-ascend，跑 Ascend dialect 注册相关的 lit/pytest，确认 ttir 层 pass（combine 等）行为不受新 pattern 影响；昇腾不运行 FpSanitizer，无需补实现。"
    }
   ],
   "tests": [
-   "lit：third_party/ascend/unittest 下 Conversion、tla_ut 全量编译通过",
-   "tutorials/01~10 端到端跑通，确认 --enable-sanitizer 等昇腾自有选项行为不变"
+   "完整构建通过（含 Ascend dialect 注册）",
+   "third_party/ascend/unittest 下的 lit 与 pytest 回归"
   ],
   "risks": [
-   "patch 冲突集中在 Ops.cpp 的 combine/canonicalize 区域，解决时可能误丢昇腾 pattern",
-   "tti.dot_i8 / TritonInstrument op 不会被昇腾 pipeline 生成，但若上游 combine 引入对其的引用需确认不进入昇腾路径"
+   "Ops.cpp 新增 pattern 若与昇腾 patch 中的 canonicalize 修改区域重叠，rebase 时可能需要手工合并上下文。"
   ]
  },
  "range": {
@@ -394,9 +396,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "7cfec157e299",
-  "analyzed_at": "2026-12-08T13:15:06Z",
+  "analyzed_at": "2026-12-14T05:43:33Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

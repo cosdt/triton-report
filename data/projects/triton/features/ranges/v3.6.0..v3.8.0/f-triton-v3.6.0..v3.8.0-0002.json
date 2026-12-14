@@ -3,30 +3,33 @@
  "project": "triton",
  "name": "ConSan 并发 sanitizer",
  "definition": "引入并持续完善 ConcurrencySanitizer，检测 kernel 中 barrier、TMA、mbarrier、CLC、多 CTA 等并发交互的死锁与竞态。包含 ConSan pass、multi-CTA/别名建模与编译时间优化；不包含 FpSan/GSan。",
- "what": "引入并持续完善 ConcurrencySanitizer（ConSan），检测 kernel 中 barrier、TMA、mbarrier、CLC、多 CTA 等并发交互的死锁、竞态与未初始化读取，并大幅优化其插桩编译时间。",
+ "what": "引入并持续完善上游 ConSan 并发 sanitizer（TritonInstrument pass + FunctionBuilder/Utility），逐步支持别名建模、multi-CTA/TMA/CLC/mbarrier expect 语义、编译时间优化，并用 NaN 初始化替代中途回退的先读后写检查。",
  "steps": [
-  "基础完善：覆盖所有 tmem 分配（#8787），引入 BufferRegionAnalysis 并重构 FunctionBuilder（#8837），关闭 ConSan 下的溢出检查（#8940），增加缓冲区别名建模（#8939），修复死锁误报（#9046）",
-  "编译时间优化：按需生成 alias matrix（#9240），用 CanonicalizeLLVMIR、全局常量缓存、warp-local 布局等把编译时间从分钟级降到秒级（#9366），ptxas 加 -Ofc mid（#9394），改用 Gluon canonicalizer（#9396）",
-  "语义扩展：检测 barrier 错误重初始化（#9591），重构出 ConSanTargetHooks 厂商钩子（#9658），修复 TMA 访问建模（#9695），为 AMD gfx1250 接入 ConSan（#9692）",
-  "multi-CTA 与 expect/multicast：初始 multi-CTA 支持（#9764），barrier/tcgen05 的 multi-CTA 覆盖（#9843），建模 mbarrier expect 语义（#9958、#9934），CLC 支持（#10052），BufferRegion 处理 memdesc select（#10031），async TMA 变体统一建模（#10015）",
-  "收尾修复：WS 代码死锁检测改用运行时 active mask（#10192、#10217），先读后写检查（#10167，被 #10297 回退并以 NaN 初始化 #10308 替代），i32 偏移溢出修复并抽出公共 PrepareConSanCaptures pass（#10171），multi-CTA 模型 v2（#10212），cluster_barrier 处理修复（#10323），NaN 初始化前加 barrier（#10352），为 assert/print 保留寄存器（#10417）"
+  "补齐 tmem 分配识别、新增 BufferRegionAnalysis 并重构 FunctionBuilder 接口，为别名检查打基础（#8787、#8837），同时在 NVIDIA 后端关闭 ConSan 下的溢出检查（#8940）",
+  "增加缓冲区别名支持并修复死锁误报（#8939、#9046）",
+  "大幅优化 ConSan 编译时间：按需生成 alias matrix、缓存全局常量、warp-local 布局、CanonicalizeLLVMIR pass，以及 ptxas/Gluon canonicalizer 等后端选项（#9240、#9366、#9394、#9396、#10117）",
+  "完善 barrier 生命周期与多 CTA 建模：barrier 重初始化检测、厂商 target hooks 重构、TMA 访问/expect 语义、multicast、multi-CTA v1/v2、CLC 支持（#9591、#9658、#9695、#9764、#9843、#9958、#9934、#10015、#10052、#10212、#10323），并扩展 BufferRegion 处理 memdesc select（#10031）",
+  "为 AMD gfx1250 接入 ConSan，抽出公共 pass TritonInstrumentPrepareConSanCaptures 并修复 i32 scratch 偏移溢出（#9692、#10171、#10217）",
+  "处理未初始化读：先加 read-before-write 检查（#10167）后回退（#10297），改为默认把 smem/tmem 初始化为 NaN 并加 barrier 防竞态（#10308、#10352）；修复 WS 死锁检测（#10192）、更新文档（#10064）、为 assert/print 保留寄存器（#10417）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "ConSan 本体（TritonInstrument dialect、TritonGPUToLLVM lowering、NVIDIA/AMD 后端）昇腾不接入，但 #10171 新增公共 pass TritonInstrumentPrepareConSanCaptures 并在 python/src/passes.cc 注册、触及被 triton-ascend-3.6.0.patch 修改的 bin/RegisterTritonDialects.h（该文件被 patch 改为注册 Ascend dialect），昇腾 rebase 时需要跟随。",
+ "verdict_reason": "ConSan 本身昇腾不接入（上游 sanitizer），但特性改动了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（新 pass/pass 注册，如 PrepareConSanCaptures、test BufferRegion pass 等），昇腾 patch 需要在新版本上重新应用；昇腾代码本身无需改动。",
  "impact": {
   "level": "medium",
-  "rationale": "特性主体与昇腾无关，唯一适配点是 patch 冲突：bin/RegisterTritonDialects.h 被 Ascend patch 修改以注册 Ascend dialect，本特性（#10171 等）改动了该文件。",
-  "reason": "patch",
+  "rationale": "ConSan/TritonInstrument 及 NVIDIA/AMD 后端改动昇腾不用，但 #9692/#10171 等在 bin/RegisterTritonDialects.h 注册新 pass，而该文件被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，上下文冲突需 rebase patch。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "low",
-  "context_note": "昇腾基线为 3.6.0，rebase 到含本特性的版本时需重新生成 triton-ascend-*.patch 中对 RegisterTritonDialects.h 的 hunk。",
+  "context_note": "昇腾基线为 3.6.0，bin/RegisterTritonDialects.h 的 Ascend patch 需随上游新 pass 注册一起重新应用。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -40,20 +43,32 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 改动",
+    "title": "在新版本上重新应用 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "bin/RegisterTritonDialects.h"
+     "bin/RegisterTritonDialects.h",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游在该文件中注册新 pass（如 TritonInstrumentPrepareConSanCaptures），重新应用昇腾注册 Ascend dialect 的 hunk 并重生成 dev/release patch。"
+    "detail": "上游在该头文件新增了 ConSan 相关 pass 注册，把注册 Ascend dialect 的 patch 重新应用，逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 构建与 Ascend dialect 注册",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "bin/triton-opt",
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新构建 triton-opt，确认 Ascend dialect/pass 仍正常注册，跑 Ascend lit/pytest 单测确认无回归。"
    }
   ],
   "tests": [
-   "构建通过：triton-opt --help 能看到 Ascend dialect 的 pass 注册",
-   "third_party/ascend/unittest 全量回归"
+   "triton-opt --help 确认 Ascend pass 已注册",
+   "third_party/ascend/unittest 的 lit 与 pytest 测试"
   ],
   "risks": [
-   "patch hunk 上下文行偏移导致应用失败，需手工合并"
+   "patch 上下文冲突导致合入失败，需手工调整"
   ]
  },
  "range": {
@@ -352,9 +367,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f98b7fb3733a",
-  "analyzed_at": "2026-12-09T18:09:46Z",
+  "analyzed_at": "2026-12-14T05:55:56Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,35 +3,32 @@
  "project": "triton",
  "name": "global scratch 分配统一（third_party_allocation）",
  "definition": "统一 global_scratch_alloc 的分配逻辑，用 third_party_allocation 属性取代按 backend 区分的分配并删除 Proton 专用分配 pass；引入驱动提供的默认分配器让 FpSan/ConSan 不再需要自定义分配器，零大小跳过偏移计算并修复默认流初始化竞态。包含分配机制统一及 sanitizer 接入。",
- "what": "统一 global_scratch_alloc 的分配机制：用 third_party_allocation 属性取代按 backend 区分的分配，删除 Proton 专用分配 pass，引入驱动默认 profile scratch 分配器，并修复零大小偏移计算和默认流初始化竞态。",
+ "what": "统一 global_scratch_alloc 的分配逻辑：用 third_party_allocation 属性取代按 backend 区分（并删除 Proton 专用分配 pass），引入驱动提供的默认 profile scratch 分配器让 FpSan/ConSan 不再需要自定义分配器，并在零大小跳过偏移计算、修复默认流初始化竞态。",
  "steps": [
-  "零大小跳过偏移：global scratch 大小为 0 时跳过 getGlobalScratchPtr() 的偏移计算，合入 #9473",
-  "分配统一：GlobalScratchAllocOp 移除 backend 属性、新增 third_party_allocation 属性，删除 Proton 的 AllocateProtonGlobalScratchBufferPass，各后端统一加入 add_allocate_global_scratch_memory，合入 #9536",
-  "驱动默认分配器：新增 createThirdPartyScratchAlloc 与 allocate_default_profile_scratch，FpSan/ConSan 不再需要自定义分配器，合入 #9596",
-  "修复默认流竞态：stream == 0 时用设备默认流执行 torch.zeros，新增 test_driver.py，合入 #10186"
+  "先做小优化：global scratch 分配大小为 0 时跳过 getGlobalScratchPtr() 的偏移计算（#9473）",
+  "统一分配机制：GlobalScratchAllocOp 移除 backend 字符串属性、新增 third_party_allocation 属性，删除 Proton 的 AllocateProtonGlobalScratchBufferPass，并适配 FpSanitizer/TritonInstrument/TMALowering 等创建点（#9536）",
+  "在运行时引入驱动提供的默认 profile scratch 分配器：新增 createThirdPartyScratchAlloc、allocate_default_profile_scratch、has_profile_allocator，sanitizer 不再要求自定义分配器（#9596）",
+  "修复默认流初始化竞态：stream 0 时改用设备默认流上下文执行 torch.zeros 清零 profile scratch（#10186）"
  ],
  "one_thing": "是",
  "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9596 在 driver.py 与 _allocation.py 引入了 allocate_default_profile_scratch / has_profile_allocator，昇腾 backend/driver.py 与 launcher.py 有自己的 _allocation 与 _profile_allocator 实现，并与被 proton_patch.patch 修改的 instrumentation.py 存在交互；昇腾 patch 还直接修改了 RegisterTritonDialects.h。",
+ "verdict_reason": "分配机制的改动（GlobalScratchAllocOp 属性、TritonGPUToLLVM、NVIDIA/AMD driver）都在昇腾不走的 ttgir lowering 和硬件后端里，但 #9596 改动的 third_party/proton/proton/hooks/instrumentation.py 被 proton_patch.patch 直接修改，昇腾合入时必须 rebase 该 patch；昇腾自己的 profile_scratch（backend/launcher.py、launcher_src）与上游机制独立，无需改代码。",
  "impact": {
   "level": "medium",
-  "rationale": "运行时驱动接口新增默认 profile scratch 分配路径，昇腾 driver/launcher 需要对齐；proton_patch.patch 直接修改的 instrumentation.py 在本特性改动范围内，需 rebase patch。",
-  "reason": "patch",
+  "rationale": "特性触及的 third_party/proton/proton/hooks/instrumentation.py 是 proton_patch.patch 修改的 37 个 Proton 文件之一，上游改动会让 patch 上下文失效需要重新应用；GlobalScratchAllocOp/third_party_allocation 等符号在昇腾代码里没有调用点，昇腾不走 TritonGPUToLLVM，无需补实现。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/backend/driver.py",
-   "third_party/ascend/backend/launcher.py",
-   "third_party/ascend/patch/proton_patch.patch"
+   "third_party/ascend/patch/proton_patch.patch",
+   "third_party/ascend/lib/ProtonToHIVM"
   ],
-  "upstream_interfaces": [
-   "allocate_default_profile_scratch",
-   "has_profile_allocator",
-   "third_party_allocation 属性（GlobalScratchAllocOp）"
-  ],
+  "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend-3.6.0.patch 基于 3.6.0，本特性在 3.7.0..3.8.0 区间，升级基线时一并 rebase。",
+  "context_note": "昇腾基线对应上游 3.6.0，本特性落在 3.7→3.8 区间，rebase proton_patch.patch 时需对照 #9596 对 hooks/instrumentation.py 的改动。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -48,31 +45,36 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase proton_patch.patch 中 instrumentation.py 相关改动",
+    "title": "在新版本上重新应用 proton_patch.patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/proton_patch.patch"
+     "third_party/ascend/patch/proton_patch.patch",
+     "third_party/proton/proton/hooks/instrumentation.py"
     ],
-    "detail": "该上游文件被 patch 修改，且本特性（#9536）删除了 Proton 专用分配 pass 的注册代码，重新应用 patch 时核对上下文并调整。"
+    "detail": "上游 #9596 改了 proton/hooks/instrumentation.py（sanitizer 接入默认 profile scratch 分配器），proton_patch.patch 对该文件的 hunk 上下文需手工 rebase，patch 逻辑本身不变。"
    },
    {
-    "title": "对齐驱动侧 profile scratch 默认分配逻辑",
+    "title": "验证昇腾 Proton 插桩与 profile scratch 路径",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/backend/driver.py",
-     "third_party/ascend/backend/launcher.py"
+     "third_party/ascend/backend/launcher.py",
+     "third_party/ascend/backend/launcher_src/launcher_runtime.cpp"
     ],
-    "detail": "参考 #9596/#10186，在昇腾 driver 的 _allocation/_profile_allocator 中评估是否引入默认分配与默认流初始化的正确语义。"
+    "detail": "昇腾自己的 profile_scratch 分配（launcher_src 里的 profile_scratch/align/size）不依赖上游 third_party_allocation 机制，合入后跑 Proton 相关测试确认无回归。"
    }
   ],
   "tests": [
-   "昇腾 Proton/profile 相关集成测试（带 --enable-profiler 跑 tutorials）",
-   "backend pytest_ut 中 driver/launcher 相关用例"
+   "third_party/ascend 下 Proton 插桩相关用例（proton профиль采集）",
+   "跑 setup_patch.py 后的 dev 构建与 pytest 冒烟（tutorials 01/02）"
   ],
   "risks": [
-   "patch rebase 冲突导致 Proton 插桩在昇腾上失效",
-   "GlobalScratchAllocOp 属性改名后昇腾侧若有引用（含 proton 相关 pass）需同步"
+   "proton_patch.patch 的 instrumentation.py hunk 上下文冲突，需人工解决",
+   "若后续昇腾想复用上游默认 profile scratch 分配器（allocate_default_profile_scratch），NPUDriver 需另行适配，当前不依赖"
   ]
  },
  "range": {
@@ -143,9 +145,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a69a8d57d296",
-  "analyzed_at": "2026-12-08T13:18:35Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

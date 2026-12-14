@@ -3,34 +3,38 @@
  "project": "triton",
  "name": "tl.atomic_poll 操作",
  "definition": "新增 tl.atomic_poll：由单线程在硬件层自旋轮询、一次 barrier 同步 block，并泛化为支持张量指针、返回同 shape/layout 的布尔张量。含其依赖的 impure inline asm 广播修复与回退；不含通用 atomic 修复。",
- "what": "新增 tl.atomic_poll：由硬件层单线程自旋轮询原子变量并经一次 barrier 同步整个 block，并泛化为支持张量指针、返回同 shape/layout 的布尔张量；其依赖的 impure inline asm 副作用去重优化引入后被回退，但保留了广播辅助函数。",
+ "what": "新增 tl.atomic_poll 操作：由单个线程在硬件层自旋轮询内存值、仅一次 barrier 同步 block，并泛化为支持张量指针返回同 shape 的布尔张量。",
  "steps": [
-  "新增 TT_AtomicPollOp（TritonOps.td、verifier）并在 core.py/semantic.py/Gluon 暴露 tl.atomic_poll，补 NVIDIA/AMD lowering、TargetInfo 接口与相关分析（#10723）",
-  "为支持该 op 依赖的 impure inline asm，去重其副作用并通过 shared memory 广播结果，重命名 getAtomicScratchBroadcastMask（#11511）",
-  "将 atomic_poll 从标量指针泛化到张量指针，结果改为 TT_BoolLike，同步更新 verifier、语义、lowering、Allocation、GSan 与解释器（#11540）",
-  "回退 #11511 的 inline asm 副作用去重（改回仅针对 atomic 的 getAtomicScratchBroadcastMask），但保留 atomic_poll 所需的 broadcast 辅助函数（#11564）"
+  "新增 TT_AtomicPollOp（含 verifier）并在 core.py/semantic.py/Gluon 中暴露 tl.atomic_poll API，同时补齐 NVIDIA/AMD 的 TargetInfo 接口与 lowering（#10723）",
+  "修复 impure elementwise inline asm 在 layout 重物化下重复副作用的问题，并补充 pure/is_pure 文档（#11511）",
+  "将 atomic_poll 从标量指针泛化到张量指针，结果改为 TT_BoolLike，同步更新 verifier、语义检查、解释器、scratch 分配与 GSan 插桩（#11540）",
+  "回退 #11511 的 inline asm 副作用去重，恢复原有执行语义，仅保留 atomic_poll 用的 broadcast 辅助函数（#11564）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "在 include/triton/Dialect/Triton/TritonOps.td 新增 TT_AtomicPollOp 并改其 verifier/约束，TritonOps.td 与 Ops.cpp 被 Ascend patch 修改需 rebase；tl.atomic_poll 在 core.py/semantic.py 暴露，这两个文件也被 patch 修改，昇腾需决定对该新 op 的处理（不支持则给出明确报错），否则前端可生成该 op 而昇腾 lowering 无实现。",
+ "verdict_reason": "改动落在昇腾 patch 直接修改的文件上（TritonOps.td/TritonAttrDefs.td 同目录的 IR 定义、lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc、language/__init__.py、core.py、semantic.py、runtime/interpreter.py），昇腾合入 3.9.0 时这些 patch 必须 rebase；op 定义与 language 层接口本身昇腾代码没有调用点需要改（atomic_poll 的 lowering 只在 NVIDIA/AMD 后端和 GSan，昇腾不运行），inline asm 去重已在 #11564 回退，不影响昇腾的 ElementwiseInlineAsmOp lowering。",
  "impact": {
   "level": "medium",
-  "rationale": "新 op TT_AtomicPollOp 落在昇腾 136 个文件包含的 Triton Dialect.h 所在的 IR 定义里，且 TritonOps.td、Ops.cpp、core.py、semantic.py 均被 Ascend patch 直接修改，合入后必须 rebase patch；lowering 本身在 TritonGPUToLLVM/TargetInfo（昇腾用不到），但昇腾需保证 ttgir 前出现 tt.atomic_poll 时得到可控的报错或补实现。",
-  "reason": "patch",
+  "rationale": "TT_AtomicPollOp 加入 TritonOps.td（TritonDialect 的 op 集变化），tl.atomic_poll 加入 triton.language.core/semantic，解释器加入逐元素轮询——这些文件都被 triton-ascend-3.6.0.patch 修改，升级到含此特性的版本时 patch 上下文失配必须重新应用；#11511 引入又 #11564 回退的 inline asm 去重净变化为零，昇腾 TritonToLLVM 中 ElementwiseInlineAsmOpConversion 不用改。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/patch",
+   "third_party/ascend/language",
    "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/backend/ascend_interpreter.py"
   ],
   "upstream_interfaces": [
-   "TT_AtomicPollOp (TritonOps.td)",
-   "tl.atomic_poll (triton/language/core.py, semantic.py)"
+   "TritonOps.td 中的 TT_AtomicPollOp（新增 op，昇腾 lowering 未实现但无调用点）",
+   "tl.atomic_poll（core.py/semantic.py 新增 API，落在 patch 文件中）",
+   "python/src/ir.cc 与 lib/Dialect/Triton/IR/Ops.cpp（patch 文件，需 rebase）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "#11511 的 inline asm 去重已被 #11564 回退，昇腾 TritonToLLVM 的 ElementwiseInlineAsmOpConversion 不需要跟随该优化，只需注意保留的 getAtomicScratchBroadcastMask 改名（昇腾无调用点）。",
+  "context_note": "triton-ascend main 当前基于上游 3.6.0；该特性来自 3.8.0..3.9.0，昇腾升级基线时随整批上游改动一起 rebase patch。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -74,31 +78,40 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase patch 到含 TT_AtomicPollOp 的上游基线",
+    "title": "在含 tl.atomic_poll 的上游新版本上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "build/setup_patch.py"
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py",
+     "python/triton/language/__init__.py",
+     "python/triton/runtime/interpreter.py",
+     "python/src/ir.cc",
+     "lib/Dialect/Triton/IR/Ops.cpp"
     ],
-    "detail": "TritonOps.td / Ops.cpp / core.py / semantic.py / ir.cc 的 patch 与新 op 定义冲突时手工合并，保持昇腾原有改动不变。"
+    "detail": "core.py/semantic.py/interpreter.py/Ops.cpp/ir.cc 在此特性中被改动（atomic_poll 定义、语义检查、解释器实现、TritonOps.td 约束调整），昇腾 patch 中对这些文件的 hunk 上下文会失配，只需重新应用 patch，逻辑不变。"
    },
    {
-    "title": "决定并实现 tt.atomic_poll 在昇腾后端的行为",
+    "title": "验证昇腾语言层与 inline asm 行为不回归",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/lib/TritonToStructured",
-     "third_party/ascend/lib/TritonToLLVM",
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
     ],
-    "detail": "至少在编译阶段对该 op 给出明确的 unsupported 诊断；若要支持，需在昇腾自己的 ttir 层 lowering 中实现单核轮询 + 一次 barrier 的语义。"
+    "detail": "跑 tla_ut、pytest_ut 与 tutorials 确认 tl 层 patch 应用后语义正确；确认 ElementwiseInlineAsmOp（昇腾 TritonToLLVM 有自己的 lowering）行为与回退后的上游语义一致——#11511 的去重已被 #11564 撤销，无需昇腾改动；可顺带确认 tl.atomic_poll 在昇腾后端会报不支持的 op 而非误编译（属预期，是否实现由昇腾自行规划）。"
    }
   ],
   "tests": [
-   "昇腾 tutorials 全量回归（确认 patch rebase 后编译正常）",
-   "新增一个使用 tl.atomic_poll 的用例验证诊断/实现行为",
-   "unittest/Conversion lit 测试"
+   "third_party/ascend/unittest 下的 tla_ut、pytest_ut、custom_op 相关用例",
+   "python/test/unit/language 中 tl 相关测试（昇腾适配子集）",
+   "tutorials/07-extern-functions.py（extern/inline asm 路径冒烟）"
   ],
   "risks": [
-   "昇腾 patch 与 #11564 保留的 broadcast 改名在 Ops.cpp/TritonOps.td 上产生合并冲突",
-   "前端已能生成 tt.atomic_poll，若昇腾未加诊断会在 lowering 阶段以晦涩错误失败"
+   "patch 在 core.py/semantic.py 上 rebase 时上下文冲突需人工核对",
+   "tl.atomic_poll 在昇腾后端没有 lowering，用户调用会失败；属新增能力的缺口而非回归，但需在发布说明中标注",
+   "interpreter.py 被两处改动（atomic_poll 解释实现 + 昇腾 AscendInterpreterBuilder 相关 patch），rebase 后需跑解释器测试"
   ]
  },
  "range": {
@@ -169,9 +182,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "74450f965d75",
-  "analyzed_at": "2026-12-09T17:42:51Z",
+  "analyzed_at": "2026-12-14T05:52:36Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

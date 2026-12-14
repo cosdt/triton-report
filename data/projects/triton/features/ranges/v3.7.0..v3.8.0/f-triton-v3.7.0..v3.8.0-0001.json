@@ -3,14 +3,14 @@
  "project": "triton",
  "name": "ConSan 并发 sanitizer 持续演进",
  "definition": "为 ConcurrencySanitizer 补齐 multi-CTA、TMA 各变体、CLC、mbarrier expect/init 状态建模、NaN 预填充与先读后写检查，并大幅优化编译时间、增加 AMD gfx1250 初始支持。包含 ConSan pass、后端 hook 与运行库；不包含 FpSan/GSan 与 Membar 分析本身。",
- "what": "持续演进上游 ConSan 并发 sanitizer：补齐 multi-CTA、TMA 各变体、CLC、mbarrier expect/init 状态建模、NaN 预填充等检测能力，并大幅优化其编译时间、重构出厂商 target hooks、为 AMD gfx1250 提供初始支持。",
+ "what": "持续完善上游 ConSan 并发 sanitizer：补齐 multi-CTA、TMA/expect、CLC 建模、NaN 预填充，并大幅优化其编译时间、增加 AMD gfx1250 支持。",
  "steps": [
-  "优化 ConSan 编译时间：新增 CanonicalizeLLVMIR pass、缓存全局常量、改用 warp-local 布局、ptxas 加 -Ofc mid、开启 Gluon canonicalizer 与 RemoveLayoutConversions（#9366, #9394, #9396, #10117）",
-  "增强 mbarrier 状态建模与 TMA 建模：barrier 初始化检测、按 buffer 选择性追踪、expect 语义与 tx-count 跟踪、async TMA 各变体与 multicast（#9591, #9695, #9958, #9934, #10015）",
-  "重构为厂商 target hooks 并接入 AMD：抽取 ConSanTargetHooks、NVIDIA hooks、MBarrierOpInterface 与 AMD gfx1250 初始支持（#9658, #9692）",
-  "multi-CTA 支持：按 CTA 维护状态缓冲区、CTA 掩码贯穿、模型 v2、cluster_barrier 修复与死锁检测修复（#9764, #9843, #10212, #10323, #10192）",
-  "正确性与分析修补：BufferRegion 处理 memdesc select、补传 captureBytes、i32 偏移溢出修复与统一 PrepareConSanCaptures pass（#10031, #10217, #10171）",
-  "先读后写检查被回退，改为 NaN 预填充 shared/tensor memory 并在初始化前后加 barrier；文档更新与 instrumentation_mode 改从编译选项读取（#10167 回退于 #10297, #10308, #10352, #10064, #10591）"
+  "先优化编译时间并接入 ptxas 选项、Gluon canonicalizer（#9366、#9394、#9396）",
+  "补充 mbarrier 初始化状态与 TMA 访问建模（#9591、#9695）",
+  "重构出 ConSanTargetHooks 厂商钩子并增加 multi-CTA 初版与 AMD gfx1250 支持（#9658、#9764、#9692）",
+  "扩展 multi-CTA 到 barrier/tcgen05，建模 expect 语义、TMA multicast、async TMA 变体与 CLC（#9843、#9958、#9934、#10015、#10052）",
+  "修复 BufferRegion 的 memdesc select、WS 死锁检测、captureBytes、i32 偏移溢出，并新增 Multi-CTA 模型 v2（#10031、#10192、#10217、#10171、#10212）",
+  "增加先读后写检查后又回退，改为 NaN 预填充 shared/tensor memory 并修复其竞态与 cluster_barrier 处理（#10167、#10297、#10308、#10352、#10323），以及文档与 knobs 清理（#10064、#10117、#10591）"
  ],
  "one_thing": "是",
  "category": "new",
@@ -19,17 +19,8 @@
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "patch_hits": [
-   {
-    "path": "bin/RegisterTritonDialects.h",
-    "patches": [
-     "triton-ascend-3.6.0.patch"
-    ]
-   }
-  ],
   "level": "medium",
-  "reason": "patch",
-  "rationale": "全部改动落在 TritonInstrument dialect（ConSan pass 及运行库）、NVIDIA/AMD 后端 hook、TritonGPUToLLVM lowering 与 gluon 测试；昇腾不接入上游 sanitizer（自己的 --enable-sanitizer 与 ConSan 无关），没有 ttgir 阶段、不走上游 lowering，改动文件中也没有被 Ascend patch 修改的文件，diff 中的符号在昇腾代码里没有真实调用点。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "全部改动落在 TritonInstrument dialect/passes、TritonGPU、NVIDIA/AMD 后端与 Gluon 测试，属于昇腾不接入的上游 ConSan sanitizer 与硬件 lowering 路径；昇腾自己的 --enable-sanitizer 与此无关，diff 中的标识符（ConSanTargetHooks、FunctionBuilder 等）昇腾代码均无调用点。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -37,19 +28,32 @@
    "bin/RegisterTritonDialects.h"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": ""
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
-  "effort": "S",
   "steps": [
    {
     "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch"
     ],
     "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
+  "effort": "S",
   "tests": [],
   "risks": []
  },
@@ -301,9 +305,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0904ac5b011a",
-  "analyzed_at": "2026-12-08T13:14:53Z",
+  "analyzed_at": "2026-12-14T05:43:22Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,30 +3,34 @@
  "project": "triton",
  "name": "Gluon Cluster Launch Control（CLC）支持",
  "definition": "为 Gluon 添加 Blackwell 的 Cluster Launch Control：新增 API 与 ttng op 实现 persistent kernel 动态工作窃取，自动推断 multicast 标志、使用 async proxy，并提供 2-CTA matmul 与 multicta 示例。包含 CLC 的 op、API、示例与 layout 修正（含回滚）；不包含 ConSan 对 CLC 的建模。",
- "what": "为 Gluon 在 Blackwell 上新增 Cluster Launch Control（CLC）支持：ttng op、Gluon API、PTX lowering、multicast 推断与示例。",
+ "what": "为 Gluon 在 Blackwell 上添加 Cluster Launch Control（CLC）支持，实现 persistent kernel 的动态工作窃取。",
  "steps": [
-  "新增 CLC 的 ttng op（CLCTryCancelOp/CLCLoadResultOp 等）、Gluon blackwell clc API 与 ir.cc/gluon_ir.cc 绑定，并在 NVIDIA 后端 lowering 到 PTX clusterlaunchcontrol 指令（#9361）",
-  "让 CLCTryCancel 使用 async proxy，ProxyFenceInsertion 加入相应处理（#9464）",
-  "新增 2-CTA matmul 示例，加强 CLC result buffer 校验、改用 ClusterArriveRelaxedOp（#9546）",
-  "回退 #9546 的 layout 相关改动，校验简化为 int64、rank 1、维度 2，ClusterArriveRelaxedOp 改回 ClusterArriveOp（#9569）",
-  "从 CLCTryCancelOp 删除 multicast 属性，改为按 numCTAs>1 自动推断（破坏性 API 变更）（#10051）"
+  "#9361 新增 ttng CLC op（CLCTryCancel/CLCLoadResult 等）、Gluon blackwell clc API 与到 PTX 的 lowering",
+  "#9464 让 CLCTryCancelOp 走 async proxy，加入 ProxyFenceInsertion 处理",
+  "#9546 增加 2-CTA matmul 示例，加强 CLC result buffer 校验并调整 lowering 细节",
+  "#9569 回退 #9546 中 CLC 结果 layout 相关改动（校验简化、ClusterArriveOp 改回）",
+  "#10051 从 CLC op 中移除 multicast 属性，改为按 numCTAs 自动推断（破坏性变更）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动集中在 Gluon 和 TritonNvidiaGPU dialect / NVIDIA lowering，昇腾不接入；但 #9361 修改了 python/src/ir.cc（新增 builder 绑定），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/src/ir.cc（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
   "level": "medium",
-  "rationale": "功能本身与昇腾无关，唯一适配工作是 ir.cc 被 patch 修改而本次 diff 也改了它。",
-  "reason": "patch",
+  "rationale": "改动全部落在 Gluon（python/triton/experimental/gluon）、TritonNvidiaGPU dialect、third_party/nvidia 的 PTX lowering 与 ProxyFenceInsertion、示例和测试——都是昇腾不接入的代码；仅 ir.cc 有 builder 绑定改动（get_int128_ty、CLC builder），但昇腾 patch 对 ir.cc 的修改不涉及这些新增符号，昇腾也不调用 CLC 相关 op。 改动了被 Ascend patch 直接修改的上游文件：python/src/ir.cc（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "ir.cc 仅新增 get_int128_ty 与 CLC builder 绑定，与昇腾 patch 大概率不重叠。",
+  "upstream_interfaces": [
+   "python/src/ir.cc"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
   "patch_hits": [
    {
     "path": "python/src/ir.cc",
@@ -37,24 +41,20 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 CLC 绑定的 ir.cc",
+    "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "python/src/ir.cc"
+     "third_party/ascend/patch"
     ],
-    "detail": "应用上游 v3.8.0 后重新生成/调整 patch，确认昇腾对 ir.cc 的修改与新增的 CLC builder 绑定不冲突，编译 triton._C.libtriton 通过。"
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
-  "tests": [
-   "构建 triton-ascend 后运行 tutorials 基础用例（01-vector-add、02-fused-softmax）确认编译与执行正常",
-   "确认 ascend_ir.cc / triton_ascend.cc 的绑定仍能编译链接"
-  ],
-  "risks": [
-   "若昇腾 patch 与 CLC 绑定在同一区域，rebase 可能产生文本冲突，需手工合并"
-  ]
+  "effort": "S",
+  "tests": [],
+  "risks": []
  },
  "range": {
   "from": "v3.7.0",
@@ -133,9 +133,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "89e9fc3fa169",
-  "analyzed_at": "2026-12-08T13:16:59Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

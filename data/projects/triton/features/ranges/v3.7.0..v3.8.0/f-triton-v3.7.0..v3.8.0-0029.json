@@ -3,34 +3,34 @@
  "project": "triton",
  "name": "allowReorder reshape 的编码推断与校验",
  "definition": "让 allowReorder 的 reshape 始终推断 src/dst encoding，并校验 reshape 不会隐含跨线程/warp 的元素移动，其间经历回滚后重新落地。包含推断、校验及 revert/reland；不包含 RemoveLayoutConversions 的其他重构。",
- "what": "让 allowReorder 的 reshape 始终推断 src/dst encoding 并在校验阶段禁止隐含跨线程/warp 的元素移动，中途回滚后重新落地。",
+ "what": "让带 allowReorder 的 reshape 也始终推断 src/dst encoding 并校验不会隐含跨线程/warp 的元素移动，中途整体回滚后通过两个 RELAND 重新落地。",
  "steps": [
-  "#9926 让 allowReorder 的 reshape 也始终推断 src/dst encoding，并把 RemoveLayoutConversions 改为基于 efficientLayout 标记决定 remat",
-  "#9905 在 LoadOp/ReshapeOp 等 verifier 中对 allowReorder reshape 调用编码推断做校验，ViewOpToLLVM 中运行时检查改为断言",
-  "#9983 回滚 #9926 与 #9905",
-  "#9997 重新落地推断改动（inferReshapeOpEncoding 新增 allowReorder 参数、dstEnc hint、isExpensiveView 新重载）",
-  "#9998 重新落地校验改动（Ops.cpp reshape verifier 校验 allowReorder reshape）"
+  "#9926 让 allowReorder reshape 也总是推断 src/dst encoding，并把 RemoveLayoutConversions 改为基于 efficientLayout 标记决定 remat。",
+  "#9905 利用推断结果在 verifier 中校验 allowReorder reshape，并移除 ViewOpToLLVM 的运行时报错。",
+  "#9983 整体回滚 #9926 与 #9905，恢复旧的接口签名与运行时检查。",
+  "#9997 重新落地编码推断（带 dstEnc hint、isExpensiveView 新重载、RemoveLayoutConversions 改用 efficientLayout 标记）。",
+  "#9998 重新落地校验：Ops.cpp 的 reshape verifier 即使带 allowReorder 也走编码推断与验证，并更新多个 MLIR 测试。"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9998 修改的 lib/Dialect/Triton/IR/Ops.cpp 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；且 reshape verifier 行为变化（allowReorder 不再跳过校验）会作用于昇腾侧的 ReshapeOp 验证，需验证昇腾 tla/MemOpConverter 生成的 allowReorder reshape 不被新校验拒绝。",
+ "verdict_reason": "改动主要在昇腾用不到的 TritonGPU/Gluon/NVIDIA 路径，但 #9998 修改的 lib/Dialect/Triton/IR/Ops.cpp 的 reshape verifier 被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，必须 rebase；且 verifier 行为变化（allowReorder 不再跳过推断）可能影响昇腾 ttir 阶段 reshape 的校验结果。",
  "impact": {
   "level": "medium",
-  "rationale": "Ops.cpp 的 reshape verifier 被 patch 修改过，上游同一函数改动需要 rebase；同时 allowReorder reshape 不再跳过编码校验，但校验依赖 ttgir 层 inferReshapeOpEncoding，昇腾无 ttgir 阶段，需确认验证路径在昇腾 IR 上不误报。",
-  "reason": "patch",
+  "rationale": "Ops.cpp 是昇腾 patch 直接修改的上游文件，verifier 逻辑变了，patch 上下文对不上要重新应用；同时需确认昇腾无 TritonGPU encoding 的 reshape 在新 verifier 下仍能通过（推断应原样返回）。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch",
-   "third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp",
-   "third_party/ascend/lib/TritonToStructured/PtrAnalysis.cpp"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
-   "ReshapeOp verifier (lib/Dialect/Triton/IR/Ops.cpp)"
+   "triton::ReshapeOp verifier（lib/Dialect/Triton/IR/Ops.cpp）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，升级到含 #9997/#9998 的版本时需同步 rebase triton-ascend-3.6.0.patch 中的 Ops.cpp hunk",
+  "context_note": "昇腾基线对应上游 3.6.0，本区间为 v3.7.0..v3.8.0，Ops.cpp 的 patch 需在升级时一并 rebase",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -44,29 +44,31 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ops.cpp 的 patch",
+    "title": "在新版本上重新应用 Ops.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
+     "lib/Dialect/Triton/IR/Ops.cpp",
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游 #9998 改了 reshape verifier（去掉 allowReorder 跳过分支），把昇腾对 Ops.cpp 的 patch hunk 重新对齐"
+    "detail": "上游 reshape verifier 改为即使 allowReorder 也走编码推断与验证，patch 上下文变化，重新应用并保持昇腾原有修改。"
    },
    {
-    "title": "验证 allowReorder reshape 校验对昇腾的影响",
+    "title": "验证昇腾 ttir 阶段 reshape 校验不受影响",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp",
-     "third_party/ascend/lib/TritonToStructured/PtrAnalysis.cpp"
+     "third_party/ascend/unittest"
     ],
-    "detail": "确认昇腾 MemOpConverter/PtrAnalysis 生成或处理的 allowReorder reshape 在新 verifier 下不会因 encoding 推断校验而报错；若昇腾 encoding 不实现 DialectInferLayoutInterface 的 reshape 推断，评估校验是否被跳过"
+    "detail": "跑涉及 tl.reshape / allowReorder 的单元测试和 tutorials，确认无 encoding 的 TTIR reshape 在新 verifier 下不被误报。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 下 reshape/memop 相关 lit 测试",
-   "tutorials/01-vector-add.py、04-low-memory-dropout.py 端到端编译运行",
-   "tla_ut 中使用 allowReorder reshape 的用例"
+   "third_party/ascend/unittest 中 reshape / MemOpConverter 相关 lit 与 pytest",
+   "tutorials 中的 reshape 用例（如 02-fused-softmax、05-layer-norm）"
   ],
   "risks": [
-   "若昇腾 encoding 未注册 reshape 布局推断，verifier 可能对合法的 allowReorder reshape 报错或行为不确定",
-   "Ops.cpp patch 冲突导致编译失败"
+   "若上游 verifier 在无 TritonGPU encoding 时仍要求推断成功，昇腾 ttir 层 reshape 可能校验失败，需要进一步改 patch"
   ]
  },
  "range": {
@@ -144,9 +146,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "432966d2b5c8",
-  "analyzed_at": "2026-12-08T13:16:28Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,38 +3,39 @@
  "project": "triton",
  "name": "构建、打包与 CI 改进",
  "definition": "改进构建与打包：LLVM 构建引入 build number 与 sha 校验保证可复现、精简 LLVM 产物、修复 dev-install-llvm、sdist 包含 examples、wheel 剔除 pycache、MLIR 依赖清理。包含构建脚本与打包改动；不包含 LLVM 版本升级。",
- "what": "改进上游的构建、打包与 CI：LLVM 构建可复现（build number + sha 校验）、精简产物、修复 dev-install-llvm、sdist/wheel 打包修正、清理多余 MLIR 依赖。",
+ "what": "把上游的构建、打包与 LLVM 构建流水线修得更可靠可复现：wheel 不带 pycache、sdist 带 examples、LLVM 构建按 build number + sha 校验并精简、修复 dev-install-llvm、清理多余 MLIR 依赖。",
  "steps": [
-  "精简 wheel，剔除 __pycache__ 与 *.pyc（#9505）",
-  "清理 CMakeLists.txt 与 python/src/ir.cc 中多余的 MLIR 库依赖（#9882）",
-  "sdist 加入 examples/，修复从 release tarball 构建失败（#10349）",
-  "引入 cmake/llvm-info.json（含 build number 与 sha），替换 llvm-hash.txt，改 setup.py/build_helpers.py/build-llvm-project.sh 与 llvm-build workflow（#10358）",
-  "裁剪 LLVM 构建产出的二进制（#10480）",
-  "修复 make dev-install-llvm：补 LLVM_BUILD_UTILS/LLVM_INSTALL_UTILS（#10616），macOS 无 lld 时不再强制 clang+lld（#10636）"
+  "修 wheel 打包，剔除 __pycache__ 与 *.pyc（#9505）",
+  "清理 CMakeLists.txt 与 python/src/ir.cc 中不需要的 MLIR 库依赖（#9882）",
+  "让 sdist 包含 examples/，修复从 tarball 构建失败（#10349）",
+  "用 cmake/llvm-info.json（build number + sha）替换 llvm-hash.txt，build_helpers/setup.py/CI 分别跟踪每个 LLVM 构建（#10358）",
+  "精简 LLVM 构建产出的二进制（#10480）",
+  "修复 make dev-install-llvm：补 LLVM_BUILD_UTILS/INSTALL_UTILS（#10616），macOS 无 lld 时不再强制 clang/lld（#10636）"
  ],
  "one_thing": "是",
  "category": "build",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9882 改了被 triton-ascend-3.6.0.patch 直接修改的 CMakeLists.txt 和 python/src/ir.cc，patch 需要 rebase；#10358 把 cmake/llvm-hash.txt 换成 cmake/llvm-info.json 并改了 setup.py/build_helpers.py 的 LLVM 选择逻辑，而昇腾 build/setup_patch.py 自己读 llvm_hash_path、LLVM_INCLUDE_DIRS/LLVM_SYSPATH 等来定位 LLVM，需同步。",
+ "verdict_reason": "#9882 改了被 Ascend patch 直接修改的 CMakeLists.txt 和 python/src/ir.cc，patch 必须 rebase；#10358 用 cmake/llvm-info.json 取代 llvm-hash.txt，而昇腾 build/setup_patch.py 直接读取 llvm_hash_path（llvm-hash.txt），合入后 dev 构建选 LLVM 的逻辑会失效。",
  "impact": {
   "level": "medium",
-  "rationale": "两个被 patch 修改的上游文件（CMakeLists.txt、ir.cc）发生变化，patch 要 rebase；同时 LLVM hash 文件格式和 setup 脚本的 LLVM 定位逻辑变了，昇腾 setup_patch.py 里对 llvm_hash_path 等的处理要跟着改，否则 dev 构建找不到/校验不过 LLVM。",
-  "reason": "patch",
+  "rationale": "CMakeLists.txt 和 python/src/ir.cc 被 triton-ascend-3.6.0.patch 修改，#9882 在这两处删了 MLIR 依赖；同时昇腾自己的 build/setup_patch.py 依赖 llvm-hash.txt/LLVM_SYSPATH 等变量，上游改成 llvm-info.json + sha 校验后要跟着改读取逻辑。",
+  "reasons": [
+   "build"
+  ],
   "affected_components": [
    "third_party/ascend/patch",
    "third_party/ascend/build/setup_patch.py",
    "third_party/ascend/CMakeLists.txt"
   ],
   "upstream_interfaces": [
-   "cmake/llvm-hash.txt → cmake/llvm-info.json",
-   "setup.py / build_helpers.py 的 LLVM 定位与 sha 校验",
-   "CMakeLists.txt（MLIR 依赖列表）",
-   "python/src/ir.cc"
+   "cmake/llvm-hash.txt → cmake/llvm-info.json（llvm_hash_path 的读取方式）",
+   "CMakeLists.txt 的 MLIR 库依赖列表（Ascend patch 的基线）",
+   "python/src/ir.cc（Ascend patch 的基线）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线对应上游 3.6.0，升到 3.8.0 时 triton-ascend-3.6.0.patch 中针对 CMakeLists.txt、ir.cc 的 hunk 需按 #9882 的删除行重新对齐；昇腾还有自己的 llvm_patch_*.patch，需确认与精简后的 LLVM 构建产物（#10480/#10616 裁剪二进制、补 utils）不冲突。",
+  "context_note": "triton-ascend 当前基于上游 3.6.0，dev patch 集 *-dev-*.patch 也改这两个文件，rebase 时要两套 patch 一起对。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -51,41 +52,44 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "rebase Ascend patch（CMakeLists.txt、python/src/ir.cc）",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/patch/*-dev-*.patch"
+     "CMakeLists.txt",
+     "python/src/ir.cc",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "针对 #9882 对 CMakeLists.txt 和 python/src/ir.cc 的改动，重新对齐 patch 中的 Ascend 目标和 ir.cc 绑定 hunk；确认删除的 MLIR 依赖确实不被 Ascend 目标使用。"
+    "detail": "#9882 删除了多余的 MLIR 库依赖，把 patch 中 Ascend 目标与绑定改动重新应用到新的上下文，逻辑不变；同时确认 Ascend 目标不再依赖被删的 MLIR 库。"
    },
    {
-    "title": "同步 LLVM 定位与校验逻辑",
-    "files": [
-     "third_party/ascend/build/setup_patch.py",
-     "third_party/ascend/build/build_npuir.py"
-    ],
-    "detail": "llvm-hash.txt 已被 llvm-info.json（含 build number、sha256）取代，setup_patch.py 中 llvm_hash_path、LLVM_INCLUDE_DIRS/LLVM_LIBRARY_DIR/LLVM_SYSPATH 的推导要改为解析新 json 格式；TRITON_UNSAFE_DISABLE_SHA_CHECK 可作为昇腾本地构建的开关参考。"
-   },
-   {
-    "title": "验证 dev-install-llvm 流程",
+    "title": "setup_patch.py 适配 llvm-info.json",
+    "kind": "code",
+    "module": "build",
     "files": [
      "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "按 #10616/#10636 的新构建脚本（utils 开关、lld 按环境变量生效）验证昇腾 dev 构建从源码编 LLVM 是否仍可用，昇腾的 llvm_patch 能否正常套用。"
+    "detail": "llvm_hash_path 指向的 cmake/llvm-hash.txt 被 #10358 换成 llvm-info.json（build number + sha），改 dev 构建中定位/选择预编译 LLVM 的读取逻辑，必要时配合 #10480/#10616 的构建脚本变化；#9505/#10349 的 MANIFEST/setup.py 过滤规则不影响昇腾，只需确认昇腾 wheel 打包仍正常。"
+   },
+   {
+    "title": "验证 dev-install-llvm 与完整构建",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "在新 patch 上跑 make dev-install-llvm、从源码构建 triton-ascend、打 wheel 并安装，确认 LLVM 选型正确、无 pycache 混入、import triton 正常。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 的构建与 lit 测试（run_prtest.sh）",
-   "从 sdist/wheel 安装后在 NPU 上跑 tutorials/01-vector-add.py 冒烟",
-   "dev-install-llvm 全新环境构建一次（Linux，可选 macOS）"
+   "make dev-install-llvm 从干净环境构建成功",
+   "python setup.py / build 产出 wheel 并可安装导入",
+   "third_party/ascend/unittest 中 pytest_ut 冒烟测试"
   ],
   "risks": [
-   "patch rebase 后 Ascend CMake 目标漏掉被 #9882 删掉的 MLIR 库依赖（若实际仍需要），链接失败",
-   "setup_patch.py 仍读 llvm-hash.txt 会导致找不到 LLVM 或 sha 校验失败",
-   "裁剪后的预编译 LLVM 缺少昇腾构建需要的工具（如 FileCheck）"
+   "llvm-info.json 格式与 sha 校验若昇腾 CI 自己托管 LLVM 包，需同步生成带 build number 的 info 文件",
+   "两个上游文件同时被发布 patch 和 dev patch 修改，rebase 冲突需人工核对"
   ]
  },
  "range": {
@@ -175,9 +179,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "d285e88d5aa9",
-  "analyzed_at": "2026-12-08T13:19:07Z",
+  "analyzed_at": "2026-12-14T05:50:55Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,39 +3,39 @@
  "project": "triton",
  "name": "TMA im2col 模式",
  "definition": "为 TMA 引入 im2col 模式：新 descriptor 类型、op 定义、LLVM lowering、driver 创建与 Gluon 端到端 API 及教程。包含该系列 PR；不包含普通 TMA load/store 改动。",
- "what": "为 NVIDIA TMA 增加 im2col 模式：新的 im2col tensor descriptor 类型与 op 定义、LLVM lowering、driver 端 cuTensorMapEncodeIm2col 的 descriptor 创建，以及 Gluon 端到端 API 和教程。",
+ "what": "为 NVIDIA TMA 引入 im2col 模式：新 descriptor 类型、op 定义、LLVM lowering、driver 与 Gluon 端到端 API 及教程。",
  "steps": [
-  "在 TritonNvidiaGPU dialect 为 AsyncTMACopyGlobalToLocalOp 增加 im2col 模式属性与校验（#9202）",
-  "新增通用 TensorDescInterface/AnyTensorDescType 及 TTNG_TensorDescIm2ColType 类型（#9225）",
-  "回退模式属性方案，改为从 descriptor 类型推断 im2col 模式（#9303）",
-  "NVIDIA driver 拆分 descriptor 填充函数并动态加载 cuTensorMapEncodeIm2col（#9305）",
-  "实现 im2col 的 LLVM lowering，PTX 加 .im2col 后缀，ir.cc 元数据加 is_im2col（#9322）",
-  "Gluon 增加 TensorDescriptorIm2Col API 与 tensordesc_im2col 签名特化，并接通运行时 descriptor 创建（#9391）",
-  "新增 Gluon conv-im2col 教程并放宽 TritonGPU 的 TensorDesc 类型判断（#9406）"
+  "#9202 在 TritonNvidiaGPU dialect 引入 TensorModeAttr 与 AsyncTMACopyGlobalToLocalOp 的 im2col 属性/校验",
+  "#9225 新增 TT_TensorDescInterface / AnyTensorDescType 与 TTNG_TensorDescIm2ColType",
+  "#9303 改为从 descriptor 类型推断模式，删 TensorModeAttr，desc 参数改为 AnyTensorDescType",
+  "#9305 NVIDIA driver 支持 cuTensorMapEncodeIm2col 创建 descriptor",
+  "#9322 LLVM lowering 支持 im2col，TMAUtilities 改用 TensorDescInterface，ir.cc 元数据加 is_im2col",
+  "#9391 Gluon API、特化签名 tensordesc_im2col、language/__init__.py 类型解析、NVIDIA driver 端到端打通",
+  "#9406 新增 Gluon im2col 教程，TritonGPU Ops.cpp 的 TensorDesc 判断改为接口"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "功能本体是 NVIDIA TMA/Gluon 专属，昇腾不接入；但 #9391 改了 python/triton/language/__init__.py、#9322 改了 python/src/ir.cc、#9225/#9303 改了 TritonOps.td/Ops.cpp、#9225 改了 TritonTypes.td，这些文件都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；昇腾 DescriptorConverter 使用的 TensorDescType 本身未改签名。",
+ "verdict_reason": "主体在昇腾用不到的 TritonNvidiaGPU/TritonGPUToLLVM/third_party/nvidia，但 #9225/#9303 让上游 TT_TensorDescType 实现 TT_TensorDescInterface 并把 desc 参数放宽为 AnyTensorDescType，昇腾 TritonToLinalg（DescriptorConverter.cpp/TritonToLinalgPass.cpp 直接用 TensorDescType）需确认行为不变；且该特性改动的 python/src/ir.cc、python/triton/language/__init__.py、include/triton/Dialect/Triton/IR/TritonTypes.td、lib/Dialect/Triton/IR/Ops.cpp 均被 Ascend patch 直接修改，patch 需要 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "被 Ascend patch 直接修改的上游文件（TritonTypes.td、Triton/IR/Ops.cpp、python/src/ir.cc、language/__init__.py）在这次改动中变化，patch 需 rebase；新增的 TensorDescInterface 是增量接口，昇腾现有 TensorDescType 调用点不会编译失败，但需验证 patch 应用后 im2col 相关类型注册与昇腾 language 扩展不冲突。",
-  "reason": "patch",
+  "rationale": "四个被 patch 修改的上游文件有改动，须重新应用 Ascend patch；TensorDescInterface 引入后昇腾 TritonToLinalg 对 TensorDescType 的使用是子类型关系，逻辑上大概率兼容但需验证编译与 descriptor lowering。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch",
-   "third_party/ascend/language",
    "third_party/ascend/lib/TritonToLinalg"
   ],
   "upstream_interfaces": [
-   "python/triton/language/__init__.py",
-   "python/src/ir.cc",
-   "include/triton/Dialect/Triton/IR/TritonTypes.td",
-   "lib/Dialect/Triton/IR/Ops.cpp"
+   "TT_TensorDescInterface / TT_AnyTensorDescType（TT_TensorDescType 实现该接口）",
+   "python/src/ir.cc 的 IR Python 绑定",
+   "python/triton/language/__init__.py 的 descriptor 类型注册"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 基于上游 3.6.0，这批改动落在 3.6.0..3.8.0 区间，跟进 3.8.0 时 patch 必然要 rebase。",
+  "context_note": "昇腾基线为上游 3.6.0，本特性来自 3.6.0..3.8.0，升级时随 triton-ascend patch 一起 rebase。",
   "patch_hits": [
    {
     "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
@@ -67,29 +67,34 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 im2col 改动的上游代码",
+    "title": "在新基线上重新应用命中四个文件的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "include/triton/Dialect/Triton/IR/TritonTypes.td",
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "python/src/ir.cc",
+     "python/triton/language/__init__.py"
     ],
-    "detail": "重放在 TritonTypes.td、Triton/IR/Ops.cpp、python/src/ir.cc、language/__init__.py 上的昇腾修改，注意 language/__init__.py 中 tensordesc_im2col 类型注册与昇腾 extra 扩展注册的合并。"
+    "detail": "确认 Ascend patch 在 TensorDescInterface/AnyTensorDescType 引入后的 TritonTypes.td、Ops.cpp、ir.cc 与 language/__init__.py 上无冲突地重新应用。"
    },
    {
-    "title": "验证昇腾 descriptor 相关代码",
+    "title": "验证昇腾 TritonToLinalg 对 TensorDescType 的处理",
+    "kind": "verify",
+    "module": null,
     "files": [
      "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
      "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp"
     ],
-    "detail": "TensorDescType 新增 TensorDescInterface 实现，签名未变；确认 DescriptorConverter 的 isa<TensorDescType> 对新接口类型仍按预期工作，不受 AnyTensorDescType 影响。"
+    "detail": "编译并跑 descriptor/tensor descriptor 相关单元测试与教程用例，确认 TensorDescType 实现接口、desc 参数类型放宽后昇腾的 getDesc/getBlockType/getSignlessBlockType 路径行为不变；若诊断或 isa 判断依赖具体类型需另行小改。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest 下 TritonToLinalg / Conversion 相关 lit 测试",
-   "tutorials 中使用 tensor descriptor 的用例（如 06-fused-attention.py）跑通",
-   "patch 应用后完整构建 triton-ascend（build/setup_patch.py）"
+   "third_party/ascend/unittest 中 descriptor 相关测试",
+   "tutorials/07-extern-functions.py 等使用 tensor descriptor 的用例"
   ],
   "risks": [
-   "language/__init__.py 与 ir.cc 上昇腾 patch 较大，im2col 类型注册和 is_im2col 元数据改动可能造成合并冲突需手工处理",
-   "上游 specialize.cc 对 tensordesc_im2col 签名的解析是 NVIDIA 路径，昇腾若误接收该签名需确认不会走到错误路径"
+   "若昇腾 C++ 对 desc 参数做精确类型匹配（isa<TensorDescType> 而非接口），放宽为 AnyTensorDescType 后可能匹配失败，需要改为 TensorDescInterface 判断。"
   ]
  },
  "range": {
@@ -183,9 +188,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "f7693c2c8055",
-  "analyzed_at": "2026-12-09T18:12:20Z",
+  "analyzed_at": "2026-12-14T05:57:35Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

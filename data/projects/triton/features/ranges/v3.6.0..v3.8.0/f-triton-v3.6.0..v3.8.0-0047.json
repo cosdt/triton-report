@@ -3,37 +3,36 @@
  "project": "triton",
  "name": "Membar 与 barrier 插入分析改进",
  "definition": "改进 Membar 及 barrier 插入分析：考虑 memdesc subslice 与被调函数偏移、支持 cluster 多 CTA、携带 bufferId 过滤、内存等待 op 统一为 trait，并新增带可见性声明的 ttg.barrier op。包含 Membar/ClusterBarrier/TTG barrier 相关公共 pass；不限于 NVIDIA。",
- "what": "改进 Membar 与 barrier 插入分析：考虑 memdesc subslice 与被调函数偏移、支持 cluster 多 CTA、携带 bufferId 过滤、内存等待 op 统一为 trait，并新增带可见性声明的 ttg.barrier op。",
+ "what": "持续改进上游 Membar / barrier 插入分析（subslice、函数偏移、cluster 多 CTA、bufferId 过滤、MemWaitOpTrait、新 ttg.barrier / ClusterBarrierOp 等），主要服务 NVIDIA/AMD 后端的 ttgir 层同步插入。",
  "steps": [
-  "先让 Membar 分析考虑 memdesc subslice，收紧访问范围、减少 local_barrier，并修掉一个悬垂 ArrayRef（#8755、#9088）",
-  "用 MemWaitOpTrait 统一各 dialect 的内存等待 op 识别，移除 AMD workaround（#8798）",
-  "新增带地址空间可见性声明的 ttg.barrier，删除 ttg.local_barrier 并迁移 Membar、pipeliner、lowering 与 AMD/NVIDIA 后端（#9025）",
-  "让 membar 过滤回调携带 Allocation/bufferID，修复 buffer 复用导致的数据竞争；修复被调函数 smem offset 未平移的问题（#9265、#9327）",
-  "为 cluster 多 CTA 增加 ClusterBarrierInsertion、全 warp 执行的 ClusterBarrierOp、multiCTA mbarrier 的自动 fence/relaxed barrier，并避免不必要的 cluster barrier（#9318、#9413、#9456、#9615、#9778）",
-  "全面改用 MBarrierOpInterface/MMAv5OpInterface，mbarrier arrive 前无条件 bar sync，支持 warp_specialize 区域内 lower cluster_barrier，并减少连续内存等待间的冗余 CTA barrier（#9856、#10035、#10440、#10675）"
+  "#8798 引入 MemWaitOpTrait 统一内存等待 op 的识别，替代 AMD 侧 workaround",
+  "#8755、#9088 让 Membar 考虑 memdesc subslice（新增 AllocationSlice、subslice folder），并修复由此引入的悬垂 ArrayRef",
+  "#9025 新增带地址空间可见性的 ttg.barrier op 并删除 TTG_LocalBarrierOp，同步修改 Membar、pipeliner、lowering 与 python/src/ir.cc",
+  "#9265、#9327、#9318 让 membar 过滤携带 bufferId 与读写方向，修复被调函数 smem 偏移，并新增面向 cluster 的 ClusterBarrierInsertion pass",
+  "#9413、#9456、#9615 补 cluster 场景：kernel 末尾的跨 CTA barrier、由所有 warp 执行的 TTNG_ClusterBarrierOp、跨 CTA mbarrier 的自动 fence 与副作用标注",
+  "#9778 修复广播时不必要的 cluster barrier，#9856 全面切换到 MBarrierOpInterface，#10035 在 mbarrier arrive 前无条件插入 bar sync",
+  "#10440、#10675 支持 warp_specialize 区域内的 cluster_barrier lowering，并避免连续内存等待间的冗余 CTA barrier"
  ],
  "one_thing": "是",
- "category": "perf",
+ "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9025 删除了 TTG_LocalBarrierOp（ttg.local_barrier）并改为带地址空间枚举的 ttg.barrier，昇腾在 ttir 层由 TritonToLLVM / Ascend IR 转换处理前端 debug_barrier 产生的 local_barrier op，op 被删会让昇腾编译失败或需要迁移；同时 #9025 改动了被 Ascend patch 修改的 python/src/ir.cc。其余 Membar/ClusterBarrier/TTNG 改动在昇腾不运行的 Analysis 与 NVIDIA/AMD lowering 里，不传到昇腾。",
+ "verdict_reason": "Membar/ClusterBarrier/TTNG 等改动本身落在昇腾用不到的 lib/Analysis/Membar、TritonGPU/NvidiaGPU/AMD 路径；但 #9025 改了被 Ascend patch 直接修改的 python/src/ir.cc（barrier 创建接口改为带 AddrSpace 的新接口），patch 需要在新版上重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "ttg.local_barrier 被删除并由新 op ttg.barrier（带 AddrSpace 属性）替代，昇腾的 TritonToLLVM / AscendIR 转换若匹配 LocalBarrierOp 会编译失败；ir.cc 被 patch 修改，barrier 创建接口变化要 rebase。",
-  "reason": "op",
+  "rationale": "特性主体（Membar 分析、cluster barrier、mbarrier 接口）都在昇腾不运行的 NVIDIA/AMD/ttgir 路径，昇腾 C++/Python 无调用点；唯一需要动的是 #9025 对 python/src/ir.cc 的 barrier 接口变更，该文件被 triton-ascend-3.6.0.patch 修改，rebase 时上下文对不上要手工处理。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/lib/TritonToLLVM",
-   "third_party/ascend/backend/compiler.py",
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "TTG_LocalBarrierOp（删除）",
-   "TTG_BarrierOp 与 TTG_AddrSpace（新增）",
-   "python/src/ir.cc 的 barrier 创建接口"
+   "python/src/ir.cc 的 ttg.barrier 创建接口（local_barrier → 带 AddrSpace 的 barrier）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾无 ttgir 阶段，Membar/ClusterBarrier/MemWaitOpTrait 等 pass 改动不需要移植；只需迁移 local_barrier op 的处理。",
+  "context_note": "昇腾基线对应上游 3.6.0，本特性在 3.6.0 之后；ir.cc 的 patch 块需按新接口重写上下文。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -50,43 +49,35 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "迁移 local_barrier 处理到 ttg.barrier",
+    "title": "在新版 ir.cc 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/lib/TritonToLLVM",
-     "third_party/ascend/lib/TritonToLinalg",
-     "AscendNPU-IR 相关转换"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch（python/src/ir.cc 部分）"
     ],
-    "detail": "在昇腾的 op 转换/分类（含 DynamicCVPipeline 中引用 BarrierOp 的 OpClassifier、Utils 等）里把对 TTG_LocalBarrierOp 的匹配改为 TTG_BarrierOp，并按 AddrSpace 属性（None/Local/GlobalRead 等）决定生成 Ascend IR 的同步语义；DebugBarrier 的 ttir→ttg 转换如依赖上游也需确认。"
+    "detail": "#9025 把 ir.cc 中 local_barrier 创建接口替换为带地址空间参数的 barrier 接口，Ascend patch 中针对 ir.cc 的改动需在新版本上 rebase，逻辑不变。"
    },
    {
-    "title": "rebase Ascend patch 中 ir.cc 与 RegisterTritonDialects.h",
+    "title": "验证编译与单测",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/ascend_ir.cc",
-     "third_party/ascend/triton_ascend.cc"
+     "third_party/ascend/unittest"
     ],
-    "detail": "ir.cc 中 barrier 创建接口签名变了，patch 冲突需手工合并；确认昇腾自己的绑定 ascend_ir.cc 不依赖被删除的 local_barrier 创建接口。"
-   },
-   {
-    "title": "验证 sync 语义与 AxisInfo 无关",
-    "files": [
-     "third_party/ascend/lib/BlockAuto/Analysis.cpp",
-     "third_party/ascend/lib/DynamicCVPipeline"
-    ],
-    "detail": "确认本批 Membar/Utility.cpp 改动不影响昇腾使用的 AxisInfo 接口；回归 DynamicCVPipeline 中同步点判定行为。"
+    "detail": "重新应用 patch 后构建 triton，跑昇腾单元测试与教程用例，确认 ir.cc 绑定与 Ascend dialect 注册不受影响。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test-core.py 中 debug_barrier 相关用例",
-   "third_party/ascend/unittest 的 Conversion、DynamicCVPipeline_ut、pytest_ut",
-   "tutorials 01-vector-add、06-fused-attention 端到端跑通并比对结果"
+   "昇腾 C++/Python 构建（setup_patch.py 应用 patch 后）",
+   "third_party/ascend/unittest 全量 pytest_ut / tla_ut",
+   "tutorials 01~03 冒烟用例"
   ],
   "risks": [
-   "ttg.barrier 的 AddrSpace 语义在昇腾上若无对应表示，可能退化为全量同步，性能轻微下降",
-   "ir.cc patch rebase 时若昇腾 patch 依赖旧 local_barrier 创建接口，需同步改 ascend_ir.cc 绑定"
+   "ir.cc patch 上下文漂移导致应用失败，需人工合并",
+   "lib/Analysis/Utility.cpp 的同步判定逻辑（#9778）被 DynamicCVPipeline 间接包含，若昇腾调用了改动函数，行为可能与旧版不同，需在测试中观察"
   ]
  },
  "range": {
@@ -249,9 +240,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8325cfa1f850",
-  "analyzed_at": "2026-12-09T18:12:42Z",
+  "analyzed_at": "2026-12-14T05:57:54Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,34 +3,42 @@
  "project": "triton",
  "name": "Proton 分析器持续改进",
  "definition": "本版本对 Proton profiling 工具的持续演进：metadata profiling 与周期性数据转储/phase 管理、get_data/clear_data API、向量类型 metric、CUDA graph profiling 改进、Blackwell 低开销硬件 trace、多设备 metric 与死锁/开销修复、复用 TritonGPU GlobalScratchAllocOp 等。不包含 ConSan。",
- "what": "本版本持续改进 Proton profiler：metric（标量/张量/向量）、CUDA graph profiling、周期性 phase 转储、get_data/clear_data API、多设备与死锁/开销修复，并复用 TritonGPU GlobalScratchAllocOp。",
+ "what": "对 Proton profiling 工具的持续改进：元数据 profiling 与周期性 phase 转储、get_data/clear_data API、向量 metric、CUDA graph profiling 优化、多设备 metric 与死锁修复、复用 TritonGPU 的 GlobalScratchAllocOp 等。",
  "steps": [
-  "修复 rocm7 升级后 AMD 上 Proton 测试失败并补 CircularStoreOp lowering（#8763）",
-  "graph profiling 改进：标量 tensor metric、数据结构重构（#8833），Chrome trace 增加 init/final 时间戳（#8870），限制前端 metric 类型为 int64/double（#8858）",
-  "修复 metric buffer 死锁并支持多设备 metric profiling（#8943），丢弃无效时间 kernel 与 metric kernel 计时（#8961、#9058）",
-  "新增 Python API：get_data 导出 JSON（#8928）、clear_data 清除数据（#8971）、异常退出仍保存 trace（#8955）、finalize 后清理 context source（#9069）",
-  "降低 graph profiling 开销并新增 get_data_msgpack（#9030），重构运行时与 metric 关联（#9132）",
-  "弃用 Proton 自有 GlobalScratchAllocOp，改为带 backend 属性复用 TritonGPU 的（#8976）；two-CTA / tensor descriptor 支持（#9070）",
-  "周期性转储与 phase 机制（#9150、#9236、#9257），选择性 kernel metadata（#9158），Blackwell 低开销硬件 trace 及其默认值修复（#9307、#9324），向量 metric（#9329）"
+  "修复 AMD 上 Proton 测试并实现 CircularStoreOp lowering（#8763）",
+  "改进 graph profiling：支持 tensor metric、重构 CUDA/HIP runtime 接口（#8833、#8961、#9058、#8943、#8858、#8870）",
+  "新增 get_data / clear_data / get_data_msgpack 等 Python 导出 API，改进 proton 命令行在异常退出时保存 trace、finalize 清理上下文（#8928、#8955、#8971、#9030、#9069）",
+  "重构运行时与 metric 关联逻辑降低开销（#9132、#9257）",
+  "弃用 Proton 自己的 GlobalScratchAllocOp，改用带 backend 属性的 TritonGPU GlobalScratchAllocOp；two-CTA / tensor descriptor 测试（#8976、#9070）",
+  "引入 metadata profiling 与周期性 phase 转储机制，重构 Data/Session/Runtime 的 phase 管理（#9150、#9158、#9236）",
+  "Blackwell 低开销硬件 trace 开关及默认值修复、向量 metric 支持（#9307、#9324、#9329）"
  ],
  "one_thing": "是",
  "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "本特性大量修改的 Proton 文件（Proton.cpp、Session.h/.cpp、Metric.h、TraceData.cpp、InstrumentationProfiler.h/.cpp、TraceWriter.cpp、profile.py、proton.py 等）均被 proton_patch.patch 直接修改，需 rebase；#8976 改 TritonGPU op，昇腾基本不受影响；knobs 新增 Proton/NVIDIA 专属开关不需同步。",
+ "verdict_reason": "22 个 PR 大量改动了被 proton_patch.patch 直接修改的 Proton 文件（Proton.cpp、Metric.h、Session.h/.cpp、InstrumentationProfiler.h/.cpp、Runtime.h、TraceData.cpp、TraceWriter.cpp、profile.py、proton.py 等），#8833 还动了被 triton-ascend-3.6.0.patch 修改的 jit.py；且 Data/Metric 接口被重构（addMetric → addMetrics/addEntryMetrics、phase 机制、MetricValueType 扩展），昇腾 lib/ProtonToHIVM 接入这些接口。",
  "impact": {
   "level": "medium",
-  "rationale": "proton_patch.patch 修改的 37 个 Proton 文件中至少 14 个在本区间被改动，合入 3.7.0 时 patch 必然冲突。",
-  "reason": "patch",
+  "rationale": "proton_patch.patch 修改的 37 个 Proton 文件中至少 13 个在本特性中被上游改动，patch 必然冲突需 rebase；Data/Metric/Session 的内部接口（addMetric 系列重命名、phase 管理、MetricValueType 扩展为向量）被重构，昇腾 ProtonToHIVM 的 MSPTI/驱动接入逻辑需对照新接口调整。",
+  "reasons": [
+   "tools"
+  ],
   "affected_components": [
    "third_party/ascend/patch/proton_patch.patch",
    "third_party/ascend/lib/ProtonToHIVM",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/include/ProtonToHIVM"
   ],
-  "upstream_interfaces": [],
+  "upstream_interfaces": [
+   "proton Data::addMetrics/addEntryMetrics（原 addMetric）",
+   "Session::getData/getDataMsgPack/clearData 与 phase API",
+   "MetricValueType / MetricBuffer（向量 metric、按字数管理）",
+   "Session::deactivate 的 flushing 参数",
+   "python/triton/runtime/jit.py 异步编译结果处理"
+  ],
   "patch_conflict_risk": "high",
-  "context_note": "昇腾基线对应上游 3.6.0；升级到 3.7.0 需重新生成 proton_patch 与主 patch（jit.py 也被改动）。",
+  "context_note": "昇腾基线对应上游 3.6.0，proton_patch.patch 是针对 3.6.0 的 37 文件补丁，本特性几乎重写了 Proton 的 Data/Session/Profiler 核心，rebase 工作量集中在这些文件。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/jit.py",
@@ -128,34 +136,53 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase proton_patch.patch",
+    "title": "在新版本上重新应用并解决 proton_patch 冲突",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/proton_patch.patch"
     ],
-    "detail": "把 MSPTI/CANN 驱动/插桩 hook 的改动重新应用到重构后的 Proton 源码（Session、Metric、TraceData、InstrumentationProfiler 等）。"
+    "detail": "把 MSPTI/CANN 驱动、插桩 hook 的补丁 rebase 到重构后的 Proton.cpp、Metric.h、Session.cpp、InstrumentationProfiler.cpp、TraceData.cpp、TraceWriter.cpp、profile.py、proton.py 上，保持昇腾接入逻辑不变。"
    },
    {
-    "title": "核对 ProtonToHIVM 与新 Proton 接口",
+    "title": "更新 ProtonToHIVM 以匹配重构后的 Data/Metric/phase 接口",
+    "kind": "code",
+    "module": "tools",
     "files": [
-     "third_party/ascend/lib/ProtonToHIVM/"
+     "third_party/ascend/lib/ProtonToHIVM/ProtonToHIVM.cpp",
+     "third_party/ascend/include/ProtonToHIVM/"
     ],
-    "detail": "确认昇腾 pass 依赖的 Proton dialect/op 未被改动影响。"
+    "detail": "addMetric 改为 addMetrics/addEntryMetrics（DataEntry 映射），phase/complete phase 机制下按新接口上报 metric，MetricValueType 扩展为向量后同步 metric 字数计算；scopeId 关联逻辑按 #9132/#9257 的 DataEntry 方式调整。"
    },
    {
-    "title": "rebase 主 patch 的 jit.py",
+    "title": "重新应用 jit.py 相关 Ascend patch 并验证异步编译路径",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "#8833 调整了 jit.py 的异步编译结果处理，需合并昇腾对 jit.py 的修改。"
+    "detail": "#8833 调整了 jit.py 与 _async_compile.py 的异步编译结果处理，被 Ascend patch 修改的 jit.py 需要 rebase 并确认与昇腾 patch 不冲突。"
+   },
+   {
+    "title": "回归验证昇腾 Proton 功能",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/"
+    ],
+    "detail": "跑 Proton 相关用例，确认 profile 输出、get_data/clear_data、周期性转储在 NPU 上行为正常。"
    }
   ],
   "tests": [
-   "third_party/ascend/ununit ProtonToHIVM 相关 lit 测试",
-   "proton profile 端到端冒烟（--enable-proton 在昇腾上启动、导出 trace）"
+   "proton profile 端到端用例（昇腾 tutorial kernel 上跑 proton，检查 trace 导出）",
+   "get_data / clear_data / deactivate(flushing=True) 在昇腾会话上的行为验证",
+   "异步编译（_async_compile）与 Proton 启动 hook 组合场景",
+   "ProtonToHIVM 相关 lit/单元测试"
   ],
   "risks": [
-   "Proton 内部结构（phase、DataEntry、MetricBuffer）大幅重构，proton_patch 中的插桩 hook 可能需要逻辑性重写而非仅文本合并",
-   "get_data/clear_data 等 Python API 变化可能要求昇腾侧 Proton 工具链同步"
+   "Proton 核心接口改动大（phase、DataEntry、向量 metric），ProtonToHIVM 漏改会导致运行时崩溃或 metric 错位",
+   "proton_patch 覆盖 37 个文件，rebase 后 hook 注册（profile.py Hook 实例化方式变化）可能与昇腾自定义 hook 不兼容",
+   "#8976 弃用 PTG_GlobalScratchAllocOp，若昇腾 Proton Dialect 补丁引用旧 op 会编译失败"
   ]
  },
  "range": {
@@ -373,9 +400,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "de8615168475",
-  "analyzed_at": "2026-12-09T17:41:28Z",
+  "analyzed_at": "2026-12-14T05:41:32Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

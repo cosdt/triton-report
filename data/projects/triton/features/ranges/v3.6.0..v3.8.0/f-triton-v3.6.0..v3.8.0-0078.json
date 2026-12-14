@@ -3,32 +3,36 @@
  "project": "triton",
  "name": "tl.dot 默认行为调整",
  "definition": "调整 tl.dot 默认行为：32 位浮点 input_precision 改 tf32x3 后回退为 tf32，out_dtype 默认改为 None（跟随 acc dtype）。包含默认值变更及回退；不包含其他 tl 接口新增。",
- "what": "调整 tl.dot 的默认行为：先把 32 位浮点 input_precision 默认改为 tf32x3 后回退为 tf32，再把 out_dtype 默认从 float32 改为 None（跟随 acc dtype）。",
+ "what": "tl.dot 的默认行为调整：默认 fp32 精度一度改为 tf32x3 后回退为 tf32，out_dtype 默认改为 None（跟随 acc dtype）。",
  "steps": [
-  "#9080 将 32 位浮点 dot 的默认 input_precision 从 tf32 改为 tf32x3，并同步修改解释器默认值（#9080）",
-  "#9090 回退该改动，默认恢复为 tf32，避免 tmem 分配回归（#9090）",
-  "#10353 将 tl.dot 的 out_dtype 默认值改为 None，未指定时使用 acc 的元素类型（#10353）"
+  "#9080 把 32 位 dot 的默认 input_precision 改为 tf32x3，并同步解释器默认值",
+  "#9090 回退 #9080，默认恢复为 tf32（避免 tmem 分配回归）",
+  "#10353 把 tl.dot 的 out_dtype 默认从 float32 改为 None，未指定时取 acc 的 dtype，并补测试"
  ],
- "one_thing": "是：都是围绕 tl.dot 默认行为（input_precision 默认与 out_dtype 默认）的调整",
+ "one_thing": "是——都是围绕 tl.dot 默认行为（默认精度、默认 out_dtype）的调整与回退。",
  "category": "api",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#10353 改了 core.py 和 semantic.py 中 tl.dot 的签名与类型检查（out_dtype 默认 None），这两个文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；昇腾 backend/compiler.py 和 reuse 中也引用了 input_precision / max_num_imprecise_acc 等相关符号，需验证 tl.dot 行为一致。#9080 的改动已被 #9090 全部回退，不构成净变化。",
+ "verdict_reason": "#10353 改了 tl.dot 的语义（out_dtype=None 时跟随 acc dtype），改动落在 core.py 和 semantic.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；且昇腾 backend 中多处处理 input_precision / out_dtype 默认值的逻辑（op_dtype_config.py、reuse 等）需核对与上游新默认行为一致。",
  "impact": {
   "level": "medium",
-  "rationale": "tl.dot 签名与 semantic.dot 的类型检查逻辑变了，而 core.py / semantic.py / interpreter.py 都被 Ascend patch 直接修改；昇腾复用 patch 后需 rebase，并确认 tf32 默认与 out_dtype=None 的行为在昇腾后端一致。",
-  "reason": "patch",
+  "rationale": "tl.dot 的 Python 定义与语义检查（core.py、semantic.py）被上游修改且被 Ascend patch 直接覆盖，patch 上下文对不上必须 rebase；out_dtype 默认值变化会改变昇腾上 dot 的输出 dtype 行为，需验证昇腾的 dtype 配置（op_dtype_config.py）与复用逻辑对 None 的处理。",
+  "reasons": [
+   "language"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/op_dtype_config.py",
+   "third_party/ascend/language"
   ],
   "upstream_interfaces": [
-   "triton.language.core.dot",
-   "triton.language.semantic.dot"
+   "tl.dot（core.py 中签名与默认值）",
+   "semantic.py 中 dot 的类型检查",
+   "interpreter.py 中 default_dot_input_precision"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，#10353 落在 3.6.0 之后，需在升级上游基线或 rebase patch 时带上",
+  "context_note": "triton-ascend 基线为 3.6.0，patch（triton-ascend-3.6.0.patch）直接修改 core.py 与 semantic.py，升级到含 #10353 的版本时冲突概率高。",
   "patch_hits": [
    {
     "path": "python/triton/language/core.py",
@@ -51,25 +55,49 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase patch 并验证 tl.dot 新默认行为",
+    "title": "在新版本上重新应用 Ascend 对 core.py / semantic.py / interpreter.py 的 patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/backend/compiler.py"
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py",
+     "python/triton/runtime/interpreter.py"
     ],
-    "detail": "把对 core.py / semantic.py 的 Ascend patch 重打到含 #10353 的上游代码上；确认昇腾编译器对 out_dtype=None 的 dot 处理与上游一致（跟随 acc dtype），并跑相关 matmul/precision 测试。"
+    "detail": "上游改了 tl.dot 签名（out_dtype=None）和 dot 的语义检查，patch 中对同一区域的改动需要手工解决冲突后重新生成 patch。"
+   },
+   {
+    "title": "核对昇腾对 dot 默认 dtype 的处理",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/backend/reuse/operations.py",
+     "third_party/ascend/backend/reuse/dsl/uses.py"
+    ],
+    "detail": "确认 out_dtype=None 跟随 acc dtype 的新语义在昇腾 dtype 配置、编译复用分析中正确传递（昇腾代码中出现 out_dtype / input_precision 的调用点），必要时同步默认值处理。"
+   },
+   {
+    "title": "验证 dot 行为与上游一致",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑 dot 相关单测与教程（matmul、flash attention），确认指定 float16 acc 时不再触发 AssertionError，默认精度仍为 tf32。"
    }
   ],
   "tests": [
-   "python/triton/language 的 tl.dot 单测（test_frontend.py 中新增的 out_dtype 用例）",
-   "third_party/ascend/tutorials/03-matrix-multiplication.py、09-persistent-matmul.py",
-   "tl.dot 带 float16 acc 的用例（原 AssertionError 场景）"
+   "上游 test_frontend.py 的 dot out_dtype 测试",
+   "third_party/ascend/unittest 中的 matmul / dot 相关用例",
+   "tutorials 03-matrix-multiplication.py、06-fused-attention.py"
   ],
   "risks": [
-   "patch 冲突导致语义合并出错，昇腾 dot 的 out_dtype 推断与上游不一致",
-   "昇腾 reuse / op_dtype_config 中对 dot 输出 dtype 的假设（默认 float32）可能失效"
+   "patch 冲突合并时误丢昇腾对 dot 的自定义处理",
+   "复用（reuse）分析未处理 out_dtype=None，导致缓存键或签名不一致"
   ]
  },
  "range": {
@@ -124,9 +152,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "9ca5ba0c9909",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T05:59:24Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,30 +3,31 @@
  "project": "triton",
  "name": "Combine pass dot 模式",
  "definition": "修复并扩展 Combine/AccelerateMatmul 中 dot 相关模式：broadcast-reduce+dot 正确性检查、dot_scaled 的 += 累加合并、精度与形状 bug、无效 kWidth 加宽启发式移除。仅含这些 combine 模式；不包含 dot lowering。",
- "what": "修复并扩展 Combine/AccelerateMatmul 中与 dot 相关的合并模式（dot_scaled 的 += 合并、broadcast-reduce→dot 的精度与形状/正确性检查、移除无效的 JoinOp kWidth 加宽）。",
+ "what": "修复并扩展 Combine/AccelerateMatmul 中 dot 相关的合并模式：dot_scaled 的 += 合并、broadcast-reduce+dot 的正确性与精度检查、移除 JoinOp 的错误 kWidth 加宽启发式。",
  "steps": [
-  "#9616 将 CombineDotAddPattern 泛化为 DotOpType/AddOpType 双模板，支持 tl.dot_scaled 的 += 累加合并。",
-  "#9831 修复 CombineBroadcastMulReducePattern：DotOp 的 InputPrecision 由硬编码 TF32 改为 IEEE，并修正 broadcastRhsShape 取错形状的 bug。",
-  "#10574 为 broadcast-reduce 与 dot 结合的模式新增 isBroadcastAlongAxis 等正确性前置检查（rank==3、axis==1）。",
-  "#10645 修复 AccelerateMatmul 中 JoinOp 的无效 kWidth 加宽启发式，仅当 join 沿最后两维打包时才加宽（#9616, #9831, #10574, #10645）。"
+  "把 CombineDotAddPattern 泛化为按 DotOpType/AddOpType 模板化，让 tl.dot_scaled 的 += 累加也能合并（#9616）",
+  "修复 CombineBroadcastMulReducePattern 的精度与形状 bug：InputPrecision 改默认 IEEE、broadcastRhsShape 取错类型（#9831）",
+  "给 broadcast-reduce+dot 合并补上 isBroadcastAlongAxis 与 rank/axis 前置条件检查，保证正确性（#10574）",
+  "移除 AccelerateMatmul 中作用于非 K 轴的无效 kWidth 加宽启发式（#10645）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9616/#9831/#10574 都改了 lib/Dialect/Triton/Transforms/Combine.cpp，该文件被 triton-ascend-3.6.0.patch 直接修改，且昇腾 make_ttir 会运行上游 combine pass，需 rebase patch 并验证合并后的行为；#10645 的 AccelerateMatmul 属于昇腾用不到的路径。",
+ "verdict_reason": "#9616、#9831、#10574 改的 lib/Dialect/Triton/Transforms/Combine.cpp 被 triton-ascend-3.6.0.patch 直接修改，patch 需要在新版本上重新应用并确认昇腾 ttir 层 combine 的行为；但模式本身的符号（CombineDotAddPattern、isBroadcastAlongAxis 等）在昇腾代码里没有调用点，昇腾自己的代码不用改。#10645 只动 TritonGPU 的 AccelerateMatmul，昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "三个 PR 修改了被 Ascend patch 修改的 Combine.cpp，patch 需要 rebase；合并后的模式变化（InputPrecision=IEEE、broadcast 检查更严、dot_scaled += 合并）会在昇腾实际运行的 combine pass 中生效，需验证不影响昇腾 dot/dot_scaled 路径。",
-  "reason": "patch",
+  "rationale": "Combine.cpp 是昇腾 patch 修改过的文件，三个 PR 都改了它，rebase patch 时上下文可能对不上；#9831/#10574 的正确性修复在昇腾 make_ttir 运行 combine 时会生效，需要验证昇腾 patch 与新逻辑不冲突。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "基线对应上游 3.6.0，这三个 Combine.cpp 改动都要在 rebase triton-ascend-3.6.0.patch 时一并核对。",
+  "context_note": "Combine.cpp 中 Ascend patch 与上游 CombineDotAddPattern、CombineBroadcastMulReducePattern 区域相邻时 rebase 需人工核对。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
@@ -40,31 +41,32 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新的 Combine.cpp",
+    "title": "在新版本上重新应用 Combine.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "lib/Dialect/Triton/Transforms/Combine.cpp"
+     "lib/Dialect/Tithon/Transforms/Combine.cpp"
     ],
-    "detail": "将 #9616 的模板化 CombineDotAddPattern、#9831 的 InputPrecision/形状修复、#10574 的 isBroadcastAlongAxis 检查与昇腾在 Combine.cpp 上的 patch 合并，解决冲突。"
+    "detail": "把 triton-ascend-3.6.0.patch 中对 Combine.cpp 的改动 rebase 到含 #9616/#9831/#10574 的上游版本，patch 逻辑不变，注意与模板化的 CombineDotAddPattern 和新增的 isBroadcastAlongAxis 检查不冲突。"
    },
    {
-    "title": "验证昇腾 dot/dot_scaled 内核",
+    "title": "验证昇腾 combine 行为",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/tutorials",
      "third_party/ascend/unittest"
     ],
-    "detail": "跑 matmul、fused-attention、grouped-gemm 等含 tl.dot / dot_scaled 的用例，确认 broadcast-reduce→dot 合并与 += 合并没有引入正确性或精度问题。"
+    "detail": "跑 unittest 与 tutorials（matmul、fused-attention 等 dot 相关用例），确认 broadcast-reduce+dot、dot_scaled += 在昇腾 ttir 层 combine 后结果正确。"
    }
   ],
   "tests": [
-   "tutorials/03-matrix-multiplication.py",
-   "tutorials/06-fused-attention.py",
-   "tutorials/08-grouped-gemm.py",
-   "unittest 中与 dot 相关的 pytest_ut / Conversion 用例"
+   "third_party/ascend/unittest 下 lit 测试",
+   "tutorials/03-matrix-multiplication.py、08-grouped-gemm.py 等含 dot 的示例"
   ],
   "risks": [
-   "Combine.cpp 的 patch 与上游模板化重构冲突，需人工合并",
-   "#9831 将 InputPrecision 改为 IEEE，若昇腾对生成的 DotOp 有精度假设需确认"
+   "patch rebase 时 Combine.cpp 上下文对不上，需人工合并",
+   "IEEE 精度与新增前置条件改变了哪些 broadcast-reduce 会被合并成 dot，可能影响昇腾上部分 kernel 的性能或数值结果"
   ]
  },
  "range": {
@@ -130,9 +132,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "dc28820c7d1e",
-  "analyzed_at": "2026-12-09T18:12:46Z",
+  "analyzed_at": "2026-12-14T05:57:56Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

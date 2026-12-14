@@ -3,30 +3,37 @@
  "project": "triton",
  "name": "GSan 内存 sanitizer",
  "definition": "实现并完善 GSan：对 load/store、atomic、TMA/cp.async 做插桩，提供 shadow memory 分配器（PyTorch allocator hook、symmetric memory、多节点）与设备端运行库。包含插桩 pass、分配器与运行库；不包含 FpSan/ConSan。",
- "what": "实现并完善 GSan（上游内存 sanitizer）：对 load/store、atomic、TMA/cp.async 插桩，配套 shadow memory 分配器与设备端运行库，并逐步修复和扩展多 GPU / 多节点支持。",
+ "what": "实现并完善 GSan 内存 sanitizer：对 load/store、atomic、TMA/cp.async 插桩，配套 shadow memory 分配器与设备端运行库。",
  "steps": [
-  "搭建基础：构建 clang 以编译 GSan 运行库，实现 tl.load/tl.store 的插桩 pass、runtime op 及 lowering，以及 Python 端 allocator 与 stream 同步（#9642、#9568、#9478）",
-  "扩展覆盖面：部分支持 TMA 与 cp.async（#9699），支持 atomic 操作（#9700），将 AsyncTMAReduceOp 建模为原子访问（#10053）",
-  "修复与优化：修复 warp specialized 内核死锁（#9786）、warp-specialized 分区内调用丢失插桩状态（#10641），去掉 cuda-stdlib 依赖改用 clang 内建（#9829），用 AxisInfo 去重 sub-word shadow 更新（#9832），设备 runtime 去掉系统头（#9951）",
-  "扩展多 GPU / 多节点：增加 symmetric memory API（#9493）、configure/freeze_config 与多节点拓扑支持（#10577）、fabric handle 导出（#10579）、cuMemHandle 指针区间导出辅助（#10578）",
-  "收尾 bug 修复：分配器 allocSize 误用修复（#10197）、rank-reducing TMA / 大分配溢出 / PyCapsule ctype 等杂项修复（#10576）"
+  "构建侧启用 clang 以编译 GSan 运行库（#9642）",
+  "实现 tl.load/tl.store 的插桩 pass、runtime op 及其 lowering，并配套 Python 端 allocator、stream 同步和测试工具（#9568）",
+  "实现 hook 进 PyTorch 内存分配 API 的 shadow memory 分配器，并重构 runtime/build.py 的 so 编译 API（#9478）",
+  "扩展插桩覆盖面并修复插桩 pass 的问题：TMA/cp.async（#9699）、atomics（#9700）、TMAReduce 建模为原子访问（#10053）、warp specialized 内核死锁与分区调用状态丢失（#9786、#10641）",
+  "用 AxisInfo 合并 sub-word shadow 更新，并改用 clang 内建替换 cuda-stdlib 依赖、去掉设备端系统头依赖（#9832、#9829、#9951）",
+  "完善分配器与多设备/多节点能力：symmetric memory API（#9493）、fabric handle 导出（#10579）、指针区间导出辅助（#10578）、多节点拓扑 configure/freeze_config（#10577）",
+  "分配器与插桩的杂项修复（#10197、#10576）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "GSan 本身（experimental/gsan、TritonInstrument、TritonGPUToLLVM 接入、NVIDIA 分配器）昇腾不接入，插桩逻辑与昇腾无关；但成员 PR（如 #9829、#9951）修改了被 triton-ascend-3.6.0.patch 直接修改的顶层 CMakeLists.txt，rebase 时 patch 可能冲突。",
+ "verdict_reason": "主要改动落在昇腾不接入的 GSan（experimental/gsan、TritonInstrument、NVIDIA 后端），但 #9478 重构了 python/triton/runtime/build.py 的 so 编译 API（compile_so_from_file/compile_module_from_file），昇腾后端通过 triton.runtime 使用的运行时扩展编译接口可能需要同步；另有 #9829 改动根 CMakeLists.txt，被 Ascend patch 直接修改，需要 rebase。",
  "impact": {
   "level": "medium",
-  "rationale": "所有功能改动落在昇腾用不到的 GSan / NVIDIA 后端代码里；唯一的适配工作是被 Ascend patch 修改的 CMakeLists.txt 在区间内有改动（移除 cuda-stdlib 依赖、nvidia CMake 调整），rebase 3.6.0 patch 时可能需要手工合并。",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  "rationale": "根 CMakeLists.txt 被 triton-ascend-3.6.0.patch 直接修改，本特性改了它（移除 cuda-stdlib 依赖等），patch 需重新应用；runtime/build.py 的 so 编译 API 重构属于昇腾 import 的 triton.runtime 范围，需核实 backend 的 launcher/runtime 编译路径是否受影响。",
+  "reasons": [
+   "driver"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾当前基线是 3.6.0，本区间（3.6.0..3.8.0）内对 CMakeLists.txt 的改动会在升级基线时进入 patch 冲突范围。",
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend"
+  ],
+  "upstream_interfaces": [
+   "triton/runtime/build.py 的 so 编译 API（compile_so_from_file/compile_module_from_file）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，需随版本升级一并 rebase patch。",
   "patch_hits": [
    {
     "path": "CMakeLists.txt",
@@ -37,23 +44,44 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch 到含 GSan 改动的 CMakeLists.txt",
+    "title": "在新版本上重新应用涉及根 CMakeLists.txt 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "CMakeLists.txt",
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "升级上游基线时，重新应用加入 Ascend 目标的顶层 CMake patch；GSan 相关改动（nvidia-toolchain、移除 cuda-stdlib、clang 构建）与 Ascend 目标相互独立，冲突时保留两边即可。"
+    "detail": "patch 里加入 Ascend 目标的改动要在上游移除 cuda-stdlib 依赖后的 CMakeLists.txt 上重新落位，逻辑不变。"
+   },
+   {
+    "title": "核实并适配 runtime/build.py so 编译 API 重构",
+    "kind": "code",
+    "module": "driver",
+    "files": [
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/driver.py"
+    ],
+    "detail": "昇腾 backend 在运行时编译扩展（npu_utils 等）若调用了被重构的 compile_so_from_file 等接口，要按新签名调整；若无调用点则仅核实。"
+   },
+   {
+    "title": "回归验证昇腾构建与运行时编译",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "重跑 patch 应用、完整构建，并跑 tutorials 与 pytest_ut 确认运行时扩展编译和 kernel 启动正常。"
    }
   ],
   "tests": [
-   "按 triton-ascend 构建流程完整构建（setup_patch.py + CMake），确认 Ascend 目标与上游目标都能配置生成",
-   "确认昇腾 kernels 测试不引入任何 gsan 依赖"
+   "third_party/ascend/build/setup_patch.py 应用 patch 无冲突",
+   "完整构建 + tutorials 01~09 冒烟",
+   "unittest/pytest_ut 回归"
   ],
   "risks": [
-   "若升级基线时 LLVM/clang 构建要求变化（#9642、#9829），昇腾自己的 LLVM patch 和构建脚本需同步检查版本约束"
+   "runtime/build.py API 重构若有调用点未同步，运行时扩展编译会失败",
+   "根 CMake 结构变化导致 patch rebase 冲突"
   ]
  },
  "range": {
@@ -228,9 +256,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "2292726ebb4c",
-  "analyzed_at": "2026-12-09T18:09:46Z",
+  "analyzed_at": "2026-12-14T05:55:56Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,34 +3,34 @@
  "project": "triton",
  "name": "aggregate 类型增强",
  "definition": "为 @aggregate 添加 dataclass 式特性：字段继承、默认值、aggregate_replace、构造后不可变、自动生成 __init__，并提升为公开 API 且兼容 Python 3.14。包含 aggregate 相关前端与 JIT 哈希改动；不包含普通 constexpr 处理。",
- "what": "为 @aggregate 类型加入 dataclass 式特性（自动 __init__、字段继承、默认值、aggregate_replace、构造后不可变、有意义的字段命名），提升为公开 API triton.aggregate，并兼容 Python 3.14（PEP 649 注解惰性求值）。",
+ "what": "把 @aggregate 类型增强为 dataclass 式的公开 API：自动生成 __init__、字段继承、默认值、aggregate_replace、构造后不可变、有意义的字段命名，并兼容 Python 3.14 的惰性注解。",
  "steps": [
-  "为 aggregate 自动生成默认 __init__，JIT 哈希纳入字段注解，删除 gluon 示例中手写构造函数（#9424）",
-  "为 aggregate 字段生成 <name>.<field> 形式的有意义名称，base_value 增加 _set_name，重构 code_generator 命名逻辑（#9347）",
-  "将 __annotate_func__ 排除在 aggregate_value 的 hash_attrs 之外（#9529）",
-  "将 _aggregate 提升为公开 API triton.aggregate / gluon.aggregate，更新示例与测试（#10095）",
-  "添加字段继承、默认值、aggregate_replace 和构造后不可变（#9572）",
-  "改用 inspect.get_annotations() 修复 PEP 649 / Python 3.14 下 aggregate 失效（#10581）"
+  "为 aggregate 自动生成默认 __init__，并把 __annotations__ 纳入 JIT 缓存哈希（#9424）",
+  "为 aggregate 字段和 tuple 元素生成 <name>.<field> 形式的有意义名称，新增 _set_name 方法并重构 code_generator 命名逻辑（#9347）",
+  "把新增的 __annotate_func__ 排除在 aggregate_value 的 hash_attrs 之外，修 Python 3.14 兼容（#9529）",
+  "为 @aggregate 增加字段继承、默认值、aggregate_replace 和构造后不可变，并在 tl 与 gluon 中导出（#9572）",
+  "把 _aggregate 提升为公开的 triton.aggregate / gluon.aggregate，并更新示例与测试（#10095）",
+  "改用 inspect.get_annotations() 访问注解，修 PEP 649（Python 3.14）下 @aggregate 失效的问题，涉及 core.py 与 runtime/interpreter.py（#10581）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动直接修改了被 triton-ascend-3.6.0.patch 修改的 python/triton/language/core.py、language/__init__.py、compiler/code_generator.py、runtime/interpreter.py、runtime/jit.py，其中 #9347 删除了 code_generator 中的手动命名/遍历逻辑、#10581 改写 interpreter 注解读取，昇腾 patch 必须 rebase；aggregate 本身昇腾不使用（无调用点）。",
+ "verdict_reason": "改动落在 Ascend patch 直接修改的 python/triton/language/core.py、language/__init__.py、compiler/code_generator.py、runtime/interpreter.py、runtime/jit.py 上，patch 需要在新基线上重新应用；但 aggregate 相关新符号（_aggregate、aggregate_replace、hash_attrs 等）在昇腾代码里没有调用点，昇腾自己的代码无需修改。",
  "impact": {
   "level": "medium",
-  "rationale": "上游改动落在昇腾 patch 直接修改的 5 个文件里（core.py、language/__init__.py、code_generator.py、interpreter.py、jit.py），昇腾合入后 patch 需 rebase；新增的 aggregate API 与 _set_name/hash_attrs 符号在昇腾代码中没有调用点，不需补实现。",
-  "reason": "patch",
+  "rationale": "上游在 core.py（默认 __init__、_set_name、字段继承、aggregate_replace、inspect.get_annotations）、code_generator.py（删除 _flatten_ir 相关手动遍历，改为 _set_name）、interpreter.py（get_annotations）、jit.py（hasher 加 __annotations__）上的改动，与 triton-ascend-3.6.0.patch 修改同一批文件，合入时 patch 上下文冲突需 rebase；昇腾语言扩展不使用 @aggregate，没有接口要跟。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language/cann",
-   "third_party/ascend/language/tla",
-   "third_party/ascend/backend/compiler.py"
+   "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "code_generator.py 中 create_name_loc 相关命名逻辑被重构（#9347）、core.py 中 aggregate 相关新增代码与 __setattr__/hash 逻辑变化（#9572、#9529），与昇腾对这两个文件的 patch 可能产生上下文冲突。",
+  "context_note": "昇腾基线对应上游 3.6.0，本特性跨 3.6~3.8 多个 PR 修改同一批被 patch 的文件，rebase 时需逐文件确认 patch 中 core.py / code_generator.py 的昇腾改动与上游命名逻辑重构（_set_name 替代 create_name_loc）不冲突。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -65,44 +65,36 @@
   ]
  },
  "adaptation": {
-  "effort": "M",
+  "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend-3.6.0.patch 到含本特性的上游代码",
+    "title": "在新基线上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "重点处理 code_generator.py（命名逻辑重构、_flatten_ir 手动遍历删除）与 core.py（base_value 新增 _set_name、aggregate 改动）的冲突，保持昇腾 patch 原有语义。"
+    "detail": "把对 core.py、language/__init__.py、code_generator.py、interpreter.py、jit.py 的 Ascend patch 在合入本特性后的源码上重新应用，重点核对 code_generator.py 命名逻辑重构与 core.py aggregate 改动处的上下文。"
    },
    {
-    "title": "验证 tla/cann 的 base_value 派生类型与 code_generator 兼容",
+    "title": "验证 patch 后昇腾功能不受影响",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/language/tla/core.py",
-     "third_party/ascend/language/tla/code_generator.py",
-     "third_party/ascend/language/cann/extension/custom_op.py"
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
     ],
-    "detail": "上游在 base_value 上新增 _set_name 并改由其生成 line info；昇腾自己的 _flatten_ir（tla/core.py）和派生 base_value 类型若有依赖旧的 code_generator 命名路径，需对齐或确认不受影响。"
-   },
-   {
-    "title": "在 Python 3.14 环境验证注解读取",
-    "files": [
-     "third_party/ascend/backend/ascend_interpreter.py",
-     "third_party/ascend/unittest/pytest_ut"
-    ],
-    "detail": "interpreter.py 改用 inspect.get_annotations()，若昇腾 interpreter patch 改动了同一处，rebase 后跑 Python 3.14 与 3.10 双版本测试。"
+    "detail": "跑昇腾单元测试和示例教程，确认 jit 缓存哈希、解释器和 code_generator 改动后编译与运行正常；可在昇腾环境试一个 @aggregate 小 kernel 确认行为与上游一致。"
    }
   ],
   "tests": [
-   "python/test/unit/language 下 aggregate 相关单测（含 tla_ut 回归）",
-   "third_party/ascend/tutorials 全量示例",
-   "unittest/pytest_ut 与 tla_ut",
-   "Python 3.14 下 interpreter 模式冒烟测试"
+   "third_party/ascend/unittest 下的 pytest_ut / tla_ut / autotune_ut",
+   "third_party/ascend/tutorials 全部示例",
+   "一个使用 triton.aggregate 的最小 kernel 编译运行验证"
   ],
   "risks": [
-   "code_generator.py 命名重构与昇腾 patch 冲突，rebase 时可能误伤昇腾的 line info 处理",
-   "昇腾派生 base_value 类型未实现 _set_name 时，调试信息可能缺失或命名退化",
-   "interpreter.py 注解访问方式变化与昇腾 ascend_interpreter patch 不一致导致注解解析差异"
+   "code_generator.py 中 _set_name 重构与昇腾 patch 的 code_generator 改动上下文冲突，rebase 后 line info 可能变化",
+   "JIT 哈希加入 __annotations__ 后昇腾缓存键变化，旧缓存失效属预期，但需确认无哈希错误"
   ]
  },
  "range": {
@@ -189,9 +181,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "bc384ea4c2e3",
-  "analyzed_at": "2026-12-09T18:10:27Z",
+  "analyzed_at": "2026-12-14T05:56:35Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

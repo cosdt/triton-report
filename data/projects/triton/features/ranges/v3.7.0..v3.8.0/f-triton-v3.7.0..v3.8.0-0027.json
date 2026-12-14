@@ -3,12 +3,12 @@
  "project": "triton",
  "name": "@aggregate 类型系统增强",
  "definition": "为 @aggregate 增加 dataclass 式 OOP 特性（字段继承、默认值、aggregate_replace、不可变性）、自动生成默认 __init__、公开为 triton.aggregate/gluon.aggregate API，并修复 Python 3.14 惰性注解失效问题。包含 aggregate 的语言特性与兼容性修复；不包含 constexpr 机制改动。",
- "what": "为 @aggregate 增加 dataclass 式的 OOP 特性（字段继承、默认值、aggregate_replace、构造后不可变、默认 __init__），公开为 triton.aggregate / gluon.aggregate，并修复 Python 3.14 惰性注解失效问题。",
+ "what": "为 @aggregate 增加 dataclass 式特性（字段继承、默认值、aggregate_replace、不可变、默认 __init__），公开为 triton.aggregate / gluon.aggregate，并修复 Python 3.14 惰性注解兼容问题。",
  "steps": [
-  "为 aggregate 自动生成默认 __init__，并把它加入 JIT 哈希、删除 gluon 示例里手写的 __init__（#9424）",
-  "把 Python 3.14 新增的 __annotate_func__ 排除在 aggregate 哈希属性之外（#9529）",
-  "增加字段继承、默认值、aggregate_replace 和构造后不可变（#9572）",
-  "把 _aggregate 提升为公开的 triton.aggregate / gluon.aggregate，并批量更新示例和测试（#10095）",
+  "为 aggregate 自动生成默认 __init__，JIT 哈希纳入注解，删除 gluon 示例里手写的构造函数（#9424）",
+  "把 __annotate_func__ 排除出 hash_attrs，修复 Python 3.14 哈希问题（#9529）",
+  "增加字段继承、默认值、aggregate_replace 和构造后不可变，并在 tl 与 gluon.language 导出（#9572）",
+  "把 _aggregate 提升为公开 API triton.aggregate / gluon.aggregate，并更新示例和测试（#10095）",
   "改用 inspect.get_annotations() 访问注解，修复 PEP 649 下 @aggregate 失效（#10581）"
  ],
  "one_thing": "是",
@@ -16,18 +16,22 @@
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "patch：改动落在被 Ascend patch 直接修改的上游文件 language/core.py、language/__init__.py、runtime/interpreter.py、runtime/jit.py 上，需要 rebase patch；feature 本身（aggregate、aggregate_replace、__annotate_func__ 等符号）在昇腾代码里没有调用点，昇腾不接入 Gluon，无需补实现。",
+ "verdict_reason": "改动直接修改了 Ascend patch 命中的 python/triton/language/core.py、language/__init__.py、runtime/interpreter.py、runtime/jit.py，rebase 3.8 时 patch 会冲突；#10581 改 interpreter.py 的注解访问方式，昇腾的 AscendInterpreterBuilder 及 tla/cann 扩展也基于这些被 patch 的文件，需验证 Python 3.14 下行为。",
  "impact": {
   "level": "medium",
-  "rationale": "改动的四个上游文件都在 triton-ascend-3.6.0.patch 的修改范围内，合入时要 rebase patch；diff 里的标识符在昇腾源码中没有出现，不涉及昇腾有调用点的接口，也不新增需要昇腾实现的 IR op。",
-  "reason": "patch",
+  "rationale": "四个被改的上游文件（core.py、__init__.py、interpreter.py、jit.py）都在 triton-ascend-3.6.0.patch 里，昇腾 rebase 时必须重新应用 patch；aggregate 相关符号在昇腾代码里没有调用点，功能本身昇腾不用改代码。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/build/setup_patch.py"
+   "third_party/ascend/build/setup_patch.py",
+   "third_party/ascend/language/tla",
+   "third_party/ascend/backend/ascend_interpreter.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "core.py、__init__.py、interpreter.py、jit.py 被昇腾 patch 修改，aggregate 相关改动集中在 core.py 的 _aggregate 与 jit/interpreter 的注解读取处，可能与 patch 的上下文行冲突；另外昇腾基线对应 3.6.0，需先同步到 3.8.0。",
+  "context_note": "昇腾基线对应上游 3.6.0，aggregate 在 3.6 已存在，本特性是其增量；patch 需在 3.8.0 上重新生成 dev patch。",
   "patch_hits": [
    {
     "path": "python/triton/language/__init__.py",
@@ -56,34 +60,38 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch 到 3.8.0",
+    "title": "在 3.8.0 上重新应用 language 与 runtime 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "对 language/core.py、language/__init__.py、runtime/interpreter.py、runtime/jit.py 的 patch hunk 重新定位，解决与 aggregate 改动（_resolve_aggregate_fields、inspect.get_annotations、hash_attrs 排除项、默认 __init__）的上下文冲突；昇腾若在 jit 哈希或 interpreter 注解读取上有自己的改动，需保留并与新逻辑合并。"
+    "detail": "core.py 新增 aggregate 相关代码、interpreter.py 改用 inspect.get_annotations()、jit.py 的 hasher 变化，都会与现有 patch 上下文冲突，需要手工 rebase 并重新生成 patch 文件。"
    },
    {
-    "title": "回归验证 language 扩展与运行时",
+    "title": "验证昇腾 language 扩展与解释器在新 aggregate 机制下的行为",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/language/cann/extension/core.py",
-     "third_party/ascend/language/tla/core.py",
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/language/tla",
+     "third_party/ascend/language/cann",
+     "third_party/ascend/backend/ascend_interpreter.py"
     ],
-    "detail": "确认 cann/tla 扩展对 triton.language 的 import（core / semantic / math）以及 __init__ 导出仍正常；__setattr__ 不可变限制只作用于 aggregate 实例，需确认昇腾自定义类型不受影响。"
+    "detail": "跑 tla_ut 和解释器相关单元测试，确认 tl核心改动（__setattr__ 不可变、注解访问方式）没有影响昇腾扩展；如支持 Python 3.14 需确认 PEP 649 下正常。"
    }
   ],
   "tests": [
-   "重新生成并应用 patch 后构建 wheel，跑 third_party/ascend/unittest 与 tutorials 下的示例",
-   "python/test/unit/language 中 aggregate 相关的单元测试在昇腾 interpreter 下跑一遍",
-   "autotune_ut / reuse_ut 确认 kernel 哈希与缓存复用行为不变"
+   "third_party/ascend/unittest/tla_ut",
+   "third_party/ascend/unittest/pytest_ut 中涉及解释器的用例",
+   "python/test/unit/language 中 aggregate 相关用例在昇腾环境下通过"
   ],
   "risks": [
-   "patch hunk 与 core.py 的 aggregate 改动冲突，需手工合并，合并时可能丢掉昇腾在 jit/interpreter 上的自定义逻辑",
-   "__setattr__ 构造后不可变若波及昇腾继承自上游的类型（如 custom_op 的 base_value 子类），可能在赋值时报错"
+   "patch 冲突解决不当可能破坏昇腾在 core.py / jit.py 上的定制逻辑",
+   "Python 3.14 下若昇腾自己的注解访问仍用 __annotations__ 会出现同类失效问题"
   ]
  },
  "range": {
@@ -161,9 +169,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8eae89d34955",
-  "analyzed_at": "2026-12-08T13:16:11Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

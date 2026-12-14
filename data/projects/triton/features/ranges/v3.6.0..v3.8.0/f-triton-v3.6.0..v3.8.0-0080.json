@@ -3,27 +3,33 @@
  "project": "triton",
  "name": "tl.expect_zero 原语",
  "definition": "新增 tl.expect_zero 原语：标注预期下溢为零的值，常规编译为 no-op，debug 构建断言其为零，FPSAN 下替换为 where(mask,0,x)，并暴露给 Gluon。仅含该原语；不包含其他 debug 断言改动。",
- "what": "新增 tl.expect_zero 原语：常规编译为 no-op，debug 构建断言为零，FPSAN 下替换为 where(mask,0,x)，并暴露给 Gluon。",
+ "what": "新增 tl.expect_zero 原语：标注预期下溢为零的值，常规编译为 no-op，debug 构建断言其为零，FPSAN 下替换为 where(mask, 0, x)，并导出给 Gluon 前端。",
  "steps": [
-  "新增 tl.expect_zero 前端 builtin 及其 Gluon 导出与测试（#10330）"
+  "新增 expect_zero(x, mask, _semantic=None) builtin 到 python/triton/language/core.py，并在 language/__init__.py 与 gluon/language 中导出，附单元测试（#10330）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动修改了被 Ascend patch 直接修改的 python/triton/language/core.py 和 __init__.py，rebase patch 时会冲突；expect_zero 依赖的 FPSAN / instrumentation_mode 断言路径昇腾不接入，语义本身昇腾合入即为 no-op，无需补实现。",
+ "verdict_reason": "改动落在 python/triton/language/core.py 和 __init__.py，这两个文件都被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，patch 需要在新版本上重新应用；昇腾没有 expect_zero 的调用点，逻辑上无需改自己的代码。",
  "impact": {
   "level": "medium",
-  "rationale": "core.py 与 language/__init__.py 均被 triton-ascend-3.6.0.patch 直接修改，上游在这两个文件新增 expect_zero 后需要 rebase patch；昇腾没有调用 expect_zero，也不接 FPSAN，无需改逻辑。",
-  "reason": "patch",
+  "rationale": "新增的 expect_zero 在常规编译下是 no-op，昇腾 backend 不需要补实现；但 core.py 和 __init__.py 是 Ascend patch 直接修改的文件，上游在这两个文件里加 builtin 和导出会导致 patch 上下文冲突，需要 rebase patch 并验证昇腾 language 扩展（tla/cann）与 interpreter 不受影响。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language"
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
   ],
-  "upstream_interfaces": [],
+  "upstream_interfaces": [
+   "triton.language.core.expect_zero（新增，昇腾无调用点）",
+   "instrumentation_mode（backend/compiler.py 有引用，签名未变）"
+  ],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend main 基于上游 3.6.0，该改动落在 3.6.0..3.8.0 区间，需要随版本升级一起 rebase。",
+  "context_note": "triton-ascend 基于 3.6.0，该特性在 3.6.0..3.8.0 区间内，升级到 3.8 时才会遇到。",
   "patch_hits": [
    {
     "path": "python/triton/language/__init__.py",
@@ -43,26 +49,32 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase language patch",
+    "title": "在升级上游时重新应用 language 相关的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch（涉及 python/triton/language/core.py、python/triton/language/__init__.py 的 hunk）"
     ],
-    "detail": "把对 python/triton/language/core.py 和 __init__.py 的 Ascend patch 重新应用到含 expect_zero 的上游版本，解决冲突。"
+    "detail": "上游在 core.py 新增 expect_zero builtin、在 __init__.py 新增导出，与 Ascend patch 中同文件的改动产生上下文冲突，需在新基线上 rebase 这些 hunk，逻辑不变。"
    },
    {
-    "title": "确认 expect_zero 在昇腾后端为 no-op",
+    "title": "验证昇腾后端对 expect_zero 与 instrumentation_mode 的行为",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/backend/compiler.py",
+     "third_party/ascend/backend/ascend_interpreter.py"
     ],
-    "detail": "昇腾不走 FPSAN/debug 断言路径，expect_zero 应在语义层直接返回 x；跑一个简单 kernel 验证语义不变。"
+    "detail": "确认昇腾编译路径下 tl.expect_zero 按 no-op 处理（昇腾 --enable-sanitizer 与上游 FPSAN 无关，不应触发断言/替换分支），跑 language 与 tla 单元测试确认 patch 后无回归。"
    }
   ],
   "tests": [
-   "python/test/unit/language 中的 expect_zero 相关测试（或自写最小用例）在昇腾上跑通",
-   "昇腾 tutorials / pytest_ut 回归确认 patch rebase 无副作用"
+   "third_party/ascend/unittest 下的 pytest_ut / tla_ut 相关 language 测试",
+   "上游 python/test/unit/language 中 expect_zero 相关用例在昇腾后端上的 no-op 行为验证"
   ],
   "risks": [
-   "若昇腾未来启用 instrumentation_mode 相关路径，expect_zero 的断言分支依赖 device_assert，需要昇腾语义层支持"
+   "patch 冲突解决时若漏掉 __init__.py 的导出，昇腾 patch 导出的符号集合与上游不一致可能导致 ImportError",
+   "expect_zero 在 debug/instrumentation 分支依赖 tl.device_assert 与 instrumentation_mode，昇腾 interpreter/编译选项组合下需确认走 no-op 路径"
   ]
  },
  "range": {
@@ -105,9 +117,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "21a6d8bd0645",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T05:59:36Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

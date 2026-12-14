@@ -3,33 +3,38 @@
  "project": "triton",
  "name": "softmax keep_dims 修复与 keyword-only 参数支持",
  "definition": "修复 tl.softmax 把调用者 keep_dims 透传给内部归约导致的错误归一化，为前端/JIT/解释器增加 keyword-only 参数支持，并恢复已废弃的 keep_dims 关键字以保兼容。只含这条事件链。",
- "what": "修复 tl.softmax 把调用者 keep_dims 透传给内部归约导致沿错误轴归一化的问题，并为前端编译器、JIT 和解释器增加 keyword-only 参数支持，同时把已废弃的 keep_dims 关键字恢复为 keyword-only 以保兼容。",
+ "what": "修复 tl.softmax 因透传 keep_dims 导致归一化轴错误的问题，并为前端编译器、JIT 和解释器增加 keyword-only 参数支持，同时以 keyword-only 形式恢复已废弃的 keep_dims 参数保持兼容。",
  "steps": [
-  "#11409 修复 softmax 错误归一化：内部归约硬编码 keep_dims=True，并从 tl.softmax 签名移除 keep_dims，补测试",
-  "#11430 恢复 tl.softmax / tensor.softmax 的 keep_dims 关键字参数（keyword-only，非 None 时发 deprecation warning），修复 #11409 的 BC 破坏",
-  "#11418 为 code_generator / jit dynamic_func / interpreter 增加 keyword-only 参数支持，并把 softmax 的 ieee_rounding 改为 keyword-only"
+  "修复 softmax 归一化轴错误：内部归约硬编码 keep_dims=True，从签名移除 keep_dims，替换 docstring 并补测试（#11409）",
+  "为兼容性恢复 tl.softmax / tensor.softmax 的 keep_dims 参数，标记为废弃并在非 None 时发 deprecation warning（#11430）",
+  "为 code_generator、jit 的 dynamic_func 和 interpreter 增加 keyword-only 参数支持，并把 softmax 的 ieee_rounding 改为 keyword-only（#11418）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动的 python/triton/language/core.py、standard.py、compiler/code_generator.py、runtime/jit.py、runtime/interpreter.py 全部被 triton-ascend-3.6.0.patch 直接修改，升级到含这批改动的基线必须 rebase patch；另外 ieee_rounding 在 third_party/ascend/language/cann/libdevice.py 中出现，需核对是否受 keyword-only 签名变化影响。",
+ "verdict_reason": "改动文件 code_generator.py、core.py、standard.py、interpreter.py、jit.py 全部被 Ascend patch 直接修改，需要 rebase；#11418 改了 JITFunction/dynamic_func 对 keyword-only 参数的处理，昇腾的 TLACodeGenerator 继承上游 CodeGenerator、backend/reuse/binding.py 使用 dynamic_func，需确认 keyword-only 语义在昇腾路径下一致，且 softmax 的 keep_dims/ieee_rounding 变化要同步昇腾 language patch 中的处理。",
  "impact": {
   "level": "medium",
-  "rationale": "五个被改上游文件均为 Ascend patch 直接修改的文件，需 rebase；softmax 签名行为变化需在昇腾 language 扩展和测试中验证。",
-  "reason": "patch",
+  "rationale": "五个改动文件都在 Ascend patch 清单内；同时 arg_names 收集逻辑变化影响继承上游 CodeGenerator 的 tla 生成器，jit.py 的 dynamic_func 变化影响 backend/reuse/binding.py 的调用点。",
+  "reasons": [
+   "codegen",
+   "jit"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/language",
-   "third_party/ascend/language/cann/libdevice.py"
+   "third_party/ascend/language/tla/code_generator.py",
+   "third_party/ascend/language/cann",
+   "third_party/ascend/backend/reuse/binding.py"
   ],
   "upstream_interfaces": [
-   "tl.softmax 签名（keep_dims keyword-only 废弃、ieee_rounding keyword-only）",
-   "JITFunction / code_generator keyword-only 参数支持"
+   "CodeGenerator 的 arg_names / kwonlyargs 收集",
+   "tl.softmax / tensor.softmax 签名（keep_dims keyword-only、ieee_rounding keyword-only）",
+   "jit.py 中 dynamic_func 对 keyword-only 参数的生成"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾当前基线对应上游 3.6.0，#11418 标注为 BC Breaking，rebase 时需核对 patch 中 jit.py / interpreter.py 的 dynamic_func、kwargs 过滤相关改动",
+  "context_note": "昇腾基线为 3.6.0，这批改动落在 3.8→3.9 区间，升级时需与 patch 一并 rebase",
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -64,32 +69,54 @@
   ]
  },
  "adaptation": {
-  "effort": "S",
+  "effort": "M",
   "steps": [
    {
-    "title": "rebase triton-ascend patch",
+    "title": "rebase 涉及 code_generator.py / core.py / standard.py / interpreter.py / jit.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把对 code_generator.py、core.py、standard.py、jit.py、interpreter.py 的 patch 重新应用到含 keyword-only 支持与 softmax 签名变化的版本。"
+    "detail": "把 patch 在新版本上重新应用，解决与 keyword-only 参数支持、softmax 签名变化的冲突。"
    },
    {
-    "title": "验证昇腾 language 扩展与 softmax 调用",
+    "title": "同步 TLACodeGenerator 与 softmax 关键字处理",
+    "kind": "code",
+    "module": "codegen",
     "files": [
-     "third_party/ascend/language/cann/libdevice.py",
-     "third_party/ascend/backend/compiler.py"
+     "third_party/ascend/language/tla/code_generator.py",
+     "third_party/ascend/language/cann/extension/math_ops.py"
     ],
-    "detail": "核对 ieee_rounding、keep_dims 在昇腾扩展中的使用是否以位置参数传参，若是以关键字传参或跟随改为 keyword-only。"
+    "detail": "tla 生成器继承上游 CodeGenerator，需确认/同步 kwonlyargs 收集；若昇腾 language 扩展包装了 softmax 或 ieee_rounding，按 keyword-only 语义对齐并处理 keep_dims 废弃 warning。"
+   },
+   {
+    "title": "验证 JIT/reuse 的 keyword-only 参数路径",
+    "kind": "code",
+    "module": "jit",
+    "files": [
+     "third_party/ascend/backend/reuse/binding.py"
+    ],
+    "detail": "确认 reuse 中 dynamic_func 的生成与 jit.py 新的 keyword-only 处理一致，必要时调整参数名收集（local_names 等）。"
+   },
+   {
+    "title": "跑 softmax 与 keyword-only 参数相关测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "在上游 3.9 基线上跑 test_standard.py 的 softmax 用例、keyword-only 参数的 jit/解释器用例及昇腾 tla/reuse 单测。"
    }
   ],
   "tests": [
-   "python/test/unit/language 的 test_softmax（昇腾适配版）",
-   "tutorials/02-fused-softmax.py",
-   "keyword-only 参数的 JIT 函数编译/解释器单元测试"
+   "python/test/unit/language/test_standard.py::test_softmax",
+   "keyword-only 参数的 JIT 编译与解释器运行用例",
+   "third_party/ascend/unittest 下 tla_ut、reuse_ut 相关测试"
   ],
   "risks": [
-   "patch 冲突于 jit.py / interpreter.py 的 kwargs 过滤与 dynamic_func 生成逻辑",
-   "用户侧旧代码以位置参数传 ieee_rounding 会报 TypeError"
+   "patch 冲突解决不当可能导致 softmax 内部归约仍透传 keep_dims",
+   "TLACodeGenerator 若未同步 kwonlyargs 收集，含 keyword-only 参数的 kernel 在昇腾上编译行为与上游不一致"
   ]
  },
  "range": {
@@ -149,9 +176,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0d380c157d3d",
-  "analyzed_at": "2026-12-09T17:44:03Z",
+  "analyzed_at": "2026-12-14T05:53:44Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

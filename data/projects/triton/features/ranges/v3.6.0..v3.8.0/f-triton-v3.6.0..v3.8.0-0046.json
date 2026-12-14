@@ -3,74 +3,22 @@
  "project": "triton",
  "name": "Warp specialization（NVWS 与通用框架）",
  "definition": "持续完善 warp specialization：重写 PartitionScheduling、支持嵌套循环、显式捕获迁移到 PartitionsOp、RegionBranchOpInterface 接入、aref 与分区属性修复。包含通用 TTGIR 与 NVIDIA WS pass；不包含 AMD warp specialization 落地。",
- "what": "持续完善 NVIDIA Hopper warp specialization（NVWS）：重写分区调度、支持嵌套循环、把显式捕获迁到 WarpSpecializePartitionsOp 并接入 RegionBranchOpInterface，修复 aref/tmem 一系列分区属性问题。",
+ "what": "持续完善 NVIDIA warp specialization（NVWS）：重写分区调度、支持嵌套循环、把显式捕获迁到 WarpSpecializePartitionsOp、接入 RegionBranchOpInterface，并做一批分区属性与 barrier 相关的修复。",
  "steps": [
-  "修补 NVWS InsertTmemAref 的 stage/cluster 属性并端到端支持嵌套循环（#8797、#8687）",
-  "让 WarpSpecializePartitionsOp 实现 RegionBranchOpInterface、暴露分区操作数，简化 Allocation/AxisInfo/Membar 等分析（#8799、#9023）",
-  "修复 NVWS aref/tmem 的多缓冲判断、变量命名、asyncOp 按 partition 存储、block-arg 产出值的 stage/cluster 注释、aref.get 过滤与无 WS 时跳过（#8950、#8978、#9007、#8883、#9114、#9212）",
-  "声明 NVWSDialect 依赖、支持 WS 数据分区中的 tt.split/join、修复 AutoWS 混用 TMA 与非 TMA load（#9131、#9147、#9111）",
-  "破坏性变更：显式捕获从 WarpSpecializeOp 迁移到 WarpSpecializePartitionsOp，更新所有下游 pass 与 Gluon 绑定（#9133）",
-  "用基于数据流图与增量合并的新实现重写 PartitionScheduling，并修复 use-after-free、scaled MMA 依赖、内存操作资格检查（#7312、#9457、#10191、#9716）",
-  "调整 NVIDIA 后端 WS/NVGPU lowering 顺序、WS barrier 打标与 invalidate（#9535、#9592）",
-  "把 partition 属性从通用 dialect 移到 WS 专用头并新增验证 pass，修复 if-split 分区元数据与 partition warp 变化后的 local_load relayout（#10058、#10560、#10640）"
+  "支持嵌套循环的 warp specialization：分区收集/aref 插入/stage 注解按循环嵌套递归处理（#8687），并修复嵌套循环下 asyncOp 按 partition 存储（#9007）、stage/cluster 注解（#8797、#8883）、变量命名（#8978）、acc 多缓冲判断（#8950）、aref.get 结果过滤（#9114）、不用 WS 时跳过（#9212）",
+  "把 WarpSpecializePartitionsOp 接入 RegionBranchOpInterface，简化 Allocation/AxisInfo/Membar/Alias/BufferRegion 等分析中的特判（#8799、#9023），并把显式捕获迁到 WarpSpecializePartitionsOp（#9133）",
+  "重写 PartitionScheduling 为基于数据流图和增量合并的实现（#7312），后续加内存操作资格检查（#9716）、scaled MMA 依赖修复（#10191）、if-split 分区元数据修复（#10560）",
+  "分区属性只保留在 WS 相关 pass 内并新增验证 pass（#10058）；修复 AutoWS 混用 TMA/非 TMA load（#9111）、lowerKernelBarriers use-after-free（#9457）",
+  "NVIDIA 后端细节：WS lowering 顺序调整（#9535）、WS 生成的 mbarrier 失效（#9592）、partition warp 变化后 relayout local load（#10640）、WSDataPartition 支持 split/join（#9147）、NVWS dialect 依赖声明（#9131）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
- "verdict": "需要适配",
- "verdict_reason": "#8799/#9023/#9133 修改了 include/triton/Dialect/TritonGPU 的 IR 定义（WarpSpecializePartitionsOp 的接口和操作数），其中 #9133 还改了 python/src/gluon_ir.cc 与 lib/Dialect/TritonGPU/IR；而 TritonToGraph 的 TransposePointwiseReorderRule.cpp 包含 TritonGPU dialect 头，上游 TritonGPU op 的 verifier/操作数变化虽不改变昇腾 op 集合，但 #8799 把 Proton 的 ScopeIdAllocation 改为基于 FunctionOpInterface，与昇腾 ProtonToHIVM（lib/ProtonToHIVM/ProtonToHIVM.cpp 使用 ScopeIdAllocation）和 proton_patch.patch 的 37 个 Proton 文件直接相关，需要 rebase 并核对。",
- "impact": {
-  "level": "medium",
-  "rationale": "这批 PR 主要落在昇腾用不到的 TritonGPU pass / NVIDIA 后端，但 #8799 改动了 Proton 的 ScopeIdAllocation（改为基于 FunctionOpInterface），昇腾的 ProtonToHIVM 和 proton_patch.patch 依赖它；同时 TritonGPU IR 定义变化可能影响包含其头文件的 TritonToGraph 编译。",
-  "reason": "interface",
-  "affected_components": [
-   "third_party/ascend/lib/ProtonToHIVM",
-   "third_party/ascend/patch",
-   "third_party/ascend/lib/TritonToGraph"
-  ],
-  "upstream_interfaces": [
-   "ScopeIdAllocation（proton 改为基于 FunctionOpInterface）",
-   "TTG_WarpSpecializePartitionsOp（新增 explicitCaptures 操作数、RegionBranchOpInterface）"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": "昇腾当前基于 3.6.0，proton_patch.patch 修改 37 个 Proton 文件，#8799 对 ScopeIdAllocation 的重构会与之冲突。"
- },
- "adaptation": {
-  "effort": "M",
-  "steps": [
-   {
-    "title": "rebase proton_patch.patch 到 #8799 之后的 Proton 代码",
-    "files": [
-     "third_party/ascend/patch/proton_patch.patch"
-    ],
-    "detail": "ScopeIdAllocation 改为基于 FunctionOpInterface、virtualBlockList 构造简化后，重做 Proton 相关 patch 的上下文，保持 MSPTI/CANN 插桩 hook 不变。"
-   },
-   {
-    "title": "适配 ProtonToHIVM 对 ScopeIdAllocation 的使用",
-    "files": [
-     "third_party/ascend/lib/ProtonToHIVM/ProtonToHIVM.cpp"
-    ],
-    "detail": "核对新接口签名与语义（FunctionOpInterface 基准），调整调用点并重新编译。"
-   },
-   {
-    "title": "验证 TritonToGraph 中包含 TritonGPU 头文件代码的编译",
-    "files": [
-     "third_party/ascend/lib/TritonToGraph/Rules/TransposePointwiseReorderRule.cpp"
-    ],
-    "detail": "WarpSpecializePartitionsOp 新增操作数与接口后确认该文件仍可编译；昇腾不走 ttgir 阶段，无需实现 WS 相关逻辑。"
-   }
-  ],
-  "tests": [
-   "third_party/ascend 下 Proton 相关的 lit/pytest 用例（ProtonToHIVM 插桩回归）",
-   "unittest/Conversion、unittest/Analysis 相关 lit 测试",
-   "tutorials 中带 proton profile 的端到端冒烟"
-  ],
-  "risks": [
-   "proton patch rebase 冲突较多，MSPTI hook 挂接点可能与新 ScopeIdAllocation 不匹配导致 profile 数据错乱",
-   "上游 Proton 后续区间内还有其他改动，需一并合并验证"
-  ]
- },
+ "verdict": "与昇腾无关",
+ "verdict_reason": "23 个 PR 的改动几乎全部落在 lib/Dialect/TritonGPU、third_party/nvidia、lib/Analysis 的 Allocation/Membar 和 test/NVWS——昇腾没有 ttgir 阶段、不运行这些 pass。唯一触及通用定义的 #10058 只是把 kPartitionAttrName 等属性名从 TritonGPU Dialect 移到 WS pass 内部，diff 中的 partitionIds/getPartition/WarpSpecialize 等符号在昇腾代码里均未出现，AxisInfo 的接口也没有变（只是内部简化），昇腾 BlockAuto 用的 ModuleAxisInfoAnalysis 不受影响。",
+ "impact": null,
+ "adaptation": null,
  "range": {
   "from": "v3.6.0",
   "to": "v3.8.0",
@@ -295,9 +243,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "ac9ad5b644d4",
-  "analyzed_at": "2026-12-09T18:12:33Z",
+  "analyzed_at": "2026-12-14T05:57:44Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,20 +3,31 @@
  "project": "triton",
  "name": "AMD 指令重排 pass 精简",
  "definition": "精简 AMD ReorderInstructions pass：删除无效的 sinkDotConversion/sinkSecondLoad/moveUpTranspose 优化，并以 MoveUpPrologueLoads 替代其 prologue 预取功能。仅含该 pass 及替代 pass 的改动；不包含新增的 SinkLayoutConversions。",
- "what": "精简 AMD ReorderInstructions pass，删除无效优化并最终用新的 MoveUpPrologueLoads pass 取代它。",
+ "what": "精简 AMD ReorderInstructions pass：删掉无效的 sinkSecondLoad、sinkDotConversion 优化（moveUpTranspose 删了又恢复），最终用新的 MoveUpPrologueLoads pass 替代 ReorderInstructions。",
  "steps": [
-  "删除触发极少的 sinkSecondLoad 优化及 getLeafForOps 辅助函数和对应测试（#9119）",
-  "删除已被 ReduceDataDuplication 抵消的 sinkDotConversion 优化（#9139）",
-  "删除对生成代码无影响的 moveUpTranspose 优化（#9204），因性能回退被回滚（#9229）",
-  "用新的 TritonAMDGPUMoveUpPrologueLoads pass 替换整个 ReorderInstructions pass，删除旧实现与注册（#9328）"
+  "删除 sinkSecondLoad 优化及其辅助函数和测试（#9119）",
+  "删除被 ReduceDataDuplication 抵消的 sinkDotConversion 优化（#9139）",
+  "删除 moveUpTranspose 优化（#9204），因性能回退被回退，moveUpTranspose 恢复（#9229）",
+  "新增 MoveUpPrologueLoads pass 替换 ReorderInstructions，删除旧 pass 及注册，更新 bin 和 AMD compiler.py（#9328）"
  ],
  "one_thing": "是",
  "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "改动逻辑全在 AMD 后端的 pass 上，昇腾不运行；但 #9328 删除 ReorderInstructions 的 pass 注册、新增 MoveUpPrologueLoads 注册时改了 bin/RegisterTritonDialects.h，该文件被 triton-ascend-3.6.0.patch 直接修改（用于注册 Ascend dialect），patch 上下文冲突需重新应用。",
  "impact": {
+  "level": "medium",
+  "rationale": "唯一与昇腾相关的点是 bin/RegisterTritonDialects.h 的 pass 注册行变化，Ascend patch 在同一文件注册 Ascend dialect 和 pass，需要 rebase；昇腾自身代码不调用被删或新增的 AMD pass（add_reorder_instructions、add_move_up_prologue_loads 在昇腾代码中未出现）。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend-3.6.0.patch 基于 3.6.0 的 RegisterTritonDialects.h，合入 #9328 后该文件的 pass 声明/注册区域变化，patch 需在新版本重打。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -24,32 +35,38 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "改动全部在 third_party/amd 的 TritonAMDGPUTransforms、AMD backend compiler.py 和 AMD 的 mlir 测试里；虽然涉及 bin/RegisterTritonDialects.h 的 pass 注册，但昇腾不运行 AMD 的 ReorderInstructions/MoveUpPrologueLoads，diff 中的符号在昇腾代码里均无调用点。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "bin/RegisterTritonDialects.h"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在新版本上重新应用修改 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "bin/RegisterTritonDialects.h"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "#9328 在 RegisterTritonDialects.h 中删掉 ReorderInstructions、新增 MoveUpPrologueLoads 的注册，Ascend patch 的上下文行对不上，需在新基线上重新生成/应用 patch，逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 构建和 Ascend dialect/pass 注册正常",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新构建 triton-opt，确认 Ascend dialect 与 pass 注册完整，跑 lit 单元测试确认无回归。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "构建 triton-opt 并检查 --help 列出的 Ascend pass",
+   "third_party/ascend/unittest 的 lit 测试"
+  ],
+  "risks": [
+   "patch 上下文冲突仅是注册区域的行号偏移，冲突风险低到中，误解决可能漏注册 Ascend pass"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -124,9 +141,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "78cb51a97479",
-  "analyzed_at": "2026-12-09T18:11:13Z",
+  "analyzed_at": "2026-12-14T05:57:15Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

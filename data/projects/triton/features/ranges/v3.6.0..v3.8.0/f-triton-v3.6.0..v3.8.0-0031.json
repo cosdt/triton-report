@@ -3,23 +3,32 @@
  "project": "triton",
  "name": "AMD LDS padding 与 bank conflict 启发式",
  "definition": "调整共享内存 padding/padded layout 启发式：wrap-around padding、padInterval 扩展、分块 padding 偏移拆分，减少 bank conflict 与 LDS 浪费。仅含 padding 启发式改动；不包含 InThreadTranspose。",
- "what": "重构并改进 AMD 共享内存 padding / padded layout 启发式（删除过时的 OptimizeLDSUsage、拆分 padding 偏移计算、按硬件调整 padding 与 padInterval、修复 padded layout getter 的 shape），并在 Gluon 中暴露 CDNA4 的 padded layout 推导。",
+ "what": "重构并改进 AMD 共享内存 LDS padding / padded layout 启发式（删旧 pass、放宽布局选择、拆分 padding 偏移计算、按 bank-wrap 与 TDM 上限调整 padInterval），减少 bank conflict 与 LDS 浪费。",
  "steps": [
-  "删除过时的 OptimizeLDSUsage pass 及其相关 LDS 用量优化和依赖 padding 的 ConvertLayout 模式（#8282）",
-  "把 padding 偏移计算拆成独立的加性 shifts（getPaddedSharedShifts/applyPadding），公共 TritonGPUToLLVM 与 AMD/NVIDIA 后端调用点统一改用 paddingShifts（#9286）",
-  "修复 TritonGPU 中 padded shared layout getter 使用整个 block shape 而非 shapePerCTA 的问题（#9632）",
-  "放宽并扩展 AMD padded layout 选择启发式：利用 wrap-around 支持更小 block、支持 GFX9 AsyncCopy 的 1 字节 dtype 与 ds_read bank conflict 模式（#9074、#9544）",
-  "改进并统一 gfx1250 的 TDM / async copy padding 启发式，合并为单个 composePaddedLayout 按 ISA family 分派（#9741、#9747）",
-  "调整 padInterval：扩大到 bank-wrap 边界，并按 TDM 上限 clamp 修复静默截断的误编译（#9780、#10097）",
-  "对 bitwise disjoint affine offset 单独应用 padding（#10159），并把 CDNA4 padded layout 推导逻辑通过 pybind 暴露给 Gluon（#10302）"
+  "先删掉过时的 OptimizeLDSUsage pass 及依赖 padding 的转换模式（#8282）",
+  "放宽 AMD padded layout 选择启发式，支持小 block size、AsyncCopy 1 字节 dtype 和 gfx1250 TDM 路径，并统一为单一 composePaddedLayout（#9074、#9544、#9741、#9747）",
+  "把 padding 偏移计算拆成独立的加性 shifts/affine padding，统一通用及 AMD/NVIDIA lowering 的调用方式，并修复 padded layout getter 的 shape 问题（#9286、#9632、#10159）",
+  "把 padInterval 扩到 bank-wrap 边界并按 TDM 1024 字节上限 clamp，修掉静默截断的误编译（#9780、#10097）",
+  "通过 pybind 把 CDNA4 padded layout 推导暴露给 Gluon Python API（#10302）"
  ],
  "one_thing": "是",
  "category": "perf",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "改动本体几乎全在 AMD/NVIDIA 后端、TritonGPUToLLVM 和 Gluon，昇腾用不到；但 #8282 删除了 bin/RegisterTritonDialects.h 中 OptimizeLDSUsage 的注册，而该文件被 triton-ascend-3.6.0.patch 直接修改以注册 Ascend dialect，合入时 patch 需要 rebase。",
  "impact": {
+  "level": "medium",
+  "rationale": "唯一与昇腾相关的点是 RegisterTritonDialects.h 被 patch 修改且本次有上游改动（移除 AMD pass 注册），rebase patch 即可；昇腾代码本身无需改动。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基于上游 3.6.0，本次上游对该文件的改动很小（仅删 AMD 注册行），冲突概率中等偏低。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -27,32 +36,38 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "改动集中在 third_party/amd 的 padding 启发式、lib/Conversion/TritonGPUToLLVM 的 padding 偏移计算、TritonGPU 的 PaddedSharedEncodingAttr 以及 Gluon Python API；昇腾没有 ttgir 阶段，不走 TritonGPUToLLVM lowering，也不接入 Gluon。#8282 对 bin/RegisterTritonDialects.h 只是移除 AMD pass 注册，昇腾 patch 只是追加 Ascend dialect 注册，rebase 无逻辑冲突；diff 中的符号在昇腾代码里都没有作为上游接口的调用点。 改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "bin/RegisterTritonDialects.h"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在新版本上重新应用 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch"
+     "bin/RegisterTritonDialects.h",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "上游 #8282 从 RegisterTritonDialects.h 移除了 AMD OptimizeLDSUsage 的注册行，与 Ascend dialect 注册 patch 上下文相邻；rebase patch，Ascend 注册逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 构建与 Ascend dialect 注册",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "构建 triton-opt 并跑 Ascend 的 lit/pytest 单元测试，确认 Ascend dialect 与 pass 注册正常、昇腾编译流程不受影响。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "third_party/ascend/unittest 下的 lit 测试",
+   "昇腾端到端教程用例（如 01-vector-add、02-fused-softmax）冒烟"
+  ],
+  "risks": [
+   "patch 上下文对不上导致应用失败，需手工调整 patch 的 hunk 位置"
+  ]
  },
  "range": {
   "from": "v3.6.0",
@@ -180,9 +195,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "1c61d13426d1",
-  "analyzed_at": "2026-12-09T18:11:43Z",
+  "analyzed_at": "2026-12-14T05:57:29Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

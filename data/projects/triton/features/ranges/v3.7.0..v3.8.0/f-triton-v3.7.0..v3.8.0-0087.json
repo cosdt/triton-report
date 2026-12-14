@@ -3,27 +3,30 @@
  "project": "triton",
  "name": "Triton/Gluon Python typing 标注改进",
  "definition": "改进 Triton 与 Gluon 的 Python typing：为 jit 等入口补充泛型与 overload 类型标注，并完善 runtime/jit.py 中 JITFunction 的类型标注。包含这两个 typing 改动；不包含运行时行为变更。",
- "what": "为 Triton 与 Gluon 的 jit、JITFunction、ConstexprFunction 等 Python 入口补充泛型（TypeVar/ParamSpec）与 @overload 类型标注，不改变运行时行为。",
+ "what": "为 triton.jit、Gluon jit 和 runtime/jit.py 中的 JITFunction 补充泛型与 overload 类型标注，纯 typing 改动、不改运行时行为",
  "steps": [
-  "#10048 为 gluon jit、core.py（dataclass_transform）和 runtime/jit.py 的 JITFunction/ConstexprFunction 补充泛型与 overload 标注",
-  "#10120 作为后续，为 JITFunction.__get__ 补充描述符的 @overload 类型声明"
+  "在 gluon/_runtime.py 为 jit 加 TypeVar/@overload 泛型签名，在 core.py 引入 dataclass_transform，在 runtime/jit.py 为 JITFunction、ConstexprFunction 引入 ParamSpec/TypeVar 泛型及 overload 标注（#10048）",
+  "作为后续，为 JITFunction 的 __get__ 添加 overload 声明，用 ParamSpec/Concatenate 精确描述描述符返回类型（#10120）"
  ],
  "one_thing": "是",
  "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "纯 typing 改动，运行时语义不变；但 #10048 改了 python/triton/language/core.py 和 python/triton/runtime/jit.py，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。JITFunction、ConstexprFunction 的改动只是加 typing 标注，昇腾的调用点不需要改代码。",
+ "verdict_reason": "改动本身是纯 typing、不改语义，但 python/triton/language/core.py 和 python/triton/runtime/jit.py 都被 triton-ascend-3.6.0.patch 直接修改，这两个文件上的类型标注改动会让 Ascend patch 在 rebase 到 3.8 时产生冲突，需重新应用 patch；昇腾代码本身无需修改（dataclass_transform 在 TYPE_CHECKING 下为空装饰器，JITFunction 的接口未变）。",
  "impact": {
   "level": "medium",
-  "rationale": "改动的 core.py 和 jit.py 是 Ascend patch 直接修改的文件，需要 rebase；TYPE_CHECKING/ParamSpec/dataclass_transform 等符号昇腾无调用点，不构成接口适配",
-  "reason": "patch",
+  "rationale": "上游在 core.py 加了 dataclass_transform、在 jit.py 为 JITFunction/ConstexprFunction 加了 ParamSpec/TypeVar/overload 标注，这两个文件都在 Ascend patch 修改范围内，patch 上下文会变化需要 rebase；没有接口或行为变化，昇腾自己的代码不用改。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "dataclass_transform 回退依赖 typing_extensions，若昇腾环境 Python <3.12 需确认该依赖可用",
+  "context_note": "昇腾 main 当前对应上游 3.6.0，升到 3.8 时需在含 typing 改动的 core.py / jit.py 上重新应用 Ascend patch",
   "patch_hits": [
    {
     "path": "python/triton/language/core.py",
@@ -43,27 +46,32 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 #10048/#10120 的上游",
+    "title": "在新版本 core.py / jit.py 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
-    ],
-    "detail": "patch 直接修改了 core.py 和 jit.py，与新增的 TYPE_CHECKING 块、@overload 声明可能冲突；重新生成/调整 hunk，保证昇腾在 JITFunction/core.py 上的改动与新的 typing 标注共存。"
-   },
-   {
-    "title": "验证依赖与运行",
-    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "确认 typing_extensions 可用（或运行 Python ≥3.12），跑编译与基础 e2e 测试确认 typing 改动未影响昇腾后端。"
+    "detail": "核对 patch 在 python/triton/language/core.py 与 python/triton/runtime/jit.py 的 hunk 是否因 dataclass_transform、JITFunction 泛型标注的插入而偏移，重新生成或调整 patch，逻辑不改。"
+   },
+   {
+    "title": "验证 typing 改动不影响昇腾运行时与后端",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "跑 python 语言层单测（pytest_ut、tla_ut）和教程 01-vector-add / 02-fused-softmax，确认 @triton.jit 编译与 ConstexprFunction（backend/dtype_guard.py 引用）行为不变；在 3.8+ 的 typing_extensions / python 版本下确认 import 正常。"
    }
   ],
   "tests": [
-   "python/triton/language 和 runtime 相关的 pytest 冒烟",
-   "third_party/ascend/tutorials 的 01-vector-add、02-fused-softmax e2e 编译运行"
+   "python/test/unit/language",
+   "third_party/ascend/unittest/pytest_ut",
+   "third_party/ascend/unittest/tla_ut",
+   "tutorials/01-vector-add.py、02-fused-softmax.py 冒烟"
   ],
   "risks": [
-   "patch hunk 冲突导致 core.py/jit.py 应用失败",
-   "昇腾对 JITFunction 的 patch 处与新增 @overload 的 __get__ 声明位置重叠，需手工合并"
+   "patch hunk 上下文偏移导致应用失败，需人工核对",
+   "dataclass_transform 在 TYPE_CHECKING 下回退为空装饰器，若昇腾 patch 引用了 nearby 代码可能产生语义无关的冲突，误改会破坏 jit 装饰器行为"
   ]
  },
  "range": {
@@ -111,9 +119,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "5afc5430b6fa",
-  "analyzed_at": "2026-12-08T13:19:37Z",
+  "analyzed_at": "2026-12-14T05:50:55Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

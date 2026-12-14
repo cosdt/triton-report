@@ -3,33 +3,24 @@
  "project": "triton",
  "name": "ReduceOp lowering 重写与树状归约",
  "definition": "把 ReduceOp lowering 重写为基于 LinearLayout 的实现（免费获得 shmem swizzling），实现跨 CTA tt.reduce 基础并修正 PlanCTA 使 cross-CTA reduction 可用，同时把线程内 tree reduction 泛化为按 arity 分组（AMD max/min 生成三元指令）。包含该重写及跟进；不包含 AMD shuffle 指令选择。",
- "what": "把 tt.reduce 的 lowering 重写为基于 LinearLayout 的实现，支持跨 CTA 归约并优化线程内树状归约（NVIDIA/AMD 后端）。",
+ "what": "把 ReduceOp 的 lowering 重写为基于 LinearLayout 的实现，加入线程内树状归约、跨 CTA tt.reduce 支持与 multi-CTA convert_layout，并修正 PlanCTA 启发式。",
  "steps": [
-  "重写 ReduceOpToLLVM.cpp，用 LinearLayout 驱动归约流程并简化代码（#9219）",
-  "在线程内值上实现树状归约并生成向量化 combine 指令（#9220）",
-  "实现跨 CTA tt.reduce 的 lowering 基础，重构归约流程并重算 scratch 大小（#9221）",
-  "将 swizzling 与内存 lowering 泛化以支持 multi-CTA convert_layout（#9317）",
-  "修正 PlanCTA 中 cross-CTA reduction 的启发式与结果布局（#9663）",
-  "将线程内树状归约泛化为按 arity 分组，AMD max/min 生成三元指令（#9897）"
+  "把 ReduceOp lowering 重写为基于 LinearLayout 的实现，免费获得 shmem swizzling（#9219）",
+  "在线程内对值做树状归约，按 op 生成二叉/三叉树及向量化 combine 指令（#9220）",
+  "在 ReduceOp lowering 中搭建跨 CTA tt.reduce 支持基础，重构归约流程尽量避免 convert_layout（#9221）",
+  "将 swizzling 与内存 lowering 泛化为支持带 block 维度的 multi-CTA convert_layout（#9317）",
+  "修正 PlanCTA 中 cross-CTA reduction 的启发式与结果布局，使其真正可用（#9663）",
+  "将线程内 tree reduction 按 arity 分组泛化，AMD max/min 生成三元指令（#9897）"
  ],
  "one_thing": "是",
- "category": "new",
+ "category": "perf",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "patch_hits": [
-   {
-    "path": "python/triton/language/core.py",
-    "patches": [
-     "triton-ascend-3.6.0.patch"
-    ]
-   }
-  ],
   "level": "medium",
-  "reason": "patch",
-  "rationale": "改动全部落在 lib/Conversion/TritonGPUToLLVM、TritonNvidiaGPU/TritonAMDGPU 的 lowering 与 PlanCTA pass，昇腾没有 ttgir 阶段、不运行这些 pass，也不接入 NVIDIA/AMD 后端；TargetInfoBase、ReduceOpHelper、Allocation 等接口昇腾无调用点，也不涉及 AxisInfo，且未触及被 Ascend patch 修改的文件。 改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "改动集中在 lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp、lib/Analysis/Allocation、TritonNvidiaGPU/PlanCTA 及 NVIDIA/AMD 后端 TargetInfo，昇腾没有 ttgir 阶段，不走这些 lowering 和 Allocation/Membar 分析，diff 中的接口符号（ReduceOpHelper、warpReduce、getReductionTreeArity 等）在昇腾代码里均无调用点。 改动了被 Ascend patch 直接修改的上游文件：python/triton/language/core.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -37,19 +28,32 @@
    "python/triton/language/core.py"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": ""
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
-  "effort": "S",
   "steps": [
    {
     "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch"
     ],
     "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
+  "effort": "S",
   "tests": [],
   "risks": []
  },
@@ -137,9 +141,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "e907b7eee625",
-  "analyzed_at": "2026-12-08T13:17:51Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

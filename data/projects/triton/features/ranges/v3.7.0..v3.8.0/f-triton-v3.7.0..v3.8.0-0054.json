@@ -3,38 +3,40 @@
  "project": "triton",
  "name": "tt.tensordesc 类型重构与参数支持",
  "definition": "重构 tt.tensordesc 类型（直接由 shape/elementType/sharedLayout 组成）并添加 verifier，支持 kernel 元组参数中包含 TensorDescriptor（NVIDIA/AMD 逻辑统一到公共 driver.py），并为分解参数生成有意义的名字。包含类型重构、参数绑定与命名；不包含 TDM 专属 op。",
- "what": "把 tt.tensordesc 类型重构为直接由 shape/elementType/sharedLayout 组成并加 verifier，同时让 kernel 元组参数可包含 TensorDescriptor，并给分解出的参数起有意义的名字。",
+ "what": "把 tt.tensordesc 类型重构成直接由 shape/elementType/sharedLayout 组成并加 verifier，同时支持 kernel 元组参数含 TensorDescriptor（NVIDIA/AMD descriptor 逻辑统一到公共 driver.py）并给分解出的参数起有意义的名字。",
  "steps": [
-  "支持 kernel 元组参数中包含 TensorDescriptor，并把 NVIDIA/AMD 的 descriptor 处理逻辑统一到公共 driver.py（#9422）",
-  "在 RewriteTensorDescriptorToPointer 中为分解出的 shape/stride 等参数生成有意义的名字（#9587）",
-  "破坏性重构 tt.tensordesc 类型：去掉内部 tensor 包装，改为 shape/elementType/sharedLayout 直接组成，并遍历替换 getBlockType() 调用、同步更新 ir.cc 绑定（#9851）",
+  "支持 kernel 元组参数中包含 descriptor，把 descriptor 参数展开逻辑统一到公共 driver.py（decompose_descriptor、expand_signature、wrap_handle_tensordesc_impl），并删除 NVIDIA/AMD 各自的重复实现（#9422）",
+  "为 descriptor 分解出的指针/shape/stride 参数生成有意义的名字，新增 FuncArgRenamer 并在 RewriteTensorDescriptorToPointer 中注册（#9587）",
+  "重构 tt.tensordesc 类型，去掉内部 tensor 包装，改为直接由 shape/elementType/sharedLayout 组成，并同步各后端与绑定（#9851）",
   "清理残留的嵌套 tensor 标注并为 TensorDescType 添加 verifier（#9984）"
  ],
  "one_thing": "是",
- "category": "api",
+ "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9851 删除了 TensorDescType::getBlockType()，而昇腾 lib/TritonToLinalg/DescriptorConverter.cpp 直接调用 getBlockType/getSignlessBlockType 并使用 TensorDescType；同时 TritonTypes.td、python/src/ir.cc 被 Ascend patch 直接修改，#9422 把 wrap_handle_tensordesc、make_tensordesc_arg 从各后端 driver.py 移到公共 driver.py，昇腾 backend/driver.py、launcher.py 有自己的同名实现，需要同步。",
+ "verdict_reason": "#9851/#9984 改了 TensorDescType 的定义与接口（去掉 getBlockType、改为 getShape/getElementType/getSharedLayout、类型语法变化、新增 verifier），而昇腾代码在 lib/TritonToLinalg/DescriptorConverter.cpp、TritonToLinalgPass.cpp、backend/launcher.py、backend/driver.py 中直接使用 getBlockType/getDesc/TensorDescType/wrap_handle_tensordesc；#9422 把 make_tensordesc_arg/wrap_handle_tensordesc 从各后端 driver.py 挪到公共 driver.py，昇腾的 launcher.py/driver.py 要跟着改调用路径；且本次改动的 TritonTypes.td、Ops.cpp、ir.cc 都被 Ascend patch 直接修改，需要 rebase。",
  "impact": {
   "level": "high",
-  "rationale": "tt.tensordesc 的类型定义和访问接口（getBlockType 被删、改为 getShape/getElementType/getSharedLayout）是昇腾 DescriptorConverter / TritonToLinalg 直接使用的；ir.cc、TritonTypes.td 是 patch 文件；driver.py 公共化后昇腾需决定复用或保留自己的实现。",
-  "reason": "op",
+  "rationale": "TensorDescType 的 C++ 接口（getBlockType 被删、新增 getShape/getElementType/getSharedLayout、新增 verifier）和 Python 侧 descriptor 参数处理函数（decompose_descriptor/expand_signature/wrap_handle_tensordesc_impl 迁入公共 driver.py）都被昇腾直接调用，不改会编译失败或 launcher 行为与上游不一致。",
+  "reasons": [
+   "ttir",
+   "driver"
+  ],
   "affected_components": [
    "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
    "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
-   "third_party/ascend/backend/driver.py",
    "third_party/ascend/backend/launcher.py",
+   "third_party/ascend/backend/driver.py",
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
   "upstream_interfaces": [
-   "TensorDescType::getBlockType()（已删除）",
-   "TensorDescType 类型语法 !tt.tensordesc<128x64xf16,#shared>",
-   "python/src/ir.cc 的 tensordesc 绑定",
-   "triton/backends/driver.py 的 make_tensordesc_arg / wrap_handle_tensordesc / expand_signature"
+   "TensorDescType::getBlockType / getShape / getElementType / getSharedLayout（tt::TensorDescType）",
+   "make_tensordesc_arg / wrap_handle_tensordesc / expand_signature / decompose_descriptor（triton.backends.driver）",
+   "specialize.cc 中 visit_make_tensordesc_args 的元组 descriptor 展开"
   ],
-  "patch_conflict_risk": "medium",
-  "context_note": "昇腾当前基线为上游 3.6.0，合入 3.7/3.8 时需 rebase triton-ascend-3.6.0.patch 中针对 TritonTypes.td、Ops.cpp、ir.cc 的改动。",
+  "patch_conflict_risk": "high",
+  "context_note": "triton-ascend 当前基于上游 3.6.0，TritonTypes.td、Ops.cpp、ir.cc 均被 triton-ascend-3.6.0.patch 修改，本次上游对这些文件的类型语法改动会与 patch 冲突，需要 rebase。",
   "patch_hits": [
    {
     "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
@@ -60,33 +62,53 @@
   "effort": "M",
   "steps": [
    {
-    "title": "迁移 TensorDescType 访问接口",
+    "title": "rebase Ascend patch 到新的 tensordesc 类型定义",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "include/triton/Dialect/Triton/IR/TritonTypes.td",
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "python/src/ir.cc"
+    ],
+    "detail": "上游把 TensorDescType 改为 !tt.tensordesc<128x64xf16,#shared> 并新增 parse/print/verifier，patch 里对这三个文件的改动要在新基线上重新应用并确认与 genVerifyDecl 不冲突。"
+   },
+   {
+    "title": "更新昇腾 C++ 中 TensorDescType 的使用",
+    "kind": "code",
+    "module": "ttir",
     "files": [
      "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
      "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp"
     ],
-    "detail": "把 getBlockType()/getSignlessBlockType() 调用改为 getShape()/getElementType()/getSharedLayout()，若需 block 类型则用 getSignlessBlockType 等价逻辑自行重建，并适配新的类型语法和 verifier（不再允许嵌套 RankedTensorType）。"
+    "detail": "把 getBlockType()/getSignlessBlockType()/getDesc() 等对旧接口的调用改为 getShape()/getElementType()/getSharedLayout()，并确认 signature conversion 分解出的参数命名（FuncArgRenamer 产生的 shape.i/stride.i 后缀）与昇腾 lowering 的期望一致。"
    },
    {
-    "title": "rebase Ascend patch",
-    "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
-    ],
-    "detail": "重做针对 include/triton/Dialect/Triton/IR/TritonTypes.td、lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc 的 patch，使其在 #9851/#9984 之后的代码上应用。"
-   },
-   {
-    "title": "对齐 descriptor 参数绑定逻辑",
+    "title": "跟随 descriptor 参数处理逻辑迁移到公共 driver.py",
+    "kind": "code",
+    "module": "driver",
     "files": [
      "third_party/ascend/backend/driver.py",
      "third_party/ascend/backend/launcher.py"
     ],
-    "detail": "#9422 把 make_tensordesc_arg、wrap_handle_tensordesc、expand_signature 收进公共 driver.py；检查昇腾自己的实现，改为复用公共版本或确认语义一致（含元组参数含 descriptor 的 specialize 行为）。"
+    "detail": "#9422 删除了各后端自带的 make_tensordesc_arg/expand_signature/wrap_handle_tensordesc，统一为公共 driver.py 的 decompose_descriptor/wrap_handle_tensordesc_impl；昇腾 launcher.py 中的 make_tensordesc_arg 和 driver.py 中的 wrap_handle_tensordesc 要改为复用公共实现，并验证元组参数含 TensorDescriptor 在 NPU launcher 上能正确展开。"
+   },
+   {
+    "title": "验证 tensordesc 相关功能与测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "跑 TMA/tensor descriptor 相关单元测试和教程，确认类型语法变化、verifier 和分解参数命名没有破坏昇腾编译与运行；补一条元组参数含 descriptor 的用例。"
    }
   ],
   "tests": [
-   "unittest 中涉及 TensorDescriptor / DescriptorConverter 的 lit 与 pytest 用例",
-   "tutorials 中使用 TensorDescriptor 的示例（09-persistent-matmul 等）",
-   "test/Triton/rewrite-tensor-descriptor-to-pointer.mlir 的昇腾对应验证"
+   "unittest 中 descriptor/TensorDesc 相关用例",
+   "tutorials 08/09/10 等 descriptor 相关示例",
+   "lit 测试里含 !tt.tensordesc 语法的用例需同步更新",
+   "新增 kernel 元组参数含 TensorDescriptor 的 pytest 用例"
   ],
   "risks": []
  },
@@ -160,9 +182,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "679ccc2f5fa4",
-  "analyzed_at": "2026-12-08T13:17:43Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

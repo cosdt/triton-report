@@ -390,7 +390,7 @@
   {
    "id": "f-triton-v3.6.0..v3.7.0-0001",
    "name": "AMD Gluon warp-pipeline 支持",
-   "what": "为 AMD Gluon 后端引入 warp-pipeline：Gluon 前端标记 stage 边界，经两个新增 AMD pass lowering 到带条件屏障的交错执行代码，并在中途回滚后重新落地、随后修复 wait count、依赖分析与 barrier 放置。",
+   "what": "为 AMD 后端引入 Gluon warp-pipeline：前端标记阶段边界，两个新 pass lowering 到带条件屏障的代码，让不同 warp 交错执行以重叠访存与计算。",
    "category": "new",
    "verdict": "需要适配",
    "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
@@ -411,13 +411,15 @@
    "one_thing": "是",
    "commit_count": 5,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0002",
    "name": "AMD gfx1250 warp specialization 支持",
-   "what": "为 AMD gfx1250 引入 warp specialization lowering：把 NVIDIA 的 WS lowering 公共工具抽到通用层，新增 AMD pass 将 ttg.warp_specialize lower 到 LLVM 并接入流水线，配套 persistent WS GEMM 变体。",
+   "what": "为 AMD gfx1250 引入 warp specialization lowering，复用从 NVIDIA 后端抽出的公共 WS lowering 工具，并配套 persistent WS f16 GEMM。",
    "category": "new",
    "verdict": "需要适配",
    "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
@@ -440,16 +442,18 @@
    "one_thing": "是",
    "commit_count": 4,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0003",
    "name": "AMD TDM（tensor descriptor memory）能力",
-   "what": "在 AMD 后端系统化构建并默认启用 TDM（tensor descriptor memory）能力：multi-CTA/multicast、L2 prefetch、异步 scatter/gather、PaddedShared、1D-5D host descriptor 及配套 OOB/waitcnt 修复，并在 Gluon 暴露 API。",
+   "what": "在 AMD 后端（gfx1250）系统化构建并默认启用 TDM（tensor descriptor memory）能力：multi-CTA/multicast load-store、L2 prefetch、异步 gather/scatter、PaddedShared 支持及配套修复，并在 Gluon 中暴露 API",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+   "verdict_reason": "功能本身全部落在昇腾不用的 AMD 后端（third_party/amd、TritonAMDGPUToLLVM）和 Gluon 里，昇腾代码不需要跟；但 #9283 新增 TritonAMDGPUConvertToTensorOps pass 等改动触及 bin/RegisterTritonDialects.h，该文件被 triton-ascend-3.6.0.patch 直接修改（注册 Ascend dialect），rebase 时 patch 上下文冲突需要重新应用。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -470,7 +474,9 @@
    "one_thing": "是",
    "commit_count": 16,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
@@ -498,7 +504,7 @@
    "one_thing": "是",
    "commit_count": 12,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -523,7 +529,7 @@
    "one_thing": "是",
    "commit_count": 3,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -548,16 +554,16 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0007",
    "name": "Proton 分析器持续改进",
-   "what": "本版本持续改进 Proton profiler：metric（标量/张量/向量）、CUDA graph profiling、周期性 phase 转储、get_data/clear_data API、多设备与死锁/开销修复，并复用 TritonGPU GlobalScratchAllocOp。",
+   "what": "对 Proton profiling 工具的持续改进：元数据 profiling 与周期性 phase 转储、get_data/clear_data API、向量 metric、CUDA graph profiling 优化、多设备 metric 与死锁修复、复用 TritonGPU 的 GlobalScratchAllocOp 等。",
    "category": "tooling",
    "verdict": "需要适配",
-   "verdict_reason": "本特性大量修改的 Proton 文件（Proton.cpp、Session.h/.cpp、Metric.h、TraceData.cpp、InstrumentationProfiler.h/.cpp、TraceWriter.cpp、profile.py、proton.py 等）均被 proton_patch.patch 直接修改，需 rebase；#8976 改 TritonGPU op，昇腾基本不受影响；knobs 新增 Proton/NVIDIA 专属开关不需同步。",
+   "verdict_reason": "22 个 PR 大量改动了被 proton_patch.patch 直接修改的 Proton 文件（Proton.cpp、Metric.h、Session.h/.cpp、InstrumentationProfiler.h/.cpp、Runtime.h、TraceData.cpp、TraceWriter.cpp、profile.py、proton.py 等），#8833 还动了被 triton-ascend-3.6.0.patch 修改的 jit.py；且 Data/Metric 接口被重构（addMetric → addMetrics/addEntryMetrics、phase 机制、MetricValueType 扩展），昇腾 lib/ProtonToHIVM 接入这些接口。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -579,7 +585,9 @@
    "one_thing": "是",
    "commit_count": 22,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "tools"
+   ],
    "effort": "M"
   },
   {
@@ -611,14 +619,14 @@
    "one_thing": "是",
    "commit_count": 44,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0009",
    "name": "ConSan 缓冲区别名检查",
-   "what": "为 ConSan sanitizer 增加缓冲区别名检查能力，并修复死锁误报、优化编译时间。",
-   "category": "new",
+   "what": "为上游 ConSan 并发 sanitizer 增加缓冲区别名检查（BufferRegionAnalysis + AliasingMatrix），并改进 tmem 分配识别、死锁误报和编译时间，启用时关闭溢出检查。",
+   "category": "tooling",
    "verdict": "需要适配",
    "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：bin/RegisterTritonDialects.h（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
    "reverted": false,
@@ -638,7 +646,9 @@
    "one_thing": "是",
    "commit_count": 6,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
@@ -670,7 +680,7 @@
    "one_thing": "是",
    "commit_count": 15,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -698,7 +708,7 @@
    "one_thing": "是——所有成员都围绕同一文件 WGMMAPipeline.cpp（及配套的算子库 matmul 调整和 lit 测试）对 Hopper WGMMA 流水线的持续改进",
    "commit_count": 8,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -727,16 +737,16 @@
    "one_thing": "是",
    "commit_count": 11,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0013",
    "name": "工具链依赖升级",
-   "what": "区间内多次把上游 LLVM 依赖 bump 到新的 llvm-project 提交（49d5bb0 → a992f294 → 2eb709b9 → ac5dc54d）并随之适配 MLIR/intrinsics API 变更，同时把 ptxas 升到 13.1 并暂时禁用 2CTA。",
+   "what": "将上游 Triton 的 LLVM 依赖连续升级到多个新 llvm-project 提交，并同步适配 MLIR/dialect conversion/intrinsics API 变更，同时把 ptxas 升到 13.1（NVIDIA 侧禁用 2CTA）。",
    "category": "build",
    "verdict": "需要适配",
-   "verdict_reason": "这不是纯 CI 版本号：#8766/#9264/#9333 改了上游源码对 MLIR API 的用法（RegionBranchPoint→RegionSuccessor、getSuccessorInputs、dataflow 的 nonSuccessorInputs 签名、AxisInfo 的接口），而昇腾的 lib/DynamicCVPipeline/Common/Utils.cpp 直接使用 RegionBranchOpInterface，lib/BlockAuto/Analysis.cpp 使用上游 AxisInfo；昇腾跟随 3.7.0 基线后，要么同步 bump 自己的 LLVM 并 rebase llvm_patch_*.patch（现钉在 3.6.0 的 llvm-hash），要么让上游 3.7 源码（用新 MLIR API）与昇腾旧 LLVM 版本不匹配而编译失败；DynamicCVPipeline 里 RegionSuccessor/getSuccessor 相关调用也要按新接口调整。ptxas/2CTA/AMD MFMA 部分与昇腾无关。",
+   "verdict_reason": "LLVM 版本升级意味着昇腾的 llvm_patch_*.patch 要在新基线上 rebase；同时 AxisInfo 的 dataflow 接口签名变化（nonSuccessorInputs）和 RegionBranchOpInterface 的接口变化直接影响昇腾直接使用的代码：BlockAuto/Analysis.cpp 用 ModuleAxisInfoAnalysis（含 isUninitialized、IntegerValueRangeLattice），DynamicCVPipeline/Common/Utils.cpp 用 RegionBranchOpInterface。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -751,19 +761,21 @@
    "first_seen": "2025-11-22",
    "last_seen": "2026-02-04",
    "confidence": 1.0,
-   "one_thing": "是——所有成员都围绕同一个 LLVM/工具链版本升级及其随附的 API 适配，ptxas 升级同属工具链版本变更",
+   "one_thing": "是",
    "commit_count": 5,
    "adapt_level": "medium",
-   "adapt_reason": "deps",
+   "adapt_reasons": [
+    "ttir"
+   ],
    "effort": "M"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0014",
    "name": "TMA im2col 模式",
-   "what": "为 NVIDIA TMA 引入 im2col 模式：新增 im2col tensor descriptor 类型并让 AsyncTMACopyGlobalToLocalOp 支持它，模式改为从 descriptor 类型推断，driver 支持创建 im2col descriptor。",
+   "what": "为 NVIDIA TMA 引入 im2col 模式：新增 im2col tensor descriptor 类型和 AsyncTMACopyGlobalToLocalOp 支持，最终统一从 descriptor 类型推断 TMA 模式，并在 NVIDIA driver 里支持创建 im2col descriptor。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "改动主体在 TritonNvidiaGPU 和 NVIDIA driver，昇腾不运行；但 #9225/#9303 修改了 include/triton/Dialect/Triton/IR/TritonTypes.td（新增 TT_TensorDescInterface、TT_AnyTensorDescType）等被 triton-ascend-3.6.0.patch 直接修改的上游文件，需要 rebase patch；TensorDescType 本身语义未变，DescriptorConverter 无需改逻辑。",
+   "verdict_reason": "主体改动在昇腾不用的 TritonNvidiaGPU dialect 和 third_party/nvidia 驱动里，但 #9225/#9303 在 include/triton/Dialect/Triton/IR/TritonTypes.td 和 lib/Dialect/Triton/IR/Ops.cpp 里新增了 TT_TensorDescInterface 并让 TT_TensorDescType 实现它，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，升级时 patch 必须重新应用；改动本身是纯增量，昇腾的 DescriptorConverter 对 TensorDescType/getDesc 的用法不受影响。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -780,16 +792,18 @@
    "one_thing": "是",
    "commit_count": 4,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0015",
    "name": "fp4_padded descriptor 校验与 lowering",
-   "what": "完善 fp4_padded tensor descriptor：修复 desc.shape 取值并加强校验，把 fp4 索引换算从中端 pass 移到各后端 lowering。",
+   "what": "完善 fp4_padded tensor descriptor：修正 desc.shape 取值并加强校验（128B swizzle、仅 Blackwell），把 fp4 索引换算从中端移到各后端 lowering。",
    "category": "fix",
    "verdict": "需要适配",
-   "verdict_reason": "改动主体在 NVIDIA TMA/Blackwell lowering 和 Gluon，昇腾不运行；但 #9012 改了被 triton-ascend-3.6.0.patch 直接修改的 python/src/ir.cc（assert 改为带位置信息的 type_error），按规则算需要适配，只需 rebase patch。",
+   "verdict_reason": "#9012 修改了 python/src/ir.cc，而该文件被 triton-ascend-3.6.0.patch 直接修改，合入时 patch 需要 rebase；改动本身是 NVIDIA TMA/fp4 专属逻辑（TMAUtilities、Gluon _layouts、NVIDIA driver、TritonGPU/TritonNvidiaGPU lowering），昇腾代码没有 translateTMAIndices/isFp4Padded 等调用点，功能上无活。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -808,16 +822,18 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0016",
    "name": "Gluon/dialect verifier 收紧与布局改进",
-   "what": "收紧 Gluon 与 Triton/TritonGPU/TritonNvidiaGPU dialect 的 verifier（TMA op、NVMMASharedEncoding、LinearEncoding、reduce/scan axis、MemDescType）并把 Python 侧校验迁移到 C++，同时附带 TMA/TMEM lowering 修复和 PaddedShared/TMEM 线性布局表示改进。",
+   "what": "收紧 Gluon 与 Triton/TritonGPU/TritonNvidiaGPU dialect 的 verifier（TMA、NVMMAShared、LinearEncoding、reduce/scan、MemDesc），改进错误信息，并顺带修复相关 lowering 的 miscompile 与布局表示。",
    "category": "fix",
    "verdict": "需要适配",
-   "verdict_reason": "改动触及 lib/Dialect/Triton/IR/Ops.cpp（#9033、#9061 新增 gather 错误信息与 reduce/scan verifier），该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；且 reduce/scan verifier 作用于昇腾 make_ttir 产出的 ttir op，行为需要验证。其余 TritonGPU/TritonNvidiaGPU/Gluon 改动昇腾用不到。",
+   "verdict_reason": "#9061、#9033、#9112 改了 lib/Dialect/Triton/IR/Ops.cpp（reduce/scan 新 verifier、gather 行列约束），#8682 等改了 python/src/ir.cc，这两个文件都被 triton-ascend-3.6.0.patch 直接修改，patch 需要 rebase；reduce/scan 与 descriptor gather/scatter 的新 verifier 会在昇腾编译路径上生效，需验证昇腾生成的 IR 不会被新校验拒绝。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -837,11 +853,13 @@
    "first_seen": "2025-11-22",
    "last_seen": "2026-02-02",
    "confidence": 0.95,
-   "one_thing": "是，成员都围绕 dialect/Gluon verifier 收紧及配套的布局表示与 lowering 修复",
+   "one_thing": "是",
    "commit_count": 10,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
-   "effort": "S"
+   "adapt_reasons": [
+    "patch"
+   ],
+   "effort": "M"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0017",
@@ -866,7 +884,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -891,16 +909,16 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0019",
    "name": "tl.cat 确定化实现",
-   "what": "把 tl.cat 改为可用 permute+reshape+join 的确定化路径（先删 CatOp 又回退），并新增 can_reorder=False/dim 使语义与 torch.cat 等价。",
-   "category": "api",
+   "what": "把 tl.cat 改成可选的确定化路径：先尝试删除 CatOp 改用 permute+reshape+join，中途回退，最终以 tl.cat(can_reorder=False, dim=...) 的形式落地等价于 torch.cat 的确定拼接。",
+   "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "#9312 修改了被 Ascend patch 直接修改的 python/triton/language/semantic.py（tl.cat 新增 dim 参数和 can_reorder=False 路径）；#9163 只改 TritonGPUToLLVM 的 cat lowering，昇腾不走，CatOp 最终也被恢复，昇腾自己的 CatOp 处理不受影响。",
+   "verdict_reason": "#9312 改了 python/triton/language/semantic.py 和 core.py 中 tl.cat 的定义（新增 dim 参数、can_reorder=False 路径改为 permute+join+reshape），而这两个文件被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，需 rebase patch；同时昇腾的 language/cann 扩展有自己的 semantic.py，需确认对 tl.cat 新参数的透传。#9163 只动 TritonGPUToLLVM，昇腾用不到。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -918,7 +936,9 @@
    "one_thing": "是",
    "commit_count": 4,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "language"
+   ],
    "effort": "S"
   },
   {
@@ -945,7 +965,7 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -972,7 +992,7 @@
    "one_thing": "是",
    "commit_count": 4,
    "adapt_level": "low",
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": "S"
   },
   {
@@ -996,7 +1016,7 @@
    "one_thing": "是",
    "commit_count": 4,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1025,16 +1045,16 @@
    "one_thing": "是",
    "commit_count": 5,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0024",
    "name": "新增 ttg.barrier op",
-   "what": "新增 ttg.barrier op，按地址空间声明 barrier 完成后的内存可见性，替代 ttg.local_barrier 与 gpu::BarrierOp 的既有用法。",
+   "what": "新增 ttg.barrier op，在 CTA 内同步并按地址空间声明 barrier 完成后的内存可见性，替代 ttg.local_barrier 与 gpu::BarrierOp 的既有用法。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "#9025 改了 python/src/ir.cc 中的 barrier 创建接口，而 ir.cc 被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；ttg.barrier 本身落在昇腾不走的 TritonGPU dialect 和 TritonGPUToLLVM lowering 里，昇腾 C++ 没有这些 op 的调用点。",
+   "verdict_reason": "ttg.barrier 定义在 TritonGPU dialect，昇腾没有 ttgir 阶段、不运行 Membar/TritonGPUToLLVM，op 本身对昇腾无直接影响；但 #9025 修改了 python/src/ir.cc 的 barrier 创建接口，而该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时 patch 上下文可能对不上。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1051,7 +1071,9 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
@@ -1080,16 +1102,16 @@
    "one_thing": "是",
    "commit_count": 4,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0026",
    "name": "树外插件机制",
-   "what": "让 Triton 支持通过 TRITON_PASS_PLUGIN_PATH 从外部动态库加载树外的 TTIR/TTGIR pass 插件和自定义 dialect 插件，triton-opt 与 Python 运行时都能注册这些树外扩展。",
+   "what": "支持通过 TRITON_PASS_PLUGIN_PATH 从外部动态库加载树外 Triton dialect 插件和 TTIR/TTGIR MLIR pass 插件，使 triton-opt 和 Python runtime 都能注册树外扩展。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "改动落在被 triton-ascend-3.6.0.patch 直接修改的 bin/RegisterTritonDialects.h、python/src/ir.cc、python/triton/compiler/compiler.py、python/triton/runtime/jit.py 上（插件加载逻辑与昇腾注册 Ascend dialect 的 patch 位置重叠），需要 rebase patch；插件机制本身是环境变量触发的可选能力，不强制昇腾实现。",
+   "verdict_reason": "#8523 改了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（昇腾在此注册 Ascend dialect）和 python/src/ir.cc，#8401 改了被 patch 修改的 compiler.py 和 jit.py；昇腾 patch 需要在新上下文上重新应用，add_stages_inspection_hook 被 backend/reuse/context.py 调用，行为也需验证。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1107,16 +1129,18 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0027",
    "name": "Operation.get_int_attr Python 接口",
-   "what": "为 Python 绑定的 Operation 类新增 get_int_attr 方法，支持树外遍历读取 MLIR 操作的整数属性。",
+   "what": "为 Python 绑定的 Operation 类新增 get_int_attr 方法，支持树外遍历时读取 MLIR 操作的整数属性。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "改动只落在 python/src/ir.cc，而该文件被 triton-ascend-3.6.0.patch 直接修改；昇腾的绑定（triton_ascend.cc、ascend_ir.cc）建在上游 C++ API 上，需 rebase patch。逻辑上新增的 Python 绑定不影响昇腾现有代码。",
+   "verdict_reason": "改动落在 python/src/ir.cc，该文件被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，需在新版本上重新应用 patch；新增方法本身昇腾可直接使用，无需改自己的代码。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1132,16 +1156,18 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0028",
    "name": "AMD ReorderInstructions 职责拆分重构",
-   "what": "重构 AMD 后端指令调度：拆掉 ReorderInstructions，改为 MoveUpPrologueLoads（只保留 prologue load 预取）+ 独立的 SinkLayoutConversions（下沉 ConvertLayoutOp）+ 新增 PrepareIfCombining（合并相邻 if），删除已无效的 sinkDotConversion/sinkSecondLoad/moveUpTranspose（moveUpTranspose 中途回滚后又在 PrepareIfCombining 中删除）。",
+   "what": "重构 AMD 后端的指令调度 pass：把 ReorderInstructions 拆成职责单一的 MoveUpPrologueLoads、SinkLayoutConversions、PrepareIfCombining，并删掉无效优化。",
    "category": "refactor",
    "verdict": "需要适配",
-   "verdict_reason": "特性主体在 third_party/amd 下，昇腾不运行；但 #9168 在 bin/RegisterTritonDialects.h 中为 TritonAMDGPUSinkLayoutConversions 添加注册入口，而该文件被 triton-ascend-3.6.0.patch 直接修改（用于注册 Ascend dialect），同步上游时需 rebase 该 patch。",
+   "verdict_reason": "改动本体都在 third_party/amd，昇腾不运行；但 #9168 在 bin/RegisterTritonDialects.h 中新增了 AMD pass 的注册入口，而这个文件被 triton-ascend-3.6.0.patch 直接修改，昇腾需要把 patch 在新版本上重新应用。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1157,7 +1183,9 @@
    "one_thing": "是",
    "commit_count": 7,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
@@ -1182,7 +1210,7 @@
    "one_thing": "是",
    "commit_count": 5,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1207,7 +1235,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1232,7 +1260,7 @@
    "one_thing": "是",
    "commit_count": 3,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1258,7 +1286,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1282,7 +1310,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1307,7 +1335,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1331,7 +1359,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1355,7 +1383,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1382,7 +1410,7 @@
    "one_thing": "是",
    "commit_count": 3,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1407,7 +1435,7 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1431,16 +1459,16 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0040",
    "name": "JIT preload 与异步编译改进",
-   "what": "完善 JIT 预加载与异步编译：preload 支持目标校验和 JITFunction 类型 constexpr 参数、修复 constexpr 参数属性设置、异步编译时提前放置 FutureKernel 占位符，中途加入又回退了 preload 的可选 device 参数。",
+   "what": "完善 JIT 预加载（preload）机制：支持 JITFunction 类型的 constexpr 参数、增加 target 校验避免加载不匹配缓存、修复 constexpr 参数属性设置，并在异步编译时提前向 kernel_cache 放入 FutureKernel 占位符。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "#9234 把 jit_cache_hook 与 jit_post_compile_hook 的调用签名加入了 target 参数，而昇腾 backend/reuse/context.py 直接实现了这两个 hook；此外 jit.py 被 triton-ascend-3.6.0.patch 直接修改，本批多个 PR 改动 jit.py 需要 rebase patch。",
+   "verdict_reason": "#9234 给 jit_cache_hook 与 jit_post_compile_hook 的调用签名加了 target 参数，而昇腾 third_party/ascend/backend/reuse/context.py 里定义/使用了这两个 hook，调用点签名变了要跟着改；且本特性修改的 python/triton/runtime/jit.py 被 triton-ascend-3.6.0.patch 直接修改，patch 需要在新版本上 rebase。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1456,16 +1484,18 @@
    "one_thing": "是",
    "commit_count": 6,
    "adapt_level": "medium",
-   "adapt_reason": "interface",
+   "adapt_reasons": [
+    "jit"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0041",
    "name": "前端编译时间优化",
-   "what": "通过移除前端作用域深拷贝、预计算 builtin 签名、缓存 tuple_type 名称、简化 AST 位置设置等手段，降低 Triton 前端（含 Gluon）的编译耗时。",
+   "what": "通过删除冗余的 scope 深拷贝、缓存 builtin 签名、惰性计算 tuple_type.name、简化 AST 位置设置和用 apply_with_path 替代 find_paths_if 的重复遍历，降低前端编译耗时。",
    "category": "perf",
    "verdict": "需要适配",
-   "verdict_reason": "改动直接修改了被 triton-ascend-3.6.0.patch 修改的四个上游文件（code_generator.py、core.py、jit.py、_utils.py），patch 必须 rebase；同时 #8846 改了 jit.py 的 flatten 辅助函数、#8843 把 builtin 参数绑定从 inspect.getcallargs 换成预计算的 Signature.bind，昇腾的 language/cann、language/tla 里自定义的 code_generator 和 builtin 装饰器（_decorator.py 使用 last_loc、set_loc、ASTFunction、_flatten_ir_types 等）依赖同样的机制，需要同步验证/修改。",
+   "verdict_reason": "改动的 4 个上游文件（python/triton/_utils.py、compiler/code_generator.py、language/core.py、runtime/jit.py）全部被 triton-ascend-3.6.0.patch 直接修改，必须 rebase patch；且昇腾的 TLACodeGenerator 继承上游 CodeGenerator 并覆写 set_loc 等位置设置逻辑，#8881/#8832 改了位置构造和 lscope 拷贝方式，tla/cann 的生成器可能需要跟着调整。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1482,16 +1512,19 @@
    "one_thing": "是",
    "commit_count": 7,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "codegen",
+    "jit"
+   ],
    "effort": "M"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0042",
    "name": "前端 fp8 常量支持",
-   "what": "在前端语义层支持创建 fp8 常量，semantic.py 中新增 fp8 分支（create_fp_trunc 后再 get_fp32 转回）来创建常量。",
+   "what": "在前端语义层支持创建 fp8 常量：semantic.py 的常量类型转换里新增 fp8 分支，经 create_fp_trunc 得到 fp8 值再用 get_fp32 转回。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "改动落在 python/triton/language/semantic.py，该文件被 triton-ascend-3.6.0.patch 直接修改，rebase 时会冲突；fp8 常量创建路径昇腾语言扩展（cann/tla 中用到 create_fp_trunc、is_fp8）也需要验证行为一致。",
+   "verdict_reason": "改动落在 python/triton/language/semantic.py，该文件被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，上游在此文件新增 fp8 常量分支后，昇腾的 patch 需要在新版本上重新应用；昇腾代码中出现的 is_fp8 / create_fp_trunc / get_fp32 是昇腾自己的 cann/tla 实现而非被改的上游接口，签名没变，不需改代码。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1506,16 +1539,18 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0043",
    "name": "tl.squeeze / tl.unsqueeze",
-   "what": "在 Triton 标准库新增 tl.squeeze 与 tl.unsqueeze 两个基于 reshape 的张量维度操作函数并补充单元测试。",
+   "what": "在 Triton 标准库新增 tl.squeeze / tl.unsqueeze 两个基于 reshape 的张量维度操作函数并补单元测试。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "改动本身是纯新增、昇腾语言扩展可直接使用，但 #8924 修改的 python/triton/language/standard.py 和 __init__.py 都被 triton-ascend-3.6.0.patch 直接修改，patch 需要随之 rebase。",
+   "verdict_reason": "standard.py 和 language/__init__.py 都被 triton-ascend-3.6.0.patch 直接修改，新增的两个函数都写在这两个文件里；合入 3.7.0 时 patch 上下文必然冲突，需 rebase；同时确认昇腾 op_dtype_config / backend 对这两个纯 Python、基于 reshape 的函数无需额外实现。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1531,16 +1566,18 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0044",
    "name": "TensorDescriptor round_f32_to_tf32 选项",
-   "what": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，在 TMA 加载前把 fp32 即时舍入为 tf32，并在 triton_kernels matmul 的 fp32 输入上使用。",
+   "what": "为 TensorDescriptor 增加可选的 round_f32_to_tf32 选项，加载时把 float32 即时舍入为 tf32，并在 triton_kernels 的 matmul 中对 fp32 输入使用。",
    "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "#9295 修改了被 Ascend patch 直接修改的 python/triton/language/core.py（TensorDescriptor 新增 round_f32_to_tf32 参数）和 python/triton/runtime/interpreter.py；此外昇腾 make_ttir 会跑上游 rewrite_tensor_descriptor_to_pointer pass，descriptor 打包新增 i1 字段后，昇腾后端 TritonToLinalg 的 DescriptorConverter 解包 descriptor 需要对应处理新字段（忽略或报错）。",
+   "verdict_reason": "改动落在 Ascend patch 直接修改的 python/triton/runtime/interpreter.py 和 python/triton/language/core.py 上，且 RewriteTensorDescriptorToPointer pass 是昇腾 make_ttir 实际运行的 ttir pass，新增的 roundF32ToTF32 字段可能要昇腾的 descriptor lowering 感知；TMA/TF32 的 GPU 路径和 triton_kernels 部分与昇腾无关。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1558,16 +1595,18 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "ttir"
+   ],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0046",
    "name": "jit 函数直接返回 constexpr",
    "what": "让 jit 函数可以直接返回 constexpr：处理完整个函数后，若所有返回路径返回同一 constexpr 则返回 constexpr，否则自动提升为 tensor。",
-   "category": "api",
+   "category": "new",
    "verdict": "需要适配",
-   "verdict_reason": "改动直接修改了被 Ascend patch 覆盖的 code_generator.py、semantic.py 和 language/__init__.py，patch 需要 rebase；昇腾自己的 cann/extension/code_generator.py 与 tla/code_generator.py 派生自上游 code_generator，涉及 ret_types、_get_insertion_point_and_loc 等返回值处理逻辑，返回类型判定推迟后（破坏性变更）需要验证昇腾的派生 code generator 行为是否一致。",
+   "verdict_reason": "#8785 修改了 python/triton/compiler/code_generator.py、python/triton/language/semantic.py、python/triton/language/__init__.py，这三个文件都被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，patch 需要重新应用；并且昇腾的 TLACodeGenerator（language/tla/code_generator.py）继承上游 CodeGenerator，返回值处理逻辑（has_terminator、flatten_values_to_ir、ret_types 等）可能受推迟判定的新逻辑影响，需要对照验证/调整。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1583,7 +1622,9 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "codegen"
+   ],
    "effort": "M"
   },
   {
@@ -1606,16 +1647,16 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": "low",
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": "S"
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0048",
    "name": "AOT 工具改进",
-   "what": "改进 AOT 工具链：修复签名过长导致生成文件名过长的问题，并为 link.py 添加 HIP 支持（统一 link.h 前置头、compile.py 传递 backend 信息）。",
+   "what": "改进 AOT 工具链：compile.py/link.py 缩短过长的 kernel 文件名后缀，并为 link.py 增加 HIP 支持（统一 link.h 前置头、compile.py 写入 backend 名）。",
    "category": "tooling",
    "verdict": "需要适配",
-   "verdict_reason": "python/triton/tools/compile.py 和 link.py 都被 triton-ascend-3.6.0.patch 直接修改，这次两个 PR 改了这两个文件（后缀生成/解析逻辑、backend_name 提取、link.h 抽象类型），昇腾 patch 必须 rebase；另外 #8738 改变了 AOT 文件名后缀的生成格式，昇腾自己的 tools/npu（aot.py、compile.c/h 引用 full_signature、algo_info、CUstream 等）要与新的后缀格式和统一 link.h 保持一致。",
+   "verdict_reason": "两个成员 PR 修改的 python/triton/tools/compile.py 和 link.py 都被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，升级时 patch 必须在新版本上重新应用；同时 suffix 格式和 tt-linker-backend 标记的变化可能影响昇腾自己的 tools/npu AOT 工具解析生成的文件名和元数据，需要对齐验证。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1634,7 +1675,9 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "tools"
+   ],
    "effort": "M"
   },
   {
@@ -1661,7 +1704,7 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1686,7 +1729,7 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1711,7 +1754,7 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1736,16 +1779,16 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
    "id": "f-triton-v3.6.0..v3.7.0-0055",
    "name": "运行时缓存损坏容错",
-   "what": "让运行时缓存读取损坏的缓存组（grp）文件时返回 None 而不是抛出异常。",
+   "what": "让运行时缓存读取能容忍损坏的缓存组文件，出错时返回 None 而不是抛异常。",
    "category": "fix",
    "verdict": "需要适配",
-   "verdict_reason": "改动落在 python/triton/runtime/cache.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；改动涉及的 grp_filepath/grp_data 在昇腾代码中没有调用点，逻辑上无需其他适配。",
+   "verdict_reason": "改动的 python/triton/runtime/cache.py 被 triton-ascend-3.6.0.patch 直接修改，昇腾合入时需在新版本上重新应用 patch；改动本身（grp 文件读取容错）昇腾没有调用点，后端代码不用改。",
    "reverted": false,
    "revert_note": "",
    "layers": [
@@ -1760,7 +1803,9 @@
    "one_thing": "是",
    "commit_count": 1,
    "adapt_level": "medium",
-   "adapt_reason": "patch",
+   "adapt_reasons": [
+    "patch"
+   ],
    "effort": "S"
   }
  ],
@@ -1787,7 +1832,7 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1813,7 +1858,7 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   },
   {
@@ -1839,7 +1884,7 @@
    "one_thing": "是",
    "commit_count": 2,
    "adapt_level": null,
-   "adapt_reason": null,
+   "adapt_reasons": [],
    "effort": null
   }
  ],
@@ -1875,33 +1920,63 @@
    }
   },
   "reason": {
-   "op": {
-    "label": "op 变更",
-    "definition": "上游新增、修改或删除了 op、类型、属性、trait（IR 定义），昇腾要实现或补处理"
+   "language": {
+    "label": "language Op",
+    "definition": "tl 的 op、dtype、语义或默认行为变了，昇腾要补实现、改自己 patch 里的语义处理，或同步默认值"
    },
-   "interface": {
-    "label": "接口变更",
-    "definition": "昇腾代码有真实调用点的上游接口（函数、类、Python 模块）变了"
+   "ttir": {
+    "label": "TTIR 定义与 pass",
+    "definition": "Triton IR 的 op、类型、属性定义，或 TTIR 上的 pass 与分析变了"
    },
-   "behavior": {
-    "label": "行为变化",
-    "definition": "昇腾共用的代码（前端语义、运行时、昇腾运行的公共 pass 和分析）行为变了，需要验证或同步"
+   "codegen": {
+    "label": "Code generator",
+    "definition": "AST 到 TTIR 的生成规则变了"
+   },
+   "pipeline": {
+    "label": "编译流水线",
+    "definition": "编译流程、阶段调度、CompiledKernel 或后端基类变了"
+   },
+   "autotune": {
+    "label": "Autotune",
+    "definition": "自动调优的流程、配置、测时或回调变了"
+   },
+   "jit": {
+    "label": "JIT 与缓存",
+    "definition": "JIT 的特化规则、启动路径、缓存键或钩子变了"
+   },
+   "driver": {
+    "label": "Driver / Launcher",
+    "definition": "设备管理、模块加载、启动器或内存分配变了"
+   },
+   "tools": {
+    "label": "工具",
+    "definition": "昇腾接入的 Proton、解释器、AOT、triton-opt、插件等工具变了"
+   },
+   "build": {
+    "label": "构建与依赖",
+    "definition": "LLVM 版本、CMake、绑定框架或打包变了"
    },
    "patch": {
-    "label": "patch 冲突",
-    "definition": "只是昇腾 patch 改过的上游文件变了，要 rebase patch，不改逻辑"
-   },
-   "deps": {
-    "label": "依赖升级",
-    "definition": "LLVM / MLIR / 工具链版本变化，昇腾的 C++ 要适配"
+    "label": "纯 patch 变更",
+    "definition": "昇腾代码不用改，只是 Ascend patch 要在新版本上重新应用"
    }
   },
+  "kinds": {
+   "patch": "只重新应用 patch",
+   "code": "改昇腾代码",
+   "verify": "只验证"
+  },
   "reason_order": [
-   "op",
-   "interface",
-   "behavior",
-   "patch",
-   "deps"
+   "language",
+   "ttir",
+   "codegen",
+   "pipeline",
+   "autotune",
+   "jit",
+   "driver",
+   "tools",
+   "build",
+   "patch"
   ],
   "category_order": [
    "new",
@@ -1969,11 +2044,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只改 AMD 后端 PreciseSqrtOp 的 lowering 与 AMD MLIR 测试；昇腾对 PreciseSqrtOp 的转换在 third_party/ascend/lib/TritonToLinalg 自己实现，不受影响。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "db14c2d417716e1fff094ec58606d217eacde50b",
@@ -1989,11 +2065,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "改 AMD 后端 LoadStoreOpToLLVM.cpp 的 async load 谓词构造，属 AMD 专属 lowering，昇腾不使用。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "feedad8ad70b78616bb2fbe3813471c4e4359df0",
@@ -2009,11 +2086,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "修复 AMD LowerLoops pass 的 LoadOp 擦除逻辑，diff 涉及的符号在昇腾源码中均无出现。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "4823a6e711d1ed1d85dc58dc1aaba13efe735497",
@@ -2029,11 +2107,12 @@
     "breaking": false,
     "category": "new",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "NVIDIA 后端 ElementwiseOpToLLVM.cpp 的 clamp 优化扩展，昇腾不运行 TritonGPUToLLVM lowering；昇腾出现的 getSplatValue/SubFOp 等只是同名 MLIR 通用符号。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "96bba6b92f37a2b583d8f0003aa017a64f9d854f",
@@ -2049,11 +2128,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "AMD BuiltinFuncToLLVM.cpp 内部替换 copysign intrinsic 调用方式，昇腾无相关调用点。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "99f44dd5a90c9ae30daa974704fcea0bcc4f5ba1",
@@ -2067,9 +2147,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "597b17ecc27887c3c60390439cd6824b2d13ac45",
@@ -2083,9 +2163,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "dcad27098ebea3e1ef30aca0a97ec774a60fbfdf",
@@ -2099,9 +2179,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "e4e68d1b9c7d307785b230c0521095c753ffe071",
@@ -2118,11 +2198,12 @@
     "breaking": true,
     "category": "refactor",
     "verdict": "不需要",
-    "reason": null,
     "verdict_reason": "删除的是上游已废弃的 PrintLoadStoreMemSpaces 插桩 pass 及构建项；昇腾不接入上游插桩（有自己的 --enable-sanitizer），无需改动，diff 中也无昇腾引用的标识符。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "11d20775a1387c4a91bd407fc59adf14142d5b0a",
@@ -2136,9 +2217,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "1819e0952c5464a091cef9ef05d630ca08edf491",
@@ -2152,9 +2233,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "7b2937859216290e61a9924a457a97d83b638162",
@@ -2170,11 +2251,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "移除 TensorMemoryEncoding（TritonGPU/NVIDIA tmem）的分配大小校验，属 TritonGPU IR 定义，昇腾无 ttgir 阶段、不使用该类型。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "8efa4b614d845fb256d32c8bdf065de20c4628d4",
@@ -2188,9 +2270,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "9c2cefdb65a4bb5a477eb7c03adf70ea84079be0",
@@ -2206,11 +2288,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "AMD 后端用 ROCDL op 替换手写 intrinsic 调用（NFC），昇腾不运行 AMD lowering，符号均未在昇腾源码出现。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "ca003a09e8b250bde45dcdf2ae4aca4fd21d168c",
@@ -2224,9 +2307,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "dad2ba096626a949c54a5dcc9028f386f6be9c92",
@@ -2240,9 +2323,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "004d7f5f58c2299a714e20c214893d4907dc8509",
@@ -2256,9 +2339,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "03a03212278d5a3f635a2e0f0180c760536de2a7",
@@ -2274,8 +2357,7 @@
     "breaking": false,
     "category": "perf",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "改的是 python/triton/runtime/jit.py 的 get_capture_scope，该文件被 triton-ascend-3.6.0.patch 直接修改，合入后需 rebase patch；功能上是纯性能优化，无需改昇腾逻辑。",
+    "verdict_reason": "改 runtime/jit.py 的 get_capture_scope 实现，命中 Ascend 的 jit.py patch，需重新应用；昇腾 reuse/dsl/source.py 等自行读 __closure__/co_freevars 的逻辑不受影响。",
     "patch_hits": [
      {
       "path": "python/triton/runtime/jit.py",
@@ -2284,8 +2366,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "0cb385d0930a23002404a6c171c838da239c713d",
@@ -2301,11 +2386,12 @@
     "breaking": false,
     "category": "build",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "仅同步上游 scripts/build-llvm-project.sh 的构建脚本，不改变 LLVM/MLIR 版本，昇腾有自己的构建流程（third_party/ascend/build）。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "18a9f33ebfd80e509e37de7e755addffbbd60665",
@@ -2319,9 +2405,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "1aa22b0242ab8fde15e1105438a159de729a7273",
@@ -2335,9 +2421,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "44969ef68a93338c861a931e96ec30ffc2523adb",
@@ -2353,11 +2439,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "修复 AMD in_thread_transpose 的 layout 推导与校验，属 TritonAMDGPU dialect，昇腾不使用。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "7614d59dfc4ef7383b03df7a39cb0c6e030974f2",
@@ -2373,8 +2460,7 @@
     "breaking": true,
     "category": "refactor",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "删除 AMD OptimizeLDSUsage pass 时改动了 bin/RegisterTritonDialects.h，该文件被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，需 rebase patch；pass 本身昇腾不使用，无需逻辑改动。",
+    "verdict_reason": "删除的是 AMD 专属的 OptimizeLDSUsage pass，但 RegisterTritonDialects.h 的注册列表变了，而该文件被 Ascend patch 修改以注册 Ascend dialect，需重新应用 patch；昇腾代码无需改。",
     "patch_hits": [
      {
       "path": "bin/RegisterTritonDialects.h",
@@ -2383,8 +2469,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "93fadb5faa430d5f6c53eae4177513c975df6e8f",
@@ -2398,9 +2487,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "e6296f47f08ce6ec4dd7ec31387c7d04bc05fa87",
@@ -2414,9 +2503,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "01a849df3667f5c8b1565d21dd2e031b3da695ff",
@@ -2432,12 +2521,12 @@
     "product": true,
     "breaking": true,
     "category": "refactor",
-    "verdict": "需要适配",
-    "reason": "interface",
-    "verdict_reason": "CallGraph 移入 triton 命名空间，Allocation.h/Membar.h/proton ScopeIdAllocation.h 引用改为 triton::CallGraph；昇腾 ProtonToHIVM.cpp 使用 ScopeIdAllocation/ModuleScopeIdAllocation 且 proton_patch.patch 接入 proton，需同步引用与 patch。",
+    "verdict": "不需要",
+    "verdict_reason": "CallGraph 移入 triton 命名空间只影响 Allocation/Membar（昇腾不用）和 proton 的 ScopeIdAllocation；昇腾代码中未出现 triton CallGraph 调用点，也没有 patch 命中，只需在 proton_patch 覆盖的文件上验证。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": []
    },
    {
     "sha": "5c846f015d9cfbe94480fea890545888ea33b827",
@@ -2451,9 +2540,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "5cd4c595f84e65f521be4c1795efe38f2447af03",
@@ -2467,9 +2556,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "a1377b191a9b9119798ebea81e4cb83b3e8d9aa3",
@@ -2485,11 +2574,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "仅删除 AMD 后端 CommonUtils.h 的废弃声明，昇腾不含 AMD 代码。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "e184cffdf7b04d5249ab8028b73647df9c76dcb8",
@@ -2505,11 +2595,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "AMD LoadStoreOpToLLVM.cpp 的 atomic cas lowering 修复，昇腾不运行该 lowering，diff 符号在昇腾源码未出现。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "28e7587c5f67d8a744a50a0890fe4cd8431f5516",
@@ -2523,9 +2614,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "e0d6007b77a229202fcb054f59a6e505212ec255",
@@ -2539,9 +2630,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "ed1301726490ee6e83c18a2220d98561d2fd0037",
@@ -2555,9 +2646,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "774ee38468cd2e91e97ea7623824765ae456f34f",
@@ -2571,9 +2662,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "cc7955a6578fa7a89f8ce1f8edce470a53c13670",
@@ -2589,8 +2680,7 @@
     "breaking": false,
     "category": "fix",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "修复 code_generator.py 的 must_use_result 检查，该文件被 triton-ascend-3.6.0.patch 直接修改，需 rebase patch，逻辑上昇腾无需改动。",
+    "verdict_reason": "改 code_generator.py 的 visit_Call 中 must_use_result 检查，该文件被 Ascend patch 修改且 TLACodeGenerator 继承它，需重新应用 patch 并确认继承路径下检查生效。",
     "patch_hits": [
      {
       "path": "python/triton/compiler/code_generator.py",
@@ -2599,8 +2689,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "dbfbc1e1e6cca56eeaa853050b7962e7445f0a82",
@@ -2617,8 +2710,7 @@
     "breaking": false,
     "category": "fix",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "在 _utils.py 新增 _tuple_create 并改 core.py/interpreter.py，三个文件均被 triton-ascend-3.6.0.patch 修改，需 rebase patch。",
+    "verdict_reason": "在 _utils.py 新增 _tuple_create 并改 core.py、interpreter.py，三个文件都被 Ascend patch 直接修改，需重新应用；昇腾 import triton._utils 的代码无需改。",
     "patch_hits": [
      {
       "path": "python/triton/_utils.py",
@@ -2639,8 +2731,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "78db6ee373df9366fe3201013636b5794d6a5a55",
@@ -2656,11 +2751,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只改 Gluon blackwell/hopper 模块的 _semantic 默认值，昇腾不接入 Gluon。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "ad97fbd02ca1ddbcf73db4b9dee991bd931532ed",
@@ -2676,11 +2772,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "Gluon hopper tma 模块的错误信息笔误修复，昇腾不接入 Gluon。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "3ac399448a8ccc4c80f4f43eb4671419721f5664",
@@ -2694,9 +2791,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "212600a2b5eb944c3c16a4deaf0507be6df9c318",
@@ -2710,9 +2807,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "8b3fb1e3c5c8f7acac636023421222ae68cd8415",
@@ -2726,9 +2823,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "df930ef6e0de8629a917c22feb5e7430001534f0",
@@ -2745,11 +2842,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "仅修 NVIDIA ptxas-blackwell 的 knobs 环境变量名映射，属 NVIDIA 专属开关，昇腾的 knobs.py 不复制上游 knobs.py，机制无变化。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "dff2b0200837d3a5fa8409373f15cb323436f15d",
@@ -2763,9 +2861,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "0b44c63198e9f07144dc9ec32073540e569544bc",
@@ -2779,9 +2877,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "fe3db94695455e913d086bcc85eeb6279552dd3a",
@@ -2795,9 +2893,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "a441a9a0dfb1a784f909c4376d472c4079b38f78",
@@ -2811,9 +2909,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "ffb6e957ecec2853183d1157f595eef38ae04d0b",
@@ -2831,11 +2929,12 @@
     "breaking": false,
     "category": "new",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "新增 AMD gfx1250 Gluon 专用 AsyncCopyLocalToGlobal op 及其 TritonGPU/AMD lowering，昇腾无 ttgir 阶段且不接入 Gluon；命中的昇腾符号（cache_modifier、ModuleAxisInfoAnalysis 等）签名未变。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "08c9c4b827640739cd1a9ebdb9358ce324bd6af8",
@@ -2849,9 +2948,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "87006006b2811d4942e4c1e870e4b5afae17db8b",
@@ -2865,9 +2964,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "17288a72e5d6ede0dca62fcee43bb9f4f1dcbb6f",
@@ -2884,8 +2983,7 @@
     "breaking": false,
     "category": "fix",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "semantic.py 放宽 scaled matmul 的 scale 形状校验、Ops.cpp 增加 rank>=2 校验，两个文件均被 triton-ascend-3.6.0.patch 修改，需 rebase patch 并验证昇腾 scaled matmul 路径。",
+    "verdict_reason": "semantic.py 的 scale 形状断言放宽到只查最后两维，Ops.cpp 增加 scaled dot 的维度 verifier，两个文件都在 Ascend patch 里，需重新应用；昇腾语言层语义自动继承上游检查。",
     "patch_hits": [
      {
       "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -2900,8 +2998,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "555d04f90770d38723afcb505923e0a14a8c3d21",
@@ -2917,11 +3018,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "AMD CanonicalizePointwers 的空指针崩溃修复，昇腾不运行该 pass，命中的昇腾符号均为通用 MLIR 类型。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "5ac544183d312f7ec20797bba628b495905c9f12",
@@ -2935,9 +3037,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "a85ba297726135181e0b4bb202e25b4d2c9a3ebc",
@@ -2951,9 +3053,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "bc38a9f3ced99d1e54c9994a14a5383f753bc383",
@@ -2967,9 +3069,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "c90b60611932e7092ce52373a767b63e77eb55fd",
@@ -2983,9 +3085,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "ecff6185dc83a4b9f569434d323de185ab3addab",
@@ -2999,9 +3101,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "23c157d8d303fae648d43bb5ef238dbf16d90acc",
@@ -3019,11 +3121,12 @@
     "breaking": false,
     "category": "new",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "cuBLAS 块缩放 matmul 基准与教程对比，属 NVIDIA 算子库与基准，昇腾不含 cuBLAS 代码。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "39db4a3254a1fb4ca4dcde1a06cb843b8c9166ff",
@@ -3037,9 +3140,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "63ce34b164304eaf4aa65dc9557dab54ab47c031",
@@ -3053,9 +3156,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "802909ed721fb12428260108834c91a2464ec0ad",
@@ -3071,11 +3174,12 @@
     "breaking": false,
     "category": "build",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只改 third_party/amd 的头文件引入方式，AMD 专属代码，昇腾不使用。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "8938680a41bc66a704815ed82c71d0bd15a8a73e",
@@ -3089,9 +3193,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "abd2cecef5e3ebb55db345899a1a40c0d5e375c2",
@@ -3107,11 +3211,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "仅清理 AMD 调度 pass 中对临时对象的 std::move，不涉及昇腾。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "eeb77318eca063477ab22caf65a26476e5f7e40d",
@@ -3125,9 +3230,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "f6c570560249baa97416f37dada093cd961343da",
@@ -3143,11 +3248,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "修复的是 AMDGCN TritonGPUToLLVM 的 atomic_cas lowering，昇腾不走该 lowering；昇腾的 atomic 在自己的 LoadStoreConverter 中实现。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "6dc430775ad68f3299a0fab219febce85c39ad2e",
@@ -3164,11 +3270,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "为 AMD 新增 FuncOpConversion 并抽取 filterFuncAttributes/amendFuncOp 到 Utility.h，昇腾不用上游 TritonGPUToLLVM lowering；昇腾代码中出现的 setArgAttr 等是 MLIR 通用接口，未变化。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "93624a65b24c1709151a830b17e2dcfd7e1fada3",
@@ -3184,8 +3291,7 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "修改了 python/triton/runtime/interpreter.py，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；本身是类型标注和 np.broadcast_to 的清理，不改逻辑，但昇腾的 ascend_interpreter.py 继承自它，rebase 后需验证。",
+    "verdict_reason": "对 interpreter.py 的类型标注与 np.broadcast_to 优化，Ascend patch 修改该文件且 AscendInterpreterBuilder/InterpreterBuilder 依赖它，需重新应用 patch，无接口变化。",
     "patch_hits": [
      {
       "path": "python/triton/runtime/interpreter.py",
@@ -3194,8 +3300,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "28c538aaf77263699b69813827b9394900a4fbb5",
@@ -3209,9 +3318,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "96e075c65e2d92800598a130d5d2d1ab2f9cdf74",
@@ -3225,9 +3334,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "f7c6634776f66515a6543fc5adb9dbfc96f29f8e",
@@ -3243,11 +3352,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只是重命名 TritonNvidiaGPU 下的源文件并更新 CMake，NVIDIA 专属代码。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "957868c0e4f835aefc2aefc018b8a552fbd8879a",
@@ -3261,9 +3371,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "9e44925286eae7d1d60efb304baf667010bb05ee",
@@ -3277,9 +3387,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "2114a1732116406e74809509430498da89baeb85",
@@ -3293,9 +3403,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "32d63ac67c7cc44715ab2428ffa182f606efa012",
@@ -3311,11 +3421,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "修复 AMD 后端 atomic cas 非整型 lowering，昇腾不走 TritonAMDGPUToLLVM。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "ce50eac6f25cf2795e9100589df235dc07f35159",
@@ -3332,11 +3443,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "把 handleArgPtrDatatype 从 NVIDIA/AMD FuncOpToLLVM 移到公共 Utility，昇腾不调用该函数，且昇腾自己的 TritonToLLVM 独立实现。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "04af4e3bed63453cb893729e0e67e576fbbe8826",
@@ -3354,11 +3466,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只改 NVIDIA/AMD TargetInfo 的 getClusterCTAId 及对应 lowering 守卫，昇腾无 CTA 概念也不调用这些接口。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "7dd6b98397f219e8c21c68705e658eb91540a6a0",
@@ -3375,11 +3488,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "仅修正 Gluon pass 的 Passes.td 描述文字，昇腾不接入 Gluon。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "2c3afac48287af8ea5c270722124da9ec1cba2a1",
@@ -3395,11 +3509,12 @@
     "breaking": false,
     "category": "build",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "删除误提交的 backends/nvidia/driver.py，NVIDIA 专属文件，昇腾有自己的 backend/driver.py。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "c17601f4084e3fbe89692e00ae2c5245718abd78",
@@ -3413,9 +3528,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "d196c5569e768b276618ef06f0d2bc8ce6484a3a",
@@ -3429,9 +3544,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "2a53cbc0a89ba273f45727539f01fc4f3e5a3a1f",
@@ -3447,11 +3562,12 @@
     "breaking": false,
     "category": "tooling",
     "verdict": "不需要",
-    "reason": null,
     "verdict_reason": "assert_close 只是在 assert_allclose 上透传 err_msg，签名不变；昇腾源码没有调用 assert_close，改动落在昇腾用得到的 triton.testing 中，至多验证即可。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "99339008051c7666204b877e3aafa171f2d4e40f",
@@ -3467,11 +3583,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "改动全在 AMD 后端的 LoadStoreOpToLLVM.cpp / ConvertToBufferOps.cpp，昇腾不走 lib/Conversion 的 TritonGPU lowering；getMask 只是通用 getter 名字，非接口变化。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "af44d1de8cc96e5332eec8ff0fbf84e43904f5b8",
@@ -3485,9 +3602,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "ca15d72139b970c29e743c887c664992cadff83f",
@@ -3501,9 +3618,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "e6063a54199fa4ec01146d8ef7cf4a1e7c9f0ec7",
@@ -3517,9 +3634,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "00786a710b2fb46eaf2435a1b4e904ef4fb6aea1",
@@ -3536,11 +3653,12 @@
     "breaking": false,
     "category": "perf",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "buildCoalescedEncoding、CoalesceAsyncCopy.cpp 等都在 TritonGPU 的 ttgir 层 pass 里，昇腾没有 ttgir 阶段；昇腾源码中的符号对照只是同名通用方法。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "b5d0f838aaaa3b7fc96092dac3bd48fd62cc7a1a",
@@ -3554,9 +3672,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "7eac37d40a3be4829f97d048755ec26a7479d330",
@@ -3570,9 +3688,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "8b032cd9ec93acea92ac708dbc88fbac71601145",
@@ -3588,11 +3706,12 @@
     "breaking": false,
     "category": "perf",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只改 TritonAMDGPUTransforms/Utility.cpp 的 AMD 共享内存 padding 启发式，昇腾不使用。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "d8da7c998c75c88691e0ec157fcfd92b49d7060a",
@@ -3606,9 +3725,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "eea33ff8df81244813b0895e046ccea9d11e0b05",
@@ -3622,9 +3741,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "0a73259f61a063eb9325048799a9ffb0ea7d1dec",
@@ -3640,11 +3759,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "纯 AMD 后端 NFC，把 intrinsic 换成 ROCDL op，不触及昇腾依赖的 Triton dialect 头文件或公共接口。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "128e29204b0e49942fd5a8f83bb4a68797c6255d",
@@ -3661,11 +3781,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只改 third_party/nvidia/backend/driver.c 的 TMA descriptor 规避逻辑，昇腾有自己的 driver.py。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "5ad4f2ed56937c2a1e4e4db3a999baeeac5b6c59",
@@ -3681,11 +3802,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "不需要",
-    "reason": null,
     "verdict_reason": "仅修正 LinearLayout.h 里的注释矩阵，diff 中无命名标识符变化，昇腾即使包含该头文件也不受影响。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "986729e0c6d228528b91709d38759aa037ba06c9",
@@ -3701,11 +3823,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "改动在 lib/Dialect/TritonGPU/Transforms/Utility.cpp 的死参数消除，属昇腾不运行的 ttgir pass；getTiedLoopInit 等符号在昇腾只是通用 MLIR 名字。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "5d28d6ebac86f4ec7c424da8016cf86c5be4271b",
@@ -3719,10 +3842,9 @@
     "summary": "适配 numpy 2.4.0，解释器中 tensor 的 __index__ 转换显式 squeeze 成标量。",
     "product": true,
     "breaking": false,
-    "category": "fix",
+    "category": "build",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "改的是 python/triton/runtime/interpreter.py 的 tensor __index__，该文件被 triton-ascend-3.6.0.patch 直接修改，合入后需 rebase patch；squeeze 改动本身与昇腾无逻辑冲突。",
+    "verdict_reason": "为 numpy 2.4.0 适配，interpreter.py 中 __index__ 改为 squeeze 后取标量；文件被 Ascend patch 修改，需重新应用；昇腾 ascend_interpreter.py 复用该路径，无需改代码。",
     "patch_hits": [
      {
       "path": "python/triton/runtime/interpreter.py",
@@ -3731,8 +3853,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "4760187e6f3439377b20fb38bf8ee041c6b918d5",
@@ -3746,9 +3871,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "064885a315abd5c74c38c3accdde7c6ee8e6902d",
@@ -3764,11 +3889,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "AMD 后端 ElementwiseOpToLLVM 内部的 NFC，把 is.fpclass intrinsic 换成 IsFPClass op，不涉及昇腾代码路径。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "7f40dff0c1107465bc7f001cabc2bd24931f06ba",
@@ -3782,9 +3908,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "efd3e328bf743af745b5eee7325ee83b4ebc9296",
@@ -3798,9 +3924,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "5c3eed43e8dd0efd56c0231311870faa332a9383",
@@ -3816,11 +3942,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "AMD 后端 MemoryOpToLLVM.cpp 的 global barrier lowering 调整，昇腾不使用；相关符号在昇腾源码中未出现。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "62ce47f9dbe43411e23f5da5dd068864dbebd9c0",
@@ -3834,9 +3961,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "7787bc17925eddd6362fd4d174de78acf9a2b71a",
@@ -3850,9 +3977,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "88c622b38388f49b49444af361bd0ae507f8496a",
@@ -3870,11 +3997,12 @@
     "breaking": false,
     "category": "perf",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "共享内存 padding 计算重构全在 TritonGPUToLLVM 及 AMD/NVIDIA 后端的 lowering 里，昇腾有自己的 TritonToLLVM，不调用 emitPadding/getPaddedSharedShifts。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "e9489f177c1797bd4eb321b77fc4c3abf05b0dc5",
@@ -3888,9 +4016,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "bcbcabdd0cff6539c7168299075992b2a23ff38e",
@@ -3904,9 +4032,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "50b2f739a63aa3a291ffebd7ee3be4308ba6feb7",
@@ -3920,9 +4048,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "52998ef237c011b5d454d71cc296e18a430d0c5b",
@@ -3938,11 +4066,12 @@
     "breaking": false,
     "category": "refactor",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "AMD TargetInfo 内部的 ISA family 判断收拢，属 AMD 专属代码，昇腾不引用。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "53d0428cd6cb64e3b463baf2777534cde10b44aa",
@@ -3958,11 +4087,12 @@
     "breaking": false,
     "category": "fix",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "只改 AMD TargetInfo.cpp 的 cluster CTA id 取值方式和 AMD 测试，昇腾不接入 AMD 后端。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "bc80bc610681a9489ad2b0ab6de3a7aba5924887",
@@ -3976,9 +4106,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "c098dd207a85b19865e351c9f0c749d931dfef98",
@@ -3992,9 +4122,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "0019e67afe5e531613f222899c0c209553c9c0b3",
@@ -4008,9 +4138,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "0bff14bc53a3fc75930b1b0e6090e227820fd88e",
@@ -4024,9 +4154,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "0ce950804a4b45010ba0dc1ca806af197f7f1f16",
@@ -4042,11 +4172,12 @@
     "breaking": false,
     "category": "new",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "全部改动在 AMD 后端（gfx1250 capability 注册、WMMA、AccelerateAMDMatmul），命中的符号（RoundingMode、FpToFpOp 等）只是同名通用 MLIR 概念，无上游接口变化影响昇腾。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "884fdae82344b2de8206b6e622e2adf75d68f1ed",
@@ -4060,9 +4191,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    },
    {
     "sha": "976204890711e356e3902b17a9c8a47cbe7a8e73",
@@ -4079,11 +4210,12 @@
     "breaking": false,
     "category": "new",
     "verdict": "与昇腾无关",
-    "reason": null,
     "verdict_reason": "改 Gluon cdna3 的 buffer_store AutoLayout，昇腾不接入 Gluon；命中的 _semantic/ValueError 只是泛用名字。",
     "patch_hits": [],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "kept_note": "结论来自 other analysis 1；2026-12-14 适配原因改成按模块标注时只重问了需要适配的，这条原样保留",
+    "reasons": []
    },
    {
     "sha": "dcb6bfe37ee259723c61cd7fc1bffff3bbb3abf1",
@@ -4097,10 +4229,9 @@
     "summary": "为 tl.topk 补充语言文档，解决其已实现但未出现在 API 文档中的问题。",
     "product": true,
     "breaking": false,
-    "category": "new",
+    "category": "refactor",
     "verdict": "需要适配",
-    "reason": "patch",
-    "verdict_reason": "给 standard.py 的 topk 加 docstring，而 python/triton/language/standard.py 被 triton-ascend-3.6.0.patch 直接修改，需 rebase patch；diff 无命名标识符，不涉及逻辑适配。",
+    "verdict_reason": "纯 docstring/文档补充，无代码标识符变化，但 standard.py 被 Ascend patch 直接修改，需重新应用 patch。",
     "patch_hits": [
      {
       "path": "python/triton/language/standard.py",
@@ -4109,8 +4240,11 @@
       ]
      }
     ],
-    "verdict_version": 1,
-    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e"
+    "verdict_version": 2,
+    "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+    "reasons": [
+     "patch"
+    ]
    },
    {
     "sha": "37cd2b93eda9a197c208e00c6e980cd1cba11b9e",
@@ -4124,9 +4258,9 @@
     "breaking": false,
     "category": null,
     "verdict": null,
-    "reason": null,
     "verdict_reason": null,
-    "patch_hits": []
+    "patch_hits": [],
+    "reasons": []
    }
   ]
  },
@@ -4147,7 +4281,7 @@
    "moved_in": 1
   }
  },
- "analysis_updated_at": "2026-12-09T17:41:28Z",
+ "analysis_updated_at": "2026-12-14T05:43:05Z",
  "ascend": {
   "baseline": "3.6.0",
   "map_version": "2026-12-08-3",

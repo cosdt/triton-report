@@ -3,37 +3,40 @@
  "project": "triton",
  "name": "AMD scaled WMMA / MFMA 微缩放矩阵乘支持",
  "definition": "为 AMD 打通微缩放 dot：gfx1250 的 scaled WMMA（FP4/FP8、32x16 非对称与转置、scaleFactor=16 与 E4M3 scale）、scaled dot 的 CGA layout 及 gfx942 分解路径修复。包含 AccelerateAMDMatmul、相关 IR encoding 与 Gluon 接口；不包含 NVIDIA 侧 scaled MMA。",
- "what": "为 AMD gfx1250/gfx942 打通微缩缩放矩阵乘（scaled WMMA/MFMA），包括 FP4/FP8、32x16 非对称与转置、scaleFactor=16 与 E4M3 scale、CGA layout 及一批 gfx942 分解路径修复。",
+ "what": "为 AMD gfx1250 打通微缩放矩阵乘（scaled WMMA：FP4/FP8、scaleFactor=16、E4M3 scale、32x16 非对称/转置、CGA layout），并统一 gfx942 的 scaled dot 模拟路径。",
  "steps": [
-  "修复 AccelerateAMDMatmul 中 WMMA 小 K 与 CGA layout 问题（#9358, #9490, #9519）",
-  "为 scaled WMMA 的 scale layout 引入 CGA layout，并修复带 batch 维时的 layout 生成（#9381, #9545）",
-  "修复混合 FP8 类型在 WMMA/MFMA 下的转换与 intrinsic 选择（#9581, #9567）",
-  "为 DotScaledOp 新增 scaleFactor=16 与 E4M3 scale：TritonOps.td/Ops.cpp 新增 deduceScaleFactor，semantic/ir 绑定同步；统一 gfx942 scaled dot 分解路径并删除 TTG_UpcastMXFPOp（#9561, #9646）",
-  "修复 WMMA dot operand 的 CGA layout、shapePerCTA、非 scaled dot 的 bitcast 及缺省 scale 常量等问题（#9694, #9742, #9753, #9876）",
-  "扩展 scaled WMMA 能力：允许小 M/N block、修复小 BLOCK_K、新增 FP4 32x16 形状及转置支持、修复 batched dot 的 CGA 校验（#9825, #9875, #10082, #10222, #10637）"
+  "#9358 修复 gfx1250 AccelerateAMDMatmul 中小 K 情形下的 WMMA K 宽度处理",
+  "#9381、#9490 为 wmma scale 引入 CGA layout，并修复 num-ctas>1 时 A/B 操作数 CGA layout 的复用错误；#9519 修正断言文本",
+  "#9545 修复带 batch 维时 WMMA scale 的 LinearLayout 生成",
+  "#9581、#9567 修复混合 FP8 类型下 WMMA 转换与 MFMA intrinsic 选择错误",
+  "#9561 为 DotScaledOp 增加 scaleFactor=16 与 E4M3 scale：新增 DotScaledOp::deduceScaleFactor 及 Python 侧 deduce_scale_factor / verify_scaled_shape，并适配 AMD 后端与 Gluon 接口",
+  "#9694、#9742 修复 WMMA dot operand 的 CGA layout 与 shapePerCTA 计算",
+  "#9642 统一 gfx942 scaled dot 模拟路径，删除 TTG_UpcastMXFPOp 及其 lowering，改用 amdg.scaled_upcast_fp4/fp8",
+  "#9753、#9876、#9875、#10637 修复 WMMA 上非 scaled dot 的 bitcast fault、mxfp scale 缺省常量、小 BLOCK_K 正确性与 batched dot 的 CGA layout 校验"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "除 AMD 专属后端与 Gluon 外，#9561 改了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc、python/triton/language/semantic.py（新增 DotScaledOp::deduceScaleFactor 与 scale shape 校验），昇腾的 TritonToLinalg 自己转换 DotScaledOp（getAScale/getBScale 等），需要 rebase patch 并确认新的 scaleFactor 推断与校验在昇腾路径下的行为。",
+ "verdict_reason": "绝大多数改动落在昇腾不用的 AMD 后端、TritonGPU 与 Gluon；但 #9561 改了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc、python/triton/language/semantic.py（新增 DotScaledOp::deduceScaleFactor 与 scale shape 校验，scale_factor=16），昇腾的 TritonOpConverter.cpp（lib/TritonToLinalg）处理 dot_scaled 的 scaleTy/getAScale/getBScale，需要确认新 scaleFactor 取值下的行为一致。",
  "impact": {
   "level": "medium",
-  "rationale": "被 patch 修改的三个上游文件（Ops.cpp、ir.cc、semantic.py）都因 #9561 改动，Ascend patch 必然冲突需 rebase；同时 DotScaledOp 的 verifier 语义（按 scale dtype 推断 scaleFactor、校验 scale shape）作用于昇腾也会跑的 ttir 层，需验证昇腾 dot_scaled 转换与新语义一致。",
-  "reason": "patch",
+  "rationale": "#9561 在 Ops.cpp 新增 DotScaledOp::deduceScaleFactor 并改 scale shape 校验，ir.cc 新增 deduce_scale_factor 绑定，semantic.py 新增 verify_scaled_shape(scale_factor)；这三个文件都被 triton-ascend-3.6.0.patch 修改，必须 rebase；昇腾 TritonToLinalg 的 TritonOpConverter.cpp 处理 dot_scaled 的 scale，需要验证 scaleFactor=16 / E4M3 scale 的场景。",
+  "reasons": [
+   "ttir"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/TritonToLinalg",
    "third_party/ascend/backend/compiler.py"
   ],
   "upstream_interfaces": [
-   "DotScaledOp::deduceScaleFactor / verifier（lib/Dialect/Triton/IR/Ops.cpp）",
-   "ir.deduce_scale_factor（python/src/ir.cc）",
-   "semantic.deduce_scale_factor / verify_scaled_shape（python/triton/language/semantic.py）"
+   "DotScaledOp scale_factor 语义 / deduceScaleFactor",
+   "python/triton/language/semantic.py 中 dot_scaled 的 scale shape 校验（verify_scaled_shape）"
   ],
-  "patch_conflict_risk": "high",
-  "context_note": "昇腾基线为上游 3.6.0，本特性落在 3.7..3.8，合并时需连同其他 Ops.cpp/semantic.py 改动一起 rebase 发布 patch 与 dev patch。",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，该特性在 3.7~3.8 区间，升级基线时随整体 rebase 一并处理。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -59,30 +62,44 @@
   "effort": "M",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在 Ops.cpp、ir.cc、semantic.py 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "python/src/ir.cc",
+     "python/triton/language/semantic.py"
     ],
-    "detail": "解决 Ops.cpp、ir.cc、semantic.py 上 patch 与 #9561（deduceScaleFactor、verify_scaled_shape、ir.deduce_scale_factor 绑定）的冲突，保证 patch 可干净应用到 3.8.0。"
+    "detail": "#9561 改动了这三个被 patch 修改的文件的 DotScaledOp 定义与 dot_scaled 语义检查，rebase triton-ascend patch 到新基线，保留昇腾 patch 的语义处理逻辑。"
    },
    {
-    "title": "验证昇腾 dot_scaled 转换与新 verifier 语义一致",
+    "title": "确认昇腾 dot_scaled lowering 对 scaleFactor=16 / E4M3 scale 的处理",
+    "kind": "code",
+    "module": "ttir",
     "files": [
      "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
      "third_party/ascend/backend/op_dtype_config.py"
     ],
-    "detail": "昇腾侧用 getAScale/getBScale、scaleTo16 等自行处理 DotScaledOp，确认 scaleFactor=16/E4M3 等新 dtype 组合下，tt.dot_scaled 经新的 deduceScaleFactor 校验后昇腾后端能正确拒绝或转换不支持的组合。"
+    "detail": "上游现在允许 dot_scaled 传 scale_factor=16 和 E4M3 scale；检查 TritonOpConverter.cpp 中 dot_scaled 的 scaleTy / getAScale / getBScale / scaleTo16 路径与 op_dtype_config.py 的 dtype 配置，对不支持的组合给出明确报错或补实现。"
+   },
+   {
+    "title": "跑 dot_scaled 相关回归测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut"
+    ],
+    "detail": "验证现有 mxfp dot_scaled 用例结果不变，并补 scale_factor 显式传参的用例。"
    }
   ],
   "tests": [
-   "python/test/unit/language/test_core.py 中 dot_scaled 相关用例",
-   "third_party/ascend/unittest/Conversion/ 下 dot scaled 转换 lit 测试",
-   "tutorials 与 pytest_ut 中 matmul/dot_scaled 端到端用例"
+   "昇腾已有的 dot_scaled / mxfp 单元测试",
+   "新增 scale_factor=16、E4M3 scale 的报错或功能用例",
+   "language 层 dot_scaled 语义检查回归"
   ],
   "risks": [
-   "Ops.cpp 被 patch 与 #9561 同时修改，rebase 时 verifier 逻辑可能与昇腾 patch 的自定义校验冲突",
-   "scaleFactor 由 scale dtype 推断的新语义可能改变昇腾上原有 dot_scaled kernel 的通过/拒绝行为"
+   "上游 scale shape 校验规则改变（deduceScaleFactor），昇腾 lowering 若按旧推断逻辑可能对新的合法输入处理不当",
+   "Ops.cpp 与 semantic.py 是 patch 冲突高发文件，rebase 可能引入合并错误"
   ]
  },
  "range": {
@@ -269,9 +286,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "40e696c0d47b",
-  "analyzed_at": "2026-12-08T13:15:25Z",
+  "analyzed_at": "2026-12-14T05:43:41Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

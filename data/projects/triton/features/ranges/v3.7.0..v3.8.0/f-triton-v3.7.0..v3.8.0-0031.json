@@ -3,50 +3,20 @@
  "project": "triton",
  "name": "GenericLinearEncodingAttr 引入",
  "definition": "引入 GenericLinearEncodingAttr：放宽的 LinearEncodingAttr，支持 swizzled warp base 与非单射但满射的 layout，并让 local load/store lowering 在该 encoding 与 CGA 维下可用。包含属性定义与布局推断放宽；不包含 LinearLayout 基础设施的一般修复。",
- "what": "引入放宽的 GenericLinearEncodingAttr（支持 swizzled warp base 和非单射满射布局），分三步落地：定义属性并收紧校验、放开 local load/store lowering、允许置换矩阵布局的推断结果。",
+ "what": "引入 GenericLinearEncodingAttr（放宽的 LinearEncodingAttr，支持 swizzled warp base 与非单射满射布局），并逐步放开 local load/store lowering 与置换矩阵布局的限制。",
  "steps": [
-  "引入 GenericLinearEncodingAttr 与 LinearEncodingTrait，抽出 LinearDistributedEncoding 基类，并在 verifyTensorLayout 加 default-deny 校验（#9765）",
-  "让 local load/store 在 generic linear encoding 下可 lowering：actionAdditiveStrides 加 regsPerInst 参数并更新 AMD/NVIDIA 三个调用点，放开 LocalLoadOp/LocalStoreOp 校验（#10122）",
-  "放宽布局推断，允许 GenericLinearEncodingAttr 为置换矩阵布局（#10515）"
+  "#9765 新增 GenericLinearEncodingAttr 与 LinearEncodingTrait，抽共享逻辑到 LinearDistributedEncoding 基类，并在 verify 中加入 default-deny 校验，把 AxisInfo/Utility 等处对 toLinearEncoding 的直接使用改为通用接口",
+  "#10122 让 actionAdditiveStrides 无条件满足 nAdditive ≥ regsPerInst，启用 generic linear encoding 下的 local load/store lowering（NVIDIA/AMD 路径与 Gluon 测试）",
+  "#10515 删除 Dialect.cpp 中禁止置换矩阵布局的断言，放宽布局推断"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
- "verdict": "需要适配",
- "verdict_reason": "这是 TritonGPU dialect（include/triton/Dialect/TritonGPU）里的 IR 定义变化；diff 中的符号（LinearLayout、GenericLinearEncodingAttr、toLinearEncoding 等）昇腾均无调用点，且昇腾不走 ttgir，但 TritonToGraph 的 TransposePointwiseReorderRule.cpp 包含 TritonGPU dialect 头文件，若该头文件/属性定义变化导致编译失败，需 rebase。",
- "impact": {
-  "level": "medium",
-  "rationale": "TritonGPU dialect 新增 GenericLinearEncodingAttr 与 LinearEncodingTrait，改动了 TritonGPU dialect 头文件；昇腾 third_party/ascend/lib/TritonToGraph/TransposePointwiseReorderRule.cpp 直接包含 TritonGPU dialect 头，合入后需确认编译并按需 rebase；昇腾不走 ttgir lowering，无运行时语义影响。",
-  "reason": "interface",
-  "affected_components": [
-   "third_party/ascend/lib/TritonToGraph"
-  ],
-  "upstream_interfaces": [
-   "triton/Dialect/TritonGPU/IR/Dialect.h（TritonGPU dialect 头文件，TritonToGraph 包含）"
-  ],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾基线对应上游 3.6.0，此特性在 v3.7..v3.8，合入时随整体升级同步 rebase patch。"
- },
- "adaptation": {
-  "effort": "S",
-  "steps": [
-   {
-    "title": "确认 TritonToGraph 在新 TritonGPU dialect 头文件下编译通过",
-    "files": [
-     "third_party/ascend/lib/TritonToGraph/TransposePointwiseReorderRule.cpp"
-    ],
-    "detail": "合入上游后重新编译 third_party/ascend，检查包含 TritonGPU dialect 头的文件是否因新增属性/trait 而需要适配；GenericLinearEncodingAttr 是纯新增，通常无需改代码，只需验证编译与现有 pass 行为不变。"
-   }
-  ],
-  "tests": [
-   "unittest 下 TritonToGraph / affine_map 相关 lit 测试",
-   "tutorials 端到端 smoke 测试"
-  ],
-  "risks": [
-   "若上游 LinearDistributedEncoding 基类抽取改了 TritonToGraph 用到的接口名，需同步小改；风险低。"
-  ]
- },
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动几乎全部落在 lib/Dialect/TritonGPU、TritonGPUToLLVM、TritonNvidiaGPU 与 Gluon 测试，昇腾没有 ttgir 阶段也不接入 Gluon；#9765 在 lib/Analysis/AxisInfo 中只是把 toLinearEncoding 调用改为 getOrder/getContigPerThread 等既有接口，未改 ModuleAxisInfoAnalysis 的接口，昇腾 BlockAuto 不受影响，且 diff 中的符号（LinearLayout、getLinearLayout 等）在昇腾代码中均无出现。",
+ "impact": null,
+ "adaptation": null,
  "range": {
   "from": "v3.7.0",
   "to": "v3.8.0",
@@ -104,9 +74,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "8d4383347959",
-  "analyzed_at": "2026-12-08T13:16:32Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

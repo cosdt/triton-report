@@ -3,12 +3,12 @@
  "project": "triton",
  "name": "CUDA 工具链升级 13.1",
  "definition": "把 ptxas 等 CUDA 工具升级到 13.1 以支持 Blackwell：PTX 版本上限调整、Blackwell ptxas 路径覆盖修复及统一/分架构 ptxas 版本的反复调整。仅含 CUDA 工具链依赖改动；不包含 LLVM 升级。",
- "what": "把 NVIDIA 后端的 ptxas/CUDA 工具链升级到 13.1 以支持 Blackwell，并反复调整 ptxas 版本选择策略。",
+ "what": "把 NVIDIA 的 CUDA 工具链（ptxas 等）升级到 13.1 以支持 Blackwell，并修复 Blackwell 专用 ptxas 路径的覆盖，期间尝试统一 ptxas 版本后又被回退。",
  "steps": [
-  "修复 TRITON_PTXAS_BLACKWELL_PATH 环境变量映射（#8945）",
-  "将 ptxas 升级到 13.1 并暂时禁用 2CTA 模式（#8941）",
-  "提升传给 LLVM 的 PTX 版本上限到 90（#9450）",
-  "统一所有 NVIDIA target 使用 ptxas 13.1.80（#10294），随后被回退恢复按架构区分（#10303）"
+  "修复 TRITON_PTXAS_BLACKWELL_PATH 环境变量映射，使其能覆盖 ptxas-blackwell 二进制（#8945）",
+  "把 ptxas 等 CUDA 工具升级到 13.1 支持 Blackwell，并因 PTX 13+ 的限制暂时禁用 2CTA 模式（#8941）",
+  "把 NVIDIA 后端传给 LLVM 的 PTX 版本上限从 86 提到 90（#9450）",
+  "尝试对所有 NVIDIA target 统一使用 ptxas 13.1.80（#10294），随即被回退、恢复按架构区分的 ptxas 选择（#10303）"
  ],
  "one_thing": "是",
  "category": "build",
@@ -17,17 +17,8 @@
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：CMakeLists.txt（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
-  "patch_hits": [
-   {
-    "path": "CMakeLists.txt",
-    "patches": [
-     "triton-ascend-3.6.0.patch"
-    ]
-   }
-  ],
   "level": "medium",
-  "reason": "patch",
-  "rationale": "改动全部落在 NVIDIA 后端（third_party/nvidia/backend/compiler.py、AccelerateMatmul.cpp、cmake 工具链版本、knobs.nvidia.ptxas），昇腾不使用 ptxas；唯一触及昇腾 patch 的 CMakeLists.txt 改动（#10294）已被 #10303 完整回退，区间末净改动为零。 改动了被 Ascend patch 直接修改的上游文件：CMakeLists.txt（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "rationale": "改动全部落在 NVIDIA 专属路径：third_party/nvidia/backend/compiler.py 的 ptxas/PTX 版本逻辑、knobs.py 的 NVIDIA 专属 ptxas_blackwell 开关、cmake 的 nvidia-toolchain 版本，以及 TritonGPU 的 AccelerateMatmul（昇腾没有 ttgir 阶段）。唯一命中的 patch 文件 CMakeLists.txt 只被 #10294 改动且已被 #10303 完整回退，区间末净改动为零。 改动了被 Ascend patch 直接修改的上游文件：CMakeLists.txt（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
   "affected_components": [
    "third_party/ascend/patch"
   ],
@@ -35,19 +26,32 @@
    "CMakeLists.txt"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": ""
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
  "adaptation": {
-  "effort": "S",
   "steps": [
    {
     "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch"
     ],
     "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
+  "effort": "S",
   "tests": [],
   "risks": []
  },
@@ -127,9 +131,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "3209cfc9a37c",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T06:00:02Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

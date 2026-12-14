@@ -3,29 +3,32 @@
  "project": "triton",
  "name": "OptimizeDescriptorEncoding pass",
  "definition": "引入统一处理 tensor descriptor shared memory encoding 分配的 OptimizeDescriptorEncoding pass：AMD 先落地，公共逻辑重构供复用，并修复多个 descriptor lowering 问题。包含该 pass 的两端落地；不包含 swizzle-0 TMA+MMA 改动。",
- "what": "引入统一处理 tensor descriptor shared memory encoding 分配的 OptimizeDescriptorEncoding pass：先把通用逻辑从 NVIDIA 后端重构到公共路径，再在 AMD 后端落地并顺带修复多个 descriptor lowering 问题。",
+ "what": "引入统一处理 tensor descriptor shared memory encoding 分配的 OptimizeDescriptorEncoding pass，AMD 先落地、公共逻辑重构供复用并修复多个 descriptor lowering 问题。",
  "steps": [
-  "修复 AMD 侧 MakeTensorDescOp lowering 时 findEncodingFromUsers 的崩溃，新增 collectUsers 跨块递归收集使用（#9585）",
-  "把 NVIDIA 后端 OptimizeDescriptorEncoding 的通用逻辑重构到 TritonGPU 公共路径，抽出 AssignDescriptorMemoryLayouts 基类，NVIDIA 改为子类实现（NFC）（#9709）",
-  "为 AMD 后端新增 TritonAMDGPUOptimizeDescriptorEncoding pass，复用公共基类，并迁移/简化旧的编码推断逻辑，修复 rank-reducing descriptor load、kernel 参数传递等问题（#9792）",
-  "为基类 AssignDescriptorMemoryLayouts 补上虚析构函数，修复通过基类指针删除派生类的未定义行为（#9954）"
+  "修复 AMD 后端 MakeTensorDescOp lowering 时 findEncodingFromUsers 的崩溃（#9585）",
+  "把 NVIDIA 的 OptimizeDescriptorEncoding 通用逻辑重构到公共路径 TritonGPU 层，抽出 AssignDescriptorMemoryLayouts 基类（#9709）",
+  "为 AMD 后端落地 OptimizeDescriptorEncoding pass，注册 pass 并修复多个 descriptor lowering 问题（#9792）",
+  "为基类 AssignDescriptorMemoryLayouts 补上虚析构函数（#9954）"
  ],
  "one_thing": "是",
  "category": "perf",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动本体落在 TritonGPU / TritonNvidiaGPU 的 pass 和 AMD lowering 里，昇腾没有 ttgir 阶段用不到；但成员 PR 触及的 bin/RegisterTritonDialects.h 被 triton-ascend-3.6.0.patch 直接修改以注册 Ascend dialect，合入时需要 rebase 该 patch。",
+ "verdict_reason": "pass 本体和修复都在 TritonGPU / AMD / NVIDIA 后端（昇腾无 ttgir 阶段，用不到），但 #9792 注册新 pass 时改动了 bin/RegisterTritonDialects.h，该文件被 Ascend patch（triton-ascend-3.6.0.patch）直接修改以注册 Ascend dialect，rebase 到新版本时 patch 上下文冲突需重新应用；昇腾代码本身无需修改。",
  "impact": {
   "level": "medium",
-  "rationale": "昇腾不运行 OptimizeDescriptorEncoding 及相关 NVIDIA/AMD pass，diff 里的符号（AssignDescriptorMemoryLayouts、getFallbackSharedEncoding 等）在昇腾代码中没有调用点；唯一的适配点是 bin/RegisterTritonDialects.h 的 patch 冲突风险。",
-  "reason": "patch",
+  "rationale": "改动落在昇腾不用的 TritonGPU/AMD/NVIDIA lowering 与 pass，昇腾无 ttgir 阶段不运行 OptimizeDescriptorEncoding；唯一交集是 bin/RegisterTritonDialects.h 被 Ascend patch 修改，需 rebase patch，不涉及代码逻辑变更。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
   ],
   "upstream_interfaces": [],
   "patch_conflict_risk": "low",
-  "context_note": "RegisterTritonDialects.h 因新增 pass / dialect 注册项变动，昇腾 patch 需要重新应用，不改逻辑。",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到含该特性的版本时 patch 需重新应用。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -39,20 +42,31 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新的 RegisterTritonDialects.h",
+    "title": "在新版本上重新应用修改 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "bin/RegisterTritonDialects.h"
+     "bin/RegisterTritonDialects.h",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游为 AMD 新增 pass 并调整注册项后，把注册 Ascend dialect 的 patch 重新应用到新版本文件上，确认 Ascend pass 与 dialect 注册不丢。"
+    "detail": "上游在 #9792 中向 RegisterTritonDialects.h / pass 注册处添加了 OptimizeDescriptorEncoding 相关注册，Ascend patch 注册 Ascend dialect 的 hunk 上下文变化，rebase patch 即可，逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 构建与 dialect/pass 注册",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "重放 patch 后确认 triton-opt 构建通过，Ascend dialect 与上游 pass 注册均正常。"
    }
   ],
   "tests": [
-   "重新构建 triton-opt / libtriton，确认 Ascend dialect 注册正常",
-   "跑 third_party/ascend/tutorials 下的示例和既有 lit / pytest 单测做回归"
+   "构建 triton-opt 并确认 Ascend dialect 注册成功",
+   "跑昇腾基础教程（01-vector-add 等）冒烟验证编译流程无回归"
   ],
   "risks": [
-   "patch 应用位置漂移导致注册遗漏，表现为 Ascend pass 不可用；重跑既有测试即可覆盖"
+   "patch 冲突若手工处理不当可能丢失 Ascend dialect 注册，导致 triton-opt 无法识别 Ascend dialect"
   ]
  },
  "range": {
@@ -122,9 +136,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "a2ae6ebcbd4f",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T05:58:47Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

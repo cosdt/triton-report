@@ -3,30 +3,34 @@
  "project": "triton",
  "name": "AMD buffer 偏移拆分到 SGPR soffset 与 Uniformity 分析",
  "definition": "在 AMD lowering 阶段引入 UniformityAnalysis，把 wave-uniform 的 buffer 偏移分量拆到 SGPR soffset 槽以缩小循环，并配套 AnnotateBufferOpSplitSafety 的安全性收紧与 64 位偏移支持。包含拆分分析与安全性修复；不包含 CanonicalizePointers 与 ConvertToBufferOps。",
- "what": "在 AMD 后端 lowering 阶段引入 Uniformity 分析，把 wave-uniform 的 buffer 偏移拆到 SGPR soffset 以缩小循环，并随后连续收紧 AnnotateBufferOpSplitSafety 的安全性判定，修复误编译。",
+ "what": "在 AMD 后端 lowering 阶段引入 UniformityAnalysis，把 wave-uniform 的 buffer 偏移拆到 SGPR soffset 槽，并配套多轮安全性收紧修复。",
  "steps": [
-  "引入 UniformityAnalysis 与 OffsetUniformitySplit，在 lowering 中把 uniform 偏移路由到 soffset，并新增 AnnotateBufferOpSplitSafety pass（#10362）",
-  "修复 addi 被误判为安全叶子节点的问题（#10450）",
-  "修复偏移被 reshape/broadcast 等透明包装包裹时检查失效的问题（#10498）",
-  "修复 masked buffer op 因 soffset 拆分导致 OOB 哨兵回绕的错误编译（#10673）",
-  "进一步收紧安全性分析，要求拆分项可证明非负并穿透值转发类 op（#10690）"
+  "#10362 新增 UniformityAnalysis 与 OffsetUniformitySplit，在 AMD lowering 中把 uniform 偏移路由到 soffset，并新增 AnnotateBufferOpSplitSafety pass（接入 RegisterTritonDialects）",
+  "#10450 修复 addi 被误判为安全叶子的问题",
+  "#10498 修复透明包装 op 导致安全性检查失效",
+  "#10673 修复 masked OOB 哨兵因 soffset 回绕导致的错误编译",
+  "#10690 进一步收紧非负性分析，防止不安全拆分"
  ],
  "one_thing": "是",
- "category": "perf",
+ "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#10362 新增 pass 并接入 RegisterTritonDialects.h / bin 下的注册文件，该文件被 triton-ascend-3.6.0.patch 修改以注册 Ascend dialect，rebase 3.8 时 patch 会冲突；功能本身只在 AMD lowering 路径，昇腾不运行。",
+ "verdict_reason": "改动几乎全部落在昇腾不用的 third_party/amd 与 TritonAMDGPUToLLVM/Transforms，但 #10362 修改了 bin/RegisterTritonDialects.h 以注册新 pass，该文件被 Ascend patch（triton-ascend-3.6.0.patch）直接修改，patch 需要在新版本上重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "功能代码在 TritonAMDGPUToLLVM / TritonAMDGPUTransforms，昇腾不用；唯一交集是 bin/RegisterTritonDialects.h 的 pass/dialect 注册被 Ascend patch 改过，上游在该文件新增注册会造成 patch 冲突，需 rebase 而不改逻辑。",
-  "reason": "patch",
+  "rationale": "bin/RegisterTritonDialects.h 是昇腾 patch 修改的文件，上游在其中注册 amdgpu 的 AnnotateBufferOpSplitSafety pass，patch 上下文冲突需 rebase；UniformityAnalysis 等符号昇腾代码没有调用点。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
-  "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "昇腾当前基于 3.6.0，升级到 3.8.0 时需按 setup_patch.py 流程重做 dev patch。",
+  "upstream_interfaces": [
+   "RegisterTritonDialects.h 的 pass 注册列表"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.8.0 时 patch 需整体 rebase，此处新增的 pass 注册行与 Ascend dialect 注册处于同一区域。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -40,20 +44,31 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 改动",
+    "title": "在 3.8.0 上重新应用修改 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "bin/RegisterTritonDialects.h"
     ],
-    "detail": "在新增的 AMD pass 注册之外保留 Ascend dialect / pass 的注册行，重新生成 dev patch 并验证 setup_patch.py 能干净应用。"
+    "detail": "上游在 pass 注册处新增了 amdgpu AnnotateBufferOpSplitSafety，Ascend patch 对同一文件的注册块需重新对齐应用，逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 与昇腾编译流程正常",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "bin/triton-opt.cpp"
+    ],
+    "detail": "patch 重放后确认 triton-opt 能启动、Ascend dialect 与 pass 注册完整，跑昇腾基础用例。"
    }
   ],
   "tests": [
-   "运行 setup_patch.py 应用 patch，确认无冲突",
-   "构建 triton-opt / libtriton 并跑 third_party/ascend/unittest 的 lit 与 pytest 冒烟"
+   "昇腾 tutorials 冒烟（01-vector-add、05-layer-norm）",
+   "lit / unittest 中的编译流程测试"
   ],
   "risks": [
-   "RegisterTritonDialects.h 的 include 列表冲突处理不当会导致 Ascend dialect 未注册、编译产物无法解析 Ascend IR"
+   "patch 上下文冲突解决时误删上游新增注册行，影响 AMD pass 注册（不影响昇腾运行，但会造成 patch 与上游不一致）"
   ]
  },
  "range": {
@@ -129,9 +144,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "65a417f45a1e",
-  "analyzed_at": "2026-12-08T13:15:25Z",
+  "analyzed_at": "2026-12-14T05:43:42Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

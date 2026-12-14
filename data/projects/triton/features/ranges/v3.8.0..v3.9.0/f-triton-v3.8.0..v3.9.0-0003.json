@@ -3,23 +3,36 @@
  "project": "triton",
  "name": "FpSan 浮点 sanitizer 增强",
  "definition": "持续改进 FpSanitizer：支持 inline assembly 与 tl.clampf、修正 payload 窄化/宽化语义、优化 MMA 仿真与 scratch 布局，并向 Gluon 暴露 embed/unembed。包含 FpSan 相关回退与重落地；不包含其他 sanitizer。",
- "what": "持续增强上游 FpSan 浮点 sanitizer（clamp 与 inline assembly 插桩、payload 窄化语义、MMA 仿真与 scratch 优化、Gluon embed/unembed），并含两次回退与重落地。",
+ "what": "持续增强上游 FpSan 浮点 sanitizer：支持 tt.clampf 与 inline assembly 插桩、修正 payload 窄化/宽化语义、优化 MMA 仿真与 scratch 布局，并向 Gluon 暴露 embed/unembed。",
  "steps": [
-  "支持 tt.clampf 的 payload 语义并修正 payload 窄化/宽化语义（#10707, #10627）",
-  "为纯 inline assembly 增加插桩（#10857），因 payload 不稳定被回退（#10904），随后重新落地（#10908）",
-  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关并改进 downcast 丢弃位混合、常量 payload 哈希（#11005, #11083, #11101）",
-  "优化 Blackwell MMA 仿真与 scratch：去 TMEM 往返、多 CTA 共享 scratch、修复 shadow 指针作用域、向量化 scratch 布局（#11159, #11627, #11665, #11974）",
-  "向 Gluon 暴露 fpsan embed/unembed 并在 triton_kernels 提供辅助函数（#11170）",
-  "清理死代码并诊断需内联的调用，在 NVIDIA/AMD 管线加 symbol DCE；移除 E8M0 特例改用通用 fingerprint（#11489, #11716）",
-  "fpsan 时禁用 Blackwell loop fusion 与 warp specialization（#11722），后被回退（#11827）"
+  "支持 tt.clampf 的 payload 语义（#10707），并修正 payload 窄化/宽化语义使 downcast 非同态（#10627）",
+  "为纯 inline assembly 增加插桩支持（#10857），被回退（#10904）后重新落地（#10908）",
+  "新增 TRITON_FPSAN_HOMOMORPHIC_CASTS 开关（#11005），改进丢弃位混合（#11083）并优化常量 payload 混合常数（#11101）",
+  "优化 MMA 仿真开销（#11159）并向 Gluon 暴露 embed/unembed 操作（#11170）",
+  "清理死代码并诊断需内联的调用，管线中加 symbol DCE（#11489），修复多 CTA scratch 共享（#11627）与 TMEM view shadow 指针作用域（#11665）",
+  "回退 E8M0 特例改用通用 fingerprint（#11716）；Blackwell 上禁用 loop fusion / warp specialization 的改动（#11722）被 #11827 回退；优化向量化 scratch 布局（#11974）"
  ],
  "one_thing": "是",
- "category": "new",
+ "category": "tooling",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/runtime/jit.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "verdict_reason": "FpSan 本身昇腾不接入（lib/Dialect/TritonInstrument、TritonInstrumentToLLVM、Gluon 均不在昇腾路径上），但 #11005 为 fpsan_homomorphic_casts 开关改动了 python/triton/runtime/jit.py（缓存失效环境变量机制），而 jit.py 被 triton-ascend-3.6.0.patch 直接修改，升级时 patch 需在新版本上重新应用。",
  "impact": {
+  "level": "medium",
+  "rationale": "唯一与昇腾有交集的是 #11005 对 jit.py 的改动（get_cache_invalidating_env_vars 纳入 TRITON_FPSAN_HOMOMORPHIC_CASTS），该文件被 Ascend patch 修改，需 rebase；昇腾后端不调用 add_fp_sanitizer，不需要实现任何 fpsan 逻辑。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
+  ],
+  "upstream_interfaces": [
+   "get_cache_invalidating_env_vars (python/triton/runtime/jit.py)"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线对应上游 3.6.0，jit.py 上的 Ascend patch 需在 3.8/3.9 上重新应用。",
   "patch_hits": [
    {
     "path": "python/triton/runtime/jit.py",
@@ -27,32 +40,37 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "全部改动落在 lib/Dialect/TritonInstrument、lib/Conversion/TritonInstrumentToLLVM、Gluon（python/triton/experimental）、triton_kernels 和 NVIDIA/AMD 后端 compiler.py，昇腾不接入上游 FPSan、Gluon 和算子库；新增的 knobs（fpsan_homomorphic_casts）为 sanitizer 专属开关，昇腾不消费。虽然 #11005 改了 python/src/passes.cc 的 add_fp_sanitizer 签名，但昇腾没有调用点。 改动了被 Ascend patch 直接修改的上游文件：python/triton/runtime/jit.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "python/triton/runtime/jit.py"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch",
+    "title": "在新版本上重新应用 jit.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+    "detail": "#11005 在 jit.py 的缓存失效环境变量逻辑中新增 TRITON_FPSAN_HOMOMORPHIC_CASTS；把 Ascend 对 jit.py 的 patch 在新基线上 rebase，逻辑不变。"
+   },
+   {
+    "title": "验证 JIT 缓存与编译流程不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/"
+    ],
+    "detail": "rebase 后跑 jit/cache 相关单测和教程用例，确认缓存键行为与昇腾编译正常。"
    }
   ],
-  "tests": [],
-  "risks": []
+  "tests": [
+   "python -m pytest third_party/ascend/unittest/pytest_ut 中 jit/cache 相关用例",
+   "跑 third_party/ascend/tutorials 基础用例确认编译与缓存命中正常"
+  ],
+  "risks": [
+   "jit.py patch 上下文偏移导致应用失败，需手工调整 hunk 位置"
+  ]
  },
  "range": {
   "from": "v3.8.0",
@@ -226,9 +244,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "865ab2637488",
-  "analyzed_at": "2026-12-09T17:42:13Z",
+  "analyzed_at": "2026-12-14T05:51:54Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

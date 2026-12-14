@@ -3,31 +3,32 @@
  "project": "triton",
  "name": "TMA / descriptor op interface 统一",
  "definition": "引入 TMA 相关 op interface 让各编译 pass 按接口识别 TMA 变体，替换逐个枚举具体 op 的判断",
- "what": "引入 TMA 相关 op interface，让各编译 pass 按接口识别 TMA 变体（load/gather/scatter/reduce），替换逐个枚举具体 op 的 isa 判断。",
+ "what": "引入 TMA 相关 op interface（TT_DescriptorLoadLikeOpInterface、TMALoadLikeOpInterface 等），让各编译 pass 按接口统一识别 TMA 变体，替换逐个枚举具体 op 的判断",
  "steps": [
-  "在一个 PR 中新增 TT_DescriptorLoadLikeOpInterface、TMALoadLikeOpInterface、TMAStoreLikeOpInterface 等 op interface 并挂到 DescriptorLoadOp、DescriptorGatherOp、AsyncTMA* 等 op 上，随后在 PipeliningUtility 及 AccelerateMatmul、AssignLatencies、TritonGPUToLLVM、semantic.py 等大量 pass 中改用接口判断（#10014）"
+  "一步完成：#10014 在 TritonOpInterfaces.td / TritonNvidiaGPUOpInterfaces.td 新增 TMA op interface 并挂到 DescriptorLoadOp、DescriptorGatherOp、AsyncTMAReduceOp 等 op 上，随后在 PipeliningUtility、AccelerateMatmul、AssignLatencies、TritonGPUToLLVM 等大量 NVIDIA/TritonGPU pass 及 BufferRegion 分析、ConSan、semantic.py 中用接口判断替换具体 op 的 isa 判断"
  ],
  "one_thing": "是",
  "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "改动给上游 DescriptorLoadOp/DescriptorGatherOp/DescriptorScatterOp/DescriptorStoreOp（TritonOps.td）挂上了新的 op interface，昇腾的 TritonToLinalg/DescriptorConverter 和 TritonToGraph/ResourceCostModel 直接处理这些 op；且 semantic.py 被 triton-ascend-3.6.0.patch 修改，需 rebase。",
+ "verdict_reason": "绝大部分改动落在昇腾不用的 TritonGPU/TritonNvidiaGPU pass 与 lowering，新增的 TMA interface 昇腾也没有调用点；但 #10014 改动了被 triton-ascend-3.6.0.patch 直接修改的 python/triton/language/semantic.py，并在 TritonOpInterfaces.td 中给 DescriptorLoadOp/DescriptorGatherOp 等昇腾 TritonToLinalg 直接处理的 op 挂了新 interface，昇腾 patch 需要在新版本上重新应用并确认 descriptor 相关处理不受影响。",
  "impact": {
   "level": "medium",
-  "rationale": "IR 定义里给昇腾正在处理的 Descriptor* op 加了 interface，语义不变但昇腾 rebase 后应确认编译通过；semantic.py 的判断改动与 patch 冲突。",
-  "reason": "patch",
+  "rationale": "semantic.py 被 Ascend patch 直接修改，上游此文件的改动会让 patch 上下文对不上，需要 rebase；TTIR 侧 interface 定义是新增而非改签名，昇腾 C++ 侧（TritonToLinalg 的 DescriptorConverter 等）不需改代码，只需验证 descriptor op 处理不受影响。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib/TritonToLinalg",
-   "third_party/ascend/lib/TritonToGraph"
+   "third_party/ascend/patch",
+   "third_party/ascend/language",
+   "third_party/ascend/lib/TritonToLinalg"
   ],
   "upstream_interfaces": [
-   "TT_DescriptorLoadLikeOpInterface",
-   "DescriptorLoadOp/DescriptorGatherOp 的 op 定义"
+   "python/triton/language/semantic.py（patch 直接修改，需 rebase）"
   ],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾基线为上游 3.6.0，该 PR 在 3.7~3.8 区间，升级基线时随整体合入",
+  "context_note": "昇腾当前基线为上游 3.6.0，同步 3.8.0 时需合并该区间内 semantic.py 的所有改动后再重放 Ascend patch。",
   "patch_hits": [
    {
     "path": "python/triton/language/semantic.py",
@@ -41,28 +42,33 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase semantic.py 相关 patch",
+    "title": "在 3.8.0 上重新应用涉及 semantic.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "上游 semantic.py 改了 TMA/descriptor 判断，昇腾 patch 需在新基线上重新应用并解决冲突"
+    "detail": "上游 semantic.py 中与 TMA/descriptor 相关的判断被改为基于 interface，把 Ascend patch 中对 semantic.py 的修改在该版本上 rebase，解决上下文冲突，patch 逻辑本身不变。"
    },
    {
-    "title": "验证 Descriptor* op 处理不受影响",
+    "title": "验证 descriptor 相关编译路径",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/lib/TritonToLinalg/DescriptorConverter.cpp",
-     "third_party/ascend/lib/TritonToGraph/ResourceCostModel.cpp"
+     "third_party/ascend/lib/TritonToLinalg",
+     "third_party/ascend/language"
     ],
-    "detail": "interface 是新增能力声明，不改变 op 名字和参数；重新编译确认昇腾后端对 descriptor_load/gather/scatter/store 的处理仍正常"
+    "detail": "DescriptorLoadOp/DescriptorGatherOp/DescriptorStoreOp/DescriptorScatterOp 被 TT_DescriptorLoadLikeOpInterface 覆盖，昇腾 TritonToLinalg 的 DescriptorConverter 不按该接口分派，理论上不受影响；跑 descriptor 相关 tutorial 和单元测试确认。"
    }
   ],
   "tests": [
-   "重新构建 triton-ascend 确认 C++ 编译通过",
-   "python/triton/language/semantic.py 相关的 descriptor / TMA 单测",
-   "third_party/ascend/unittest 中 Conversion 相关 lit 测试"
+   "third_party/ascend/tutorials 中 descriptor / TMA 相关用例（如 10-gather-2d-simd.py）",
+   "unittest 中 TritonToLinalg descriptor 相关 lit 测试",
+   "language 层 tl.make_tensor_descriptor / descriptor_load 的 pytest"
   ],
   "risks": [
-   "后续上游 pass 可能依赖新 interface 做识别，昇腾自定义 op 若需被同样识别需自行挂接口"
+   "semantic.py 中 descriptor 语义检查路径改为基于接口判断，若昇腾 patch 修改了相邻代码，rebase 时可能引入语义偏差",
+   "昇腾后续若想按接口识别 descriptor 变体（如 gather/scatter），需要自行消费新增的 TT_DescriptorLoadLikeOpInterface"
   ]
  },
  "range": {
@@ -107,9 +113,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "31226aad895c",
-  "analyzed_at": "2026-12-08T13:17:23Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

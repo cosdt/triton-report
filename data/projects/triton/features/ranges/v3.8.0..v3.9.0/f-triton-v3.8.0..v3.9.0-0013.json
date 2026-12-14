@@ -3,14 +3,14 @@
  "project": "triton",
  "name": "NVIDIA Rubin 初始支持",
  "definition": "为 Rubin（cc 10.7）添加初始支持：SMEM/TMEM 容量、FP8/FP4 2x MMA 吞吐、4xNVFP4 scale 布局、独立 Gluon rubin 模块、驱动侧属性查询与 cluster barrier multicast 代码生成。不含通用 Blackwell MMA 修复。",
- "what": "为 NVIDIA Rubin（cc 10.7）添加初始支持：容量/吞吐等 TargetFeatures、独立 Gluon rubin 模块、4xNVFP4 scale 布局与 mbarrier multicast arrive 的代码生成。",
+ "what": "为 NVIDIA Rubin（cc 10.7）添加初始支持：容量/吞吐特性、4xNVFP4 scale 布局、Gluon rubin 模块、驱动属性查询与 cluster barrier multicast。",
  "steps": [
-  "#10936 添加 Rubin 初始支持：TargetFeatures.h 新增 cc107 特性判断，MMAv5/NVGPUToLLVM 按新特性调整 tcgen05 路径，编译器与驱动识别 sm107。",
-  "#10957 在 NVIDIA driver 中仅对 cc 10.7 查询 oversized shared-memory 属性。",
-  "#10953 Gluon 新增独立 rubin 模块，TensorMemoryScalesLayout/mbarrier.arrive 接口调整，TritonNvidiaGPU IR 校验随之更新。",
-  "#10941 补充 4xNVFP4 scale 块排布、e4m3/e5m3 scale 与 ttng.arrive_barrier 的 ctaMask（multicast）属性、verifier 与 lowering。",
-  "#10992 改进 warp specialization 内 cluster_barrier 代码生成：Rubin 上使用 multicast arrive，生成 multicast PTX。",
-  "#11103 NFC：让 cluster barrier peerMask 操作创建顺序确定，修复 GCC lit 失败。"
+  "#10936 添加 Rubin 初始支持：cc107 特性判断、TMEM/SMEM 容量、FP8/FP4 MMA 增强与 tcgen05 exclusive 分配",
+  "#10957 驱动侧只在 cc10.7 上查询 oversized shared-memory 属性",
+  "#10953 Gluon 新增独立 rubin 模块，拆分 TensorMemoryScalesLayout 与 mbarrier.arrive 接口",
+  "#10941 补充 4xNVFP4 scale 布局、e4m3/e5m3 scale 与 mbarrier arrive multicast",
+  "#10992 warp specialization 内 cluster_barrier 代码生成改用 multicast arrive",
+  "#11103 NFC 修复 cluster barrier peerMask 创建顺序的不确定性"
  ],
  "one_thing": "是",
  "category": "new",
@@ -19,6 +19,20 @@
  "verdict": "需要适配",
  "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/code_generator.py（triton-ascend-3.6.0.patch）、python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
  "impact": {
+  "level": "medium",
+  "rationale": "改动全部落在 NVIDIA 专属路径：third_party/nvidia、lib/Dialect/TritonNvidiaGPU、Gluon rubin 模块和 NVIDIA driver.c；昇腾没有 ttgir 阶段、不接入 Gluon，diff 中的符号（cta_mask、TensorMemoryScalesBlockRepOrder、ReuseB 等）在昇腾代码里都没有调用点，也未命中任何 Ascend patch 文件。 改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/code_generator.py（triton-ascend-3.6.0.patch）、python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "python/triton/compiler/code_generator.py",
+   "python/triton/compiler/compiler.py"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
   "patch_hits": [
    {
     "path": "python/triton/compiler/code_generator.py",
@@ -32,31 +46,21 @@
      "triton-ascend-3.6.0.patch"
     ]
    }
-  ],
-  "level": "medium",
-  "reason": "patch",
-  "rationale": "改动全部落在 NVIDIA 专属后端（TritonNvidiaGPU dialect、TritonNVIDIAGPUToLLVM、driver.c）、Gluon（昇腾不接入）和 ttgir 层编译 pass 中；对 python/triton/compiler 的触及仅是后端元数据里登记 sm107，昇腾 patch 冲突面外不涉及昇腾有调用点的接口符号。 改动了被 Ascend patch 直接修改的上游文件：python/triton/compiler/code_generator.py（triton-ascend-3.6.0.patch）、python/triton/compiler/compiler.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
-  "affected_components": [
-   "third_party/ascend/patch"
-  ],
-  "upstream_interfaces": [
-   "python/triton/compiler/code_generator.py",
-   "python/triton/compiler/compiler.py"
-  ],
-  "patch_conflict_risk": "medium",
-  "context_note": ""
+  ]
  },
  "adaptation": {
-  "effort": "S",
   "steps": [
    {
     "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch"
     ],
     "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
    }
   ],
+  "effort": "S",
   "tests": [],
   "risks": []
  },
@@ -146,9 +150,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "0dffa7cb3762",
-  "analyzed_at": "2026-12-09T17:42:58Z",
+  "analyzed_at": "2026-12-14T05:52:36Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

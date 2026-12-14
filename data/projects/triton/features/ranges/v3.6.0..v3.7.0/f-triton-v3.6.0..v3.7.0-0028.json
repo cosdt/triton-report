@@ -3,31 +3,33 @@
  "project": "triton",
  "name": "AMD ReorderInstructions 职责拆分重构",
  "definition": "重构 AMD 指令调度 pass：用 MoveUpPrologueLoads 替换 ReorderInstructions 仅保留 prologue load 预取，把 layout convert 下沉独立为 SinkLayoutConversions pass，删除已无效的 sinkDotConversion/sinkSecondLoad/moveUpTranspose（含回滚），并新增 PrepareIfCombining 合并相邻 if。不包含 BlockPingpong。",
- "what": "重构 AMD 后端指令调度：拆掉 ReorderInstructions，改为 MoveUpPrologueLoads（只保留 prologue load 预取）+ 独立的 SinkLayoutConversions（下沉 ConvertLayoutOp）+ 新增 PrepareIfCombining（合并相邻 if），删除已无效的 sinkDotConversion/sinkSecondLoad/moveUpTranspose（moveUpTranspose 中途回滚后又在 PrepareIfCombining 中删除）。",
+ "what": "重构 AMD 后端的指令调度 pass：把 ReorderInstructions 拆成职责单一的 MoveUpPrologueLoads、SinkLayoutConversions、PrepareIfCombining，并删掉无效优化。",
  "steps": [
-  "删除 ReorderInstructions 中已无效的 sinkSecondLoad 优化及辅助函数和测试（#9119）",
-  "删除被 ReduceDataDuplication 抵消的 sinkDotConversion 优化（#9139）",
-  "新增独立的 TritonAMDGPUSinkLayoutConversions pass 下沉 ConvertLayoutOp，并从 ReorderInstructions 中移除对应代码，在 compiler.py 和 RegisterTritonDialects.h 注册（#9168）",
-  "删除 moveUpTranspose（#9204），因性能回退被回滚（#9229）",
-  "新增 TritonAMDGPUPrepareIfCombining pass 使 canonicalizer 能合并相邻 scf.if，并再次删除 moveUpTranspose（#9253）",
-  "用新的 TritonAMDGPUMoveUpPrologueLoads pass 替换整个 ReorderInstructions pass，只保留 prologue 全局 load 提前（#9328）"
+  "删除 ReorderInstructions 中的 sinkSecondLoad 优化（#9119）",
+  "删除 ReorderInstructions 中的 sinkDotConversion 优化（#9139）",
+  "新增独立的 SinkLayoutConversions pass 下沉 ConvertLayoutOp，并在 RegisterTritonDialects.h 等处注册（#9168）",
+  "删除 moveUpTranspose 后因性能回退又回滚（#9204、#9229）",
+  "新增 PrepareIfCombining pass 并再次删除 moveUpTranspose（#9253）",
+  "用 MoveUpPrologueLoads pass 替换 ReorderInstructions pass（#9328）"
  ],
  "one_thing": "是",
  "category": "refactor",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "特性主体在 third_party/amd 下，昇腾不运行；但 #9168 在 bin/RegisterTritonDialects.h 中为 TritonAMDGPUSinkLayoutConversions 添加注册入口，而该文件被 triton-ascend-3.6.0.patch 直接修改（用于注册 Ascend dialect），同步上游时需 rebase 该 patch。",
+ "verdict_reason": "改动本体都在 third_party/amd，昇腾不运行；但 #9168 在 bin/RegisterTritonDialects.h 中新增了 AMD pass 的注册入口，而这个文件被 triton-ascend-3.6.0.patch 直接修改，昇腾需要把 patch 在新版本上重新应用。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一与昇腾相关的改动是 RegisterTritonDialects.h 被上游修改，需 rebase Ascend patch，无逻辑适配；diff 中出现与昇腾代码同名的符号（dotOp、domInfo 等）均为各自模块内的局部变量，不是上游接口调用。",
-  "reason": "patch",
+  "rationale": "#9168 修改了被 Ascend patch 直接修改的 bin/RegisterTritonDialects.h（新增 TritonAMDGPUSinkLayoutConversions 注册），patch 上下文变化需 rebase；昇腾自己的代码无需改动，diff 中的符号均无昇腾调用点。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
    "third_party/ascend/patch"
   ],
   "upstream_interfaces": [],
-  "patch_conflict_risk": "low",
-  "context_note": "triton-ascend-3.6.0.patch 当前基于 3.6.0，升级到 3.7.0 时需在 RegisterTritonDialects.h 上与新加的 AMD SinkLayoutConversions 注册共存",
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，注册表文件的 patch 需按新版本重新应用并重新构建。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -41,20 +43,29 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 部分",
+    "title": "在 3.7.0 上重新应用修改 RegisterTritonDialects.h 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "bin/RegisterTritonDialects.h"
+     "bin/RegisterTritonDialects.h",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "升级上游基线时，把 Ascend dialect 注册的 patch 在新增 TritonAMDGPUSinkLayoutConversions / MoveUpPrologueLoads 注册入口之后重新应用，保持两侧注册都存在。"
+    "detail": "把 Ascend dialect 注册的 patch 在新增了 AMD SinkLayoutConversions / PrepareIfCombining / MoveUpPrologueLoads 注册行的新版本文件上重新对齐，patch 逻辑不变。"
+   },
+   {
+    "title": "验证 triton-opt 注册与 Ascend 后端构建、测试",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "重新构建后运行 triton-opt 确认 Ascend dialect/pass 注册正常，跑 Ascend 单元测试与教程冒烟，确认 AMD 侧 pass 变化不影响昇腾编译流程。"
    }
   ],
   "tests": [
-   "构建 triton-opt 并确认 Ascend dialect 与 AMD pass 均注册成功",
-   "python/third_party/ascend 的基础 lit/pytest 冒烟测试"
+   "构建后 triton-opt --help 确认 Ascend pass 已注册",
+   "third_party/ascend/unittest 与 tutorials 冒烟测试"
   ],
   "risks": [
-   "patch 冲突仅是文本层面的，若漏掉会导致 triton-opt 缺少 AMD pass 注册，使上游 AMD 测试失败（不影响昇腾功能）"
+   "patch 上下文冲突需手工对齐，属低风险机械性工作"
   ]
  },
  "range": {
@@ -146,9 +157,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "eafbdf3943f0",
-  "analyzed_at": "2026-12-09T17:41:28Z",
+  "analyzed_at": "2026-12-14T05:42:07Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

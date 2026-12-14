@@ -3,34 +3,34 @@
  "project": "triton",
  "name": "FpSan 浮点 sanitizer",
  "definition": "引入并持续完善 FpSanitizer，把浮点运算替换为整数语义等价实现，用于验证 kernel 算法等价性。包含 FpSan pass、dot/MMA/tcgen05/超越函数覆盖与 AMD 启用；不包含 ConSan 与 GSan。",
- "what": "引入并持续完善 FpSan 浮点 sanitizer：把浮点运算改写为整数语义等价实现，用于验证 kernel 算法等价性。",
+ "what": "引入并持续完善 FpSan 浮点 sanitizer，把浮点运算重写为整数语义等价实现以验证 kernel 算法等价性，并扩展到 dot/MMA/tcgen05/超越函数/libdevice 等场景。",
  "steps": [
-  "#9337 引入 FpSanitizer pass 基础框架：二元/一元浮点 op、dot 改写与 tmem 替换为 global scratch，AMD/NVIDIA backend 接入 instrumentation_mode=fpsan",
-  "#9415、#9455、#9655 修复 warp specialization 下 tmem 替换崩溃，为 AMD（gfx942/950/1250）启用 FpSan（global scratch 分配与 driver 传递），修复 MFMA/WMMA 下 dot 模拟",
-  "#9645、#9714、#9743 扩展覆盖面：extern_elementwise、DotScaled/FpToFp/Fp4ToFp（含 AMD 专用扩展 pass）、tcgen05_mma_scaled",
-  "#9858、#9943、#10005、#10039、#10306 用整数域编码实现超越函数与代数性质：exp/exp2、位混合与负零编码、cos/sin、fmin/fmax、arith.negf",
-  "#9869、#10000、#10046、#10055、#10090、#10118 修复稳定性与正确性：补 GlobalRead/Write barrier、WS 下 tmem 映射、tmem copy 编码、scratch 竞态、pattern 失败显式报错并改 fatal，并支持 batched matmul（#10112 加 wgmma）",
-  "#10232、#10233、#10466、#10533、#10473、#10527、#10561 性能优化：embed/unembed 改为可 canonicalize 的 IR op（tti dialect）、scratch 以 embedded 形式存储、i8 MMA 分解（新增 tti.dot_i8）及其优化、shared MMA 操作数直读（新增 experimental_local_gather）、exp 插桩闭式化",
-  "#10455 引入 two-CTA MMAv5 支持但被 #10460 误合并回退，随后 #10461 重新落地；#10493 在 fpsan 下 canonicalize GEP 加速编译，#10542、#10572、#10548、#10570、#10591 继续修复 TMEM 仿真、sliced scratch 布局、NaN payload、libdevice 别名识别与 instrumentation_mode 读取方式"
+  "引入 FpSan 基础设施：新增 TritonInstrumentFpSanitizer pass、Python 绑定注册 add_fp_sanitizer，并在 AMD/NVIDIA 后端 instrumentation_mode=fpsan 时接入，随后修复 warp specialization 下的崩溃并为 AMD 启用（#9337、#9415、#9455）",
+  "扩展算子覆盖：MFMA/WMMA dot 修复、extern_elementwise、DotScaled/FpToFp/Fp4ToFp（含 AMD 专用扩展 pass）、tcgen05_mma_scaled、exp/exp2、cos/sin、fmin/fmax、wgmma、batched matmul、arith.negf、libdevice 别名识别（#9655、#9645、#9714、#9743、#9858、#10005、#10039、#10112、#10118、#10306、#10570）",
+  "修复正确性与确定性问题：补 global scratch 同步 barrier、修复 WS 下 tmem 写丢失、tmem copy 布局崩溃、pattern 失败静默误编译、TMEM 仿真正确性、NaN payload 位被破坏（#9869、#10000、#10046、#10090、#10055、#10542、#10548）",
+  "改进代数性质与 IR 表示：引入可逆位混合改善代数性质，将 embed/unembed 做成独立 IR op 以支持 canonicalize 并新增 FpSanToLLVM lowering，scratch 改为 embedded 形式存储，修复 sliced scratch layout 展开（#9943、#10232、#10233、#10572）",
+  "性能优化：测试向量化、i8 混合符号 MMA 分解及其优化、TCGen shared 操作数直接加载、canonicalize GEP、exp 插桩闭式化，并修正 two-CTA MMAv5 的误合并后重新落地（#10016、#10466、#10533、#10473、#10527、#10493、#10561、#10455→#10460 回退→#10461）",
+  "清理：NVIDIA 后端改从编译选项而非 knobs 读 instrumentation_mode（#10591）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "FpSan 本身是上游 sanitizer，昇腾不接入；绝大多数改动在 TritonInstrument dialect、NVIDIA/AMD lowering 与 gluon 测试里，昇腾用不到。但 #9714 在 bin/RegisterTritonDialects.h 注册 registerTritonAMDGPUFpSanitizer，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch。",
+ "verdict_reason": "FPSan 本身昇腾不接入（上游 sanitizer 在昇腾不用的代码里），昇腾代码也没有调用 FpSanitizer、DotI8Op、FPSanEmbedOp 等新接口；但特性改动了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp 和 bin/RegisterTritonDialects.h，patch 需要在新版本上重新应用并验证。",
  "impact": {
   "level": "medium",
-  "rationale": "唯一适配工作是 RegisterTritonDialects.h 被 Ascend patch 修改以注册 Ascend dialect，本特性中 #9714 在同一文件新增 AMD FpSanitizer 注册，patch 需 rebase；FpSan pass、tti.dot_i8 等新 op 属于 TritonInstrument dialect，昇腾不包含也不运行，不需要实现。",
-  "reason": "patch",
+  "rationale": "改动落在 TritonInstrument、TritonGPUToLLVM、AMD/NVIDIA 后端等昇腾不用或不接入的代码里，昇腾无需实现任何 FPSan 能力；但 Ops.cpp（#10232 的 PushFPSanThroughViewPattern、#10466 的 DotOpInterface 上移）和 RegisterTritonDialects.h（#9714 注册 AMD FpSanitizer pass）被 Ascend patch 直接修改，rebase 时上下文冲突。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
   ],
-  "upstream_interfaces": [
-   "bin/RegisterTritonDialects.h（注册 registerTritonAMDGPUFpSanitizer）"
-  ],
+  "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "昇腾不接入上游 sanitizer（ConSan/GSan/FpSan），FpSan 的 IR 定义（TritonInstrumentOps.td、tti.dot_i8、experimental_local_gather 等）昇腾代码没有调用点；Sync 升级到 3.8.0 时该 patch 文件需随基线更新。",
+  "context_note": "DotOpInterface、TTI_DotI8Op、FPSanEmbedOp 等是新增符号，昇腾代码里没有调用点，不构成接口适配；只有 patch 文件的 rebase 工作。",
   "patch_hits": [
    {
     "path": "bin/RegisterTritonDialects.h",
@@ -50,20 +50,32 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 中的 RegisterTritonDialects.h 改动",
+    "title": "在 3.7/3.8 新基线上重新应用 Ascend patch（Ops.cpp、RegisterTritonDialects.h 冲突处）",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "third_party/ascend/build/setup_patch.py"
     ],
-    "detail": "上游在 RegisterTritonDialects.h 新增了 registerTritonAMDGPUFpSanitizer 的注册调用，昇腾 patch 在同一文件注册 Ascend dialect；升级上游基线后重新生成/应用 patch，确认 Ascend dialect 注册行与上游新增注册行共存，triton-opt 构建通过。"
+    "detail": "Ops.cpp 因 #10232 新增 FPSan canonicalize pattern、#10466 的 verifyDims/supportMMA 上移到 DotOpInterface 而变化；RegisterTritonDialects.h 因 #9714 新增 registerTritonAMDGPUFpSanitizer 注册而变化。按新上下文重排 patch hunk，昇腾侧逻辑不变。"
+   },
+   {
+    "title": "验证 patch 后的构建与测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "重新应用 patch 后跑完整构建（含 triton-opt 注册 Ascend dialect）和昇腾单测/教程，确认 Ascend 注册与 ttir 层 pass（combine、reorder_broadcast 等）行为不受上游改动影响。"
    }
   ],
   "tests": [
-   "third_party/ascend/build/setup_patch.py 应用 patch 成功",
-   "triton-opt --help / dump dialect 列表确认 Ascend dialect 与上游新 pass 均注册",
-   "运行昇腾 tutorials 中的 01-vector-add、03-matrix-multiplication 冒烟测试确认编译行为不变"
+   "构建通过：apply patch 后完整编译 libtriton 与 Ascend 后端",
+   "bin/triton-opt 加载 Ascend dialect 正常",
+   "third_party/ascend/unittest 与 tutorials 冒烟测试"
   ],
   "risks": [
-   "若升级到 3.8.0 基线，FpSan 多个 PR（#10232、#10466、#10473）新增了 TritonInstrument dialect 的 op 定义，若昇腾 patch 或 CMake 全量注册上游 dialect，需确认构建不缺失新增源文件（FpSanToLLVM.cpp 等）"
+   "Ops.cpp 冲突 hunk 手工合并时可能误伤昇腾 patch 里的 verifier/fold 修改，需 diff 核对"
   ]
  },
  "range": {
@@ -391,9 +403,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "7cd46aae2528",
-  "analyzed_at": "2026-12-09T18:09:46Z",
+  "analyzed_at": "2026-12-14T05:55:56Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

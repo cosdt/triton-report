@@ -3,31 +3,37 @@
  "project": "triton",
  "name": "RemoveLayoutConversions 改进",
  "definition": "持续改进 RemoveLayoutConversions pass：remat 代价模型、backward/forward 传播重构、slice 与提升冲突修复、清理阶段收敛性与误编译修复。包含该 pass 及重物化改动；不包含 AxisInfo。",
- "what": "持续改进上游 TritonGPU 的 RemoveLayoutConversions pass：重物化代价模型、前向传播重构、slice/提升冲突与误编译修复，并顺带完成 allowReorder reshape 的编码推断与验证（#9926 回退后 reland）。",
+ "what": "持续改进 TritonGPU 的 RemoveLayoutConversions pass：引入 remat 代价模型、重构前后向 layout 传播、修复 slice/提升冲突与过期 remat 复用等误编译，并让 allowReorder reshape 始终推断/验证 src/dst encoding。",
  "steps": [
-  "重构 ext slice 重物化与条件分支提升的冲突处理（#9019、#9083）",
-  "简化 getConvertBackwardSlice 跳过已有转换，并持久化 slice 创建时的 remat 集合（#8291、#9020）",
-  "引入 remat 成本估计并改进单用途判定，处理区域控制流（#9194、#9245、#9201）",
-  "重构前向 layout 传播为原地改写，并立即清理 backward remat 产生的死操作（#9463、#9511）",
-  "allowReorder reshape 始终推断 src/dst 编码并基于 efficientLayout 判定 remat，修复 encoding 冲突；中途被 #9983 回退后又 reland，并在 Ops.cpp 中加入验证（#9926、#9953、#9983、#9997、#9998）",
-  "拆分清理阶段规范化并容忍 SCF 不收敛，完善代价模型（纯寄存器重排免费、按每线程元素数放大），修复过期 remat 复用导致的误编译（#10132、#10128、#10129、#10646）"
+  "重构 ext slice 重物化与条件分支提升的冲突处理：#9019、#9083",
+  "简化 getConvertBackwardSlice 并引入 remat 代价估计：#8291、#9194、#9245、#9201",
+  "重构前向 layout 传播为原地改写 encoding，并持久化 slice 创建时的合法 remat：#9463、#9020",
+  "修复 backward remat 的 encoding 冲突与死操作清理：#9953、#9511",
+  "让 allowReorder reshape 推断 src/dst encoding 并验证：#9926（被 #9983 回退后由 #9997、#9998 reland）",
+  "修复清理阶段 SCF 不收敛与 remat 代价模型细化，修复过期 remat 值复用导致的误编译：#10132、#10128、#10129、#10646"
  ],
  "one_thing": "是",
- "category": "perf",
+ "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "特性主体在 lib/Dialect/TritonGPU 的 RemoveLayoutConversions（昇腾无 ttgir 阶段，用不到），但 #9998 修改了 lib/Dialect/Triton/IR/Ops.cpp 的 reshape verifier，该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；inferReshapeOpEncoding 等符号昇腾无调用点。",
+ "verdict_reason": "RemoveLayoutConversions 本身在 lib/Dialect/TritonGPU/Transforms 下，昇腾没有 ttgir 阶段、不运行它；但 #9998 的 reland 修改了 lib/Dialect/Triton/IR/Ops.cpp 的 reshape verifier（allowReorder 也走 encoding 推断与验证），而 Ops.cpp 被 triton-ascend-3.6.0.patch 直接修改，必须 rebase；该 verifier 行为变化也需确认不误伤昇腾 ttir 层带 allowReorder 的 reshape。",
  "impact": {
   "level": "medium",
-  "rationale": "#9998 改动了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp（reshape verifier 改为即使 allowReorder 也走编码推断与验证），patch 需 rebase；其余改动都在昇腾不运行的 TritonGPU pass 里。",
-  "reason": "patch",
-  "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  "rationale": "改动主体是昇腾不用的 TritonGPU pass，但 allowReorder reshape 的 verifier 改动落在被 Ascend patch 修改的 lib/Dialect/Triton/IR/Ops.cpp 上，patch 需要重新应用；verifier 对 allowReorder reshape 的推断/验证逻辑变化需要在昇腾后端上验证不会报错。",
+  "reasons": [
+   "patch"
   ],
-  "upstream_interfaces": [],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/unittest"
+  ],
+  "upstream_interfaces": [
+   "tt.reshape 的 verifier（lib/Dialect/Triton/IR/Ops.cpp，allowReorder 路径改为走 encoding 推断验证）"
+  ],
   "patch_conflict_risk": "medium",
-  "context_note": "reshape verifier 在 ttir 层无 encoding 时应跳过验证逻辑，但 rebase 后需确认昇腾的 allowReorder 用法（MemOpConverter、PtrAnalysis 等）不被新 verifier 误拒。",
+  "context_note": "triton-ascend main 基线对应上游 3.6.0，升级到 3.8 时 patch 需整体 rebase；昇腾无 ttgir 阶段，inferReshapeOpEncoding 等接口改动无调用点。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -41,20 +47,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase triton-ascend patch 到含 #9998 的 Ops.cpp",
+    "title": "在 3.8 上重新应用 Ops.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "third_party/ascend/build/setup_patch.py"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "重生成对 lib/Dialect/Triton/IR/Ops.cpp 的 patch，保持昇腾对 reshape/allowReorder 的既有修改与新 verifier 共存。"
+    "detail": "reshape verifier（allowReorder 分支）逻辑变了，patch 中针对 Ops.cpp 的 hunk 需要在新版本上 rebase，逻辑不改。"
+   },
+   {
+    "title": "验证 allowReorder reshape 在昇腾后端的行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑昇腾 ttir 层与 MemOpConverter/PtrAnalysis 相关的 reshape + allowReorder 用例，确认新 verifier（allowReorder 时也走 encoding 推断与验证）不会在昇腾编译路径上误报或改变结果。"
    }
   ],
   "tests": [
-   "unittest 中涉及 allowReorder reshape 的 lit/pytest 用例",
-   "tutorials 与 tla_ut 回归，确认 ttgir-free 流程下 reshape 不被新 verifier 拒绝"
+   "python/triton/language 的 reshape/allowReorder 相关 lit 与 pytest 用例",
+   "third_party/ascend/unittest 下 TritonToStructured / TritonToUnstructure 相关测试"
   ],
   "risks": [
-   "新 verifier 在某些带 encoding 的昇腾中间态上误报 allowReorder reshape 非法，需验证或本地放宽"
+   "新 verifier 在 encoding 推断失败时的报错路径可能与昇腾 patch 中 Ops.cpp 的改动冲突或产生不同的失败行为"
   ]
  },
  "range": {
@@ -238,9 +254,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "7df5530107f0",
-  "analyzed_at": "2026-12-09T18:13:09Z",
+  "analyzed_at": "2026-12-14T05:58:15Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

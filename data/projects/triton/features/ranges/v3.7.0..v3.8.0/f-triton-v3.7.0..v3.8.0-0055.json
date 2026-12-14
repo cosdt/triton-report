@@ -3,33 +3,30 @@
  "project": "triton",
  "name": "PredicatedOpInterface 与谓词化 descriptor 流水",
  "definition": "新增 PredicatedOpInterface 统一 mask/谓词处理，使软件流水的谓词合并可用于第三方 dialect，并在 AMD 侧据此对带谓词的 descriptor load/store 进行流水化。包含 interface 定义与 AMD 实现；不包含具体 op 的谓词 lowering。",
- "what": "新增 PredicatedOpInterface 统一各 op 的谓词（mask）读写，使软件流水的谓词合并逻辑通用化，并在 AMD 侧据此对带谓词的 descriptor load/store 做流水化。",
+ "what": "新增 PredicatedOpInterface 统一 mask/谓词处理，使软件流水的谓词合并可用于第三方 dialect，并在 AMD 侧据此对带谓词的 descriptor load/store 进行流水化。",
  "steps": [
-  "#9940 在 TritonOpInterfaces.td 定义 PredicatedOpInterface，为 tt::LoadOp/StoreOp/AtomicRMWOp/AsyncCopyGlobalToLocalOp 及多个 TritonNvidiaGPU 的 barrier/tmem op 实现该接口，并把 PipeliningUtility 里的特判改为走该接口。",
-  "#9956 为 AMD 的 BufferLoad/BufferLoadToLocal/BufferAtomicRMW 等 op 实现该接口，并在 AMD Pipeline 中通过接口给 AsyncTDMCopy/Gather op 追加、合并谓词。",
-  "#10276 在 AMD Pipeline 中支持带谓词的 descriptor store 流水化：把满足 DescriptorStoreLikeOpInterface 的 op 按 predicate 包进 scf::IfOp。"
+  "在 TritonOpInterfaces.td 定义 PredicatedOpInterface，并为 LoadOp、StoreOp、AtomicRMWOp、AsyncCopyGlobalToLocalOp 及多个 NVIDIA barrier/tmem op 实现该接口，把 PipeliningUtility 中的特判改为通用接口处理（#9940）",
+  "为带 predicate/mask 的 AMD op 实现该接口，并在 AMD Pipeline 中通过接口给 AsyncTDM op 追加谓词（#9956）",
+  "在 AMD Pipeline pass 中支持对 predicate descriptor store op 的软件流水（#10276）"
  ],
  "one_thing": "是",
  "category": "new",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "#9940 改了 include/triton/Dialect/Triton 的 TritonOpInterfaces.td 和 lib/Dialect/Triton/IR/Ops.cpp（为 LoadOp/StoreOp/AtomicRMWOp 加接口实现），这两个文件分别被 136 个昇腾 C++ 文件包含、且 Ops.cpp 被 triton-ascend-3.6.0.patch 修改，升级到含该改动的上游基线时 patch 必然冲突、tablegen 产物变化需重新编译验证；AMD 侧 #9956/#10276 与昇腾无关。",
+ "verdict_reason": "#9940 改了 lib/Dialect/Triton/IR/Ops.cpp（为 LoadOp/StoreOp/AtomicRMWOp 等实现 PredicatedOpInterface），而该文件被 triton-ascend-3.6.0.patch 直接修改，需要 rebase patch；接口符号本身昇腾代码没有调用点，其余 AMD/NVIDIA 改动昇腾用不到。",
  "impact": {
   "level": "medium",
-  "rationale": "PredicatedOpInterface 加到了昇腾大量使用的 tt::LoadOp/StoreOp/AtomicRMWOp 上，接口定义文件被昇腾所有 Triton dialect 使用者包含，Ops.cpp 又是 Ascend patch 修改的文件；昇腾虽不调用 getPredicateOperand 等新方法（代码中无调用点），但 patch 需 rebase 并重新编译确认 Ascend 自有 op 不受影响。",
-  "reason": "patch",
+  "rationale": "Ops.cpp 被 Ascend patch 修改，上游在其中新增 PredicatedOpInterface 的实现，patch 上下文可能对不上需要重新应用；昇腾 C++ 不调用该接口，无需改自己的代码。",
+  "reasons": [
+   "patch"
+  ],
   "affected_components": [
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-   "third_party/ascend/lib",
-   "third_party/ascend/include"
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
   ],
-  "upstream_interfaces": [
-   "PredicatedOpInterface (TritonOpInterfaces.td)",
-   "tt::LoadOp/StoreOp/AtomicRMWOp 的 PredicatedOpInterface 实现 (Ops.cpp)"
-  ],
+  "upstream_interfaces": [],
   "patch_conflict_risk": "medium",
-  "context_note": "triton-ascend 基线为上游 3.6.0，合入 3.8.0 前需先 rebase 3.6.0 的 patch 集。",
+  "context_note": "昇腾基线对应上游 3.6.0，升级到 3.7/3.8 时统一 rebase。",
   "patch_hits": [
    {
     "path": "lib/Dialect/Triton/IR/Ops.cpp",
@@ -43,28 +40,30 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase Ascend patch 到新上游并处理 Ops.cpp 冲突",
+    "title": "在新版本 Ops.cpp 上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
     "files": [
-     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-     "lib/Dialect/Triton/IR/Ops.cpp"
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     ],
-    "detail": "将 patch 中对 Ops.cpp 的修改重新应用到带 PredicatedOpInterface 实现的新版本上，确认与 getPredicateOperand/setPredicateOperand 实现无逻辑重叠。"
+    "detail": "Ops.cpp 中新增了 PredicatedOpInterface 的 getPredicateOperand/setPredicateOperand 实现，rebase 时确认 patch 中对 LoadOp/StoreOp/AtomicRMWOp verifier/fold 的修改与新代码不冲突。"
    },
    {
-    "title": "重新编译并验证 Ascend 自有 op 与 pass",
+    "title": "回归验证 TTIR 编译",
+    "kind": "verify",
+    "module": null,
     "files": [
-     "third_party/ascend/lib",
-     "third_party/ascend/include"
+     "third_party/ascend/unittest"
     ],
-    "detail": "tablegen 重新生成后全量编译昇腾 C++，跑 unittest 的 lit 测试和 tutorials 端到端，确认 tt::LoadOp/StoreOp/AtomicRMWOp 的接口新增不引发 ODR/tablegen 冲突。"
+    "detail": "跑 Ascend 的 lit / pytest 单元测试和 tutorials，确认 make_ttir 阶段行为不变。"
    }
   ],
   "tests": [
-   "third_party/ascend/unittest lit 测试",
-   "third_party/ascend/tutorials 01~10 端到端运行"
+   "third_party/ascend/unittest 的 lit 测试",
+   "tutorials 下的端到端示例"
   ],
   "risks": [
-   "patch 与 Ops.cpp 新增实现冲突需人工合并，但昇腾无新接口调用点，逻辑风险低。"
+   "Ops.cpp 冲突解决时误删上游新接口实现，导致 NVIDIA 之外路径编译异常（仅影响 patch 应用，风险低）"
   ]
  },
  "range": {
@@ -128,9 +127,9 @@
   "model": "deepseek-v4-pro",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "4269d33c67c5",
-  "analyzed_at": "2026-12-08T13:17:43Z",
+  "analyzed_at": "2026-12-14T05:48:03Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }

@@ -3,31 +3,34 @@
  "project": "triton",
  "name": "kernel module 显式卸载",
  "definition": "允许 CompiledKernel 被 GC 回收时显式卸载 CUDA/HIP module，修复 module 耗尽错误。",
- "what": "让 CompiledKernel 被 Python GC 回收时显式卸载 CUDA/HIP module，修复 HIP module 耗尽错误（Code 209）。",
+ "what": "让 CompiledKernel 被 GC 回收时显式卸载 CUDA/HIP 的 kernel module，修复 module 耗尽错误。",
  "steps": [
-  "一步完成：compiler.py 给 CompiledKernel 新增 __del__ 触发卸载，knobs.py 新增 module_unload_hook，NVIDIA/AMD 驱动新增 unload_module（#9444）。"
+  "一步完成：compiler.py 为 CompiledKernel 加 __del__，经 knobs.runtime.module_unload_hook 触发 driver.active.utils.unload_module，并在 NVIDIA/AMD driver 中实现 cuModuleUnload/hipModuleUnload 卸载（#9444）"
  ],
  "one_thing": "是",
  "category": "fix",
  "reverted": false,
  "revert_note": "",
  "verdict": "需要适配",
- "verdict_reason": "python/triton/compiler/compiler.py 被 triton-ascend-3.6.0.patch 直接修改，rebase 时需处理新增的 __del__；且 __del__ 会调用 driver.active.utils.unload_module，昇腾驱动没有该接口，需确认 __del__ 在昇腾下不报错。",
+ "verdict_reason": "python/triton/compiler/compiler.py 被 Ascend patch 直接修改，需 rebase；且新增的 CompiledKernel.__del__ 会在 GC 时走 module_unload_hook 调 driver.active.utils.unload_module，昇腾的 NPUDriver（third_party/ascend/backend/driver.py）没有这个接口，可能报 AttributeError 或需要决定是否实现对应的卸载逻辑。",
  "impact": {
   "level": "medium",
-  "rationale": "compiler.py 是 Ascend patch 直接修改的文件；同时 __del__ 依赖各后端 driver 实现 unload_module，昇腾 driver.py 未实现，__del__ 里调 module_unload_hook/unload_module 可能抛 AttributeError（被 GC 吞掉但产生噪音）。",
-  "reason": "patch",
+  "rationale": "compiler.py 是 Ascend patch 命中的文件；__del__ 引入的卸载钩子依赖 driver.active.utils.unload_module，昇腾 driver 需补接口或确认容错。",
+  "reasons": [
+   "driver"
+  ],
   "affected_components": [
+   "third_party/ascend/backend/compiler.py",
    "third_party/ascend/backend/driver.py",
-   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+   "third_party/ascend/patch"
   ],
   "upstream_interfaces": [
    "CompiledKernel.__del__",
-   "driver.active.utils.unload_module",
-   "knobs.runtime.module_unload_hook"
+   "knobs.runtime.module_unload_hook",
+   "driver.active.utils.unload_module"
   ],
-  "patch_conflict_risk": "low",
-  "context_note": "compiler.py 被 triton-ascend-3.6.0.patch 直接修改，rebase 到含 #9444 的版本时 patch 上下文变化。",
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线对应上游 3.6.0，本改动在区间内合入，升级时需随版本一起 rebase triton-ascend-<ver>.patch 中的 compiler.py 部分。",
   "patch_hits": [
    {
     "path": "python/triton/compiler/compiler.py",
@@ -41,29 +44,39 @@
   "effort": "S",
   "steps": [
    {
-    "title": "rebase compiler.py 的 Ascend patch",
+    "title": "在新版本上重新应用 Ascend 对 compiler.py 的 patch",
+    "kind": "patch",
+    "module": null,
     "files": [
      "third_party/ascend/patch/triton-ascend-3.6.0.patch",
      "python/triton/compiler/compiler.py"
     ],
-    "detail": "把 patch 中对 compiler.py 的改动重新应用到含 __del__ 的上游版本，确认 __del__ 保留且昇腾 CompiledKernel 字段（module）语义兼容。"
+    "detail": "上游在 CompiledKernel 中新增 __del__ 与卸载钩子，patch 里对 compiler.py 的上下文需 rebase 并确认不冲突。"
    },
    {
-    "title": "决定是否实现 ascend 侧 unload_module",
+    "title": "昇腾 driver 补 unload_module 或确认钩子容错",
+    "kind": "code",
+    "module": "driver",
     "files": [
      "third_party/ascend/backend/driver.py"
     ],
-    "detail": "昇腾 driver 的 utils 没有 unload_module；要么实现一个 no-op/真实卸载的 unload_module，要么确认 __del__ 在 module 为空时直接返回、昇腾路径不会触发该调用，避免 GC 时抛异常噪音。"
+    "detail": "上游 __del__ 经 knobs.runtime.module_unload_hook 调 driver.active.utils.unload_module；昇腾 NPUDriver 需实现 no-op 或真正的模块卸载（如需释放设备侧 module），并确认 GC 路径不会抛异常。"
+   },
+   {
+    "title": "验证 kernel GC 回收路径",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "运行昇腾单元测试，重点跑大量 kernel 创建/销毁的场景，确认 __del__ 触发时无报错、无异常输出。"
    }
   ],
   "tests": [
-   "python/test/unit/runtime 中 module 卸载相关测试（上游 test_module_unload 类用例在昇腾上跑或跳过）",
-   "跑 tutorials 01-vector-add 等冒烟，确认 kernel GC 无异常日志"
+   "python -m pytest third_party/ascend/unittest/pytest_ut -k 'compile or runtime'",
+   "构造 kernel 反复编译并 del 的脚本，观察 GC 时是否抛 AttributeError"
   ],
-  "risks": [
-   "__del__ 在昇腾 driver 上抛 AttributeError 被忽略，长期产生运行时警告噪音",
-   "若昇腾 CompiledKernel 的 module 属性含义不同，可能误触发卸载逻辑"
-  ]
+  "risks": []
  },
  "range": {
   "from": "v3.6.0",
@@ -104,9 +117,9 @@
   "model": "glm-5.4",
   "pipeline": "cards > feature list > assignment > review",
   "members_hash": "13ab9c97d3b8",
-  "analyzed_at": "2026-12-09T18:18:02Z",
+  "analyzed_at": "2026-12-14T05:59:06Z",
   "analysis_model": "glm-5.4",
   "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
-  "analysis_version": 3
+  "analysis_version": 4
  }
 }
