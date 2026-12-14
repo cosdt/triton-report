@@ -43,14 +43,20 @@
       build: { label: '构建与依赖', definition: '工具链升级、构建系统、依赖、CI' },
     },
     reason: {
-      op: { label: 'op 变更', definition: '上游新增、修改或删除了 op、类型、属性、trait（IR 定义），昇腾要实现或补处理' },
-      interface: { label: '接口变更', definition: '昇腾代码有真实调用点的上游接口（函数、类、Python 模块）变了' },
-      behavior: { label: '行为变化', definition: '昇腾共用的代码（前端语义、运行时、昇腾运行的公共 pass 和分析）行为变了，需要验证或同步' },
-      patch: { label: 'patch 冲突', definition: '只是昇腾 patch 改过的上游文件变了，要 rebase patch，不改逻辑' },
-      deps: { label: '依赖升级', definition: 'LLVM / MLIR / 工具链版本变化，昇腾的 C++ 要适配' },
+      language: { label: 'language Op', definition: 'tl 的 op、dtype、语义或默认行为变了，昇腾要补实现、改自己 patch 里的语义处理，或同步默认值' },
+      ttir: { label: 'TTIR 定义与 pass', definition: 'Triton IR 的 op、类型、属性定义，或 TTIR 上的 pass 与分析变了' },
+      codegen: { label: 'Code generator', definition: 'AST 到 TTIR 的生成规则变了' },
+      pipeline: { label: '编译流水线', definition: '编译流程、阶段调度、CompiledKernel 或后端基类变了' },
+      autotune: { label: 'Autotune', definition: '自动调优的流程、配置、测时或回调变了' },
+      jit: { label: 'JIT 与缓存', definition: 'JIT 的特化规则、启动路径、缓存键或钩子变了' },
+      driver: { label: 'Driver / Launcher', definition: '设备管理、模块加载、启动器或内存分配变了' },
+      tools: { label: '工具', definition: '昇腾接入的 Proton、解释器、AOT、triton-opt、插件等工具变了' },
+      build: { label: '构建与依赖', definition: 'LLVM 版本、CMake、绑定框架或打包变了' },
+      patch: { label: '纯 patch 变更', definition: '昇腾代码不用改，只是 Ascend patch 要在新版本上重新应用' },
     },
+    kinds: { patch: '只重新应用 patch', code: '改昇腾代码', verify: '只验证' },
     category_order: ['new', 'perf', 'fix', 'refactor', 'api', 'tooling', 'build'],
-    reason_order: ['op', 'interface', 'behavior', 'patch', 'deps'],
+    reason_order: ['language', 'ttir', 'codegen', 'pipeline', 'autotune', 'jit', 'driver', 'tools', 'build', 'patch'],
   };
   const LEVEL_LABEL = { high: '高', medium: '中', low: '低' };
   const RANK = { high: 0, medium: 1, low: 2 };
@@ -74,7 +80,14 @@
   const vocabOf = (index) => (index && index.vocab && index.vocab.category && index.vocab.reason ? index.vocab : DEFAULT_VOCAB);
   const isProductPR = (p) => (typeof p.product === 'boolean' ? p.product : p.layer !== NO_CARD);
   const layersOf = (item, isFeat) => (isFeat ? (item.layers || []) : (item.layers && item.layers.length ? item.layers : (item.layer && item.layer !== NO_CARD ? [item.layer] : [])));
-  const reasonOf = (item, isFeat) => (isFeat ? item.adapt_reason : item.reason);
+  /** Why Ascend has to adapt: the upstream modules it has work in, several per item (the single code of an older index reads as one). */
+  const reasonsOf = (item, isFeat) => {
+    const r = isFeat ? item.adapt_reasons : item.reasons;
+    return Array.isArray(r) ? r : (r ? [r] : []);
+  };
+  const isPatchOnly = (item, isFeat) => reasonsOf(item, isFeat).length === 1 && reasonsOf(item, isFeat)[0] === 'patch';
+  const reasonLabels = (codes, vocab) => codes.map((c) => (vocab.reason[c] ? vocab.reason[c].label : c)).join('、');
+  const kindsOf = (vocab) => vocab.kinds || DEFAULT_VOCAB.kinds;
 
   /** Parse a template into an inert document, strip anything executable, adopt into `node`. */
   function setHTML(node, html) {
@@ -156,13 +169,13 @@
     return `<span class="tag cat tip" data-tip="${esc(info.label + '：' + info.definition)}" tabindex="0">${esc(info.label)}</span>`;
   }
 
-  function ascendTag(verdict, reasonCode, vocab) {
+  function ascendTag(verdict, reasonCodes, vocab) {
     if (!verdict) return '<span class="tag">未分析</span>';
     const swatch = `<span class="swatch" style="background:${VERDICT_COLOR[verdict] || '#b8c0cc'}"></span>`;
     if (verdict === '需要适配') {
-      const info = reasonCode && vocab.reason[reasonCode];
-      const text = info ? `昇腾适配：${info.label}` : '昇腾适配';
-      const tip = info ? `昇腾适配（${info.label}）：${info.definition}` : VERDICT_DEF['需要适配'];
+      const codes = reasonsOf({ adapt_reasons: reasonCodes }, true).filter((c) => vocab.reason[c]);
+      const text = codes.length ? `昇腾适配：${reasonLabels(codes, vocab).split('、').join(' · ')}` : '昇腾适配';
+      const tip = codes.length ? codes.map((c) => `${vocab.reason[c].label}：${vocab.reason[c].definition}`).join('；') : VERDICT_DEF['需要适配'];
       return `<span class="tag adapt tip" data-tip="${esc(tip)}" tabindex="0">${swatch}${esc(text)}</span>`;
     }
     if (verdict === '不需要') {
@@ -175,6 +188,16 @@
     const info = code && vocab.reason[code];
     if (!info) return '';
     return `<span class="tag adapt tip" data-tip="${esc(info.label + '：' + info.definition)}" tabindex="0">昇腾适配：${esc(info.label)}</span>`;
+  }
+
+  /** One tag per module the adaptation is in. */
+  const reasonTags = (codes, vocab) => reasonsOf({ adapt_reasons: codes }, true).map((c) => reasonTag(c, vocab)).join(' ');
+
+  /** What one adaptation step does, and the module it follows when it changes code. */
+  function stepKind(s, vocab) {
+    if (!s || !s.kind) return '';
+    const mod = s.module && vocab.reason[s.module] ? ` · ${vocab.reason[s.module].label}` : '';
+    return `<span class="tag${s.kind === 'code' ? ' adapt' : ''}">${esc((kindsOf(vocab)[s.kind] || s.kind) + mod)}</span> `;
   }
 
   function adaptLabel(code, vocab) {
@@ -190,12 +213,12 @@
   function matchAdapt(item, isFeat, adapt) {
     if (!adapt) return true;
     const v = item.verdict;
-    const r = reasonOf(item, isFeat);
+    const r = reasonsOf(item, isFeat);
     if (adapt === 'need') return v === '需要适配';
-    if (adapt === 'substantive') return v === '需要适配' && r !== 'patch';
+    if (adapt === 'substantive') return v === '需要适配' && !(r.length === 1 && r[0] === 'patch');
     if (adapt === 'none') return v === '不需要';
     if (adapt === 'irrelevant') return v === '与昇腾无关';
-    return v === '需要适配' && r === adapt;
+    return v === '需要适配' && r.includes(adapt);
   }
 
   function matchItem(item, isFeat, f, vocab) {
@@ -205,8 +228,7 @@
     const q = (f.q || '').trim().toLowerCase();
     if (!q) return true;
     const catLabel = (item.category && vocab.category[item.category] && vocab.category[item.category].label) || '';
-    const rCode = reasonOf(item, isFeat);
-    const reasonLabel = (rCode && vocab.reason[rCode] && vocab.reason[rCode].label) || '';
+    const reasonLabel = reasonLabels(reasonsOf(item, isFeat), vocab);
     const hay = isFeat
       ? `${item.name} ${item.what || ''} ${item.verdict_reason || ''} ${catLabel} ${reasonLabel} ${item.verdict || ''} ${(item.layers || []).join(' ')}`
       : `#${item.pr || ''} ${item.title || ''} ${item.summary || ''} ${item.verdict_reason || ''} ${catLabel} ${reasonLabel} ${item.verdict || ''} ${layersOf(item, false).join(' ')}`;
@@ -276,10 +298,10 @@
 
     // KPI verdict card follows the active sub-tab and names the sibling sub-tab's need count in the subtitle
     const curVerdicts = countBy(activePool, (x) => x.verdict || '');
-    const curPatch = activePool.filter((x) => x.verdict === '需要适配' && reasonOf(x, isFeatTab) === 'patch').length;
+    const curPatch = activePool.filter((x) => isPatchOnly(x, isFeatTab)).length;
     const sibPool = isFeatTab ? otherProd : feats;
     const sibNeed = sibPool.filter((x) => x.verdict === '需要适配').length;
-    const sibSub = sibPool.filter((x) => x.verdict === '需要适配' && reasonOf(x, !isFeatTab) !== 'patch').length;
+    const sibSub = sibPool.filter((x) => x.verdict === '需要适配' && !isPatchOnly(x, !isFeatTab)).length;
 
     // Faceted counts for dropdowns & quick bar on the active sub-tab
     const noAdapt = activePool.filter((x) => matchItem(x, isFeatTab, { ...ui, adapt: '' }, vocab));
@@ -314,7 +336,7 @@
         ${triton ? `<div class="kpi"><div class="label">昇腾结论 · ${isFeatTab ? '明确特性' : '小特性与单点变更'}</div>
           ${segmented(VERDICT_ORDER.map((v) => [v, curVerdicts[v] || 0]))}
           <div class="chips" style="margin-top:8px">${VERDICT_ORDER.map((v) => `<span class="chip">${verdictTag(v)} <b>${curVerdicts[v] || 0}</b></span>`).join('')}</div>
-          <div class="sub">其中 ${curPatch} 个仅 patch 冲突 · 另「${isFeatTab ? '小特性与单点变更' : '明确特性'}」有 ${sibNeed} 个需适配（${sibSub} 个非仅 patch）</div></div>` : ''}
+          <div class="sub">其中 ${curPatch} 个仅纯 patch 变更 · 另「${isFeatTab ? '小特性与单点变更' : '明确特性'}」有 ${sibNeed} 个需适配（${sibSub} 个非仅 patch）</div></div>` : ''}
       </div>
 
       ${filterBar(triton, vocab, isFeatTab, noAdapt, noCat, noLayer, catOrder, reasonOrder, allLayers)}
@@ -372,7 +394,7 @@
           ${ddItem('adapt', '', '全部结论', '', noAdapt.length, !ui.adapt)}
           <div class="dd-head">需要适配</div>
           ${ddItem('adapt', 'need', '需要适配（全部）', '', adaptCount('need'), ui.adapt === 'need', VERDICT_COLOR['需要适配'])}
-          ${ddItem('adapt', 'substantive', '实质适配（非仅 patch）', '排除纯 patch 冲突，只看 op / 接口 / 行为 / 依赖', adaptCount('substantive'), ui.adapt === 'substantive', VERDICT_COLOR['需要适配'])}
+          ${ddItem('adapt', 'substantive', '实质适配（非仅 patch）', '排除纯 patch 变更，只看要改昇腾代码的模块', adaptCount('substantive'), ui.adapt === 'substantive', VERDICT_COLOR['需要适配'])}
           ${reasonOrder.map((code) => {
             const info = vocab.reason[code];
             return ddItem('adapt', code, info.label, info.definition, adaptCount(code), ui.adapt === code);
@@ -512,7 +534,7 @@
     return `<ul class="feat-list">${sorted.map((f) => `
       <li class="feat-row">
         <div class="feat-main">
-          <div class="feat-head">${categoryTag(f.category, vocab)}${featureLink(project, range, f)}${triton ? ascendTag(f.verdict, f.adapt_reason, vocab) : ''}</div>
+          <div class="feat-head">${categoryTag(f.category, vocab)}${featureLink(project, range, f)}${triton ? ascendTag(f.verdict, f.adapt_reasons, vocab) : ''}</div>
           <div class="what muted" title="${esc(f.what || '')}">${esc(f.what || '（还没有分析）')}</div></div>
         <div class="size" title="${esc(f.name)}：${f.commit_count} 个 PR，${esc(f.first_seen)} ~ ${esc(f.last_seen)}">
           <div class="bar-track"><div class="bar-fill" style="width:${(100 * f.commit_count / maxN).toFixed(1)}%"></div></div><span class="num">${f.commit_count}</span></div>
@@ -524,7 +546,7 @@
   /** Sub-tab 2 (list): unassigned product PRs ordered by adaptation priority -> breaking -> newest. */
   function otherListView(rows, triton, vocab, project, range) {
     const prio = (p) => {
-      if (p.verdict === '需要适配') return p.reason && p.reason !== 'patch' ? 0 : 1;
+      if (p.verdict === '需要适配') return isPatchOnly(p, false) ? 1 : 0;
       if (p.verdict === '不需要') return 2;
       if (p.verdict === '与昇腾无关') return 3;
       return 4;
@@ -542,7 +564,7 @@
             <span class="pr-num">${p.pr ? `#${esc(p.pr)}` : ''}</span>
             <a class="feat-name" href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a>
             ${p.breaking ? breakingTag() : ''}
-            ${triton ? ascendTag(p.verdict, p.reason, vocab) : ''}
+            ${triton ? ascendTag(p.verdict, p.reasons, vocab) : ''}
           </div>
           ${p.summary ? `<div class="what muted" title="${esc(p.summary)}">${esc(p.summary)}</div>` : ''}
           ${showWhy(p) ? `<div class="revert-note" title="${esc(p.verdict_reason)}">昇腾判断：${esc(p.verdict_reason)}</div>` : ''}
@@ -554,12 +576,14 @@
       </li>`).join('')}</ul>`;
   }
 
-  /** Ascend-reason grouped view: works identically for both 明确特性 and 小特性与单点变更. */
+  /** Ascend-reason grouped view: works identically for both 明确特性 and 小特性与单点变更.
+   *  An item with several labels is listed under each of them; outside the group of its first label it says which others it is in. */
   function ascendGroupView(rows, isFeat, vocab, project, range) {
     const need = rows.filter((x) => x.verdict === '需要适配');
     const reasonOrder = vocab.reason_order || Object.keys(vocab.reason);
-    const byReason = reasonOrder.map((r) => [r, need.filter((x) => reasonOf(x, isFeat) === r)]).filter(([, l]) => l.length);
-    const unreasoned = need.filter((x) => !reasonOrder.includes(reasonOf(x, isFeat)));
+    const labelsOf = (x) => reasonsOf(x, isFeat).filter((c) => reasonOrder.includes(c));
+    const byReason = reasonOrder.map((r) => [r, need.filter((x) => labelsOf(x).includes(r))]).filter(([, l]) => l.length);
+    const unreasoned = need.filter((x) => !labelsOf(x).length);
     const notNeeded = rows.filter((x) => x.verdict === '不需要');
     const irrelevant = rows.filter((x) => x.verdict === '与昇腾无关');
     const unanalysed = rows.filter((x) => !x.verdict);
@@ -567,15 +591,19 @@
       ? l.slice().sort((a, b) => ((RANK[a.adapt_level] ?? 9) - (RANK[b.adapt_level] ?? 9)) || (b.commit_count - a.commit_count))
       : l.slice().sort((a, b) => ((b.breaking ? 1 : 0) - (a.breaking ? 1 : 0)) || String(b.date || '').localeCompare(String(a.date || ''))));
     const renderRow = isFeat ? ascendFeatureRow(project, range, vocab) : ascendOtherRow(project, range, vocab);
-    const group = (title, list, note) => (list.length ? `<div class="vgroup"><h3>${title} <span class="muted">${list.length}</span>${note ? ` <span class="muted head-note">${esc(note)}</span>` : ''}</h3>
-      <ul class="feat-list">${order(list).map(renderRow).join('')}</ul></div>` : '');
+    const otherGroups = (x, r) => {
+      const rest = labelsOf(x).filter((c) => c !== r);
+      return (rest.length && labelsOf(x)[0] !== r) ? `<span class="also-in">同时属于：${esc(reasonLabels(rest, vocab))}</span>` : '';
+    };
+    const group = (title, list, note, code) => (list.length ? `<div class="vgroup"><h3>${title} <span class="muted">${list.length}</span>${note ? ` <span class="muted head-note">${esc(note)}</span>` : ''}</h3>
+      <ul class="feat-list">${order(list).map((x) => renderRow(x, code ? otherGroups(x, code) : '')).join('')}</ul></div>` : '');
     const openIrrel = ui.adapt === 'irrelevant' || (!need.length && !notNeeded.length) ? ' open' : '';
     const compactItem = isFeat
       ? (f) => `<li>${categoryTag(f.category, vocab)}${featureLink(project, range, f)}<span class="muted">${f.commit_count} 个 PR</span></li>`
       : (p) => `<li>${categoryTag(p.category, vocab)}<span class="pr-num">${p.pr ? `#${esc(p.pr)}` : ''}</span><a href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a>${p.breaking ? breakingTag() : ''}<span class="muted">${esc(p.date || '')}</span></li>`;
     return `${byReason.map(([r, l]) => {
       const info = vocab.reason[r] || { label: r, definition: '' };
-      return group(`${verdictTag('需要适配')} · ${esc(info.label)}`, l, info.definition);
+      return group(`${verdictTag('需要适配')} · ${esc(info.label)}`, l, info.definition, r);
     }).join('')}
       ${unreasoned.length ? group(verdictTag('需要适配'), unreasoned) : ''}
       ${group(verdictTag('不需要'), notNeeded, VERDICT_DEF['不需要'])}
@@ -584,21 +612,21 @@
       ${unanalysed.length ? `<div class="notice">${unanalysed.length} 条还没有昇腾结论。</div>` : ''}`;
   }
 
-  const ascendFeatureRow = (project, range, vocab) => (f) => `<li class="feat-row nosize">
+  const ascendFeatureRow = (project, range, vocab) => (f, extra = '') => `<li class="feat-row nosize">
       <div class="feat-main">
         <div class="feat-head">${categoryTag(f.category, vocab)}${featureLink(project, range, f)}${oneThing(f.one_thing) ? '' : `<span class="tag warn tip" data-tip="${esc(f.one_thing)}" tabindex="0">可能不是一件事</span>`}</div>
         <div class="what" title="${esc(f.verdict_reason || '')}">${esc(f.verdict_reason || '（没有理由）')}</div></div>
       <div class="feat-side"><span class="chips">${levelTag(f.adapt_level)}${effortShort(f.effort)}</span>
-        <span class="muted">${f.commit_count} 个 PR · ${esc(f.first_seen)} ~ ${esc(f.last_seen)}</span></div>
+        <span class="muted">${f.commit_count} 个 PR · ${esc(f.first_seen)} ~ ${esc(f.last_seen)}</span>${extra}</div>
     </li>`;
 
-  const ascendOtherRow = (project, range, vocab) => (p) => `<li class="feat-row nosize">
+  const ascendOtherRow = (project, range, vocab) => (p, extra = '') => `<li class="feat-row nosize">
       <div class="feat-main">
         <div class="feat-head">${categoryTag(p.category, vocab)}<span class="pr-num">${p.pr ? `#${esc(p.pr)}` : ''}</span>
           <a class="feat-name" href="${href(project, range, 'commits/' + p.sha)}">${esc(p.title)}</a>${p.breaking ? breakingTag() : ''}</div>
         <div class="what" title="${esc(p.verdict_reason || '')}">${esc(p.verdict_reason || p.summary || '（没有理由）')}</div></div>
       <div class="feat-side"><span class="chips">${layersOf(p, false).slice(0, 3).map((l) => `<span class="tag">${esc(l)}</span>`).join('')}</span>
-        <span class="muted">${esc(p.date || '')}${p.pr ? ` · <a href="${ghPR(project, p.pr)}" target="_blank" rel="noopener">GitHub #${esc(p.pr)} ↗</a>` : ''}</span></div>
+        <span class="muted">${esc(p.date || '')}${p.pr ? ` · <a href="${ghPR(project, p.pr)}" target="_blank" rel="noopener">GitHub #${esc(p.pr)} ↗</a>` : ''}</span>${extra}</div>
     </li>`;
 
   // ---------------------------------------------------------------- reverted & non-product footer sections
@@ -648,10 +676,12 @@
     setBadge(st.range.endsWith('HEAD'), frozen);
     const breaking = f.commits.filter((c) => c.breaking).length;
     const hits = (imp && imp.patch_hits) || [];
-    const reasonInfo = imp && imp.reason && vocab.reason[imp.reason];
+    const reasons = reasonsOf({ adapt_reasons: imp && imp.reasons }, true);
+    const tags = reasonTags(reasons, vocab);
+    const patchOnly = reasons.length === 1 && reasons[0] === 'patch';
     const impactBlock = !triton || f.reverted || !f.verdict ? '' : `
       <div class="panel"><h2>对昇腾意味着什么</h2>
-        <p class="summary">${solidVerdict(f.verdict)} ${reasonInfo ? reasonTag(imp.reason, vocab) + ' ' : ''}${esc(f.verdict_reason || '')}</p>
+        <p class="summary">${solidVerdict(f.verdict)} ${tags ? tags + ' ' : ''}${esc(f.verdict_reason || '')}</p>
         ${imp && imp.rationale ? `<h3>依据</h3><p>${esc(imp.rationale)}</p>` : ''}
         ${hits.length ? `<h3>改动了被 Ascend patch 修改的上游文件</h3><ul class="list">${hits.map((h) => `<li><code>${esc(h.path)}</code> ← ${h.patches.map(esc).join('、')}</li>`).join('')}</ul>` : ''}
         ${imp && (imp.affected_components || []).length ? `<h3>涉及的昇腾组件</h3>${ul(imp.affected_components)}` : ''}
@@ -661,8 +691,8 @@
       </div>`;
     const planBlock = f.reverted || !ad ? '' : `
       <div class="panel"><h2>适配方案 ${effortTag(ad.effort)}</h2>
-        <details ${imp && imp.reason === 'patch' ? '' : 'open'}><summary>${(ad.steps || []).length} 步、${(ad.tests || []).length} 项测试、${(ad.risks || []).length} 条风险</summary>
-        ${(ad.steps || []).map((s, i) => `<div class="step"><div class="step-title">${i + 1}. ${esc(s.title)}</div><div class="muted">${esc(s.detail || '')}</div>
+        <details ${patchOnly ? '' : 'open'}><summary>${(ad.steps || []).length} 步、${(ad.tests || []).length} 项测试、${(ad.risks || []).length} 条风险</summary>
+        ${(ad.steps || []).map((s, i) => `<div class="step"><div class="step-title">${i + 1}. ${stepKind(s, vocab)}${esc(s.title)}</div><div class="muted">${esc(s.detail || '')}</div>
           <div class="files">${(s.files || []).map((x) => `<code>${esc(x)}</code>`).join('')}</div></div>`).join('') || '<p class="muted">无</p>'}
         ${(ad.tests || []).length ? `<h3>测试</h3>${ul(ad.tests)}` : ''}
         ${(ad.risks || []).length ? `<h3>风险</h3><ul class="list">${ad.risks.map((x) => `<li class="risk">${esc(x)}</li>`).join('')}</ul>` : ''}
@@ -673,7 +703,7 @@
       <div class="panel">
         <div class="title-row">${categoryTag(f.category, vocab)}<h1>${esc(f.name)}</h1>
           ${f.reverted ? '<span class="tag reverted">已被上游回退</span>'
-            : (triton ? `${solidVerdict(f.verdict)}${reasonInfo ? reasonTag(imp.reason, vocab) : ''}${levelTag(imp && imp.level)}${effortTag(ad && ad.effort)}` : '')}${hint}</div>
+            : (triton ? `${solidVerdict(f.verdict)}${tags}${levelTag(imp && imp.level)}${effortTag(ad && ad.effort)}` : '')}${hint}</div>
         <div class="meta"><span>${esc(f.first_seen)} ~ ${esc(f.last_seen)}</span><span>${f.commits.length} 个 PR${breaking ? `，其中 ${breaking} 个带破坏性变更` : ''}</span>
           <span>层：${(f.layers || []).map(esc).join('、') || '-'}</span><span>标题标签：${(f.areas || []).map(esc).join('、') || '-'}</span></div>
         ${f.reverted ? `<div class="notice" style="margin-top:12px">这个特性的改动在区间结束前已被上游全部回退，最终版本里不存在，不需要昇腾适配。${f.revert_note ? `回退记录：${esc(f.revert_note)}` : ''}</div>` : ''}
@@ -707,7 +737,7 @@
     const hits = (entry && entry.patch_hits) || [];
     const verdictBlock = !(entry && entry.verdict) ? '' : `<div class="panel">
       <h2>对昇腾意味着什么 <span class="muted head-note">小特性与单点变更，逐 PR 判定</span></h2>
-      <p class="summary">${solidVerdict(entry.verdict)} ${entry.reason ? reasonTag(entry.reason, vocab) + ' ' : ''}${esc(entry.verdict_reason || '')}</p>
+      <p class="summary">${solidVerdict(entry.verdict)} ${reasonTags(entry.reasons, vocab) ? reasonTags(entry.reasons, vocab) + ' ' : ''}${esc(entry.verdict_reason || '')}</p>
       ${hits.length ? `<h3>改动了被 Ascend patch 修改的上游文件</h3><ul class="list">${hits.map((h) => `<li><code>${esc(h.path)}</code> ← ${h.patches.map(esc).join('、')}</li>`).join('')}</ul>` : ''}
     </div>`;
     const crumbTail = owner
