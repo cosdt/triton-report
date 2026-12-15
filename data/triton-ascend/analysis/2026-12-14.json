@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-14",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-15T21:37:30.583697+08:00",
+  "daily_summary": "当日变更集中在 Ascend 后端的三条线：一是收紧 910_95 上 triton-to-unstructure 的 template-SIMT 直通阈值（continuousSize 从 <=128 收紧到 <64），使 64~128B 的连续访存回退到 scf.for + DiscreteMemAccess 循环路径，并同步更新 lit/pytest 用例；二是更新 Triton-distributed-ascend 子模块的锁定 commit 与分支（master→release/v2.1.x），仅影响 TRITON_BUILD_TD 构建开关下的构建行为；三是扩展 DynamicCVPipeline 的“函数名拦截”名单（加入 triton_flex_attention_bwd_dkdv_mask_out 及 triton_tem_fused_flex_attention_backward_bwd_dkdv_ 前缀匹配），另有一篇 do_bench_npu 的 L2 缓存清除策略说明文档更新。整体以小型缺陷修复与文档/构建维护为主，未引入新的公开公开 API。",
+  "test_impact_summary": "当日最关键的是 commit 30cfa20：它改变了 lowering 路径选择的阈值语义，因此必须同步更新大量 MLIR lit 测试（indirect_mem_access.mlir 的 4d/5d 用例、indirect_atomic.mlir 的 7 个 partial_structured 原子用例、mixed_axis_load_mask.mlir 的 SIMT RUN 行）与 pytest 的 ttadapter 结构断言（test_interleave_optimizaiton.py 中删除 half=64 参数与条件分支）。这些测试已随变更一起更新，但仍需关注 <64B 仍走 flat indirect、>=64B 走循环路径这两侧边界的回归看护，并注意删除的参数化用例造成覆盖率下降。commit c2b3dbdc 的拦截名单扩展目前没有对应的 DynamicCVPipeline 单元测试覆盖（unittest/DynamicCVPipeline_ut 中的函数名相关用例值得补充），且使用了前缀匹配，存在过度拦截风险，建议补充负例（不应被拦截的 triton_tem_fused_flex_attention_backward_* 函数）。commit f3717f78 仅影响构建脚本，无测试回归面；两个文档 commit 不涉及测试，但文档中的 warm/cold 对比示例可作为后续测性能基线的参考。",
+  "commits": [
+    {
+      "sha": "30cfa20e42088518a528c99af02373b02fc92fe8",
+      "comment": "变更意图：在 Ascend 950 平台的 template-SIMT（simd_simt_template）模式下，把 indirect load/store 与 indirect atomic 走“flat indirect 快速路径”的连续访存字节阈值从 <=128B 收紧为 <64B，即 64B~128B 的访存不再展平为单条 ascend.indirect_load/store 或 __builtin_indirect_atomic，而是回退到“scf.for 展开 + DiscreteMemAccess”的循环路径。实现方式：仅修改 UnstructureConversionPass.cpp 中 matchAndRewrite 里 bool 判定的一处比较（continuousSize <= 128 改为 < 64）及配套的 debug 日志文案；其余改动全部是测试文件对齐——indirect_mem_access.mlir 的 4d(64B)/5d(128B) 用例改为 CHECK scf.for + tensor.extract_slice/tt.addptr/tt.load {DiscreteMemAccess}/insert_slice 与 {ExtractedLoadOrStore} 结构；indirect_atomic.mlir 的 7 个 partial_structured_* 原子用例由 CHECK hivm.hir.custom \"__builtin_indirect_atomic\" 改为 CHECK scf.for + tt.atomic_rmw add/and/or/xor/exch/max/min + tt.atomic_cas；mixed_axis_load_mask.mlir 将两条 SIMT CHECK 前缀的 RUN 行改为 LOWER 并删除仅适用于平铺路径的断言；pytest 的 test_interleave_optimizaiton.py 移除 half=64 参数并删除原先按 call 计数分派的 if/else 断言，统一断言 ExtractedLoadOrStore 计数为 1。潜在风险：阈值是 64B 与 128B 之间的硬编码常量，属于性能与正确性敏感的分界，影响 950 上所有非结构化（indirect）访存与原子操作的 codegen 形态；<64B 侧（如 32B）仍走平铺路径，需保证两侧行为都有用例看护；删除 half=64 的参数化用例后，256B 场景不再被覆盖，存在回归漏检风险；debug 日志文案与阈值已对齐，但若有外部脚本依赖日志字符串需同步。此外该阈值只影响 compileOn91095Flag && isSimtTemplateMode 分支，A2/A3 路径不受影响。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "TritonToUnstructure",
+        "codegen",
+        "test"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "本 commit 已自行更新了受影响的 lit 测试（indirect_mem_access.mlir、indirect_atomic.mlir、mixed_axis_load_mask.mlir）与 pytest 断言，但因阈值语义变化，回归面扩大：原先断言 flat indirect 路径的用例需确认不再残留，且 <64B 的平铺路径用例需保留看护；pytest 删除 half=64 参数后覆盖率下降。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/950PR/TritonToUnstructure/indirect_mem_access.mlir",
+          "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/indirect_atomic.mlir",
+          "third_party/ascend/unittest/Conversion/General/TritonToUnstructure/mixed_axis_load_mask.mlir",
+          "third_party/ascend/unittest/pytest_ut/test_interleave_optimizaiton.py"
+        ]
+      },
+      "message": "[TritonMemoryAccess](fix) route simt back to 64 (#3894)\n\n* fix test cases\n\n* [TritonMemoryAccess](fix) route simt back to 64"
+    },
+    {
+      "sha": "f3717f787854a6a093ee5866ee28d169c6486060",
+      "comment": "变更意图：更新构建脚本 third_party/ascend/build/setup_patch.py 中 _ensure_distributed_submodule 的 Triton-distributed-ascend 子模块锁定信息——commit_id 由 b8f77cea 更新为 886bd4f4，克隆分支由 master 改为 release/v2.1.x。实现方式：仅替换两处常量字符串，逻辑不变；该函数仅在环境变量 TRITON_BUILD_TD 为 ON/1/YES/TRUE/Y 时触发，先尝试克隆（含网络失败重试），随后再按 commit_id checkout。潜在风险：切换分支说明上游分布式仓库已引入 release 分支维护，若 release/v2.1.x 与 master 的内容差异较大，可能导致开启 TRITON_BUILD_TD 的构建在接口或 ABI 上与 Ascend 主流程不兼容；commit_id 与分支名需保持同步，若分支上无法定位该 commit 会退回重试路径。对本仓库核心编译流水线（AscendBackend/NPUDriver）无影响，属于构建期外部依赖管理。",
+      "tags": [
+        "chore",
+        "low-risk",
+        "build"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅修改构建脚本中的子模块 clone 分支与 commit id，不涉及编译器行为或运行时逻辑，也无对应的单元测试覆盖点；TRITON_BUILD_TD 构建验证需在 CI 构建环境中完成而非用例更新。",
+        "suggested_test_areas": []
+      },
+      "message": "[build](fix) update commit id (#3886)\n\nCo-authored-by: weilinquan <weilinquan1@huawei.com>"
+    },
+    {
+      "sha": "c2b3dbdc7a3dee82fe355eb67b500626a48efddf",
+      "comment": "变更意图：修复 Inductor 生成的 triton_flex_attention 内核在 DynamicCVPipeline（多 buffer / 动态 cube-vector 流水线）阶段被错误处理的问题，做法是在名称拦截名单中把这类内核识别出来并中断 DynamicCVPipeline。实现方式：AnalyzeName.cpp 新增 interceptrFuncPrefixes 数组（\"triton_tem_fused_flex_attention_backward_bwd_dkdv_\" 前缀）与 isInterceptedFunc 辅助函数（精确名集合命中或任一前缀 starts_with），精确名单中追加 \"triton_flex_attention_bwd_dkdv_mask_out\"；verifyFuncNames 改为用 module.walk 的 WalkResult::interrupted 判断，命中时直接 WalkResult::interrupt() 并返回 failure()，不再用 bool 标志；补 include mlir/IR/BuiltinOps.h 与 llvm/ADT/StringRef.h。潜在风险：前缀匹配颗粒度较粗，任何以 triton_tem_fused_flex_attention_backward_bwd_dkdv_ 开头的内核都会被拦截，若同族中某些变体（如不同 tile/配置后缀）本应参与 DynamicCVPipeline 则会被一并跳过，存在性能损失或行为不符合预期的可能；拦截名属硬编码名单，Inductor 侧内核命名一旦变化需同步维护。改动未触及流水线主体算法，只影响名称判定，风险中等偏低。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "DynamicCVPipeline",
+        "compiler-pass"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "当前 unittest/DynamicCVPipeline_ut 下的 MLIR 测试没有覆盖“按函数名拦截”的正负用例，本次新增的前缀匹配与精确名均缺少回归看护；且名单为硬编码，命名变更易导致静默失效，应补充命中与不命中的双面用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/DynamicCVPipeline_ut",
+          "third_party/ascend/lib/DynamicCVPipeline/AnalyzeDataFlow/AnalyzeName.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) Inductor: triton_flex_attention (#3869)\n\nSigned-off-by: chenwuyang <chenwuyang1@huawei.com>"
+    },
+    {
+      "sha": "647326e8e78c0555e0dcfcb1117e034a37a78c9d",
+      "comment": "变更意图：澄清 do_bench_npu() 与上游 triton.testing.do_bench() 在 L2 缓存清除默认策略上的差异（前者 clear_l2_cache 默认 False 即热态，后者每轮无条件 clear_cache 即冷态），并给出适用场景、跨工具可比性建议与可运行的 warm-vs-cold 对比示例。实现方式：中英文两份 debug guide（docs/en/debug_guide/do_bench_npu_guide.md、docs/zh/debug_guide/do_bench_npu_guide.md）同步更新——参数表中 clear_l2_cache 描述补充默认热态语义与对齐方式；第 2 节由“清除 L2 缓存”扩写为冷/热态策略说明，新增两行模式对比表与“可比性说明”引用块；代码片段由一行调用替换为一段完整可运行示例（含 @triton.jit 的 add_kernel、小张量 L2 驻留与大张量 HBM 受限两组数据、同时输出 warm/cold 及 cold/warm 倍率）；文末 checklist 补充对齐上游缓存策略的建议。潜在风险：纯文档变更，无代码行为影响；仅需注意文档中“上游按 Event 计时包含 Host 启动开销、do_bench_npu 统计纯 Device 侧时间”的表述需与实现保持一致，避免误导性能对比。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "benchmark"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅修改中英文使用指南文档，不涉及源码、编译选项或运行时实现；文档中的示例代码可运行但无需纳入自动化测试维护。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](fix) Clarify L2 cache clearing behavior in do_bench_npu guide (#3657)\n\nDocument the default L2 cache clearing difference between do_bench_npu() (clear_l2_cache=False, warm cache) and upstream triton.testing.do_bench() (unconditional clear_cache before each measured run, cold cache) in both Chinese and English guides, including applicable scenarios, comparability guidance, and a runnable warm-vs-cold example.\n\nFixes #3649\n\nCo-authored-by: ttxttx1111 <8113738+ttxttx1111@users.noreply.github.com>"
+    }
+  ],
+  "architecture_based_on_sha": "ee15e295649ccf85b4e4b78316c736d00365c1a5",
+  "architecture_generated_at": "2026-11-15T21:06:50.427270+08:00"
+}
