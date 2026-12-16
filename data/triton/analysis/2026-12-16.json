@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-16",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-17T07:39:58.973530+08:00",
+  "daily_summary": "当日仅有 1 个变更：在 TritonGPU 方言中放开对 PartitionedSharedEncoding 共享内存的 memdesc_reinterpret 支持。此前 verifier 直接拒绝任何 partitioned shared 布局的 reinterpret，现在允许 partitioned→partitioned 的重新解释，但保留约束：两侧必须同为 partitioned（不能与普通 shared 互转）、partition 数量必须一致、源不得是 layout subview、结果不得是 subview、且目标共享内存占用不得超过源视图；lowering 侧在 ViewOpToLLVM 中改为转发原有的多个 partition base 指针并重置偏移。整体是为 CDNA5/AMD 的 partitioned shared memory 场景减少不必要的数据搬运，属受限范围内的功能放开。",
+  "ascend_impact_summary": "该 commit 全部落在 GPU 布局方言与 GPU→LLVM 降级路径（lib/Dialect/TritonGPU/IR/Ops.cpp、lib/Conversion/TritonGPUToLLVM/ViewOpToLLVM.cpp）以及 test/TritonGPU 的 lit 测试。Architecture 影响规则明确将 TritonGPU 方言与 TritonGPUToLLVM 列为 Ascend 不使用的路径（Ascend 直接从 TTIR 走自有 TritonToLinalg/HIVM lowering，不经 TTGIR，也不使用 PartitionedSharedEncoding）。因此对 triton-ascend 无功能与测试影响。",
+  "commits": [
+    {
+      "sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40",
+      "comment": "变更意图：允许对 PartitionedSharedEncoding 的 memdesc 做 reinterpret，避免 kernel 为获得同一块 partitioned shared memory 的不同视图而插入额外数据搬运，与已有的 reinterpret 存储所有权契约保持一致。实现方式：(1) lib/Dialect/TritonGPU/IR/Ops.cpp 的 MemDescReinterpretOp::verify() 不再一刀切拒绝 partitioned 布局，改为：src/dst 是否 partitioned 必须一致（互相翻译时报 'cannot reinterpret between partitioned and non-partitioned layouts'）；两侧 numPartitions 必须相同；源若是 layout subview 报错（dropPipeliningDim(shape) 与 dropPipeliningDim(allocShape) 比较）；同时保留既有的 '结果不得为 subview' 与按容量（shared-memory footprint）检查的规则，故 dtype 变化、numGroups 重组只受容量约束而不受映射相等性约束。(2) lib/Conversion/TritonGPUToLLVM/ViewOpToLLVM.cpp 的 MemDescReinterpretOpConversion 中对 PartitionedSharedEncoding 不再 notifyMatchFailure，而是取 smemObj.getBases() 的全部 partition base 指针（SmallVector<Value>）交给 SharedMemoryObject 新构造分支，并 assert 不是 layout subview；非 partitioned 路径行为不变。测试：新增 test/TritonGPU/ops.mlir 两个合法用例（dtype/groups 重组 reinterpret、对 pipeline subslice 后 reinterpret 且 base 步进 16x16/2=128 元素）、test/Conversion/amd/tritongpu_to_llvm_cdna5.mlir 两个 AMD 降级用例（验证只转发两个 base 指针并 offset 归零），并在 test/TritonGPU/invalid.mlir 把原有用例改为新语义并补齐 4 类非法用例（partitioned↔non-partitioned、partition 数不一致、源 subview、目标超容量）。潜在风险：这是把 verifier 从'完全禁止'放宽为'部分允许'，任何依赖'partitioned reinterpret 一定失败'的上游优化/canonicalize 假设需重新审视；lowering 直接用 assert 而非 matchFailure 表达 layout subview 不合法，说明合法性完全由 verifier 保证，若未来 verifier 约束与 lowerer 失配会触发断言而非优雅诊断；容量检查只保证目标不超过源视图，剩余未使用字节未被初始化，语义上依赖用户保证视图映射正确（numGroups 可重组而不校验映射相等，属有意放宽）。改动集中在 AMD 倾向的 partitioned shared memory 路径，不影响 CUDA 常规共享内存 reinterpret 路径。",
+      "tags": [
+        "feature",
+        "TritonGPU",
+        "shared-memory",
+        "verifier",
+        "lowering",
+        "test",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[TritonGPU] Support reinterpretation of partitioned shared memory (#13186)\n\nKernels may need different views of the same partitioned shared-memory\nallocation. Triton currently rejects these reinterpretations even when\nthe destination fits within each existing partition. Allowing them\navoids extra data movement and follows the existing reinterpret\nstorage-ownership contract, while retaining restrictions on changing\npartition counts and reinterpreting layout subviews."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}
