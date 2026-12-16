@@ -1,0 +1,121 @@
+{
+  "date": "2026-12-15",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-16T16:18:48.767840+08:00",
+  "daily_summary": "当日变更以文档、CI 与社区流程为主：新增 doc-review 工作流的手动触发结果回帖、补充 Ascend 除数-0 语义约束文档、修复文档站全屏样式、更新 shmem 链接、发布 3.6.0.post3 版本说明与配套版本矩阵（CANN 9.3.0、torch_npu 2.10.0.post8）、以及完善 Issue 工作流指南与 /wait-feedback 自动化工作流。唯一实质性代码变更是 BlockAuto（块批处理自动选择）相关修复：为跨 JIT 进程重启复用确定性的 TTIR 选择结果，引入更严格的 selection 级可缓存判定与 _SELECTION_DECLINES 原因集合，并在 C++ cost model 中通过 UnsupportedCostOperation 异常类型区分“模型不支持的操作”以支持缓存，属于编译后端的确定性/缓存健壮性改进。",
+  "test_impact_summary": "当日绝大部分提交为文档/CI/社区流程变更（doc-review 工作流、Issue 工作流、版本说明与 CSS 样式），对测试看护无影响。唯一需要关注的是 48765d76（BlockAuto 缓存复用）：其改动改变了 selection/decline 的可缓存判定条件与 decline 原因集合（新增 MULTI_BLOCK_ENTRY_BODY、插入 _SELECTION_DECLINES），并新增 selection.get('compile_rejections') 与 selected_key 合法性校验，以及 C++ 侧新增 model_limit=UNSUPPORTED_OPERATION 字段。这会影响 block_auto/BlockBatching 相关的选择缓存行为与跨进程复用语义，建议补齐/更新针对「确定性 decline 被缓存、不确定或编译失败不被缓存、selection 级 decline 过滤」的单元测试，并确认 C++ 结构化输出新增 model_limit 字段的解析测试覆盖。文档类提交无需测试更新。",
+  "commits": [
+    {
+      "sha": "403a9be60872bd33f6f2b42dac4c1a3bc79417d4",
+      "comment": "仅修改 .github/workflows/doc-review.yml：为手动触发的 doc-review 流程增加「Post run summary」步骤，通过 actions/github-script 在触发评论下方回帖运行结果（成功则报告发现问题数量，失败则给出原因，跳过则说明目标分支非 main）。实现上新增 id: doc-review 以输出 comments_total，并将各步骤 outcome 通过环境变量传入脚本来分支判断；当 comments_total 缺失时回退到分页拉取 PR review comments 并按 github-actions 机器人与 RUN_STARTED_AT 过滤计数。属于 CI/文档流程增强，不影响编译后端与运行时；潜在风险仅为 GitHub API 速率/权限与评论计数回退逻辑的边界情况（如 bot login 变体、RUN_STARTED_AT 解析），且仅在非取消的 issue_comment 事件下运行，对主流程无干扰。",
+      "tags": [
+        "ci",
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "纯 GitHub Actions 工作流脚本改动，不涉及仓库中的编译/运行时/语言逻辑，无对应单元测试可覆盖。",
+        "suggested_test_areas": []
+      },
+      "message": "[docs](feat) add post-run summary to doc-review on manual trigger (#3866)\n\nCo-authored-by: yanggaofeng (C) <y60124509@china.huawei.com>"
+    },
+    {
+      "sha": "b462c5ed036c5fa9d8b28e532855d1928e808a85",
+      "comment": "仅修改文档数据文件 docs/zh/python-api/_ascend_constraints.py，为 cdiv/floordiv/mod/div 补充「除数 0」行为说明：div 遵循 IEEE 754（x/0 带符号 inf、0/0 为 NaN），floordiv/cdiv 未定义，mod 对整数未定义、浮点 % 0 得 NaN。同时顺带调整了 div 条目中 dtype_support 与 example 的引号换行格式（纯格式）。属于文档补全，清晰界定了 Ascend 端算子边界语义，有助于用户与测试断言对齐；不影响代码行为。若后续有文档生成/一致性校验（如 docs 构建或约束表覆盖率测试），需保证新增字符串可被解析器正常处理。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅在文档约束数据文件中新增/修改字符串说明与格式调整，不改变算子实现语义。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](fix) document divisor-0 behavior for div/floordiv/mod/cdiv (#3884)\n\nAdd a \"Divisor 0\" note to the Ascend API constraints:\n- div: IEEE 754 special values (x/0 -> inf with the sign of x, 0/0 -> NaN)\n- floordiv/cdiv: undefined; no specific value is guaranteed\n- mod: undefined for integers; floating-point % 0 -> NaN\n\nCo-authored-by: liusongshuo <liusongshuo@users.noreply.github.com>\nCo-authored-by: Claude Code <noreply@anthropic.com>"
+    },
+    {
+      "sha": "73b33486ccccda80b8c3b0ed8c3eb826167f779f",
+      "comment": "将中英文安装指南中 shmem 源码编译说明的链接由固定 tag v1.7.0 改为 master 分支，避免文档链接随 shmem 仓版本演进失效。属于文档小修，无代码影响。注意该提交与后续 746f0253（将 shmem 版本由 v1.7.0 更新为 v1.9.0）存在口径差异：一个指向 master 链接，一个在正文标注具体版本，后续可考虑统一为带版本的稳定链接以减少后续维护成本。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅修改文档中的超链接 URL，无代码或配置逻辑变更。",
+        "suggested_test_areas": []
+      },
+      "message": "[docs](fix) update shmem version (#3907)"
+    },
+    {
+      "sha": "1f4ba90f50b36dc8618f01ca0a8dbb23cf4d9d0c",
+      "comment": "在中英文文档站的 _static/custom.css 中新增全屏模式样式：当浏览器进入 fullscreen 时隐藏左右侧边栏（#pst-primary-sidebar / #pst-secondary-sidebar）并取消 .bd-container__inner 与 .bd-article-container 的最大宽度限制，使正文占满视口。实现上将 :fullscreen 与 :-webkit-full-screen 拆分为独立规则，注释说明是避免选择器列表中有无效选择器导致整组规则被丢弃，属于较细致的兼容性处理。纯前端样式改动，不影响编译后端；无逻辑风险。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "Sphinx 文档站静态 CSS 样式调整，不触及仓库测试覆盖范围。",
+        "suggested_test_areas": []
+      },
+      "message": "fix the fullscreen mode effect of online documents (#3899)"
+    },
+    {
+      "sha": "8cdf5e09c029e5f610e771ffdb0b6765c1ff24c6",
+      "comment": "为社区 Issue 工作流引入自动化与文档：新增 .github/workflows/issue_wait_feedback_command.yml，允许 MAINTAINERS.md 中列出的维护者在非 PR Issue 评论中以 /wait-feedback 开头打上 wait-feedback 标签（含权限校验与未授权回帖失败）；改造 stale.yml，将触发频率改为每天三次，并新增 remove-wait-feedback-on-comment job（非 /wait-feedback 开头的评论自动去除标签），同时将 stale 清理拆分为 resolved / wait-feedback / PR 三条规则（对 resolved 与 wait-feedback 使用 7+14 天，PR 沿用 45+14 天，移除旧的对 tracking 等标签豁免 issue 逻辑）；配套更新中英文 Issue 工作流指南文档（新增中文版、修正图片路径并迁移到 figures/）、两张 figs 图片 move/add、以及中英文 index.rst 导航项。属 CI/社区流程改造，不影响代码构建与运行时。潜在风险：wait-feedback 授权用户名单硬编码在工作流中，与 MAINTAINERS.md 需人工保持同步；两个工作流均依赖 GITHUB_TOKEN 权限写入 issues，若仓库权限策略收紧需复核。",
+      "tags": [
+        "ci",
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "GitHub Actions 工作流与社区/文档文件变更，不涉及仓库代码语义。",
+        "suggested_test_areas": []
+      },
+      "message": "[CI](feat) update issue workflow guideline (#3640)\n\n* [Docs](feat) update issue workflow guideline\n\n* [CI](feat) add issue command /wait-feeback workflow"
+    },
+    {
+      "sha": "746f02533830da7b905bb03b421de054c669b24f",
+      "comment": "面向 3.6.0.post3 补丁版本的文档同步：在 README/README_zh、安装指南、快速入门、FAQ、release_note、doc_updates 中统一升级配套软件栈版本（CANN 9.2.0→9.3.0、torch_npu 2.10.0.post7→2.10.0.post8、Python 支持上限 3.13→3.14、shmem v1.7.0→v1.9.0、torch 2.13.0→2.13.0.post1），并简化 pip 安装命令（移除 --extra-index-url），同时更新版本发布日程表、分支维护状态表与版本兼容性矩阵，新增 3.6.0.post3 行以及 A2/A3 与 950 两列 CANN 9.3.0 支持列。需注意文档中 CANN 兼容表中 A2/A3 原先的 CANN 8.5.0 列被替换为 9.3.0，这实际上改变了兼容矩阵对历史版本的表述；以及删除 pypi 额外索引后安装路径发生变化，若正式源尚未上架新版本可能影响用户安装，建议发布与文档更新节奏保持一致。纯文档变更，无代码影响。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "文档与版本说明更新，无代码/配置逻辑变更，不涉及测试。",
+        "suggested_test_areas": []
+      },
+      "message": "[docs](fix) release 3.6.0.post3 docs (#3874)\n\n* docs: sync 3.6.0.post3 version info (CANN 9.3.0, torch_npu 2.10.0.post8) across zh/en docs\n\n* [docs](fix) update shmem version"
+    },
+    {
+      "sha": "48765d76a876fb11174894fe7b5eeca34c831705",
+      "comment": "修复 BlockAuto（块批处理自动选择）跨 JIT 进程重启的复用逻辑：原实现按候选逐个判定可缓存性，导致 selection 决策中的部分抑制性结论（如某些 TTIR 证明失败、多轴归约不支持等）在读回缓存后无法复现，进程重启会重复规划。本次改动：(1) 在 block_auto.py 中新增 _SELECTION_DECLINES，将 _CACHEABLE_DECLINES 与若干依赖 grid/axis/layout 的证明失败原因合并为 selection 级可缓存集合，并让 _cacheable_candidate 对 TTIR_MODEL_UNSUPPORTED 额外接受 model_limit == 'UNSUPPORTED_OPERATION'；(2) 收紧 _cacheable_selection 校验：除 failure_kind 外也拒绝 compile_rejections，校验 selected_key 必须存在于 candidates，并使用 _plan_decline_payload 过滤掉 axis/factor 后再判定可缓存性；(3) 在 _compile_selected 中仅对属于 _CACHEABLE_DECLINES 的 decline 写入每变体缓存，避免为 selection-only 拒绝项制造无意义缓存条目；(4) block_batching_worker.py 新增 _plan_decline_payload 辅助函数，_cacheable_decline 增加 reasons 参数，并将 MULTI_BLOCK_ENTRY_BODY 加入 _CACHEABLE_DECLINES；(5) C++ 侧 BlockAuto/Analysis.cpp 引入 UnsupportedCostOperation 异常类型（替代裸 std::runtime_error 与 check 断言），在 scoreBlockTtir 捕获后输出 status=TTIR_MODEL_UNSUPPORTED 且 model_limit=UNSUPPORTED_OPERATION 的结构化字段，使 Python 侧能稳定识别“模型不支持的操作”并纳入可缓存判定。影响范围限于 BlockAuto/BlockBatching 的自动选择与缓存层及其 cost model 接口，不触及编译流水线主干；潜在风险在于可缓存原因集合的白名单需随后续新增 decline 原因持续维护，且 C++ 输出新增字段需与 Python 解析保持一致。",
+      "tags": [
+        "bugfix",
+        "refactor",
+        "medium-risk",
+        "block-auto",
+        "compiler"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "改动改变了 selection/decline 的可缓存判定语义（新增 _SELECTION_DECLINES 白名单、compile_rejections 与 selected_key 校验、model_limit 字段），并调整了写入每变体缓存的 decline 过滤条件；同时 C++ cost model 新增 UnsupportedCostOperation 异常类型与结构化输出字段，需要单元测试覆盖新增的缓存判定分支与解析路径。",
+        "suggested_test_areas": [
+          "third_party/ascend/backend/block_auto.py",
+          "third_party/ascend/backend/block_batching_worker.py",
+          "third_party/ascend/backend/block_batching.py",
+          "third_party/ascend/lib/BlockAuto/Analysis.cpp",
+          "third_party/ascend/unittest/BlockBatching",
+          "third_party/ascend/unittest/costmodel_ut"
+        ]
+      },
+      "message": "[BlockAuto](fix) Reuse deterministic TTIR selections across JIT restarts (#3901)\n\nCache stable TTIR refusals and unsupported cost operations under the full request identity. Keep variant and launch reuse limited to structural declines, and retry incomplete decisions or failed compilations.\n\nCo-authored-by: xudezheng <xudezheng1@huawei.com>"
+    }
+  ],
+  "architecture_based_on_sha": "403a9be60872bd33f6f2b42dac4c1a3bc79417d4",
+  "architecture_generated_at": "2026-12-16T09:49:12.703960+08:00"
+}

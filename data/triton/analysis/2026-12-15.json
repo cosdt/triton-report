@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-15",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-16T16:18:28.203336+08:00",
+  "daily_summary": "当日三个 commit 全部集中在后端特定与 sanitizer 基础设施：其一为 AMD CDNA5（gfx1250）的 descriptor reduction 仿真，通过新增 amdg.global_reduce op 与两个 AMDPGPU 专属 pass（ExpandTDMReduce / LowerGlobalReduce）把 TMA/TDM descriptor reduction 降级为带同步的全局 atomic，并在 HIPBackend 流水线中挂接；其二和其三均为 NVIDIA Blackwell (SM10x) FPSan 浮点正确性 sanitizer 的修复——前者在 warp-specialize 分区/私有函数内的模拟共享读之后插入 fence_async_shared 以满足跨 proxy 排序，后者修正 TMEM scale reinterpret 视图的 scratch 地址映射（引入 LinearLayout 逆映射与紧凑偏移）。整体方向是提升 AMD CDNA5 新特性的可用性、并加固 NVIDIA FPSan 插桩的正确性与覆盖度。",
+  "ascend_impact_summary": "三个 commit 的变更文件均位于 triton-ascend 不使用或不参与的路径：第一个完全落在 third_party/amd/**、test/TritonGPU/amd/**、bin/RegisterTritonDialects.cpp 与 .github CI；第二个、第三个完全落在 lib/Dialect/TritonInstrument/、include/triton/Dialect/TritonInstrument/ 以及 NVIDIA/Blackwell 相关测试（python/test/gluon、test/TritonGPU/nvidia-fpsan.mlir）。这些路径在跨项目影响规则中属于'绝不影响'类别（纯 AMD 后端、纯 NVIDIA FPSan sanitizer、GPU/TritonGPU 路径与 CUDA 测试），未触及 BaseBackend/DriverBase/TargetInfoBase 等 Ascend 继承接口，也未改动 python/triton/{compiler,language,runtime} 等必然影响路径，因此 triton-ascend 无需任何功能或测试调整。",
+  "commits": [
+    {
+      "sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+      "comment": "该 commit 为 AMD CDNA5（gfx1250）实现 TMA/TDM descriptor reduction 的仿真降级。核心做法：新增 amdg.global_reduce op（实现 AtomicOpInterface/PredicatedOpInterface，语义固定为 RELEASE + GPU scope）与 amdg.extract_tensor_descriptor_fields op（增加 verifier 校验 rank 1-5、指针地址空间、bounds i32/strides i64/predicate i32）；新增 ExpandTDMReduce pass 把 tt.descriptor_reduce 展开为逐维度坐标计算 + 越界 mask（含负偏移整体 OOB 语义）+ 内存偏移求和，再生成 amdg.global_reduce；新增 LowerGlobalReduce pass 对每个 reduce、warp_specialize/warp_yield/warp_return 与 CallOpInterface 之前插入 AsyncTDMIntrinsicWait + barrier，对 reduce 生成 tt.atomic_rmw 并紧随 GlobalWrite barrier，属于作者明确说明的保守同步策略（后续 PR 再优化）。同时在 HIPBackend 流水线中条件挂接（expand 仅在 supports_tdm(arch) 时启用，lower 在 allocate_global_scratch_memory 之后），并在 CanonicalizePointers 的 MaterializeFatPointer 列表中加入 GlobalReduceOp，在 TensorPtrOpsToLLVM 中补 ExtractTensorDescriptorFieldsOpConversion（调用新增的 decodeTDMDescriptorFull）。安全性评估：变更完全局限于 AMD 后端专属目录、AMD 测试与 AMD CI 配置，无对上游共享抽象（BaseBackend/DriverBase/TargetInfoBase）的改动；风险主要在同步语义保守导致性能损失、以及新 verifier/decode 逻辑的边界（rank 1/5、负偏移、mixed mask）需由新增的 lit + python 测试覆盖，属于中等风险但影响面隔离。",
+      "tags": [
+        "feature",
+        "amd",
+        "backend",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][CDNA5] Emulate descriptor reductions with global atomics (#12593)\n\nLower descriptor reductions to global atomics.\n\nSynchronisation is currently very conservative:\n- Drain tensor work before each reduction\n- Complete atomics immediately after issue\n- Drain tensor counters in the issuing execution region before calls and\nwarp-specialized participation changes.\n\nThis will be improved in future PRs."
+    },
+    {
+      "sha": "edc9cda7e34c5d7c78fe8185a6b981942ba130fa",
+      "comment": "该 commit 修复 FPSan（浮点正确性 sanitizer）在 warp-specialize 并行分区场景下的跨 proxy 排序遗漏。背景：FPSan 把 NVIDIA 异步 MMA（TCGen5/WGMMA/TMEM copy）替换为通用共享内存 load，而生产者的 TMA 仍在 async proxy 上填充同一 tile；分区间的完成信号 handoff 无法被既有 proxy fence pass 跟踪。修复方式是在 FpSanitizer.cpp 中引入 fenceEmulatedSharedReads 辅助函数，为 TMEMCopyPattern、WarpGroupDotPattern、promoteMmaAccumulator、TCGen5MMAPattern、TCGen5MMAScaledPattern 五处，在模拟共享读之后、scratch barrier 之前插入 ttng.fence_async_shared（bCluster 取决于 lookupNumCTAs > 1），并限定仅对处于 WarpSpecializeOp 内或非 public 函数（可被分区调用的私有 helper）生效，普通未分区 kernel 不改变 PTX。同时补充了 test/TritonGPU/nvidia-fpsan.mlir 的私有函数、两 CTA 等场景校验，以及 gluon 端到端回归 test_tcgen05_partition_tma_reuse（校验 bit 级 payload）。变更全部位于 TritonInstrument dialect 与 NVIDIA/Blackwell 测试，属于 NVIDIA 专属 FPSan 插桩路径，不涉及 Ascend 使用的任何接口。",
+      "tags": [
+        "bugfix",
+        "fpsan",
+        "nvidia",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Fence emulated shared reads before signaling completion (#13071)\n\nA warp partition can use TMA to refill a shared tile as soon as another\npartition signals MMA completion. The original MMA and TMA both access\nthe tile through the async proxy. FPSan replaces the MMA with generic\nshared loads, introducing a [cross-proxy ordering\nrequirement](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#:~:text=The%20shared%20memory%20accesses%20by).\nThe proxy fence pass cannot follow the handoff between concurrent\npartitions.\n\nFence each reader after its last shared load and before the existing\nscratch barrier. This orders all readers before the thread that signals\ncompletion. Use CTA scope for one CTA and cluster scope for multiple\nCTAs.\n\nThe same issue applies to scaled and unscaled TCGen5 MMA, WGMMA and TMEM\ncopy. Limit the explicit fence to warp-specialized regions and private\nfunctions, since a partition can call a non-inlined helper. This\nconservatively covers private helpers called only from ordinary code as\nwell.\n\n## Regression\n\nThe Gluon test reuses one shared tile for two TMA loads. A two-warp\nworker multiplies each tile by its transpose and signals when the\nproducer can refill it. The test checks the accumulated FPSan payload\nbit for bit.\n\nI ran the new test on GB300 (SM103) against main at `366be27ec5`.\n\n- FPSan with ConSan reported `Async shared-memory access is missing\nfence_async_shared` on the second load in all three runs.\n- FPSan alone returned the expected bits, but its PTX lacked a proxy\nfence between the worker's reads and its completion arrival.\n\nWith the fix, all three runs passed in both modes. PTX and machine code\nshow the fence before the worker barrier and arrival. The compiler\nregression checks the same ordering at cluster scope for scaled MMA and\nchecks that ordinary unpartitioned MMA avoids the extra fence.\n\n## Validation\n\n- Assertions-enabled compiler suite passed 310 tests with two\nunsupported. Pre-commit passed.\n- Gluon FPSan passed 269 tests with 118 skips and one expected failure.\nAnother 209 FPSan tests passed. Selected ConSan tests passed 24 cases\nwith 59 skips.\n- With small integer inputs, hardware MMA produced the exact reference\nresult for the same handoff with instrumentation disabled and with\nConSan alone. Additional GB300 checks covered a two-CTA scaled handoff\nand one- and two-CTA TMEM copies.\n- Compiled SM90 WGMMA for a worker, a non-inlined helper and an ordinary\nkernel. The ordinary kernel's PTX was unchanged. Hopper coverage was\ncompile-only.\n\nRun the focused GPU regression with `python -m pytest -s --tb=short\npython/test/gluon/test_fpsan.py::test_tcgen05_partition_tma_reuse`. The\ncompiler checks are in `test/TritonGPU/nvidia-fpsan.mlir`."
+    },
+    {
+      "sha": "6acafb099b7e0efdab189466e4e1007995a8aef1",
+      "comment": "该 commit 修复 FPSan 对 TMEM scale reinterpret 视图的 scratch 地址映射错误。原实现沿用了新 descriptor 的 row 数作为 column stride，导致 reinterpret 后（如把 [128,4] 作为 [64,4] 视图使用）FPSan 读写到错误的物理字节。修复引入 getScaleViewOffsets：用 toLinearLayout 描述源/目标 layout，经 pseudoinvert compose 得到逻辑映射，再 compose 生产者的 scaleOffsets 得到 compact scratch 偏移，并调用 flattenOuts/校验 basis 为 2 的幂以确认可表示为 bit permutation；不可表示（如非对齐 slice、多 stage 视图 stride 变化）时明确报错而非静默错误。为支持'仅窄视图访问的空分配'，新增 foldUnusedScaleLayouts 在 greed 重写前把未初始化 alloc 的 type 折叠为唯一公共视图类型。进一步把 ScratchInfo 增加 scaleOffsets，subslice/convert 路径按映射换算 origin，新增 scaleOffset（按 bit mask/shift 组合实现高效偏移）与 scaleViewPointers，重构出 createScratchPointers/loadScratchPointers/getTmemPointers 复用；TCGen5MMAScaledPattern 中 a/bScaleStride 改为取自 scratch tensorType 而非视图 shape，并把 scaleOffsets 传入 DotScaleConfig。改动触及 include/triton/Dialect/TritonInstrument/Transforms/FpSanitizerUtils.h 与 lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp 及 gluon 测试，全属 NVIDIA/Blackwell FPSan 插桩路径与 GPU 布局计算，ascend 不使用，但需注意 DotScaleConfig 结构体字段扩展对任何下游复用 FpSanitizerUtils 的后端是 API 变更（Ascend 不涉及）。",
+      "tags": [
+        "bugfix",
+        "fpsan",
+        "nvidia",
+        "medium-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Preserve TMEM scale addresses across reinterpret views (#13090)\n\nA TMEM reinterpret aliases physical bytes. FPSan kept the scratch\npointer but used the new descriptor's row count as the column stride.\nThat can make the sanitizer miss a real change and report a difference\nfor an unrelated byte.\n\nFor example, store B scales as `[128, 4]` and use them through a `[64,\n4]` scale descriptor. For row 0, group 1, ordinary MMA reads the\noriginal `[0, 1]`. FPSan read `[64, 0]`. On GB300, changing only `[0,\n1]` from 127 to 126 halved 128 outputs in a one-product test without\nchanging any FPSan signatures. Changing only `[64, 0]` changed 128 FPSan\nsignatures without changing any ordinary outputs.\n\nThe fix maps view coordinates through the TMEM layout back to the\nallocation’s compact scratch offsets. Reads and writes use the same map,\nincluding predicated stores and shared copies. Views that preserve the\noriginal indexing retain strided access. The pass rejects mappings it\ncannot represent in compact scratch, including unaligned slices of\nremapped views.\n\nThe `load` and `store` cases exercise both directions. The 64-row\ndescriptor has eight groups because carrying over the original stride is\nnot sufficient: its group 4 starts at wide row 64, group 0.\n\nThe `both` case stores and reads through the same 32-row view. Below 64\nrows, one scale byte can have multiple physical copies. If the\nallocation is uninitialized and every use reinterprets it to the same\nscale type, FPSan uses that type as the scratch layout. There is no wide\naccess to disambiguate. Genuinely ambiguous mixed views still fail.\n\n## Validation\n\n**Narrow-only follow-up (`eae56fd73e`).** The new `both` case failed to\ncompile on the original PR head and compiles with this change. In six\noffline SM103 comparisons (16, 32, and 64 rows, each with 4 and 16\ngroups), FPSan produced byte-identical cubins to allocating the narrow\nshape directly. Lit: 310 passed, 2 unsupported. GPU coverage for this\nfollow-up is through [PR\nCI](https://github.com/triton-lang/triton/actions/runs/47371712835).\n\n**Original fix (`2476ec8d9e`), before the narrow-only follow-up:**\n\n- Base: `13eeb4ccc8de` on `main`. GB300, ptxas 13.5.37.\n-\n`python/test/gluon/test_fpsan.py::test_tcgen05_mma_scaled_reinterpret`:\nthe `load` and `store` cases failed on the base (4,224/8,192 and\n8,448/16,384 mismatches) and both passed with the fix.\n- Full Gluon FPSan file: 269 passed, 118 skipped, 1 expected failure.\n- Local lit suite: 310 passed, 2 unsupported plugin tests.\n- Standalone four- and eight-group comparison: all views match their\ndirect controls within each mode after the fix. All four ordinary cubins\nand both direct-control FPSan cubins stayed byte-identical. Only the two\nreinterpreted FPSan cubins changed.\n- Fourteen additional device checks passed, covering predication, shared\ncopy, chained views, an aligned slice, and matching narrow reads and\nwrites, in ordinary and FPSan modes."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}
