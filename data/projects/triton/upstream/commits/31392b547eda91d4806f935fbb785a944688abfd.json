@@ -1,0 +1,77 @@
+{
+ "sha": "31392b547eda91d4806f935fbb785a944688abfd",
+ "title": "[Runtime] Publish the kernel launcher after loading the binary (#13087)",
+ "desc": "Publish the kernel launcher after loading the binary",
+ "area": "Runtime",
+ "areas": [
+  "Runtime"
+ ],
+ "type": null,
+ "pr": 13087,
+ "backport_pr": null,
+ "author": {
+  "name": "pawelszczerbuk",
+  "email": "153013546+pawelszczerbuk@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-03T18:02:45-08:00",
+ "date": "2026-12-03",
+ "files": [
+  {
+   "path": "python/test/unit/runtime/test_launch.py",
+   "status": "M",
+   "additions": 59,
+   "deletions": 0
+  },
+  {
+   "path": "python/triton/compiler/compiler.py",
+   "status": "M",
+   "additions": 27,
+   "deletions": 8
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 86,
+  "deletions": 8
+ },
+ "body_excerpt": "Two threads launching the same cached `CompiledKernel` for the first\ntime can race. `_init_handles()` sets `_run` before `load_binary()` sets\n`function`. A second thread can then read `kernel.run` and pass `None`\nas the function handle to the CUDA launcher.\n\n#13035 exposed this ordering bug. Previously, even empty hook chains\ncaused `launch_metadata()` to call `_init_handles()` before the JIT read\n`kernel.run`. Now `launch_metadata()` returns immediately when both\nlaunch hook chains are empty, leaving `run` as the only initialization\ncheck.\n\nSerialize the first load per kernel and publish `_run` after the binary\nis loaded and the load hooks finish. Cached launches stay lock-free. A\ntwo-thread regression test checks that callers see the same launcher and\na valid function handle.\n\nThanks to @zupengwang for identifying this race in #11518. This change\nis scoped to concurrent initialization within a process.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Runtime] Publish the kernel launcher after loading the binary",
+  "base": "main",
+  "merge_commit_sha": "31392b547eda91d4806f935fbb785a944688abfd",
+  "labels": [],
+  "body": "Two threads launching the same cached `CompiledKernel` for the first time can race. `_init_handles()` sets `_run` before `load_binary()` sets `function`. A second thread can then read `kernel.run` and pass `None` as the function handle to the CUDA launcher.\n\n#13035 exposed this ordering bug. Previously, even empty hook chains caused `launch_metadata()` to call `_init_handles()` before the JIT read `kernel.run`. Now `launch_metadata()` returns immediately when both launch hook chains are empty, leaving `run` as the only initialization check.\n\nSerialize the first load per kernel and publish `_run` after the binary is loaded and the load hooks finish. Cached launches stay lock-free. A two-thread regression test checks that callers see the same launcher and a valid function handle.\n\nThanks to @zupengwang for identifying this race in #11518. This change is scoped to concurrent initialization within a process.",
+  "body_excerpt": "Two threads launching the same cached `CompiledKernel` for the first time can race. `_init_handles()` sets `_run` before `load_binary()` sets `function`. A second thread can then read `kernel.run` and pass `None` as the function handle to the CUDA launcher.\n\n#13035 exposed this ordering bug. Previously, even empty hook chains caused `launch_metadata()` to call `_init_handles()` before the JIT read `kernel.run`. Now `launch_metadata()` returns immediately when both launch hook chains are empty, leaving `run` as the only initialization check.\n\nSerialize the first load per kernel and publish `_run` after the binary is loaded and the load hooks finish. Cached launches stay lock-free. A two-thread regression test checks that callers see the same launcher and a valid function handle.\n\nThanks to @zupengwang for identifying this race in #11518. This change is scoped to concurrent initialization within a process.",
+  "linked_issues": [
+   11518,
+   13035
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0049",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:37Z",
+ "card": {
+  "summary": "修复多线程首次启动同一个缓存的 CompiledKernel 时的竞态：原来 _init_handles() 在 load_binary() 设置 function 之前就发布 _run。改为按 kernel 加锁串行化首次加载，并在二进制加载及 load hooks 完成后再发布 launcher，已缓存启动保持无锁。",
+  "changes": [
+   "新增 _load_handles() 与 threading.RLock，将 launcher 的创建推迟到二进制加载完成之后发布",
+   "新增 _init_lock 与 _launcher 字段，_run 为空时才进入加锁初始化路径",
+   "新增两线程回归测试，验证并发首次启动时拿到相同 launcher 和有效的 function handle"
+  ],
+  "layers": [
+   "runtime"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

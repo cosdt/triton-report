@@ -1,0 +1,173 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0025",
+ "project": "triton",
+ "name": "上游工具链升级与适配（LLVM SDK/ptxas/PTX）",
+ "definition": "升级 NVIDIA 侧及通用工具链并做适配：LLVM SDK 升级（shortptr ABI、named barrier 地址空间等适配）、统一使用 CUDA 13.4.59 的 ptxas、PTX 版本上限提到 9.4 并让 SM107 以真实 capability 为目标，含 ptxas regAllocOptLevel workaround 的移除与回退。不包含功能性的新能力与 AMD codegen pin 升级（归 AMD codegen 特性）。",
+ "what": "升级 NVIDIA/通用工具链：LLVM SDK 升到 18f9e623 并做 dialect/LLVM 兼容适配，统一用 CUDA 13.4 ptxas、PTX 上限提到 9.4（SM107 用真实 capability），ptxas regAllocOptLevel workaround 移除后又回退。",
+ "steps": [
+  "把 NVIDIA 后端 LLVM 的 PTX 版本上限从 9.0 提到 9.4，SM107 以真实 capability 为目标（#12087）",
+  "所有 NVIDIA 目标统一使用 CUDA 13.4.59 的 ptxas，删除 ptxas-blackwell 的打包、knobs 开关与按 arch 分支逻辑（#12188）",
+  "把 LLVM SDK 更新到 18f9e623（build 2）：更新 llvm-info.json 与 CMakeLists.txt，各 dialect td 加 useStrictPropertiesInAssemblyFormat = 0，NVIDIA 侧改 shortptr ABI、FP4 intrinsic/MulhiUIOp 适配，AMD 侧 named barrier 迁到地址空间 15（#12236）",
+  "移除 ptxas --regAllocOptLevel=2 workaround（#12682），随后又原样回退恢复该参数（#12717）"
+ ],
+ "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#12236 更新了 cmake/llvm-info.json 的 LLVM pin 和被 Ascend patch 修改的 CMakeLists.txt，昇腾的 llvm_patch_*.patch 和 patch 集要 rebase；各 dialect td 加 useStrictPropertiesInAssemblyFormat = 0 是新 LLVM 下 TableGen 的行为变化，昇腾自己的 Dialect（third_party/ascend/include/Dialect、third_party/ascend/AscendNPU-IR）也可能要同步，保持汇编格式不崩。NVIDIA ptxas/PTX 部分（#12087/#12188/#12682/#12717）与昇腾无关。",
+ "impact": {
+  "level": "medium",
+  "rationale": "LLVM SDK 升级直接改变昇腾的编译基线：llvm-info.json pin 变了，third_party/ascend/patch 里的 llvm_patch_*.patch 要在新 LLVM 上重新应用；顶层 CMakeLists.txt 是 Ascend patch 直接修改的文件，#12188/#12236 都改了它（删 ptxas-blackwell 构建逻辑、更新 LLVM pin），patch 必然冲突。另外上游给 Triton dialect td 加 useStrictPropertiesInAssemblyFormat = 0 以保持旧汇编格式，昇腾若依赖上游 Triton td 的汇编格式或有自己的 td 文件，需要验证 lit 测试和 IR 文本稳定性。",
+  "reasons": [
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/include/Dialect",
+   "third_party/ascend/AscendNPU-IR",
+   "third_party/ascend/build/setup_patch.py"
+  ],
+  "upstream_interfaces": [
+   "cmake/llvm-info.json LLVM pin",
+   "CMakeLists.txt（被 triton-ascend-3.6.0.patch 修改）",
+   "Triton dialect td 的 useStrictPropertiesInAssemblyFormat"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线是 3.6.0，LLVM patch 集针对旧 LLVM 写的；#12236 把 LLVM 换成 18f9e623 后 llvm_patch_*.patch 与 triton-ascend-*.patch 都要 rebase 并重编验证。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新 LLVM 上 rebase 昇腾 LLVM patch 与源码 patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/llvm_patch_*.patch",
+     "third_party/ascend/patch/triton-ascend-*.patch",
+     "third_party/ascend/build/setup_patch.py"
+    ],
+    "detail": "把 llvm_patch_f6ded0b.patch 等 LLVM patch 和含顶层 CMakeLists.txt 改动的 triton-ascend patch 在 LLVM 18f9e623 与新 CMakeLists.txt（已删 ptxas-blackwell 逻辑）上重新应用，解决冲突后重编。"
+   },
+   {
+    "title": "检查昇腾 Dialect / AscendNPU-IR 的 TableGen 汇编格式",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/include/Dialect",
+     "third_party/ascend/AscendNPU-IR"
+    ],
+    "detail": "新 LLVM 下 TableGen 的 assembly format 行为变化（上游给各 Triton dialect td 加 useStrictPropertiesInAssemblyFormat = 0 兜底）；对照检查昇腾自己的 dialect td，必要时加同样属性，保证 lit 测试和序列化 IR 稳定。若验证后无需改动，此步降级为 verify。"
+   },
+   {
+    "title": "回归验证编译链路",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "重编 triton-ascend 后跑 unittest（lit 与 pytest）和 tutorials 端到端，确认 LLVM 升级下昇腾 passes、AscendNPU-IR 生成和 kernel 结果无误。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 lit 测试与 pytest_ut",
+   "tutorials/01~10 端到端示例",
+   "重编后的完整构建（build_npuir.py 流程）"
+  ],
+  "risks": [
+   "LLVM patch 与新 LLVM 结构冲突较大，rebase 后行为可能有细微差异",
+   "TableGen 汇编格式变化可能导致昇腾 lit 测试的 CHECK 行全部失效",
+   "新 LLVM 的 intrinsic / ABI 变化（如 shortptr、typed UMulH）若影响昇腾 TritonToLLVM 的生成代码，需要额外适配"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-06",
+ "last_seen": "2026-11-11",
+ "commits": [
+  {
+   "sha": "9448f5bf1da6cea9050e714a411e4941469705f5",
+   "date": "2026-10-06",
+   "title": "[NVIDIA] Raise the LLVM PTX version cap to 9.4 (#12087)",
+   "pr": 12087,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "454175a4297d433f45a5d299c5a42c13f8dfeae1",
+   "date": "2026-10-08",
+   "title": "[NVIDIA] Use CUDA 13.4 ptxas for all targets (#12188)",
+   "pr": 12188,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "1e259627c3426df5372396ba0640b76f3deb6402",
+   "date": "2026-10-20",
+   "title": "[LLVM] Update LLVM to 18f9e623 (#12236)",
+   "pr": 12236,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5a65cea23b5ac6bdfaf1e97d619b8d8d1c966ce8",
+   "date": "2026-11-10",
+   "title": "[NVIDIA] Drop --regAllocOptLevel=2 ptxas workaround (#12682)",
+   "pr": 12682,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4a7b73ca19cb4d443e5682edb5f044202d878163",
+   "date": "2026-11-11",
+   "title": "Revert \"[NVIDIA] Drop --regAllocOptLevel=2 ptxas workaround\" (#12717)",
+   "pr": 12717,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "构建与 CI",
+  "AMD 后端"
+ ],
+ "areas": [
+  "NVIDIA",
+  "LLVM"
+ ],
+ "paths": [
+  "test/Conversion",
+  "third_party/nvidia/backend",
+  "test/Conversion/amd",
+  "",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "test/LLVMIR",
+  "cmake",
+  "include/triton/Dialect/Triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "2d17140e6237",
+  "analyzed_at": "2026-12-16T10:45:26Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

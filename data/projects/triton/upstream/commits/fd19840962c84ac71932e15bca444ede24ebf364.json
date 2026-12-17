@@ -1,0 +1,75 @@
+{
+ "sha": "fd19840962c84ac71932e15bca444ede24ebf364",
+ "title": "[TritonGPU] Recursively traverse operand regions in hoistInvariantInputs (#13165)",
+ "desc": "Recursively traverse operand regions in hoistInvariantInputs",
+ "area": "TritonGPU",
+ "areas": [
+  "TritonGPU"
+ ],
+ "type": null,
+ "pr": 13165,
+ "backport_pr": null,
+ "author": {
+  "name": "sem1",
+  "email": "sun1011jacobi@gmail.com"
+ },
+ "committed_at": "2026-12-09T11:29:20-05:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/HoistTMEMAlloc.cpp",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/hoist-tmem-alloc.mlir",
+   "status": "M",
+   "additions": 137,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 145,
+  "deletions": 0
+ },
+ "body_excerpt": "## TL; DR\nFixed a bug in `HoistTMEMAlloc.cpp:hoistInvariantInputs` where\noperations with regions were incorrectly treated as pure loop-invariant\noperations and hoisted out of the loop.\n\nThis resolves https://github.com/triton-lang/triton/issues/13154\n\n## Details\n\nBefore this fix, when encountering the IR below: \n```llvm\n    %0 = arith.cmpi ne, %flag, %c0_i32 : i32 loc(#loc14)\n    %sb = tt.splat %SB : !tt.ptr<i8> -> tensor<128x1x!tt.ptr<i8>, #blocked2> loc(#loc41)\n    %sb_33 = tt.addptr %sb, %sa : tensor<128x1x!tt.ptr<i8>, #blocked2>, tensor<128x1xi32, #blocked2> loc(#loc41)\n    %sb_34 = tt.broadcast %sb_33 : tensor<128x1x!tt.ptr<i8>, #blocked2> -> tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc41)\n    %sb_35 = tt.addptr %sb_34, %sa_31 : tensor<128x4x!tt.ptr<i8>, #blocked2>, tensor<128x4xi32, #blocked2> loc(#loc41)\n    %acc_36 = scf.for %_ = %c0_i32 to %c2_i32 step %c1_i32 iter_args(%acc_38 = %cst_3) -> (tensor<128x128xf32, #linear>)  : i32 {\n      %a_39 = tt.load %a_16 : tensor<128x64x!tt.ptr<i8>, #blocked> loc(#loc43)\n      %a_40 = ttg.local_alloc %a_39 : (tensor<128x64xi8, #blocked>) -> !ttg.memdesc<128x64xi8, #shared, #smem> loc(#loc43)\n      %b_41 = tt.load %b_25 : tensor<64x128x",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[TritonGPU] Recursively traverse operand regions in hoistInvariantInputs",
+  "base": "main",
+  "merge_commit_sha": "fd19840962c84ac71932e15bca444ede24ebf364",
+  "labels": [],
+  "body": "## TL; DR\r\nFixed a bug in `HoistTMEMAlloc.cpp:hoistInvariantInputs` where operations with regions were incorrectly treated as pure loop-invariant operations and hoisted out of the loop.\r\n\r\nThis resolves https://github.com/triton-lang/triton/issues/13154\r\n\r\n## Details\r\n\r\nBefore this fix, when encountering the IR below: \r\n```llvm\r\n    %0 = arith.cmpi ne, %flag, %c0_i32 : i32 loc(#loc14)\r\n    %sb = tt.splat %SB : !tt.ptr<i8> -> tensor<128x1x!tt.ptr<i8>, #blocked2> loc(#loc41)\r\n    %sb_33 = tt.addptr %sb, %sa : tensor<128x1x!tt.ptr<i8>, #blocked2>, tensor<128x1xi32, #blocked2> loc(#loc41)\r\n    %sb_34 = tt.broadcast %sb_33 : tensor<128x1x!tt.ptr<i8>, #blocked2> -> tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc41)\r\n    %sb_35 = tt.addptr %sb_34, %sa_31 : tensor<128x4x!tt.ptr<i8>, #blocked2>, tensor<128x4xi32, #blocked2> loc(#loc41)\r\n    %acc_36 = scf.for %_ = %c0_i32 to %c2_i32 step %c1_i32 iter_args(%acc_38 = %cst_3) -> (tensor<128x128xf32, #linear>)  : i32 {\r\n      %a_39 = tt.load %a_16 : tensor<128x64x!tt.ptr<i8>, #blocked> loc(#loc43)\r\n      %a_40 = ttg.local_alloc %a_39 : (tensor<128x64xi8, #blocked>) -> !ttg.memdesc<128x64xi8, #shared, #smem> loc(#loc43)\r\n      %b_41 = tt.load %b_25 : tensor<64x128x!tt.ptr<i8>, #blocked1> loc(#loc44)\r\n      %b_42 = ttg.local_alloc %b_41 : (tensor<64x128xi8, #blocked1>) -> !ttg.memdesc<64x128xi8, #shared1, #smem> loc(#loc44)\r\n      %sa_43 = tt.load %sa_32 : tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc49)\r\n      %11 = scf.if %0 -> (tensor<128x4xi8, #linear1>) {\r\n        %sa_53 = arith.trunci %a_7 : tensor<128x1xi32, #linear1> to tensor<128x1xi8, #linear1> loc(#loc46)\r\n        %sa_54 = tt.broadcast %sa_53 : tensor<128x1xi8, #linear1> -> tensor<128x4xi8, #linear1> loc(#loc50)\r\n        scf.yield %sa_54 : tensor<128x4xi8, #linear1> loc(#loc50)\r\n      } else {\r\n        %acc_53 = ttg.convert_layout %sa_43 : tensor<128x4xi8, #blocked2> -> tensor<128x4xi8, #linear1> loc(#loc31)\r\n        scf.yield %acc_53 : tensor<128x4xi8, #linear1> loc(#loc14)\r\n      } loc(#loc14)\r\n      %sb_44 = tt.load %sb_35 : tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc48)\r\n      %acc_45, %acc_46 = ttng.tmem_alloc : () -> (!ttg.memdesc<128x128xf32, #tmem, #ttng.tensor_memory, mutable>, !ttg.async.token) loc(#loc31)\r\n      %acc_47 = ttng.tmem_alloc %11 : (tensor<128x4xi8, #linear1>) -> !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory> loc(#loc31)\r\n      %acc_48 = ttg.convert_layout %sb_44 : tensor<128x4xi8, #blocked2> -> tensor<128x4xi8, #linear1> loc(#loc31)\r\n      %acc_49 = ttng.tmem_alloc %acc_48 : (tensor<128x4xi8, #linear1>) -> !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory> loc(#loc31)\r\n      %acc_50 = ttng.tc_gen5_mma_scaled %a_40, %b_42, %acc_45[%acc_46], %acc_47, %acc_49, %acc, %true lhs = e2m1 rhs = e2m1 : !ttg.memdesc<128x64xi8, #shared, #smem>, !ttg.memdesc<64x128xi8, #shared1, #smem>, !ttg.memdesc<128x128xf32, #tmem, #ttng.tensor_memory, mutable>, !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory>, !ttg.memdesc<128x4xi8, #tmem_scales, #ttng.tensor_memory> loc(#loc31)\r\n      %acc_51, %acc_52 = ttng.tmem_load %acc_45[%acc_50] : !ttg.memdesc<128x128xf32, #tmem, #ttng.tensor_memory, mutable> -> tensor<128x128xf32, #linear> loc(#loc31)\r\n      scf.yield %acc_51 : tensor<128x128xf32, #linear> loc(#loc3)\r\n    } loc(#loc42)\r\n```\r\n\r\n`%11` is defined by a `scf.if`, and its operand `%10` is defined outside the loop. Since all operations in the region are pure, `%11` is also considered a pure operation. According to the current logic in `HoistTMEMAlloc.cpp:hoistInvariantInputs`, the `%11` will be hoisted out of the loop. \r\n\r\nHowever, the region contains values defined in the loop (i.e. loop-variant). This means that `%11` should not be hoisted out of the loop. Therefore, this patch simply adds a check for each region on whether each region contains loop-variant values\r\n\r\n---\r\n\r\n# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n",
+  "body_excerpt": "## TL; DR\r\nFixed a bug in `HoistTMEMAlloc.cpp:hoistInvariantInputs` where operations with regions were incorrectly treated as pure loop-invariant operations and hoisted out of the loop.\r\n\r\nThis resolves https://github.com/triton-lang/triton/issues/13154\r\n\r\n## Details\r\n\r\nBefore this fix, when encountering the IR below: \r\n```llvm\r\n    %0 = arith.cmpi ne, %flag, %c0_i32 : i32 loc(#loc14)\r\n    %sb = tt.splat %SB : !tt.ptr<i8> -> tensor<128x1x!tt.ptr<i8>, #blocked2> loc(#loc41)\r\n    %sb_33 = tt.addptr %sb, %sa : tensor<128x1x!tt.ptr<i8>, #blocked2>, tensor<128x1xi32, #blocked2> loc(#loc41)\r\n    %sb_34 = tt.broadcast %sb_33 : tensor<128x1x!tt.ptr<i8>, #blocked2> -> tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc41)\r\n    %sb_35 = tt.addptr %sb_34, %sa_31 : tensor<128x4x!tt.ptr<i8>, #blocked2>, tensor<128x4xi32, #blocked2> loc(#loc41)\r\n    %acc_36 = scf.for %_ = %c0_i32 to %c2_i32 step %c1_i32 iter_args(%acc_38 = %cst_3) -> (tensor<128x128xf32, #linear>)  : i32 {\r\n      %a_39 = tt.load %a_16 : tensor<128x64x!tt.ptr<i8>, #blocked> loc(#loc43)\r\n      %a_40 = ttg.local_alloc %a_39 : (tensor<128x64xi8, #blocked>) -> !ttg.memdesc<128x64xi8, #shared, #smem> loc(#loc43)\r\n      %b_41 = tt.load %b_25 : tensor<64x128x!tt.ptr<i8>, #blocked1> loc(#loc44)\r\n      %b_42 = ttg.local_alloc %b_41 : (tensor<64x128xi8, #blocked1>) -> !ttg.memdesc<64x128xi8, #shared1, #smem> loc(#loc44)\r\n      %sa_43 = tt.load %sa_32 : tensor<128x4x!tt.ptr<i8>, #blocked2> loc(#loc49)\r\n      %11 = scf.if %0 -> (tensor<128x4",
+  "linked_issues": [],
+  "closing_issues": [
+   13154
+  ],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0039",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "修复 `HoistTMEMAlloc.cpp` 中 `hoistInvariantInputs` 会把含循环内定义值的带 region 的 op 误提升出循环的 bug（issue #13154）。",
+  "changes": [
+   "在 `HoistTMEMAlloc.cpp` 中用 `visitUsedValuesDefinedAbove` 递归检查 op 的各个 region，若发现循环内定义（loop-variant）的值则不做提升。",
+   "在 `test/TritonGPU/hoist-tmem-alloc.mlir` 中新增针对 `scf.if` 区域内使用循环内值的回归测试。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

@@ -1,0 +1,196 @@
+{
+ "sha": "f81a7d962ff09653d6566046b8f05048d382345a",
+ "title": "[NVIDIA] Keep scalar polling loops converged in single-warp partitions (#13067)",
+ "desc": "Keep scalar polling loops converged in single-warp partitions",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 13067,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-05T01:17:14+00:00",
+ "date": "2026-12-05",
+ "files": [
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/Utility.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 10
+  },
+  {
+   "path": "include/triton/Dialect/TritonGPU/IR/TritonGPUAttrDefs.td",
+   "status": "M",
+   "additions": 4,
+   "deletions": 11
+  },
+  {
+   "path": "include/triton/Dialect/TritonGPU/IR/TritonGPUOps.td",
+   "status": "M",
+   "additions": 15,
+   "deletions": 18
+  },
+  {
+   "path": "include/triton/Dialect/TritonGPU/Transforms/Passes.td",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Analysis/Allocation.cpp",
+   "status": "M",
+   "additions": 3,
+   "deletions": 8
+  },
+  {
+   "path": "lib/Analysis/Membar/CFGBuilder.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "lib/Analysis/Membar/SmemModel.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Analysis/Utility.cpp",
+   "status": "M",
+   "additions": 13,
+   "deletions": 18
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/MemoryOpToLLVM.cpp",
+   "status": "M",
+   "additions": 26,
+   "deletions": 28
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/Utility.cpp",
+   "status": "M",
+   "additions": 9,
+   "deletions": 18
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/IR/Ops.cpp",
+   "status": "M",
+   "additions": 16,
+   "deletions": 36
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/OptimizeThreadRegions.cpp",
+   "status": "M",
+   "additions": 59,
+   "deletions": 101
+  },
+  {
+   "path": "python/test/gluon/test_core.py",
+   "status": "M",
+   "additions": 47,
+   "deletions": 3
+  },
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 23,
+   "deletions": 10
+  },
+  {
+   "path": "python/triton/_internal_testing.py",
+   "status": "M",
+   "additions": 10,
+   "deletions": 5
+  },
+  {
+   "path": "test/Analysis/test-alignment.mlir",
+   "status": "M",
+   "additions": 4,
+   "deletions": 4
+  },
+  {
+   "path": "test/Analysis/test-membar-ttng.mlir",
+   "status": "M",
+   "additions": 5,
+   "deletions": 5
+  },
+  {
+   "path": "test/Conversion/atomic_ldst.mlir",
+   "status": "M",
+   "additions": 87,
+   "deletions": 50
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 22,
+   "deletions": 16
+  },
+  {
+   "path": "test/TritonGPU/invalid.mlir",
+   "status": "M",
+   "additions": 15,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/LoadStoreOpToLLVM.cpp",
+   "status": "M",
+   "additions": 32,
+   "deletions": 4
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TritonGPUToLLVM.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 6
+  }
+ ],
+ "diff_stat": {
+  "files": 22,
+  "additions": 401,
+  "deletions": 360
+ },
+ "body_excerpt": "`OptimizeThreadRegions` can wrap an entire scalar polling loop in a\nsingle-thread region. Even with synchronization after the loop, ptxas\nmay be unable to prove that the lanes reconverge after taking different\npaths. This can lead to expensive guards and slow paths for subsequent\nwarp collectives.\n\nKeep the loop outside the single-thread region so one lane performs the\natomic and shares its result with the warp before the retry branch.\nApply the same policy when lowering scalar `atomic_poll` on CUDA.\nBroadcast the timeout decision as well, since lanes can read different\ntimer values.\n\nLimit this policy to single-warp partitions in larger CTAs with\n`num_ctas=1`. These partitions can share each decision with a warp\nshuffle. Applying the policy more broadly can introduce a CTA barrier on\nevery retry.\n\n---------\n\nCo-authored-by: Thomas Raoux <thomas.raoux@openai.com>",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[NVIDIA] Keep scalar polling loops converged in single-warp partitions",
+  "base": "main",
+  "merge_commit_sha": "f81a7d962ff09653d6566046b8f05048d382345a",
+  "labels": [],
+  "body": "`OptimizeThreadRegions` can wrap an entire scalar polling loop in a single-thread region. Even with synchronization after the loop, ptxas may be unable to prove that the lanes reconverge after taking different paths. This can lead to expensive guards and slow paths for subsequent warp collectives.\n\nKeep the loop outside the single-thread region so one lane performs the atomic and shares its result with the warp before the retry branch. Apply the same policy when lowering scalar `atomic_poll` on CUDA. Broadcast the timeout decision as well, since lanes can read different timer values.\n\nLimit this policy to single-warp partitions in larger CTAs with `num_ctas=1`. These partitions can share each decision with a warp shuffle. Applying the policy more broadly can introduce a CTA barrier on every retry.",
+  "body_excerpt": "`OptimizeThreadRegions` can wrap an entire scalar polling loop in a single-thread region. Even with synchronization after the loop, ptxas may be unable to prove that the lanes reconverge after taking different paths. This can lead to expensive guards and slow paths for subsequent warp collectives.\n\nKeep the loop outside the single-thread region so one lane performs the atomic and shares its result with the warp before the retry branch. Apply the same policy when lowering scalar `atomic_poll` on CUDA. Broadcast the timeout decision as well, since lanes can read different timer values.\n\nLimit this policy to single-warp partitions in larger CTAs with `num_ctas=1`. These partitions can share each decision with a warp shuffle. Applying the policy more broadly can introduce a CTA barrier on every retry.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0016",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "将单线程区域改为 warp 区域：OptimizeThreadRegions 不再把整个标量轮询循环包进单线程区域，而是让单 warp 分区保持循环收敛，通过 warp shuffle 广播原子操作结果和超时决定，避免 ptxas 无法证明 reconvergence 的问题。",
+  "changes": [
+   "用 TTG_WarpScopeOp/TTG_WarpScopeYieldOp 替换 TTG_ThreadScopeOp/TTG_ThreadYieldOp，并将 ThreadDomainAttr 从 lane/warp/block 参数简化为 warp/block。",
+   "修改 OptimizeThreadRegions.cpp、Allocation.cpp、Utility.cpp 等按 warp 粒度计算域，并在 lowering 中用 emitRedundantThreadPredicate 与 shuffleFromCanonicalLane 替代原 lane 级谓词逻辑。",
+   "将策略限制在 num_ctas=1 的较大 CTA 中的单 warp 分区，并对 CUDA 上标量 atomic_poll 的 lowering 采用相同策略。"
+  ],
+  "layers": [
+   "passes",
+   "ir",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

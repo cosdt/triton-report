@@ -1,0 +1,136 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0022",
+ "project": "triton",
+ "name": "reduce 归约 lowering 正确性修复",
+ "definition": "修复归约 lowering 的正确性与效率问题：非交换 combiner 从 leader 广播、乱序 warp base 修复、reduce/scan tuple 字段打包共享一次同步屏障。只包含归约 lowering 修复；不包含 warp vote 优化、scan 泛化与 tl.any/tl.all。",
+ "what": "修复归约 lowering 的正确性（非交换 combiner 结果跨 lane 一致、乱序 warp base 断言）并优化 reduce/scan 的共享内存打包与屏障。",
+ "steps": [
+  "在 TTIR 中新增 ReduceOp::isCommutative 交换性分析，并在 TritonGPUToLLVM 归约 lowering 中对非交换 combiner 从 leader lane 广播结果，保证各 lane 结果一致（#12045）",
+  "修复 reduced axis 仅由 warp 持有且 warp base 乱序时 reduceWithinWarps 提前返回导致的布局不一致断言（#12984）",
+  "在 reduce/scan 的共享内存转换中把 tuple 字段打包为二次幂宽度向量并共享单次同步屏障（#12941）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "三个 PR 的 lowering 修复都在昇腾不走的 TritonGPUToLLVM，但 #12045 在 lib/Dialect/Triton/IR/Ops.cpp 新增了 ReduceOp::isCommutative，而 Ops.cpp 被 triton-ascend-3.6.0.patch 直接修改，昇腾需要 rebase patch；新增的 op 方法也建议昇腾自己的归约 lowering 评估是否需要同样的非交换广播语义。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 被 Ascend patch 修改，上游在其中新增 ReduceOp::isCommutative 及相关实现，patch 上下文冲突需重新应用；TritonOps.td 的接口新增本身不破坏昇腾编译。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "ReduceOp::isCommutative（lib/Dialect/Triton/IR/Ops.cpp, TritonOps.td）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线 3.6.0，Ops.cpp 上的 patch 在合入该区间上游代码时需要 rebase。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ops.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-*.patch",
+     "lib/Dialect/Triton/IR/Ops.cpp"
+    ],
+    "detail": "上游在 Ops.cpp 新增 ReduceOp::isCommutative，patch 上下文对不上时重新应用，逻辑不改。"
+   },
+   {
+    "title": "验证昇腾归约 lowering 在非交换 combiner 下的正确性",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/lib/TritonToLinalg"
+    ],
+    "detail": "昇腾用自己的归约 lowering，不直接受 TritonGPUToLLVM 修复影响，但应跑归约相关单测确认非交换 combiner（如减法）各 lane 结果一致，必要时另行修复。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下归约相关用例",
+   "非交换 combiner（sub、自定义非交换函数）的归约 kernel 端到端测试"
+  ],
+  "risks": [
+   "若昇腾自己的归约 lowering 也存在非交换 combiner 跨 lane 不一致的问题，上游修复不会自动传到昇腾，需自行确认"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-02",
+ "last_seen": "2026-12-10",
+ "commits": [
+  {
+   "sha": "0888aa798f997144766676b9026cff1a7e7d8955",
+   "date": "2026-10-02",
+   "title": "[BACKEND] Make noncommutative reduction results agree across lanes (#12045)",
+   "pr": 12045,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8d26b1157254473b1672331565758c5db859090a",
+   "date": "2026-11-29",
+   "title": "[BACKEND] Fix reduce lowering when only warps hold the reduced axis (#12984)",
+   "pr": 12984,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "00f6a986d91bd5c883e97811e09a001d3f477d51",
+   "date": "2026-12-10",
+   "title": "[GPU] Pack tuple fields and share barriers in reduce and scan (#12941)",
+   "pr": 12941,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义"
+ ],
+ "areas": [
+  "BACKEND",
+  "GPU"
+ ],
+ "paths": [
+  "lib/Conversion/TritonGPUToLLVM",
+  "python/test/gluon",
+  "test/Conversion",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/Triton/IR",
+  "unittest/Analysis",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "include/triton/Tools"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "d4585e1ddc58",
+  "analyzed_at": "2026-12-16T10:45:01Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

@@ -1,185 +1,322 @@
 {
  "id": "f-triton-v3.9.0..HEAD-0003",
  "project": "triton",
- "name": "NVIDIA NVVM 迁移",
- "kind": "refactor",
- "summary": "将 NVIDIA 后端的多个内联 PTX 和 LLVM 操作替换为类型化 NVVM 内在函数，简化代码生成。",
- "range": {
-  "label": "v3.9.0..HEAD",
-  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
-  "to_sha": "8d26b1157254473b1672331565758c5db859090a"
+ "name": "FPSan 持续改进",
+ "definition": "对 FPSan（浮点 payload 追踪插桩）的持续工作：新增 dot_i16、compact_exp2/probability_cast、表达式边界控制 API，优化 MMA/dot/exp2 等 payload 仿真开销并修复 payload 语义与符号处理问题。包含 FPSan pass 及其 NVIDIA/AMD lowering 与运行时辅助；不包含 GSan、ConSan。",
+ "what": "持续改进上游 FPSan（浮点 payload 追踪 sanitizer）：新增 dot_i16、compact_exp2/probability_cast、表达式边界控制 API 等能力，优化 MMA/dot/exp2 等 payload 仿真开销并修复 payload 语义与符号处理问题。",
+ "steps": [
+  "修复 payload 语义与正确性问题：cmpf 语义支持后被回退，absf 支持，倒数对奇数缩放不变，exp2 换用最大周期底 3，TMEM reinterpret view 下 scale 地址修复，emulated shared read 前加 fence（#12070、#12292、#12075、#12849、#12851、#13090、#13071）",
+  "修复 AMD/NVIDIA 后端下的 NaN payload 保持问题：NVPTX fabs 改整数掩码，FP16/BF16 copysign 改保位整数操作，AMD compact scale 形状修复，i8 MMA 分解限 CUDA（#12194、#12418、#12140、#12198）",
+  "新增前端与 IR 能力：tl.fpsan.barrier / homomorphic_cast 表达式边界控制 API，compact_exp2 与 probability_cast，tti.dot_i16（#12725、#12881、#13111）",
+  "优化 payload 仿真开销：sin/cos 改精确整数多项式，TCGen5 累加器留在寄存器，K=16 短 MMA，窄 payload 打包与 FP32 copySign，pipeline buffer 前预编码，reduction 保持 payload 形式，MMA 操作数整块加载，字节乘积沿 K 累加（#12850、#13115、#13110、#13108、#13114、#13107、#13109、#13112、#13113）",
+  "抽取 MMA/FMA 仿真辅助函数到 FpSanitizerUtils.h 供复用（#13202）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动了被 Ascend patch 直接修改的上游文件：lib/Dialect/Triton/IR/Ops.cpp（triton-ascend-3.6.0.patch）、python/src/ir.cc（triton-ascend-3.6.0.patch）、python/triton/language/__init__.py（triton-ascend-3.6.0.patch）、python/triton/language/semantic.py（triton-ascend-3.6.0.patch）、python/triton/runtime/interpreter.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动集中在 lib/Dialect/TritonInstrument、third_party/nvidia 的 FPSan lowering 和 Gluon 的 fpsan 模块，昇腾明确不接入上游 sanitizer（自己的 --enable-sanitizer 与 FPSan 无关）；触及的 Ops.cpp、ir.cc、semantic.py、interpreter.py、language/__init__.py 虽被 Ascend patch 修改，但只是新增 fpsan 相关 op 定义和 tl.fpsan.* API（TT_FpSanBarrierOp、fpsan.py 等），昇腾不调用这些新符号，没有调用点的接口变化，patch 只是可能需要形式上的 rebase，不构成需要适配的实质工作。 改动了被 Ascend patch 直接修改的上游文件：lib/Dialect/Triton/IR/Ops.cpp（triton-ascend-3.6.0.patch）、python/src/ir.cc（triton-ascend-3.6.0.patch）、python/triton/language/__init__.py（triton-ascend-3.6.0.patch）、python/triton/language/semantic.py（triton-ascend-3.6.0.patch）、python/triton/runtime/interpreter.py（triton-ascend-3.6.0.patch）。合入时要 rebase patch。",
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "lib/Dialect/Triton/IR/Ops.cpp",
+   "python/src/ir.cc",
+   "python/triton/language/__init__.py",
+   "python/triton/language/semantic.py",
+   "python/triton/runtime/interpreter.py"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "",
+  "reasons": [
+   "patch"
+  ],
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
- "first_seen": "2026-10-02",
- "last_seen": "2026-11-25",
+ "adaptation": {
+  "steps": [
+   {
+    "title": "rebase Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch"
+    ],
+    "detail": "把 triton-ascend 的 patch 重基到包含这些改动的上游版本，解决冲突后重新生成 patch 文件。"
+   }
+  ],
+  "effort": "S",
+  "tests": [],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-06",
+ "last_seen": "2026-12-14",
  "commits": [
   {
-   "sha": "73625ba8b70288e2014e86c798b63ed5e3c26ea5",
-   "date": "2026-10-02",
-   "title": "[NVIDIA] Reduce temporary LLVM struct cleanup costs (#12047)",
-   "pr": 12047,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "ec1672ba0f6f3f720e0eab9f784a513b4879bc30",
+   "date": "2026-10-06",
+   "title": "[AMD][FpSan] Support compact scaled FP4 upcasts (#12140)",
+   "pr": 12140,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "a4eec8ec15931c155b307a7c38692252764e93a2",
-   "date": "2026-10-02",
-   "title": "[Backend] Lower umulhi with nvvm intrinsics (#12069)",
-   "pr": 12069,
-   "role": "related",
-   "area": "Backend"
+   "sha": "2a514c0f887bf2cab52feee681eab94a797e0cdb",
+   "date": "2026-10-08",
+   "title": "[BAKCEND] Preserve FPSan NaN payloads in NVPTX fabs (#12194)",
+   "pr": 12194,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "61e7e75a39dbf208875effdc808f587402747cb0",
-   "date": "2026-10-04",
-   "title": "[LLVM] Preserve pointer argument alignment during conversion (#12107)",
-   "pr": 12107,
-   "role": "related",
-   "area": "LLVM"
+   "sha": "53293f9784334b4574c3a95471bf8200a8e63d4c",
+   "date": "2026-10-12",
+   "title": "[FPSan] Support cmpf payload semantics (#12070)",
+   "pr": 12070,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "20d9d98fead78c2f65e1b3ba5a7881d86a836dad",
-   "date": "2026-10-05",
-   "title": "[BC-Breaking][NVIDIA] Optimize E5M2 to BF16 conversions (#12086)",
-   "pr": 12086,
-   "role": "related",
-   "area": "BC-Breaking"
+   "sha": "718c396c3a9a06661828da5aea79e09af0a64e11",
+   "date": "2026-10-12",
+   "title": "[FPSan] Support absf payload semantics (#12075)",
+   "pr": 12075,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "497970dbaa05e8068a2546b40911719205853d6e",
-   "date": "2026-10-09",
-   "title": "[NVIDIA] Expose precise division to LLVM (#11839)",
-   "pr": 11839,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "884464667350ab1fff2e4cb7622efc0b718514e2",
+   "date": "2026-10-14",
+   "title": "Revert \"[FPSan] Support cmpf payload semantics\" (#12292)",
+   "pr": 12292,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "0b221fbda42787c4304df11080fdae72fceaf288",
-   "date": "2026-10-09",
-   "title": "[NVIDIA] Expose sqrt and approximate division to LLVM (#12111)",
-   "pr": 12111,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "a8cf9053a0cac88c3a2da9cde573c06b994d5356",
-   "date": "2026-10-09",
-   "title": "[NVIDIA] Use NVVM intrinsics for TF32 rounding (#12089)",
-   "pr": 12089,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "c56c62c5239b85f8c7e79cc9580a3d1d80879480",
-   "date": "2026-10-09",
-   "title": "[NVIDIA] Use NVVM operations for synchronous MMA (#12090)",
-   "pr": 12090,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "e5e0f747e43010f30f9bfdadd546668e6b191fa0",
-   "date": "2026-10-09",
-   "title": "[NVIDIA] Use NVVM operations for tensor-map updates (#12092)",
-   "pr": 12092,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "6f07e08e2f39b2bce44a8a587f0a6a938192a11f",
-   "date": "2026-10-09",
-   "title": "[NVIDIA] Use NVVM operations for elementwise lowering (#12088)",
-   "pr": 12088,
-   "role": "core",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "70613630e05597634a6d81c41bb6f55b77fac5ef",
-   "date": "2026-10-20",
-   "title": "[NVIDIA] Fix accumulator stride for small batched MMAv2 dots (#12404)",
-   "pr": 12404,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "cbac1296d79137d0fc95a110ab3565190acd5425",
+   "sha": "034dc0adbe34789612ed3b4590330b544a02f59f",
    "date": "2026-10-21",
-   "title": "[NVIDIA] Lower rounded float conversions with llvm.fptrunc.round (#12237)",
-   "pr": 12237,
-   "role": "related",
-   "area": "NVIDIA"
+   "title": "[NVIDIA] Preserve 16-bit copysign NaN payloads under FPSan (#12418)",
+   "pr": 12418,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "909d4412bde18bd03081cc4ec9c274452cd1dc34",
-   "date": "2026-11-04",
-   "title": "[BC Breaking][NVIDIA] Lower more operations through LLVM and NVVM (#12212)",
-   "pr": 12212,
-   "role": "core",
-   "area": "BC Breaking"
+   "sha": "3fb4c03b88855c9d56209f1f8ec890310b85e6cb",
+   "date": "2026-10-28",
+   "title": "[FPSan] Only use the i8 MMA decomposition on CUDA targets (#12198)",
+   "pr": 12198,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "4f8de2455bdc86cefab5a2e1061b8a0bdaea1bf8",
-   "date": "2026-11-06",
-   "title": "[NVIDIA] Pack E5M2 RTZ results with NVVM byte permutation (#12637)",
-   "pr": 12637,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "69524224dedaae0f8b9ae67b6b0fcc3d975de428",
+   "date": "2026-11-12",
+   "title": "[FPSan] Add opt-in expression barriers (#12725)",
+   "pr": 12725,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "2811380e19eb4133fd7549096828edc36f479362",
-   "date": "2026-11-10",
-   "title": "[NVIDIA] Pack known fields into device TMA descriptors (#12689)",
-   "pr": 12689,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "5556aa8f96cc857f79efc4fe6553e96b6523d827",
+   "date": "2026-11-19",
+   "title": "[FPSan] Replace the sin/cos loop with exact integer polynomials (#12850)",
+   "pr": 12850,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "e005ef309ebd42821f15994d4813476dcc379541",
+   "sha": "83c92283294543e12a2e1ea8980b0a34b66dedd2",
    "date": "2026-11-20",
-   "title": "[NVIDIA] Fix f64 to bf16 RTZ cast before SM90 (#12761)",
-   "pr": 12761,
-   "role": "related",
-   "area": "NVIDIA"
+   "title": "[FPSan] Make division invariant under common odd scaling (#12849)",
+   "pr": 12849,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "b96b9571fb3e8dd615113c93052d95a970dc3b7e",
-   "date": "2026-11-25",
-   "title": "[ConSan] Use normal region simplification (#12843)",
-   "pr": 12843,
-   "role": "related",
-   "area": "ConSan"
+   "sha": "c7b5184dd6cd49ae8017471e6509bfe29d81a869",
+   "date": "2026-11-20",
+   "title": "[FPSAN] compact_exp2 and probability_cast for shard-invariant attention  (#12881)",
+   "pr": 12881,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ec7a9f37aa1ab7e261d7550c932cd2e588ff42c4",
+   "date": "2026-11-20",
+   "title": "[FPSan] Use a maximal-period base for exp2 across payload widths (#12851)",
+   "pr": 12851,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "21ca5c70c32f05950ea8d5388c8afdd39a33434c",
+   "date": "2026-12-09",
+   "title": "[FPSan] Keep private TCGen5 loop accumulators in registers (#13115)",
+   "pr": 13115,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "30afaa1538ffba38b5673622bbb42d13cbc80010",
+   "date": "2026-12-09",
+   "title": "[FPSan] Use native byte dots and the short K=16 integer MMA (#13110)",
+   "pr": 13110,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "39a30da2de026caf9844273e61f8016ed6c144de",
+   "date": "2026-12-09",
+   "title": "[FPSan] Pack narrow payloads and copy FP32 sign bits on NVIDIA (#13108)",
+   "pr": 13108,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "46acad1a1f1bc8eacd2225cd8e4ebd8e2280deb4",
+   "date": "2026-12-09",
+   "title": "[FPSan] Encode staged MMA inputs before writing private pipeline buffers (#13114)",
+   "pr": 13114,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a177cfe881145f6afc7614448b292a2e35d286f8",
+   "date": "2026-12-09",
+   "title": "[FPSan] Keep reductions in payload form and embed before broadcasts (#13107)",
+   "pr": 13107,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "aa4faace8e122a8cb7f876e0cc57ee7287ef7342",
+   "date": "2026-12-09",
+   "title": "[FPSan] Encode private shared MMA operands once (#13113)",
+   "pr": 13113,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ae47be2d518615da0d7859d5a722ffca76feea50",
+   "date": "2026-12-09",
+   "title": "[FPSan] Load whole MMA operands and aligned subtiles from shared memory (#13109)",
+   "pr": 13109,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e541d86110252f0a5eb5c30a0833a1894d2c66e3",
+   "date": "2026-12-09",
+   "title": "[FPSan] Accumulate byte products across K before reconstruction (#13112)",
+   "pr": 13112,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fad481b033432dfdf166639c9a286a4e4e51845b",
+   "date": "2026-12-09",
+   "title": "[FPSan] Reconstruct signed i16 dots one MMA fragment at a time (#13111)",
+   "pr": 13111,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "534b982631301383f1223b1c6a6b7e4b63e96580",
+   "date": "2026-12-10",
+   "title": "[FPSan] Expose MMA-emulation helpers (#13202)",
+   "pr": 13202,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6acafb099b7e0efdab189466e4e1007995a8aef1",
+   "date": "2026-12-14",
+   "title": "[FPSan] Preserve TMEM scale addresses across reinterpret views (#13090)",
+   "pr": 13090,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "edc9cda7e34c5d7c78fe8185a6b981942ba130fa",
+   "date": "2026-12-14",
+   "title": "[FPSan] Fence emulated shared reads before signaling completion (#13071)",
+   "pr": 13071,
+   "votes": "3/3",
+   "breaking": false
   }
  ],
+ "layers": [
+  "插桩与 sanitizer",
+  "编译 pass",
+  "NVIDIA 后端",
+  "IR 定义"
+ ],
  "areas": [
-  "BC Breaking",
-  "BC-Breaking",
-  "Backend",
-  "ConSan",
-  "LLVM",
+  "FPSAN",
+  "AMD",
+  "BACKEND",
   "NVIDIA"
  ],
  "paths": [
-  "test/Conversion",
-  "third_party/nvidia",
-  "python/test",
-  "include/triton",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "python/test/gluon",
   "test/TritonGPU",
-  "lib/Conversion",
-  "python/triton_kernels",
-  "lib/Dialect"
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "docs/programming-guide/chapter-3",
+  "python/src",
+  "python/triton/language",
+  "include/triton/Dialect/TritonInstrument"
  ],
- "confidence": 0.85,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-11-30T06:27:18Z",
-  "model": "deepseek-v4-pro",
-  "clusters": [
-   "c023",
-   "c049",
-   "c053",
-   "c055"
-  ]
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "a5e1fe749c79",
+  "analyzed_at": "2026-12-16T10:43:45Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
  }
 }

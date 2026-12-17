@@ -1,0 +1,95 @@
+{
+ "sha": "b5ee37944a2622468407bc03748bb2d2e89f2013",
+ "title": "[AMD][NFC] Clean up the FpToFpOp lowering (#13072)",
+ "desc": "Clean up the FpToFpOp lowering",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "NFC"
+ ],
+ "type": null,
+ "pr": 13072,
+ "backport_pr": null,
+ "author": {
+  "name": "Umang Yadav",
+  "email": "29876643+umangyadav@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-09T15:57:47+00:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertFpCastOpToLLVM.cpp",
+   "status": "M",
+   "additions": 466,
+   "deletions": 759
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertFpCastOpToLLVM.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 0,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/Utility.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/Utility.h",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 482,
+  "deletions": 765
+ },
+ "body_excerpt": "Continues the cleanup started in #12814 (the table-driven FpToFpOp lowering).\n\nTransformed special cases in function to explicit rules in our rule table. Reuse\nexisting functionality to pack/unpack values and general code cleanup.\n\nSoftware conversion routines are not rewritten, so their numerics are untouched.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][NFC] Clean up the FpToFpOp lowering",
+  "base": "main",
+  "merge_commit_sha": "b5ee37944a2622468407bc03748bb2d2e89f2013",
+  "labels": [],
+  "body": "<!---\nThe core Triton is a small number of people, and we receive many PRs (thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the following\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]` with\n`[x]` to indicate you have done them.\n-->\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [x] This PR does not need a test because it is NFC; existing lit tests cover the lowering, and the generated ISA was compared before and after (see below).\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n\n\n## [AMD][NFC] Clean up the FpToFpOp lowering\n\nThis is the cleanup that #12814 (the table-driven FpToFpOp lowering) deferred to keep its dispatch change readable, plus its review follow-ups:\n\n- **RTZ bf16 packing uses a shared helper** (review follow-up from #12814). The `llvm.amdgcn.perm` call is split out of `LLVM::AMD::permute` (the helper behind `TargetInfo::permute`) as `permuteBytes`, which takes `v_perm_b32`'s byte selector. `permute` takes a `prmt`-style nibble selector and expands it with constant arithmetic that MLIR does not fold, so the packing passes the byte selector `0x07060302` directly.\n- **`ArrayRef<Value>` inputs** instead of `const SmallVector<Value> &`, and `Value` instead of `const Value &`.\n- **Adaptors instead of hand-written wrappers.** `perElement<Convert>` replaces the `*SW` wrappers, `swDowncastToFp8`, `Fp32ToFp16rtne` and friends, which all looped a scalar conversion over their inputs. `chain<First, Second>` replaces the wrappers that ran one conversion and then another on its results.\n- **LLVM-style names** for the conversion routines (`fp8E4M3FnuzToFp16`, `packedFp8ToFp32`, `bytewiseFp8ToFp32`, ...). The public functions in `ConvertFpCastOpToLLVM.h` keep their names.\n- **Fp16 <-> Bf16 goes through the rule table.** `createDestOps` no longer special-cases it; its rules are built from the Fp32 ones with a `viaFp32` adaptor. A missing rounding mode still defaults to RTNE, now for any conversion that keeps the bit width; the verifier requires a rounding mode for downcasts.\n- **`packLLVector`/`unpackLLVector`** replace hand-written `insertelement`/`extractelement` sequences, and the RTZ Bf8 downcasts take their bytes straight from the packed Fp16 results.\n- **`FPTypeInfo`** takes its int type, constants and semantics from the MLIR float type instead of `if constexpr` chains.\n- **Smaller fixes:** ops are created in separate statements rather than inside the arguments of a single call, so GCC and clang builds emit them in the same order; the padding `undef` is only created when a rule needs it; and `TargetInfo::supportsHwScaledUpcast`, which has no callers left after #12814, is removed.\n\nSoftware conversion routines are not rewritten, so their numerics are untouched.\n\n### Verification\n- **Generated code:** I compiled every Python-level FP cast (f32, f16, bf16 and the four fp8 types, all rounding modes, with 1, 4 and 1024 elements) to AMDGCN for gfx90a, gfx942, gfx950, gfx1100, gfx1200 and gfx1250, before and after this change. All 1008 outputs are identical.\n- **Lowered IR:** `triton-opt --convert-triton-amdgpu-to-llvm` output for every `tt.fp_to_fp` (src, dst, rounding) combination, with 1, 2, 4 and 8 elements per thread, on gfx90a, gfx942, gfx950, gfx1100, gfx1170, gfx1200, gfx1250 and gfx1250-strict, only differs in constants, `undef`s, bitcasts and vector insert/extract/shuffle ops: constants are no longer shared between inserts and extracts, unused padding `undef`s are gone, and 8 x 8/16-bit packs are joined with a `shufflevector`. Diagnostics for unsupported conversions are unchanged.\n\n`make test-lit` and `make test-cpp` pass. On gfx950, the Python test steps of the AMD CI job pass, except for `gluon/test_core.py::test_amd_mfma_scaled[True-e2m1-e4m3-None-32-32-128]`, which fails the same way on `main`.\n\ncc: @jungpark-mlir  @nzaghen  @zhanglx13  @AlexAUT @dhernandez0 @justinrosner @pabloantoniom\n\n\n",
+  "body_excerpt": "<!---\nThe core Triton is a small number of people, and we receive many PRs (thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the following\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]` with\n`[x]` to indicate you have done them.\n-->\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [x] This PR does not need a test because it is NFC; existing lit tests cover the lowering, and the generated ISA was compared before and after (see below).\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n\n\n## [AMD][NFC] Clean up the FpToFpOp lowering\n\nThis is the cleanup that #12814 (the table-driven FpToFpOp lowe",
+  "linked_issues": [
+   12814
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0036",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "NFC 清理 AMD 后端 `FpToFpOp` 的 lowering：用模板化 adaptor 替代手写包装函数、统一命名，并保持生成的 ISA 不变。",
+  "changes": [
+   "在 `ConvertFpCastOpToLLVM.cpp/.h` 中用 `perElement<Convert>`、`chain<First, Second>`、`viaFp32` 等模板替换 `*SW` 包装和 `swDowncastToFp8`、`Fp32ToFp16rtne` 等函数，Fp16<->Bf16 改走规则表，并改用 `packLLVector`/`unpackLLVector` 和由 MLIR 浮点类型驱动的 `FPTypeInfo`。",
+   "在 `Utility.h/.cpp` 中从 `permute` 拆出接受字节选择子的 `permuteBytes`，供 RTZ bf16 packing 直接使用 `0x07060302`。",
+   "删除 `TargetInfo::supportsHwScaledUpcast` 等无调用者的代码，函数签名改为 `ArrayRef<Value>` 和按值 `Value`。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

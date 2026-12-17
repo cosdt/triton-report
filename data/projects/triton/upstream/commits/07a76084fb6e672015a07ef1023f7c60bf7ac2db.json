@@ -1,0 +1,99 @@
+{
+ "sha": "07a76084fb6e672015a07ef1023f7c60bf7ac2db",
+ "title": "[Membar] Avoid a second cluster barrier after a synchronous peer access (#13171)",
+ "desc": "Avoid a second cluster barrier after a synchronous peer access",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13171,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-09T17:10:01+00:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "include/triton/Analysis/Membar/SmemModel.h",
+   "status": "M",
+   "additions": 5,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Analysis/Membar/Dependencies.cpp",
+   "status": "M",
+   "additions": 8,
+   "deletions": 10
+  },
+  {
+   "path": "lib/Analysis/Membar/SmemModel.cpp",
+   "status": "M",
+   "additions": 32,
+   "deletions": 15
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar-cluster.mlir",
+   "status": "M",
+   "additions": 23,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar.mlir",
+   "status": "M",
+   "additions": 48,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Membar.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 4
+  }
+ ],
+ "diff_stat": {
+  "files": 6,
+  "additions": 122,
+  "deletions": 30
+ },
+ "body_excerpt": "A strong cluster barrier orders a load from a peer CTA's shared\nmemory. Membar currently treats a later mbarrier wait as a possible\ncompletion point for that load and can insert another cluster barrier\nbefore the kernel returns.\n\n```diff\n %result = ttg.local_load %tile\n ttng.arrive_barrier %bar, 1 {fromCTA = 0 : i32}\n ttng.cluster_barrier\n ttng.wait_barrier %bar, %phase\n ttng.inval_barrier %bar\n-ttng.cluster_barrier\n tt.return %result\n```\n\nThe first cluster barrier already orders the load and the direct\narrival. Track later waits only for accesses that can still be\noutstanding, including asynchronous work hidden in inline assembly\nor extern calls.\n\nRecord how each shared-memory access completes in `SMemAccess`.\nFor operations that signal an mbarrier, the program must wait before\nreusing the payload. This also lets Membar omit a CTA barrier when\na store overwrites an input after waiting for a `tcgen05` MMA or\nTMEM copy to finish reading it. Keep the barrier checks for the\ncounter itself and for distinct allocations that reuse the same bytes.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Avoid a second cluster barrier after a synchronous peer access",
+  "base": "main",
+  "merge_commit_sha": "07a76084fb6e672015a07ef1023f7c60bf7ac2db",
+  "labels": [],
+  "body": "A strong cluster barrier orders a load from a peer CTA's shared\nmemory. Membar currently treats a later mbarrier wait as a possible\ncompletion point for that load and can insert another cluster barrier\nbefore the kernel returns.\n\n```diff\n %result = ttg.local_load %tile\n ttng.arrive_barrier %bar, 1 {fromCTA = 0 : i32}\n ttng.cluster_barrier\n ttng.wait_barrier %bar, %phase\n ttng.inval_barrier %bar\n-ttng.cluster_barrier\n tt.return %result\n```\n\nThe first cluster barrier already orders the load and the direct\narrival. Track later waits only for accesses that can still be\noutstanding, including asynchronous work hidden in inline assembly\nor extern calls.\n\nRecord how each shared-memory access completes in `SMemAccess`.\nFor operations that signal an mbarrier, the program must wait before\nreusing the payload. This also lets Membar omit a CTA barrier when\na store overwrites an input after waiting for a `tcgen05` MMA or\nTMEM copy to finish reading it. Keep the barrier checks for the\ncounter itself and for distinct allocations that reuse the same bytes.",
+  "body_excerpt": "A strong cluster barrier orders a load from a peer CTA's shared\nmemory. Membar currently treats a later mbarrier wait as a possible\ncompletion point for that load and can insert another cluster barrier\nbefore the kernel returns.\n\n```diff\n %result = ttg.local_load %tile\n ttng.arrive_barrier %bar, 1 {fromCTA = 0 : i32}\n ttng.cluster_barrier\n ttng.wait_barrier %bar, %phase\n ttng.inval_barrier %bar\n-ttng.cluster_barrier\n tt.return %result\n```\n\nThe first cluster barrier already orders the load and the direct\narrival. Track later waits only for accesses that can still be\noutstanding, including asynchronous work hidden in inline assembly\nor extern calls.\n\nRecord how each shared-memory access completes in `SMemAccess`.\nFor operations that signal an mbarrier, the program must wait before\nreusing the payload. This also lets Membar omit a CTA barrier when\na store overwrites an input after waiting for a `tcgen05` MMA or\nTMEM copy to finish reading it. Keep the barrier checks for the\ncounter itself and for distinct allocations that reuse the same bytes.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "Membar 分析中区分共享内存访问的完成方式，避免在已由强 cluster barrier 排序的同步 peer 访问之后再插入多余的 cluster barrier，并可在 tcgen05 MMA/TMEM copy 等待后省略 CTA barrier。",
+  "changes": [
+   "在 SMemAccess 中新增 Completion 枚举（Synchronous/MBarrier/OtherAsync）并在 SmemModel.cpp 的 getCompletion 中按 MMAv5、TMEMCopyOp、AsyncCopyGlobalToLocal 等操作分类记录完成方式。",
+   "修改 Dependencies.cpp 的复用依赖发现逻辑，仅对完成方式非 Synchronous 的访问追踪后续的 barrier wait。",
+   "调整 TritonNVIDIAGPUToLLVM/Membar.cpp，当源访问不是 mbarrier 且以 MBarrier 方式完成时跳过额外的 barrier 插入。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

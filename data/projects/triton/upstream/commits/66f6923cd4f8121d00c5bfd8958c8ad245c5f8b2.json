@@ -1,0 +1,88 @@
+{
+ "sha": "66f6923cd4f8121d00c5bfd8958c8ad245c5f8b2",
+ "title": "[BACKEND] Relax index layout condition for warp-local gather (#13139)",
+ "desc": "Relax index layout condition for warp-local gather",
+ "area": "BACKEND",
+ "areas": [
+  "BACKEND"
+ ],
+ "type": null,
+ "pr": 13139,
+ "backport_pr": null,
+ "author": {
+  "name": "Weiwen He",
+  "email": "he.weiwen@outlook.com"
+ },
+ "committed_at": "2026-12-05T21:22:12-05:00",
+ "date": "2026-12-05",
+ "files": [
+  {
+   "path": "lib/Analysis/Utility.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 3
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/OptimizeThreadLocality.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 5
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 15,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/optimize-locality.mlir",
+   "status": "M",
+   "additions": 17,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 36,
+  "deletions": 8
+ },
+ "body_excerpt": "Currently `isWarpLocal` requires both the source and index layouts to\nhave zero block/warp bases on the gather axis. The index part is not\nnecessary: a thread only uses its own index elements, and which source\nelement to read depends only on the index value and its position on the\nother dimensions.\n\nRemoving this condition also allows the gather path of\n`OptimizeThreadLocality` to use `src_size / threadsPerWarp` instead of\n`max(src_size, idx_size) / threadsPerWarp` for `sizePerThread` on the\ngather axis. As far as I can tell from #10838, the `std::max` was only\nadded to avoid tripping this condition (@Jokeren).\n\nAllocating more registers per thread than necessary makes the warp-local\ngather slower: `emitWarpLocalGather` emits one shuffle+select for every\npair of (index register, source register on the gather axis) per thread,\nand taking the max increases both. For example, with src `[2,64]` and\nidx `[2,256]` on 4 warps, upstream emits 8 × 8 = 64 shuffles per thread\nand with this PR 4 × 2 = 8.\n\nThe tradeoff is more delicate when taking the max makes the layout\nthread local (selects only, no shuffles), but the benchmarks still\nfavour this change in the overwhelming majority of those ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[BACKEND] Relax index layout condition for warp-local gather",
+  "base": "main",
+  "merge_commit_sha": "66f6923cd4f8121d00c5bfd8958c8ad245c5f8b2",
+  "labels": [],
+  "body": "Currently `isWarpLocal` requires both the source and index layouts to have zero block/warp bases on the gather axis. The index part is not necessary: a thread only uses its own index elements, and which source element to read depends only on the index value and its position on the other dimensions.\r\n\r\nRemoving this condition also allows the gather path of `OptimizeThreadLocality` to use `src_size / threadsPerWarp` instead of `max(src_size, idx_size) / threadsPerWarp` for `sizePerThread` on the gather axis. As far as I can tell from #10838, the `std::max` was only added to avoid tripping this condition (@Jokeren).\r\n\r\nAllocating more registers per thread than necessary makes the warp-local gather slower: `emitWarpLocalGather` emits one shuffle+select for every pair of (index register, source register on the gather axis) per thread, and taking the max increases both. For example, with src `[2,64]` and idx `[2,256]` on 4 warps, upstream emits 8 × 8 = 64 shuffles per thread and with this PR 4 × 2 = 8.\r\n\r\nThe tradeoff is more delicate when taking the max makes the layout thread local (selects only, no shuffles), but the benchmarks still favour this change in the overwhelming majority of those cases(see below). It's possible to cost model this but i'm not sure if there's any practical necessity.\r\n\r\n<details>\r\n<summary>benchmark results:</summary>\r\n\r\n```py\r\n# Measured on RTX 4090/B200 with int32 data\r\n# Time per iteration = (t(1000 iterations) - t(200 iterations)) / 800,\r\n# each t the median of 11 launches with grid=(128,).\r\n# The 1-D kernel is the same without the second dimension.\r\n\r\n@triton.jit\r\ndef test_gather(s_ptr, i_ptr, o_ptr, iters, S0: tl.constexpr, S1: tl.constexpr,\r\n                I0: tl.constexpr, I1: tl.constexpr, AXIS: tl.constexpr):\r\n    so = tl.arange(0, S0)[:, None] * S1 + tl.arange(0, S1)[None, :]\r\n    io = tl.arange(0, I0)[:, None] * I1 + tl.arange(0, I1)[None, :]\r\n    base = tl.program_id(0) * I0 * I1\r\n    for i in range(iters):\r\n        src = tl.load(s_ptr + so)\r\n        idx = tl.load(i_ptr + io)\r\n        tl.store(o_ptr + base + io, tl.gather(src, idx, AXIS))\r\n```\r\n\r\nTested exhaustively over all power-of-two shapes within the following ranges:\r\n\r\n1d: both src/idx shapes ≤ 2048\r\n\r\n2d: gather axis: src ≤ 256, idx ≤ 2048, other axis: both ≤ 128, total elements ≤ 16384\r\n\r\n`num_warps` = [1,2,4,8]\r\n\r\n1d (commit 1 changes the IR in 90 of 484 cases, commit 2 none):\r\n\r\nthese gathers move from the shared memory path to the warp-local path because of the removed index check alone (`OptimizeThreadLocality` bails at `rank == 1`). In practice it happens when `src_size ≤ 32 < idx_size` and `num_warps ≥ 2`.\r\n\r\n2d (commits 1+2 change the IR in 2641\\* of 4936 cases; commit 1 alone none):\r\n\r\nthese are shapes with `src_size < idx_size` on the gather axis that already take the warp-local path upstream, and removing the `std::max` only changes the layout assigned by `OptimizeThreadLocality`.\r\n\r\n\\*excluding 55 cases where local compilation takes > 20s.\r\n\r\nSpeedup on RTX 4090:\r\n\r\n| speedup | 1d (commit 1) | 2d (commit 1 + 2) |\r\n| --- | --- | --- |\r\n| total | 90 | 2641 |\r\n| > 10x | 0 | 343 (13%) |\r\n| 3x – 10x | 0 | 645 (24%) |\r\n| 1.5x – 3x | 20 | 731 (28%) |\r\n| 1.05x – 1.5x | 35 | 541 (20%) |\r\n| 0.95x – 1.05x | 30 | 185 (7%) |\r\n| 0.8x – 0.95x | 5 | 137 (5%) |\r\n| &lt; 0.8x | 0 | 59 (2%)\\*\\* |\r\n| median | 1.15x | 2.10x |\r\n| min – max | 0.91x – 1.88x | 0.45x – 1417x |\r\n\r\nOn B200 (up to 8 cases sampled from each band of the 4090 table):\r\n\r\n| speedup on 4090 | 1d: 4090 → B200 (median) | 2d: 4090 → B200 (median) |\r\n| --- | --- | --- |\r\n| > 10x | — | 35.9x → 70.1x |\r\n| 3x – 10x | — | 4.14x → 4.50x |\r\n| 1.5x – 3x | 1.77x → 1.45x | 1.77x → 2.55x |\r\n| 1.05x – 1.5x | 1.26x → 1.26x | 1.30x → 1.42x |\r\n| 0.95x – 1.05x | 1.00x → 1.04x | 1.01x → 1.15x |\r\n| 0.8x – 0.95x | 0.92x → 1.04x | 0.87x → 1.13x |\r\n| &lt; 0.8x | — | 0.74x → 0.90x |\r\n\r\nThe 2d cases are overall more favourable on B200. In 1d the range narrows: the largest gains are smaller, and none of the sampled cases are slower.\r\n\r\n\\*\\*2d cases can get slower for 2 reasons:\r\n\r\n1. upstream happens to need fewer layout conversions. This is hard to predict and goes both ways: the PR have fewer layout conversions in 401 cases and more in 139.\r\n\r\n2. the upstream version’s layout is thread local, while the PR’s is not. This is common (1576 of the 2641 cases), but only 136 of them (9%) are slower on the 4090. The 38 with speedup ≤ 0.8 all have <= 8 elements (34 of which only 2 or 4) on the source gather axis, where it’s probably more natural & performant to write `tl.where` chains instead of a gather.\r\n\r\n</details>\r\n",
+  "body_excerpt": "Currently `isWarpLocal` requires both the source and index layouts to have zero block/warp bases on the gather axis. The index part is not necessary: a thread only uses its own index elements, and which source element to read depends only on the index value and its position on the other dimensions.\r\n\r\nRemoving this condition also allows the gather path of `OptimizeThreadLocality` to use `src_size / threadsPerWarp` instead of `max(src_size, idx_size) / threadsPerWarp` for `sizePerThread` on the gather axis. As far as I can tell from #10838, the `std::max` was only added to avoid tripping this condition (@Jokeren).\r\n\r\nAllocating more registers per thread than necessary makes the warp-local gather slower: `emitWarpLocalGather` emits one shuffle+select for every pair of (index register, source register on the gather axis) per thread, and taking the max increases both. For example, with src `[2,64]` and idx `[2,256]` on 4 warps, upstream emits 8 × 8 = 64 shuffles per thread and with this PR 4 × 2 = 8.\r\n\r\nThe tradeoff is more delicate when taking the max makes the layout thread local (selects only, no shuffles), but the benchmarks still favour this change in the overwhelming majority of those cases(see below). It's possible to cost model this but i'm not sure if there's any practical necessity.\r\n\r\n<details>\r\n<summary>benchmark results:</summary>\r\n\r\n```py\r\n# Measured on RTX 4090/B200 with int32 data\r\n# Time per iteration = (t(1000 iterations) - t(200 iterations)) / 800,\r\n# each t th",
+  "linked_issues": [
+   10838
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "放宽 isWarpLocal 对 gather 的 index layout 要求，并让 OptimizeThreadLocality 用 src 大小而非 src/idx 最大值计算 sizePerThread，显著减少 warp-local gather 的 shuffle 数量。",
+  "changes": [
+   "在 Utility.cpp 的 isWarpLocal 中删除对 index layout 在 gather 轴上 block/warp 基为零的要求，仅检查 src layout。",
+   "在 OptimizeThreadLocality.cpp 中把 gather 轴的 sizePerThread 从 max(src_size, idx_size)/threadsPerWarp 改为 src_size/threadsPerWarp。"
+  ],
+  "layers": [
+   "passes",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

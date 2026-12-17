@@ -1,0 +1,112 @@
+{
+ "sha": "889e9dc969d6f4c781d26af7208f5678f780a510",
+ "title": "[BUGFIX][ConSan] Count bytes per mbarrier for interleaved shared layouts (#13162)",
+ "desc": "Count bytes per mbarrier for interleaved shared layouts",
+ "area": "BUGFIX",
+ "areas": [
+  "BUGFIX",
+  "ConSan"
+ ],
+ "type": null,
+ "pr": 13162,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-09T18:22:57+00:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonInstrument/IR/Utility.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "include/triton/Dialect/TritonInstrument/Transforms/ConSanTargetHooks.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 4
+  },
+  {
+   "path": "include/triton/Tools/LinearLayout.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/FunctionBuilder.cpp",
+   "status": "M",
+   "additions": 13,
+   "deletions": 13
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/IR/Utility.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 10
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ConSanNVIDIA.cpp",
+   "status": "M",
+   "additions": 22,
+   "deletions": 5
+  },
+  {
+   "path": "python/test/gluon/test_consan.py",
+   "status": "M",
+   "additions": 30,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 104,
+  "deletions": 33
+ },
+ "body_excerpt": "A shared linear layout can use both the CTA ID and the local offset\nto select elements along the same dimension. ConSan currently tries\nto split the layout into separate CTA and offset layouts, which can\nfail even when the operation never needs the descriptor's size.\n\nCompute the bytes each issuer contributes to each destination CTA's\nmbarrier from the store's layout. For example, two CTAs each store\n32 `i32` elements, sending 16 to each destination. Each issuer\ncontributes 64 bytes to each counter, so each counter expects\n128 bytes. Padding occupies storage without contributing to that count.\n\nDrop the unused length field from memory effects. When ConSan needs\na size per CTA, count the distinct shards the view reaches. Initialize\neach CTA's physical allocation through a flat local view so that\npoisoning also covers replicated storage.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[BUGFIX][ConSan] Count bytes per mbarrier for interleaved shared layouts",
+  "base": "main",
+  "merge_commit_sha": "889e9dc969d6f4c781d26af7208f5678f780a510",
+  "labels": [],
+  "body": "A shared linear layout can use both the CTA ID and the local offset\nto select elements along the same dimension. ConSan currently tries\nto split the layout into separate CTA and offset layouts, which can\nfail even when the operation never needs the descriptor's size.\n\nCompute the bytes each issuer contributes to each destination CTA's\nmbarrier from the store's layout. For example, two CTAs each store\n32 `i32` elements, sending 16 to each destination. Each issuer\ncontributes 64 bytes to each counter, so each counter expects\n128 bytes. Padding occupies storage without contributing to that count.\n\nFor TMA loads, count the bytes each CTA issues from the logical tile\nshape. Two CTAs can each transfer half a tile even when the destination\nslice lies entirely in one CTA's allocation.\n\nDrop the unused length field from memory effects. Count distinct shards\nwhen sizing shared-memory views, and initialize each CTA's physical\nallocation through a flat local view to cover replicated storage.",
+  "body_excerpt": "A shared linear layout can use both the CTA ID and the local offset\nto select elements along the same dimension. ConSan currently tries\nto split the layout into separate CTA and offset layouts, which can\nfail even when the operation never needs the descriptor's size.\n\nCompute the bytes each issuer contributes to each destination CTA's\nmbarrier from the store's layout. For example, two CTAs each store\n32 `i32` elements, sending 16 to each destination. Each issuer\ncontributes 64 bytes to each counter, so each counter expects\n128 bytes. Padding occupies storage without contributing to that count.\n\nFor TMA loads, count the bytes each CTA issues from the logical tile\nshape. Two CTAs can each transfer half a tile even when the destination\nslice lies entirely in one CTA's allocation.\n\nDrop the unused length field from memory effects. Count distinct shards\nwhen sizing shared-memory views, and initialize each CTA's physical\nallocation through a flat local view to cover replicated storage.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0002",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "修复 ConSan 在交织（interleaved）共享 layout 下无法拆分 CTA layout 与 offset layout 的问题，改为从 layout 直接计算每个 CTA 向每个 mbarrier 贡献的字节数。",
+  "changes": [
+   "新增 getSharedBytesPerCTA 替代 getMemDescLength，并从内存效果结构中删除未使用的 length 字段，FunctionBuilder.cpp 全部改用新函数计算 mbarrier 期望字节数。",
+   "在 ConSanNVIDIA.cpp 中新增 getAsyncStoreBytesPerBarrier，按 block 维度 sublayout 计算 AsyncSharedStoreOp 每次写入的字节数，TMA load 按逻辑 tile 形状计算字节数。",
+   "ConcurrencySanitizer.cpp 中对 SharedLinearEncodingAttr 的共享视图按不同 shard 数计大小，并通过扁平的本地视图初始化各 CTA 的物理分配；LinearLayout.h 新增 getImageSizeLog2。"
+  ],
+  "layers": [
+   "instrument",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

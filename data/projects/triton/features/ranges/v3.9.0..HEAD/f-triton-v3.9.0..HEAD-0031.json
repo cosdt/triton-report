@@ -1,0 +1,170 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0031",
+ "project": "triton",
+ "name": "tl.fma 舍入模式与 libdevice 清理",
+ "definition": "为 tl.fma 增加 rounding_mode 参数（rn/rz/rd/ru），贯通前端、解释器与 AMD/NVIDIA lowering；并移除与之重复的 libdevice fma/fma_rn 封装（BC breaking），保留 fma_rz/rd/ru。不包含 gfx1250 packed FMA lowering。",
+ "what": "为 tl.fma 增加 rounding_mode（rn/rz/rd/ru）参数并贯通解释器与后端 lowering，同时移除与之重复的 libdevice fma/fma_rn 封装（破坏性变更）。",
+ "steps": [
+  "移除 CUDA/HIP libdevice 及通用 stub 中与 tl.fma 重复的 fma/fma_rn 封装，更新 Gluon 和 FpSan 测试（#12558）",
+  "为 tl.fma 增加 rounding_mode 参数，前端、ir.cc 的 create_fma、解释器（fma_array + fesetround）和 AMD/NVIDIA 的 ElementwiseOpToLLVM lowering 全线贯通（#12561）"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "tl.fma 的签名在 math.py 里加了 rounding_mode（math.py、ir.cc、interpreter.py 都是 Ascend patch 直接修改的文件），create_fma 会把舍入模式写进 math::FmaOp；昇腾自己的 FmaOp lowering（lib/TritonToLinalg、TritonToLLVM）和 AscendInterpreterBuilder 要跟上，否则定向舍入在昇腾上要么被忽略要么编译失败。",
+ "impact": {
+  "level": "medium",
+  "rationale": "math.py/ir.cc/interpreter.py 均被 triton-ascend-3.6.0.patch 修改，FmaOp 的 rounding 属性是新增语义；昇腾在 lib/TritonToLinalg/TritonToLinalgPass.cpp、TritonOpConverter.cpp 和 lib/TritonToLLVM 里自己处理 FmaOp，需支持新属性；backend/ascend_interpreter.py 继承上游 InterpreterBuilder，fma_array/fesetround 路径要接入。",
+  "reasons": [
+   "ttir",
+   "language"
+  ],
+  "affected_components": [
+   "third_party/ascend/language/cann/libdevice.py",
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonToLLVM",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "triton.language.math.fma（新增 rounding_mode 参数）",
+   "ir.cc 的 create_fma（新增舍入模式到 math::FmaOp 属性的映射）",
+   "InterpreterBuilder 的 fma 实现（fma_array）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线 3.6.0，math.py/ir.cc/interpreter.py 三处 patch 文件都会因这两个 PR 产生上下文冲突，需 rebase。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/math.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch 中 math.py/ir.cc/interpreter.py 的改动",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "三处被 patch 修改的上游文件在 #12561 中都变了（tl.fma 签名、create_fma 映射、解释器 fma_array），重新应用 patch 并确认 fma 相关逻辑不丢。"
+   },
+   {
+    "title": "昇腾 FmaOp lowering 支持舍入模式属性",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp",
+     "third_party/ascend/lib/TritonToLLVM/TritonToLLVM.cpp"
+    ],
+    "detail": "create_fma 会给 math::FmaOp 写 rounding 属性，昇腾的 FmaOp 转换要读取该属性并映射到昇腾 IR（AscendNPU-IR）的对应舍入控制，或至少在无法支持时正确报错/回退，避免静默忽略。"
+   },
+   {
+    "title": "昇腾 language 与解释器接入 rounding_mode",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/language/cann/libdevice.py",
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "昇腾的 create_fma/fma_rn 封装要对齐新签名（透传 rounding_mode），AscendInterpreterBuilder 如重写了 fma 相关方法需支持舍入模式；同时评估是否同步移除与 tl.fma 重复的 fma_rn 封装。"
+   },
+   {
+    "title": "验证 tl.fma 定向舍入在昇腾上的语义与测试",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑上游 fma 相关单测在昇腾上的对应版本，补 rn/rz/rd/ru 四种模式的精度测试。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_core.py 中 fma 相关用例在昇腾上运行",
+   "新增昇腾 tl.fma 四种 rounding_mode 的精度测试（fp32/fp64）",
+   "解释器模式（TRITON_INTERPRET=1）下 fma 舍入行为一致性测试"
+  ],
+  "risks": [
+   "昇腾硬件/AscendNPU-IR 若不支持四种 IEEE 舍入模式，需明确降级或报错策略，静默忽略会导致结果错误",
+   "移除 libdevice fma/fma_rn 属破坏性变更，昇腾用户若依赖 cann/libdevice.py 中的 fma_rn 需保留并说明",
+   "patch rebase 时 fma 相关 patch 逻辑可能与上游新实现冲突"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-30",
+ "last_seen": "2026-12-10",
+ "commits": [
+  {
+   "sha": "60a21adc7581e78df07f2b3716ed0950c3488a8c",
+   "date": "2026-10-30",
+   "title": "[BC-Breaking][Libdevice] Remove fma and fma_rn, redundant with tl.fma (#12558)",
+   "pr": 12558,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "6757ddb04c1efc95d24f7b1895e146321c9724fa",
+   "date": "2026-12-10",
+   "title": "[API] Add rounding_mode to tl.fma (#12561)",
+   "pr": 12561,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "NVIDIA 后端",
+  "AMD 后端"
+ ],
+ "areas": [
+  "BC BREAKING",
+  "LIBDEVICE",
+  "API"
+ ],
+ "paths": [
+  "python/test/gluon",
+  "python/src",
+  "test/Conversion",
+  "python/test/unit/cuda",
+  "python/triton/language/extra",
+  "third_party/amd/language/hip",
+  "third_party/nvidia/language/cuda",
+  "lib/Conversion/TritonGPUToLLVM"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "f0ab7533abdb",
+  "analyzed_at": "2026-12-16T10:45:57Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

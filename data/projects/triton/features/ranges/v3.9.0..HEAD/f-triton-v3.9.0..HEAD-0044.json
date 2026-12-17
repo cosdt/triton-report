@@ -1,0 +1,144 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0044",
+ "project": "triton",
+ "name": "combine/callback 函数纯度与 scratch 校验",
+ "definition": "为 tt.reduce/tt.scan/tt.map_elementwise 的 combine/callback 函数新增 verifier：要求纯函数（仅允许 assume/assert/print 例外），并禁止回调内使用 shared-memory scratch。只包含这些 IR 校验；不包含 lowering 改动。",
+ "what": "为 tt.reduce/tt.scan/tt.map_elementwise 的 combine/callback 函数新增 IR verifier：要求纯函数（仅允许 assume/assert/print），并禁止回调内使用 shared-memory scratch。",
+ "steps": [
+  "#12668 新增 verifyCallbackBody，校验 combine 函数及被调用者为纯函数，同步 TritonOps.td 描述与 core.py 文档，更新测试",
+  "#12743 在同一 verifier 中禁止回调内使用 shared-memory scratch（allocation.size 属性），同步 td 与 core.py 文档"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动直接落在被 Ascend patch 修改的 lib/Dialect/Triton/IR/Ops.cpp 和 python/triton/language/core.py，且新的 verifier 规则会在昇腾 make_ttir 前的 IR 校验中生效，可能拒绝昇腾已有的合法 kernel；昇腾 patch 需在新版本上 rebase 并验证自己的 combine 用法。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 与 core.py 都被 triton-ascend-3.6.0.patch 直接修改，新增的 verifyCallbackBody 与 scratch 校验需要昇腾 patch 重新应用；昇腾 DynamicCVPipeline、TritonControlFlowOpt 等大量使用 AssertOp/PrintOp/getCombineOp，需要确认变换后的 IR 仍满足新的纯度约束。",
+  "reasons": [
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/DynamicCVPipeline",
+   "third_party/ascend/lib/TritonControlFlowOpt"
+  ],
+  "upstream_interfaces": [
+   "verifyCallbackBody（Ops.cpp 新 verifier）",
+   "combine_fn 文档语义（core.py）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为上游 3.6.0，升级后需确认 patch 中 Ops.cpp 与 core.py 的改动与新 verifier 不冲突。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ops.cpp 与 core.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "patch 直接修改了 lib/Dialect/Triton/IR/Ops.cpp 与 python/triton/language/core.py，需随上游升级 rebase。"
+   },
+   {
+    "title": "检查昇腾 passes 生成的回调 IR 是否满足新纯度/scratch 校验",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/DynamicCVPipeline",
+     "third_party/ascend/lib/TritonControlFlowOpt"
+    ],
+    "detail": "DynamicCVPipeline、TritonControlFlowOpt 等会克隆/改写 combine 回调区域，需确认不会在回调内引入被禁止的 op 或 shared-memory scratch；如有，调整变换逻辑。"
+   },
+   {
+    "title": "跑昇腾 unittest 与 tutorials 验证新 verifier 不误伤",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "升级后运行 reduce/scan/map_elementwise 相关单测与教程，确认无 verifier 报错。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/ununitest 中 reduce/scan 相关测试",
+   "tutorials 下的 fused-softmax、layer-norm 等 reduce kernel",
+   "lib/Dialect/Triton 上游 invalid.mlir 校验用例（昇腾侧对应）"
+  ],
+  "risks": [
+   "新 verifier 可能拒绝昇腾已有 kernel 中带副作用（如 device_print 之外的 op）的 combine 函数，需逐个排查",
+   "patch 与上游 Ops.cpp 改动产生冲突，rebase 成本上升"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-11-09",
+ "last_seen": "2026-11-13",
+ "commits": [
+  {
+   "sha": "8388ffe6d190926368d4e500888bfd1baef03653",
+   "date": "2026-11-09",
+   "title": "[IR] Verify reduction / scan / map_elementwise combiner ops to be pure or assert / print / assume (#12668)",
+   "pr": 12668,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "87b02e64c816029f42b63c78dcfeed31833130d6",
+   "date": "2026-11-13",
+   "title": "[IR] Reject shared-memory scratch in tensor callbacks (#12743)",
+   "pr": 12743,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "前端语言"
+ ],
+ "areas": [
+  "IR"
+ ],
+ "paths": [
+  "lib/Dialect/Triton/IR",
+  "include/triton/Dialect/Triton",
+  "python/test/gluon",
+  "python/triton/language",
+  "test/Triton",
+  "unittest/Analysis"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "17d36ba263dd",
+  "analyzed_at": "2026-12-16T10:46:44Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

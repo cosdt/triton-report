@@ -1,264 +1,141 @@
 {
  "id": "f-triton-v3.9.0..HEAD-0005",
  "project": "triton",
- "name": "并发消毒器增强",
- "kind": "improvement",
- "summary": "增强 ConSan/GSan 对 TMA、异步拷贝和阴影粒度的处理，减少误报并支持多 CTA 启动。",
- "range": {
-  "label": "v3.9.0..HEAD",
-  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
-  "to_sha": "8d26b1157254473b1672331565758c5db859090a"
+ "name": "NVIDIA max_occupancy 与运行时共享内存预留",
+ "definition": "为 NVIDIA 后端引入 max_occupancy 编译选项：launcher 按请求占用率计算所需共享内存，GSan 共享内存预留从编译期迁到运行期 CudaLauncher，并修正每 CTA 预留内存导致的占用率偏差。包含该选项、GSan 占用控制方式替换及 loadBinary 占用率修正；不包含 GSan 插桩逻辑本身。",
+ "what": "为 NVIDIA 后端新增 max_occupancy 编译选项，launcher 按目标占用率计算共享内存，并把 GSan 共享内存预留从编译期迁到运行期 CudaLauncher、修正 CUDA 每 CTA 预留内存带来的占用率偏差。",
+ "steps": [
+  "把 GSan 每 SM 预留一个 CTA 共享内存的逻辑从编译期移到运行期 CudaLauncher，删除 set-minimum-shared-memory pass 和 min_shared_mem 选项（#12055）",
+  "在编译选项中新增 max_occupancy，launcher 据此计算所需共享内存，gsan 改用 max_occupancy=1 限制占用（#12068）",
+  "在设备属性中暴露 reserved_shared_mem_per_block，修正 min_shared 计算并补占用率测试（#12326）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "max_occupancy、GSan 预留、CudaLauncher 都在昇腾不用的 NVIDIA 后端与 GSan 路径里，昇腾代码不需要实现；但 #12055 和 #12068 改了 python/triton/compiler/compiler.py（删除 min_shared_mem 选项、新增 max_occupancy），该文件被 triton-ascend-3.6.0.patch 直接修改，升级时 patch 需要 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "功能本身昇腾不接入（NVIDIA 专属选项 + GSan），唯一影响是 compiler.py 上 Ascend patch 的上下文冲突；昇腾的 AscendBackend 继承 BaseBackend，若昇腾 patch 或后端曾引用 min_shared_mem 编译选项需确认删除后无残留引用（对照结果表明昇腾代码未出现该符号）。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，升级到含此特性的版本时 compiler.py 中编译选项表的 diff 上下文会变化。",
+  "patch_hits": [
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
  },
- "first_seen": "2026-10-02",
- "last_seen": "2026-11-24",
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在包含 max_occupancy 改动的上游版本上重新应用 compiler.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/compiler/compiler.py"
+    ],
+    "detail": "patch 只需解决上下文冲突（编译选项表中 min_shared_mem 被删、max_occupancy 新增），逻辑不变；昇腾后端不实现 max_occupancy。"
+   },
+   {
+    "title": "验证昇腾编译流程不受编译选项增删影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "确认 AscendBackend 的选项解析与 patch 后的 compiler.py 兼容，跑基础编译与启动测试。"
+   }
+  ],
+  "tests": [
+   "python/triton 编译流程单测（昇腾 tutorials 下 01-vector-add、02-fused-softmax 编译运行）",
+   "third_party/ascend/unittest/pytest_ut 基础用例"
+  ],
+  "risks": [
+   "patch 上下文冲突处理不当可能误带 NVIDIA 专属的选项校验逻辑（如 max_occupancy 正整数校验对昇腾无意义），rebase 时只需保持昇腾自身改动。"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-01",
+ "last_seen": "2026-10-16",
  "commits": [
   {
-   "sha": "9fe38d528bd600e67dcedf29b47c4dcfca7308d2",
+   "sha": "96977dbe8b0b3bb9701e16727ee42be434e06985",
+   "date": "2026-10-01",
+   "title": "[NVIDIA] Move GSan shared-memory reservation to the launcher (#12055)",
+   "pr": 12055,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "111ce2768c3eaf40a2628e8ff7ef58179d92327c",
    "date": "2026-10-02",
-   "title": "[GSan] Add configurable per-allocation shadow granularity (#11639)",
-   "pr": 11639,
-   "role": "core",
-   "area": "GSan"
+   "title": "[Runtime] Add max_occupancy flag (#12068)",
+   "pr": 12068,
+   "votes": "3/3",
+   "breaking": true
   },
   {
-   "sha": "d357d441ff44b2c9c3051ad068d4d5159a980e75",
-   "date": "2026-10-02",
-   "title": "[GSan] Use 32-bit atomics for shadow lock (#12078)",
-   "pr": 12078,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "745efac57446898aa0f171f5ea8c7849347703f2",
-   "date": "2026-10-03",
-   "title": "[RUNTIME] Store file cache group children relative to the cache dir (#12001)",
-   "pr": 12001,
-   "role": "related",
-   "area": "RUNTIME"
-  },
-  {
-   "sha": "c4ad3a17e0bbdad1d5eb5b9fc8c3d04098bd9239",
-   "date": "2026-10-08",
-   "title": "[AMD] Enable ConSan on gfx1250 rocjitsu (#12157)",
-   "pr": 12157,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "11523f38065f52a8117dc3c4d74a2ac59936c19e",
-   "date": "2026-10-09",
-   "title": "[AMD][ConSan] Fix commit-counter overflow and wait-count handling (#12208)",
-   "pr": 12208,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "2d0eee9c8ade47f9bcdda7bf9ae77b935d883b39",
-   "date": "2026-10-15",
-   "title": "[GSan] Size mbarrier tables from backing allocations (#12323)",
-   "pr": 12323,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "99a346f0012692b928fd5f0f3cef3a82a2f9f090",
-   "date": "2026-10-20",
-   "title": "[GSan] Use unaligned barriers for warp-specialized synchronization (#12389)",
-   "pr": 12389,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "e6ee20ba9113c0f8673393a3f5d40dd6073b6e43",
-   "date": "2026-10-22",
-   "title": "[AMD][ConSan] Improve async-copy waits and load/store tracking (#12210)",
-   "pr": 12210,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "941849d2e508931f0cb8cec2f67c0d3a6127828c",
-   "date": "2026-10-23",
-   "title": "[ConSan] Track TMA write footprints per issuing CTA (#12421)",
-   "pr": 12421,
-   "role": "core",
-   "area": "ConSan"
-  },
-  {
-   "sha": "f8cddb947b471d6902a39f62d0894d1e552e5e75",
-   "date": "2026-11-04",
-   "title": "[AMD][ConSan] Support async-copy mbarrier arrive (#12320)",
-   "pr": 12320,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "547e5806242933c6ddf2bb39b1e40c495da68edb",
-   "date": "2026-11-05",
-   "title": "[ConSan] Initialize all state before the startup barrier (#12333)",
-   "pr": 12333,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "eaf56d5e020480ca8b65fa6d5b687ba480cc7838",
-   "date": "2026-11-10",
-   "title": "[AMD][ConSan] Handle startup cluster barrier synchronization in multi-CTA kernels (#12646)",
-   "pr": 12646,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "ac50465c2971fd9e98a021eeb35c13cd3e263566",
-   "date": "2026-11-12",
-   "title": "[GSan] Release shadow locks before read-only acquire imports (#12704)",
-   "pr": 12704,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "75ee3c18ad3b865a9ddc9370b1b327c193166374",
-   "date": "2026-11-12",
-   "title": "[GSan] Increase per-pool virtual address reserves (#12728)",
-   "pr": 12728,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "8d8cb6752544db4b70a3fbe0afe96e3be141a93d",
-   "date": "2026-11-12",
-   "title": "[GSan] Use base-relative shadow addressing (#12723)",
-   "pr": 12723,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "c2774dc0bc9121d15a2ed0b38ab885179ccae3ad",
-   "date": "2026-11-17",
-   "title": "[Rubin] Add functional Early A Release to tcgen05_commit (#12696)",
-   "pr": 12696,
-   "role": "related",
-   "area": "Rubin"
-  },
-  {
-   "sha": "c4895fe25050e3e3fa110ad00392e4e17684bc78",
-   "date": "2026-11-18",
-   "title": "[Runtime] Coalesce concurrent compilation of the same file cache group (#12795)",
-   "pr": 12795,
-   "role": "related",
-   "area": "Runtime"
-  },
-  {
-   "sha": "e765124bedffe7191e054a8dbf54a15e48bb1d47",
-   "date": "2026-11-18",
-   "title": "[ConSan] Specialize shadow locks for single-CTA programs (#12796)",
-   "pr": 12796,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "5ceff0f3529b30dabee60e64ba43cab9937071fe",
-   "date": "2026-11-18",
-   "title": "[GSan] Decode high bits of tensor descriptor strides (#12808)",
-   "pr": 12808,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "1d3df3d403ae133edd01d45d1719ae0a09ce133f",
-   "date": "2026-11-19",
-   "title": "[ConSan] Publish waiting flags before checking for deadlock (#12824)",
-   "pr": 12824,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "1434128f95031223ebfce4b91e761a83aad9bd91",
-   "date": "2026-11-20",
-   "title": "[ConSan] Only fence visible cp.async writes (#12812)",
-   "pr": 12812,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "08272053e7dd011e873a8bdb1ffaf13b313e9a53",
-   "date": "2026-11-20",
-   "title": "[ConSan] Model implicit cluster barriers during shared-memory reuse (#12868)",
-   "pr": 12868,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "70f54437e853fe9d9432ecfa75ac5ab7db7b0e48",
-   "date": "2026-11-24",
-   "title": "[GSan] Track memory reads from TMA im2col loads (#12874)",
-   "pr": 12874,
-   "role": "related",
-   "area": "GSan"
-  },
-  {
-   "sha": "a02631ce996f10d9117d352db011faf11b5bdd25",
-   "date": "2026-11-24",
-   "title": "[ConSan] Use actual CTA targets for indexed shared-memory accesses (#12869)",
-   "pr": 12869,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "00718bd873d1f56956d4e5be00f33260ccc8c563",
-   "date": "2026-11-24",
-   "title": "[ConSan] Track the latest bulk or TMA load until each CTA acquires it (#12871)",
-   "pr": 12871,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "7134a4516cd4c59e7c6c8aabbfaf201e3786d5ba",
-   "date": "2026-11-24",
-   "title": "[ConSan] Use the shared-memory layout to check each CTA's accesses (#12870)",
-   "pr": 12870,
-   "role": "related",
-   "area": "ConSan"
-  },
-  {
-   "sha": "8096bbaf5678fa43151612c137c2643ebb7711f1",
-   "date": "2026-11-24",
-   "title": "[ConSan] Match each multicast replica to its completion barrier (#12872)",
-   "pr": 12872,
-   "role": "related",
-   "area": "ConSan"
+   "sha": "4a18983590bf26cf1f79e81d9b1ed471986ce9ef",
+   "date": "2026-10-16",
+   "title": "[Runtime] Account for CUDA reservations in max_occupancy (#12326)",
+   "pr": 12326,
+   "votes": "3/3",
+   "breaking": false
   }
  ],
+ "layers": [
+  "NVIDIA 后端",
+  "插桩与 sanitizer",
+  "运行时与驱动"
+ ],
  "areas": [
-  "AMD",
-  "ConSan",
-  "GSan",
   "RUNTIME",
-  "Rubin",
-  "Runtime"
+  "NVIDIA"
  ],
  "paths": [
-  "lib/Dialect",
-  "include/triton",
-  "python/test",
-  "python/triton",
-  "test/TritonGPU",
-  "third_party/amd",
-  "lib/Conversion",
+  "third_party/nvidia/backend",
+  "python/test/gsan",
+  "python/test/unit/language",
+  "python/triton/experimental/gsan",
+  "python/test/unit/runtime",
+  "bin",
+  "python/triton/compiler",
   "test/Conversion"
  ],
- "confidence": 0.9,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-11-30T06:27:18Z",
-  "model": "deepseek-v4-pro",
-  "clusters": [
-   "c015",
-   "c017",
-   "c060"
-  ]
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "66930d41c62a",
+  "analyzed_at": "2026-12-16T10:43:54Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
  }
 }

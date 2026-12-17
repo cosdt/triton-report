@@ -1,0 +1,211 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0030",
+ "project": "triton",
+ "name": "移除 reshape 重排（can_reorder）",
+ "definition": "彻底从编译器移除 ReshapeOp 的 can_reorder/allow_reorder 及 CombineReshapeReducePatterns，前端 tl.reshape 保留参数仅为兼容（被忽略），前端语言与 triton_kernels 相应改为保序 reshape。不包含其他 canonicalization 改动。",
+ "what": "彻底从编译器和前端移除 ReshapeOp 的 can_reorder/allow_reorder 重排能力和 CombineReshapeReducePatterns，reshape 一律保序。",
+ "steps": [
+  "先删掉 TTIR 层的 CombineReshapeReducePatterns 模式，reshape 不再被单独标记 allow_reorder（#12124）",
+  "前端 tl.view、内部语义及 triton_kernels 的 flexpoint/SwiGLU 改为保序 reshape，去掉显式 can_reorder=True（#12457）",
+  "triton_kernels 的 persistent matmul absmax 归约改为显式的 maxabs_permute_sequence permute，替代 reshape 重排（#12459）",
+  "从 ReshapeOp 定义、layout 推断、OptimizeThreadLocality、前端、ir.cc、解释器中彻底删除 can_reorder/allow_reorder，tl.reshape 保留参数仅为兼容（#12521）"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "ReshapeOp 删除了 can_reorder/allow_reorder 属性和 getAllowReorder 访问器，而昇腾的 TritonToStructured（PtrAnalysis.cpp、MemOpConverter.cpp）、TritonToUnstructure/OffsetAnalysis.cpp、TritonMemoryAccess/PtrAnalysis.cpp、TritonToGraph/BlockBatching/BatchRewrite.cpp 直接调用 getAllowReorder/allowReorder，backend/reuse/operations.py 用到 can_reorder，合入后会编译失败；且 Ops.cpp、Combine.cpp、core.py、semantic.py、standard.py、ir.cc、interpreter.py 都被 Ascend patch 修改，需要 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "上游删掉了 ReshapeOp 的 allow_reorder 属性及访问器，昇腾多处 C++ pass 依赖 getAllowReorder 做指针/偏移分析，Python 侧 reuse 也按 can_reorder 判断；patch 过的上游文件同时变了，必须同步。",
+  "reasons": [
+   "ttir",
+   "pipeline"
+  ],
+  "affected_components": [
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToUnstructure",
+   "third_party/ascend/lib/TritonMemoryAccess",
+   "third_party/ascend/lib/TritonToGraph",
+   "third_party/ascend/backend/reuse/operations.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "ReshapeOp 的 allow_reorder 属性 / getAllowReorder()",
+   "create_reshape / reshape 调用签名（ir.cc、semantic.py 中不再传 can_reorder）",
+   "tl.reshape 的 can_reorder 参数（保留但被忽略）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线对应上游 3.6.0，此特性落在 3.9 之后；跟随上游升级时 Combine.cpp、Ops.cpp、ir.cc、language 侧 patch 需要在新版本上重新应用。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/standard.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "lib/Dialect/Triton/Transforms/Combine.cpp",
+     "python/src/ir.cc",
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py",
+     "python/triton/language/standard.py",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "这些被 patch 修改的文件在 #12124/#12521 中都变了（删 can_reorder 分支、删 Combine 模式、改 create_reshape 签名），patch 需在新基线上 rebase，逻辑不变。"
+   },
+   {
+    "title": "昇腾 C++ pass 去掉 getAllowReorder 依赖",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "lib/TritonToStructured/PtrAnalysis.cpp",
+     "lib/TritonToStructured/MemOpConverter.cpp",
+     "lib/TritonToUnstructure/OffsetAnalysis.cpp",
+     "lib/TritonMemoryAccess/PtrAnalysis.cpp",
+     "lib/TritonToGraph/BlockBatching/BatchRewrite.cpp"
+    ],
+    "detail": "ReshapeOp 不再有 allow_reorder 属性，删除或改写这些 pass 里对 getAllowReorder/allowReorder 的调用，reshape 一律按保序处理，并检查由此简化的分析逻辑。"
+   },
+   {
+    "title": "reuse 侧同步 reshape 保序语义",
+    "kind": "code",
+    "module": "pipeline",
+    "files": [
+     "backend/reuse/operations.py"
+    ],
+    "detail": "backend/reuse/operations.py 里对 reshape 的 can_reorder 判断已无意义，去掉相关分支，按保序 reshape 处理；若昇腾 language（cann/tla）有透传 can_reorder 的调用点也一并清理（保留参数兼容、忽略值）。"
+   }
+  ],
+  "tests": [
+   "编译整个 Ascend C++ pass 集，确认无 getAllowReorder 残留引用",
+   "跑 unittest/Conversion、pytest_ut 中涉及 reshape/reduction 的用例",
+   "跑 tutorials 与 reuse_ut，对比 reshape 相关 kernel 的数值正确性（保序后结果应与上游一致）"
+  ],
+  "risks": [
+   "昇腾某些 pass 可能隐性依赖 allow_reorder=true 的重排语义来保持性能，删除后需确认没有行为回退",
+   "patch 与 #12521 大量 MLIR 测试清理冲突，rebase 工作量集中在 Combine.cpp 和 Ops.cpp"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-05",
+ "last_seen": "2026-10-27",
+ "commits": [
+  {
+   "sha": "b1c34b00c7f6a6819927577c00a98c0753c1709f",
+   "date": "2026-10-05",
+   "title": "[Optimizer] Remove reshape reduction reordering pattern (#12124)",
+   "pr": 12124,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0385e7ae8134f8868181b99f7abff66017b54a77",
+   "date": "2026-10-22",
+   "title": "[Frontend][triton_kernels] Remove reshape reordering opt-ins (#12457)",
+   "pr": 12457,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "5c73808a8b34a7d7e5058964c00496a80a5c2b64",
+   "date": "2026-10-22",
+   "title": "[triton_kernels] Add an explicit permutation for matmul absmax (#12459)",
+   "pr": 12459,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d364bf19639a3f4a8aecb45bca0a533e2ecb6258",
+   "date": "2026-10-27",
+   "title": "Remove can_reorder (#12521)",
+   "pr": 12521,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "前端语言",
+  "算子库与基准",
+  "IR 定义"
+ ],
+ "areas": [
+  "TRITON_KERNELS",
+  "OPTIMIZER",
+  "FRONTEND"
+ ],
+ "paths": [
+  "test/TritonGPU",
+  "python/triton/language",
+  "test/Triton",
+  "lib/Dialect/TritonGPU/Transforms",
+  "test/TritonGPU/amd",
+  "include/triton/Dialect/Triton",
+  "lib/Dialect/TritonGPU/IR",
+  "lib/Dialect/Triton/Transforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "a89dbea54028",
+  "analyzed_at": "2026-12-16T10:45:51Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

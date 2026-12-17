@@ -1,0 +1,124 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0013",
+ "project": "triton",
+ "name": "reduce 线程内归约 lowering 策略",
+ "definition": "为 reduce op 添加 in_thread_reduction 属性，允许指定 tree/sequential 线程内归约 lowering 策略以提升 Rubin 上 softmax 归约性能。",
+ "what": "为 reduce op 新增可选属性 in_thread_reduction（tree/sequential），并在 NVIDIA 的 TritonGPUToLLVM lowering 与 Gluon API 中支持指定线程内归约策略，以提升 Rubin 上 softmax 归约性能。",
+ "steps": [
+  "新增 TT_InThreadReductionAttr 属性并作为 ReduceOp 可选参数，在 TritonToTritonGPU 中透传，在 ReduceOpToLLVM 中实现 sequential lowering，并在 ir.cc 与 Gluon reduce API 中暴露该参数（#12949）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动修改了被 Ascend patch 直接覆盖的 include/triton/Dialect/Triton/IR/TritonAttrDefs.td 和 python/src/ir.cc（新增 TT_InThreadReductionAttr、create_reduce 新增 in_thread_reduction 参数），patch 需要在新版本上重新应用；lowering 部分在昇腾不用的 TritonGPUToLLVM 里，属性是可选的，昇腾后端不需要实现新 lowering。",
+ "impact": {
+  "level": "medium",
+  "rationale": "TT_InThreadReductionAttr 加在 Ascend patch 修改过的 TritonAttrDefs.td，create_reduce 签名变化在被 patch 的 ir.cc 里，patch 上下文对不上需要 rebase；昇腾代码不调用新参数，无需改逻辑。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "TT_InThreadReductionAttr",
+   "create_reduce（ir.cc）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基于 3.6.0，该 PR 落在 3.9 之后，同步时需 rebase patch。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonAttrDefs.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新上游版本上重新应用 Ascend patch（TritonAttrDefs.td、ir.cc）",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "include/triton/Dialect/Triton/IR/TritonAttrDefs.td",
+     "python/src/ir.cc",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "新增的 InThreadReductionAttr 枚举和 create_reduce 新参数落在 patch 修改的文件里，重新应用 patch 并解决上下文冲突；昇腾后端不需要实现该属性的处理（可选、默认 None）。"
+   },
+   {
+    "title": "验证昇腾编译与 reduce 相关测试不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "确认 ReduceOp 新增可选属性后昇腾 ttir 层 passes（TritonToStructured/TritonToLLVM）与 TritonOpConverter 中对 ReduceOp 的处理仍正常，跑 reduce/softmax 相关单测。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 中 reduce 相关测试",
+   "tutorials/02-fused-softmax.py 端到端跑通"
+  ],
+  "risks": [
+   "patch 与上游 AttrDefs/ir.cc 改动上下文冲突，需手工合并"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-12-05",
+ "last_seen": "2026-12-05",
+ "commits": [
+  {
+   "sha": "4b90eddea42a3029637ae9991644f5fa2b93c2b4",
+   "date": "2026-12-05",
+   "title": "[LANG][Rubin] Allow specifying reduction-lowering strategy in reduce op (#12949)",
+   "pr": 12949,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "Gluon"
+ ],
+ "areas": [
+  "LANG",
+  "RUBIN"
+ ],
+ "paths": [
+  "include/triton/Dialect/Triton",
+  "python/test/gluon",
+  "python/triton/experimental/gluon",
+  "test/Conversion",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Conversion/TritonToTritonGPU",
+  "python/src",
+  "test/Triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "3a9125b35d19",
+  "analyzed_at": "2026-12-16T10:44:22Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

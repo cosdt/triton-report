@@ -1,0 +1,74 @@
+{
+ "sha": "212d0894cc4aaa0dcc09a275be7aed2d14782c96",
+ "title": "[NVWS] Don't fuse descriptor loads with local-only users (#12592)",
+ "desc": "Don't fuse descriptor loads with local-only users",
+ "area": "NVWS",
+ "areas": [
+  "NVWS"
+ ],
+ "type": null,
+ "pr": 12592,
+ "backport_pr": null,
+ "author": {
+  "name": "Vaisman",
+  "email": "vasili.svirski@gmail.com"
+ },
+ "committed_at": "2026-12-05T08:02:38+09:00",
+ "date": "2026-12-05",
+ "files": [
+  {
+   "path": "test/NVWS/insert_aref.mlir",
+   "status": "M",
+   "additions": 36,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/Dialect/NVWS/Transforms/InsertAref.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 54,
+  "deletions": 1
+ },
+ "body_excerpt": "A `tl.dot` in both branches of an `if` in a `warp_specialize=True` loop\ncrashes `NVWSInsertAref` on `cuda:100`:\n\n```python\nfor kk in tl.range(0, K, BK, warp_specialize=True):\n    a = a_d.load([om, kk])\n    b = b_d.load([on, kk])\n    if kk % (2 * BK) == 0:\n        acc = tl.dot(a, b.T, acc)\n    else:\n        acc = tl.dot(a, b.T, acc) * 0.5\n```\n\n```text\nerror: 'tt.descriptor_load' op operation destroyed but still has uses\n```\n\n`b` feeds a `local_alloc` in each branch. InsertAref fuses the first\nalloc with the load and erases it, but only rewires uses outside the\nload's partitions, so the second alloc keeps using the erased load.\nFusion is now skipped when another use lies entirely within the load's\npartitions; the allocs then keep the load and store its result into\ntheir arefs. A single alloc with register uses in other partitions still\nfuses.\n\nThe new `insert_aref.mlir` case checks that the load is kept and each\nbranch stores into its own aref; it crashes without the fix.\n\nValidation: full lit on 1ed999d6b2 passes (305 passed, 2 unsupported);\nthe reproducer compiles for `sm_100` and `sm_103`. On a B200 it matched\nan fp64 reference bit for bit with and without warp specialization (1–3",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[NVWS] Don't fuse descriptor loads with local-only users",
+  "base": "main",
+  "merge_commit_sha": "212d0894cc4aaa0dcc09a275be7aed2d14782c96",
+  "labels": [],
+  "body": "A `tl.dot` in both branches of an `if` in a `warp_specialize=True` loop crashes `NVWSInsertAref` on `cuda:100`:\n\n```python\nfor kk in tl.range(0, K, BK, warp_specialize=True):\n    a = a_d.load([om, kk])\n    b = b_d.load([on, kk])\n    if kk % (2 * BK) == 0:\n        acc = tl.dot(a, b.T, acc)\n    else:\n        acc = tl.dot(a, b.T, acc) * 0.5\n```\n\n```text\nerror: 'tt.descriptor_load' op operation destroyed but still has uses\n```\n\n`b` feeds a `local_alloc` in each branch. InsertAref fuses the first alloc with the load and erases it, but only rewires uses outside the load's partitions, so the second alloc keeps using the erased load. Fusion is now skipped when another use lies entirely within the load's partitions; the allocs then keep the load and store its result into their arefs. A single alloc with register uses in other partitions still fuses.\n\nThe new `insert_aref.mlir` case checks that the load is kept and each branch stores into its own aref; it crashes without the fix.\n\nValidation: full lit on 1ed999d6b2 passes (305 passed, 2 unsupported); the reproducer compiles for `sm_100` and `sm_103`. On a B200 it matched an fp64 reference bit for bit with and without warp specialization (1–31 K tiles, 2–3 stages, repeated launches). With warp specialization ConSan reports \"outstanding reads\", but so does a plain `acc = tl.dot(a, b.T, acc * 0.5)` loop that doesn't go through this change, so that looks like a separate, pre-existing issue.",
+  "body_excerpt": "A `tl.dot` in both branches of an `if` in a `warp_specialize=True` loop crashes `NVWSInsertAref` on `cuda:100`:\n\n```python\nfor kk in tl.range(0, K, BK, warp_specialize=True):\n    a = a_d.load([om, kk])\n    b = b_d.load([on, kk])\n    if kk % (2 * BK) == 0:\n        acc = tl.dot(a, b.T, acc)\n    else:\n        acc = tl.dot(a, b.T, acc) * 0.5\n```\n\n```text\nerror: 'tt.descriptor_load' op operation destroyed but still has uses\n```\n\n`b` feeds a `local_alloc` in each branch. InsertAref fuses the first alloc with the load and erases it, but only rewires uses outside the load's partitions, so the second alloc keeps using the erased load. Fusion is now skipped when another use lies entirely within the load's partitions; the allocs then keep the load and store its result into their arefs. A single alloc with register uses in other partitions still fuses.\n\nThe new `insert_aref.mlir` case checks that the load is kept and each branch stores into its own aref; it crashes without the fix.\n\nValidation: full lit on 1ed999d6b2 passes (305 passed, 2 unsupported); the reproducer compiles for `sm_100` and `sm_103`. On a B200 it matched an fp64 reference bit for bit with and without warp specialization (1–31 K tiles, 2–3 stages, repeated launches). With warp specialization ConSan reports \"outstanding reads\", but so does a plain `acc = tl.dot(a, b.T, acc * 0.5)` loop that doesn't go through this change, so that looks like a separate, pre-existing issue.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0015",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "修复 warp specialization 循环中 NVWSInsertAref 将 descriptor load 与 local_alloc 融合后因其他 partition 中的使用导致 op 被销毁仍有 use 的崩溃。当 load 的某个使用完全位于 load 所在 partitions 内时跳过融合。",
+  "changes": [
+   "修改 InsertAref.cpp 中的 isLoadAndAlloc 匹配逻辑，新增检查：若 load 结果的某个使用（非 alloc 本身且带 partition 信息）的所有 partition 都包含在 load 的 partitions 中，则放弃融合",
+   "在 test/NVWS/insert_aref.mlir 中新增用例，验证 load 被保留且每个分支的 alloc 各自向 aref 存储"
+  ],
+  "layers": [
+   "nvidia",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

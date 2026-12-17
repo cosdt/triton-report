@@ -1,0 +1,129 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0045",
+ "project": "triton",
+ "name": "tl.any / tl.all",
+ "definition": "在 Triton 与 Gluon 标准库新增 tl.any/tl.all 归约辅助函数，基于 min/max 归约实现，比 tl.sum(pred) != 0 更高效。不包含后端布尔归约指令优化（归 warp 归约特性）。",
+ "what": "在 Triton 与 Gluon 标准库新增 tl.any/tl.all 归约辅助函数，基于 min/max 归约实现，比 tl.sum(pred) != 0 更高效。",
+ "steps": [
+  "在 standard.py 新增 any/all 及 core.py 上的 tensor 成员方法，并在 language/__init__.py 与 Gluon _standard.py 中导出，同时更新文档和测试（#12129）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "新增的 tl.any/tl.all 只是基于已有 min/max 归约的前端辅助函数，昇腾合入即可用，不需要改自己的实现；但改动落在 python/triton/language/__init__.py、core.py、standard.py，这三个文件都被 triton-ascend-3.6.0.patch 直接修改，patch 需要重新 rebase 并验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动文件全部是被 Ascend patch 直接修改的 language 文件；新 op 本身基于 min/max 归约，昇腾语言扩展（tla/cann 直接 import triton.language）无需补实现，但 patch 上下文会对不上。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch"
+  ],
+  "upstream_interfaces": [
+   "python/triton/language/standard.py（any/all 新增）",
+   "python/triton/language/core.py（tensor 成员方法）",
+   "python/triton/language/__init__.py（导出）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "triton-ascend 当前基线是上游 3.6.0，跟到 v3.9.0+ 时 patch 需整体 rebase，本特性只是其中一处低冲突点。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/standard.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ascend language patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "python/triton/language/__init__.py",
+     "python/triton/language/core.py",
+     "python/triton/language/standard.py"
+    ],
+    "detail": "把 triton-ascend patch 中针对 language/__init__.py、core.py、standard.py 的改动在含 tl.any/tl.all 的上游新版本上重新应用，逻辑不变。"
+   },
+   {
+    "title": "验证 tl.any/tl.all 在昇腾后端可用",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑上游 test_standard.py 相关用例或补一个最小用例，确认 tl.any/tl.all（基于 min/max 归约）在昇腾后端编译运行正确。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language/test_standard.py 中 any/all 用例",
+   "昇腾 pytest_ut 下新增 tl.any/tl.all 冒烟测试"
+  ],
+  "risks": [
+   "patch 在 standard.py/core.py 的上下文偏移导致应用失败，需手工合并",
+   "若昇腾 min/max 归约对布尔类型有特殊 dtype 限制，any/all 结果可能异常，需用例覆盖"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-05",
+ "last_seen": "2026-10-05",
+ "commits": [
+  {
+   "sha": "44d20e046234badbdc703f0a6c6bbe5893cfa3dc",
+   "date": "2026-10-05",
+   "title": "[Standard] Add any/all reductions (#12129)",
+   "pr": 12129,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "Gluon"
+ ],
+ "areas": [
+  "STANDARD"
+ ],
+ "paths": [
+  "python/triton/language",
+  "python/triton/experimental/gluon",
+  "docs/gluon/api",
+  "docs/python-api",
+  "python/test/unit/language"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "16d3e2b4978e",
+  "analyzed_at": "2026-12-16T10:46:44Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

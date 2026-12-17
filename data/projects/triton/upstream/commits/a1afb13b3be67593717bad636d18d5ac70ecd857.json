@@ -1,0 +1,82 @@
+{
+ "sha": "a1afb13b3be67593717bad636d18d5ac70ecd857",
+ "title": "[ConSan] Fix packed FP6 TMA loads on NVIDIA GPUs (#13169)",
+ "desc": "Fix packed FP6 TMA loads on NVIDIA GPUs",
+ "area": "ConSan",
+ "areas": [
+  "ConSan"
+ ],
+ "type": null,
+ "pr": 13169,
+ "backport_pr": null,
+ "author": {
+  "name": "rawn-openai",
+  "email": "166539889+rawn-openai@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-08T22:29:55+00:00",
+ "date": "2026-12-08",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/ConcurrencySanitizer.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/ConSanNVIDIA.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 2
+  },
+  {
+   "path": "python/test/gluon/test_core.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 19,
+  "deletions": 3
+ },
+ "body_excerpt": "A `b6x16_p32` TMA load transfers 12 bytes for every 16 bytes it occupies\nin shared memory. For a 32 × 128 tile, `mbarrier.expect` accounts for\n3,072 bytes, but ConSan subtracted 4,096 on completion. The simulated\ncount never reached zero, so ConSan reported a deadlock at a valid wait.\n\nCount only the payload bytes for TMA completion and keep the full\nshared-memory footprint for race detection. When ConSan initializes a\npacked FP6 allocation, use a raw byte view because `ttg.local_store`\ncannot address individual packed FP6 values.\n\nExtend the existing Gluon FP6 and MXFP6 TMA-to-MMA tests to run with and\nwithout ConSan.\n\n### Validation\n\n- Reproduced the false deadlock on SM103. The packed FP6 load now passes\nwith and without ConSan, and the ordinary uint8 control passes with\nConSan.\n- All 24 variants of `test_fp6_tma_mma_operand` passed.\n- `test/TritonGPU/consan.mlir` passed.\n- ConSan still flagged a deliberately incorrect byte count and an early\nread from the last quarter of the shared-memory tile.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[ConSan] Fix packed FP6 TMA loads on NVIDIA GPUs",
+  "base": "main",
+  "merge_commit_sha": "a1afb13b3be67593717bad636d18d5ac70ecd857",
+  "labels": [],
+  "body": "A `b6x16_p32` TMA load transfers 12 bytes for every 16 bytes it occupies in shared memory. For a 32 × 128 tile, `mbarrier.expect` accounts for 3,072 bytes, but ConSan subtracted 4,096 on completion. The simulated count never reached zero, so ConSan reported a deadlock at a valid wait.\n\nCount only the payload bytes for TMA completion and keep the full shared-memory footprint for race detection. When ConSan initializes a packed FP6 allocation, use a raw byte view because `ttg.local_store` cannot address individual packed FP6 values.\n\nExtend the existing Gluon FP6 and MXFP6 TMA-to-MMA tests to run with and without ConSan.\n\n### Validation\n\n- Reproduced the false deadlock on SM103. The packed FP6 load now passes with and without ConSan, and the ordinary uint8 control passes with ConSan.\n- All 24 variants of `test_fp6_tma_mma_operand` passed.\n- `test/TritonGPU/consan.mlir` passed.\n- ConSan still flagged a deliberately incorrect byte count and an early read from the last quarter of the shared-memory tile.",
+  "body_excerpt": "A `b6x16_p32` TMA load transfers 12 bytes for every 16 bytes it occupies in shared memory. For a 32 × 128 tile, `mbarrier.expect` accounts for 3,072 bytes, but ConSan subtracted 4,096 on completion. The simulated count never reached zero, so ConSan reported a deadlock at a valid wait.\n\nCount only the payload bytes for TMA completion and keep the full shared-memory footprint for race detection. When ConSan initializes a packed FP6 allocation, use a raw byte view because `ttg.local_store` cannot address individual packed FP6 values.\n\nExtend the existing Gluon FP6 and MXFP6 TMA-to-MMA tests to run with and without ConSan.\n\n### Validation\n\n- Reproduced the false deadlock on SM103. The packed FP6 load now passes with and without ConSan, and the ordinary uint8 control passes with ConSan.\n- All 24 variants of `test_fp6_tma_mma_operand` passed.\n- `test/TritonGPU/consan.mlir` passed.\n- ConSan still flagged a deliberately incorrect byte count and an early read from the last quarter of the shared-memory tile.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0002",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "修复 ConSan 处理打包 FP6 TMA 加载时的字节计数错误，消除有效 wait 上的死锁误报。",
+  "changes": [
+   "在 ConSanNVIDIA.cpp 中对 NVMMASharedEncodingAttr::isPackedFp6 的 TMA 加载将 txCount 乘以 3/4，只计 payload 字节",
+   "在 ConCurrencySanitizer.cpp 初始化打包 FP6 分配时用 MemDescReinterpretOp 转成 raw byte 视图以便 ttg.local_store 寻址",
+   "扩展 Gluon FP6/MXFP6 TMA-to-MMA 测试以在开启和关闭 ConSan 下运行"
+  ],
+  "layers": [
+   "instrument",
+   "nvidia",
+   "gluon"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

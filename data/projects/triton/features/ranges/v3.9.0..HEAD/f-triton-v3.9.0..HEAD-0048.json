@@ -1,0 +1,163 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0048",
+ "project": "triton",
+ "name": "tl.clmul 无进位乘法",
+ "definition": "在 Triton 与 Gluon math API 新增 clmul(x, y) 逐元素无进位乘法，对应新 op tt.clmul，lowering 到 llvm.clmul。不包含其他 math API 改动。",
+ "what": "在 Triton 和 Gluon 的 math API 中新增 clmul(x, y) 逐元素无进位乘法（新 op tt.clmul，lowering 到 llvm.clmul）。",
+ "steps": [
+  "一步完成：#12756 定义 TT_ClMulOp 并注册 lowering，新增 tl.math.clmul / gluon clmul 与 create_clmul 绑定，解释器实现与文档测试一并落地。"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#12756 改了被 Ascend patch 直接修改的 python/src/ir.cc、python/triton/language/math.py、python/triton/runtime/interpreter.py，并在 TritonOps.td 新增 TT_ClMulOp；昇腾不合并这些改动就没法 rebase patch，且新 op tt.clmul 在昇腾 ttir 层 passes（TritonToStructured 等）里没有 lowering，用户调用会失败。",
+ "impact": {
+  "level": "medium",
+  "rationale": "新增 op tt.clmul 是语言新能力，昇腾要么补实现（ttir 层 lowering + op_dtype_config + 解释器），要么至少 rebase 三个被 patch 的文件并在昇腾解释器/TritonToStructured 中处理新 op。",
+  "reasons": [
+   "ttir",
+   "language"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/backend/op_dtype_config.py",
+   "third_party/ascend/language",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToLLVM"
+  ],
+  "upstream_interfaces": [
+   "TT_ClMulOp (TritonOps.td)",
+   "tl.math.clmul (python/triton/language/math.py)",
+   "create_clmul (python/src/ir.cc, interpreter.py)"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，该 PR 在 3.9.0 之后，等升级到对应版本时处理；math.py、ir.cc、interpreter.py 均被 triton-ascend-3.6.0.patch 修改，rebase 时会有冲突风险。",
+  "patch_hits": [
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/math.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "rebase Ascend patch（math.py / ir.cc / interpreter.py）",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游在这三个被 patch 的文件里加了 clmul，升级基线后把 patch 在新版本上重新应用。"
+   },
+   {
+    "title": "实现 tt.clmul 在昇腾后端的 lowering",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLLVM"
+    ],
+    "detail": "昇腾没有 TritonGPUToLLVM，新 op 不会自动 lower；需在昇腾 ttir 层 passes 中为 TT_ClMulOp 补 pattern（如 lower 到 linalg 序列或调用 libdevice），否则包含 clmul 的 kernel 编译失败。"
+   },
+   {
+    "title": "昇腾解释器与 dtype 配置支持 clmul",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/backend/op_dtype_config.py"
+    ],
+    "detail": "AscendInterpreterBuilder 继承上游 InterpreterBuilder，需实现 create_clmul；op_dtype_config 中登记 clmul 支持的整型 dtype。"
+   },
+   {
+    "title": "验证 clmul 在昇腾上的正确性",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "移植上游 clmul 测试到昇腾单测，跑 pytest_ut 确认编译与数值正确。"
+   }
+  ],
+  "tests": [
+   "移植 python/test/unit/language 的 clmul 前端测试到 third_party/ascend/unittest/pytest_ut",
+   "跑 TritonToStructured 相关 lit/单测确认新 op 不导致崩溃"
+  ],
+  "risks": [
+   "若不实现 lowering，用户 kernel 一旦调用 tl.math.clmul 即在昇腾上编译失败",
+   "解释器未实现 create_clmul 会导致解释执行报错"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-11-17",
+ "last_seen": "2026-11-17",
+ "commits": [
+  {
+   "sha": "459a62be445a746099aad7bd4b76f18f64916e59",
+   "date": "2026-11-17",
+   "title": "[Frontend] Expose carry-less multiplication in Triton and Gluon (#12756)",
+   "pr": 12756,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "IR 定义",
+  "编译 pass"
+ ],
+ "areas": [
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/test/unit/language",
+  "python/triton/experimental/gluon",
+  "python/triton/language",
+  "test/Conversion",
+  "docs/gluon/api",
+  "docs/python-api",
+  "include/triton/Dialect/Triton",
+  "lib/Conversion/TritonGPUToLLVM"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "bb6a1bf17ac0",
+  "analyzed_at": "2026-12-16T10:47:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

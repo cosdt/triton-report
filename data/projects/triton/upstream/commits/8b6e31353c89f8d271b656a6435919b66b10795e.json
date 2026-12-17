@@ -1,0 +1,111 @@
+{
+ "sha": "8b6e31353c89f8d271b656a6435919b66b10795e",
+ "title": "[Membar] Reuse cluster barriers for paired TMEM deallocation (#13046)",
+ "desc": "Reuse cluster barriers for paired TMEM deallocation",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13046,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-04T10:26:26+01:00",
+ "date": "2026-12-04",
+ "files": [
+  {
+   "path": "include/triton/Analysis/Membar/CFGBuilder.h",
+   "status": "M",
+   "additions": 7,
+   "deletions": 1
+  },
+  {
+   "path": "include/triton/Analysis/Membar/SmemModel.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Analysis/Membar/CFGBuilder.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Analysis/Membar/Dependencies.cpp",
+   "status": "M",
+   "additions": 31,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Analysis/Membar/Pass.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 12
+  },
+  {
+   "path": "lib/Analysis/Membar/SmemModel.cpp",
+   "status": "M",
+   "additions": 16,
+   "deletions": 6
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar-cluster.mlir",
+   "status": "M",
+   "additions": 73,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/nvidia/lib/NVGPUToLLVM/NVGPUToLLVMPass.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 145,
+  "deletions": 22
+ },
+ "body_excerpt": "Both CTAs must finish using TMEM before either can deallocate it.\nRequire a strong cluster barrier after the last possible TMEM access\nor wait on each path to a kernel exit. An existing barrier on that\npath can then cover both storage reuse and deallocation.\n\nStart at allocation on paths with no uses. Restart at helper and warp\nrole returns because a barrier inside them may join too few warps.\n\n### Example\n\n```diff\n finish_using_accumulator()\n cluster_barrier()           # both CTAs have finished using TMEM\n release_shared_buffers()\n invalidate_local_mbarriers()\n-cluster_barrier()\n deallocate_paired_tmem()\n```",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Reuse cluster barriers for paired TMEM deallocation",
+  "base": "main",
+  "merge_commit_sha": "8b6e31353c89f8d271b656a6435919b66b10795e",
+  "labels": [],
+  "body": "Both CTAs must finish using TMEM before either can deallocate it.\nRequire a strong cluster barrier after the last possible TMEM access\nor wait on each path to a kernel exit. An existing barrier on that\npath can then cover both storage reuse and deallocation.\n\nStart at allocation on paths with no uses. Restart at helper and warp\nrole returns because a barrier inside them may join too few warps.\n\n### Example\n\n```diff\n finish_using_accumulator()\n cluster_barrier()           # both CTAs have finished using TMEM\n release_shared_buffers()\n invalidate_local_mbarriers()\n-cluster_barrier()\n deallocate_paired_tmem()\n```",
+  "body_excerpt": "Both CTAs must finish using TMEM before either can deallocate it.\nRequire a strong cluster barrier after the last possible TMEM access\nor wait on each path to a kernel exit. An existing barrier on that\npath can then cover both storage reuse and deallocation.\n\nStart at allocation on paths with no uses. Restart at helper and warp\nrole returns because a barrier inside them may join too few warps.\n\n### Example\n\n```diff\n finish_using_accumulator()\n cluster_barrier()           # both CTAs have finished using TMEM\n release_shared_buffers()\n invalidate_local_mbarriers()\n-cluster_barrier()\n deallocate_paired_tmem()\n```",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "在 Membar 分析中为 two-CTA 模式复用 cluster barrier，使 TMEM deallocation 不需要额外的 barrier。核心改动在 Membar 分析中新增 ClusterTMemBarrier 同步类型和配对 TMEM 的跟踪逻辑。",
+  "changes": [
+   "新增 SyncKind::ClusterTMemBarrier，其覆盖范围包含 ClusterBarrier，用于在 cluster barrier 后 drain TMEM 传输。",
+   "CFGBuilder 在 two-CTA 模块下启用 trackPairedTMem，跟踪访问 TMEM 的操作（含 WaitBarrierOp 与 impure inline asm）并设置 mayObserveTMem。",
+   "新增 discoverTMemExitDemands 在内核出口路径上推导 TMEM 相关的同步需求，替代 Pass.cpp 中原先在每个 kernel 返回处插入 ClusterBarrierOp 的做法。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

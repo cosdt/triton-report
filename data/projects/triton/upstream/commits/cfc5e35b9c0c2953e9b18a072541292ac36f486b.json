@@ -1,0 +1,93 @@
+{
+ "sha": "cfc5e35b9c0c2953e9b18a072541292ac36f486b",
+ "title": "[Membar] Let a TMEM store wait cover earlier pipelined accesses (#13045)",
+ "desc": "Let a TMEM store wait cover earlier pipelined accesses",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13045,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-03T12:16:32+01:00",
+ "date": "2026-12-03",
+ "files": [
+  {
+   "path": "include/triton/Analysis/BufferRegion.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Analysis/Membar/TmemModel.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 6
+  },
+  {
+   "path": "lib/Analysis/Membar/Dependencies.cpp",
+   "status": "M",
+   "additions": 10,
+   "deletions": 5
+  },
+  {
+   "path": "lib/Analysis/Membar/TmemModel.cpp",
+   "status": "M",
+   "additions": 50,
+   "deletions": 19
+  },
+  {
+   "path": "test/TritonNvidiaGPU/tmem_barrier_insertion.mlir",
+   "status": "M",
+   "additions": 70,
+   "deletions": 15
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 144,
+  "deletions": 45
+ },
+ "body_excerpt": "When a warp loads from TMEM and then overwrites the same words, PTX\norders the load before the store. Waiting for the store suffices before\npublication or deallocation. Keep checking the load for direct\nconflicts.\n\nRequire the covering store to issue on the same descriptor binding,\nin the same warps, with the same publication requirements. A predicated\nstore can be skipped and an unused load can be optimized away.\n\n### Example\n\n```diff\n x = tmem_load(tile)\n tmem_store(tile, x * scale)\n-wait_tmem_loads()\n wait_tmem_stores()\n warp_barrier()\n if warp_leader: arrive(accumulator_ready)\n```",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Let a TMEM store wait cover earlier pipelined accesses",
+  "base": "codex/membar-shared-warp-scope",
+  "merge_commit_sha": "cfc5e35b9c0c2953e9b18a072541292ac36f486b",
+  "labels": [],
+  "body": "When a warp loads from TMEM and then overwrites the same words, PTX\norders the load before the store. Waiting for the store suffices before\npublication or deallocation. Keep checking the load for direct conflicts.\n\nRequire the covering store to issue on the same descriptor binding,\nin the same warps, with the same publication requirements. A predicated\nstore can be skipped and an unused load can be optimized away.\n\n### Example\n\n```diff\n x = tmem_load(tile)\n tmem_store(tile, x * scale)\n-wait_tmem_loads()\n wait_tmem_stores()\n warp_barrier()\n if warp_leader: arrive(accumulator_ready)\n```",
+  "body_excerpt": "When a warp loads from TMEM and then overwrites the same words, PTX\norders the load before the store. Waiting for the store suffices before\npublication or deallocation. Keep checking the load for direct conflicts.\n\nRequire the covering store to issue on the same descriptor binding,\nin the same warps, with the same publication requirements. A predicated\nstore can be skipped and an unused load can be optimized away.\n\n### Example\n\n```diff\n x = tmem_load(tile)\n tmem_store(tile, x * scale)\n-wait_tmem_loads()\n wait_tmem_stores()\n warp_barrier()\n if warp_leader: arrive(accumulator_ready)\n```",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:37Z",
+ "card": {
+  "summary": "Membar 分析中让后发的 TMEM store 的 wait 覆盖同字上先前流水化的 load，从而在发布或释放前只需等待 store 而不必单独等待 load。",
+  "changes": [
+   "将 TMemAccess 的 pipelined 布尔替换为 Pipeline 枚举（None/Conditional/Unconditional），并新增 State 枚举（Pending/Rebound/Covered）及 pipelinesWith 方法。",
+   "在 TmemModel.cpp 中按 op 类型设置 pipeline 级别：普通 TMEMLoadOp 为 Conditional、带 RedOp 的为 None，无谓词的 TMEMStoreOp 与 TMEMAllocOp 为 Unconditional。",
+   "在 Dependencies.cpp 中将 walkEdges 的状态类型改为 TMemData::State，并在 CFG 边使迭代失效时把状态从 Pending 改为 Rebound。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

@@ -1,0 +1,194 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0010",
+ "project": "triton",
+ "name": "Blackwell FP6 支持",
+ "definition": "在 Blackwell（含 SM103/GB300）上落地 FP6 数据类型：定义 b6x16_p32/b6p2x16 打包 shared 布局并让 tcgen05 MMA 与 TMA 支持 E2M3/E3M2，新增 tl.extra.cuda.to_fp6 转换与紧凑 TMA store（rank 2–5）。包含前端 API、IR、lowering 与 driver 编码；不包含 ConSan 对 FP6 的字节计数修复。",
+ "what": "在 NVIDIA Blackwell（SM100/SM103/GB300）上落地 FP6（E2M3/E3M2）数据类型：定义打包 shared 布局，让 tcgen05 MMA 与 TMA 支持 FP6，新增 tl.extra.cuda.to_fp6 与紧凑 TMA store。",
+ "steps": [
+  "为 Gluon 在 Blackwell 上定义 b6x16_p32/b6p2x16 打包 shared 布局，NVMMASharedEncodingAttr 的 fp4Padded 改为 padding 属性，并让 tcgen05 MMA 支持 FP6 操作数（#12548）",
+  "新增 tl.extra.cuda.to_fp6 转换与 descriptor 的 fp6_format 参数，语义检查、解释器、specialize.cc、Ops.cpp、ir.cc 绑定跟进支持（#12541）",
+  "在 SM103 上支持 [M,64] 未 swizzle 的 host descriptor 做 FP6 TMA store，新增 TMA_B4X16_P64 编码，放宽 ir.cc/_utils.py 的校验（#12614）",
+  "把 64 值 FP6 host TMA store 从 rank-2 扩展到 rank 2–5，放宽 TritonNvidiaGPU verifier 并扩展 driver.c 的 host 编码器（#12685）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "功能本身是 Blackwell/NVIDIA 专属（tcgen05、TMA、TritonNvidiaGPU、Gluon），昇腾不运行；但 #12541/#12614 改动了被 Ascend patch 直接修改的 lib/Dialect/Triton/IR/Ops.cpp、python/src/ir.cc、python/triton/_utils.py、language/__init__.py、core.py、semantic.py、interpreter.py（新增 fp6_format 参数与 to_fp6 注册），rebase 时 patch 上下文可能冲突，且新增参数默认值不影响昇腾行为。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动落在昇腾 patch 直接修改的 7 个上游文件上，需要在新版本上重新应用 Ascend patch；to_fp6 与 fp6_format 是 CUDA 专属能力，昇腾不需要实现，make_tensor_descriptor/tensor_descriptor_type 的 fp6_format 是可选参数，昇腾调用点不用改。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/op_dtype_config.py",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "make_tensor_descriptor 的 fp6_format 参数",
+   "tensor_descriptor_type / create_tensor_descriptor_type 的 fp6Format 参数",
+   "TensorDescriptor.from_tensor 的 fp6_format 参数"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线是上游 3.6.0，此特性在 3.9.0 之后，合入时需在整体 rebase 中一并处理。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/_utils.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "lib/Dialect/Triton/IR/Ops.cpp",
+     "python/src/ir.cc",
+     "python/triton/_utils.py",
+     "python/triton/language/__init__.py",
+     "python/triton/language/core.py",
+     "python/triton/language/semantic.py",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "该特性在这些文件上新增了 fp6_format 参数、to_fp6 注册和校验逻辑；把 triton-ascend-3.6.0.patch 中对这些文件的改动重新应用到新版本，确认语义检查与解释器 patch 不与新校验冲突。"
+   },
+   {
+    "title": "验证昇腾 descriptor 与语言行为不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/backend/op_dtype_config.py",
+     "third_party/ascend/language"
+    ],
+    "detail": "fp6_format 为可选参数且默认不启用，跑 tensor descriptor 相关测试（make_tensor_descriptor 调用点在 op_dtype_config.py）和 tla 语言测试，确认昇腾路径行为不变。"
+   }
+  ],
+  "tests": [
+   "unittest/pytest_ut 中 descriptor 相关测试",
+   "tla_ut 语言测试",
+   "tutorial 07-extern-functions / 10-gather-2d-simd 冒烟"
+  ],
+  "risks": [
+   "patch 冲突解决不当可能改变昇腾 semantic/core 的校验行为",
+   "interpreter.py patch 与新的 fp6 校验交叠，解释器模式下昇腾 descriptor 测试可能受影响"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-11-04",
+ "last_seen": "2026-11-10",
+ "commits": [
+  {
+   "sha": "d86c8b2f0064bd936afc6b5ea66dca4c0e760f4b",
+   "date": "2026-11-04",
+   "title": "[NVIDIA][Gluon] Support FP6 shared tiles for TMA and tcgen05 (#12548)",
+   "pr": 12548,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7452346c7251d033165682662a2602251fa68166",
+   "date": "2026-11-05",
+   "title": "[NVIDIA] Add padded FP6 conversion and compacting TMA stores to Triton (#12541)",
+   "pr": 12541,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3a960ee854ec60101aee5f6e4bf3d3b8d7ae20a8",
+   "date": "2026-11-06",
+   "title": "[NVIDIA] Build host maps for 64-value FP6 TMA stores on SM103 (#12614)",
+   "pr": 12614,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "51e03b402c635116c91f30de0e26304bf6f730f6",
+   "date": "2026-11-10",
+   "title": "[NVIDIA] Support higher-rank 64-value FP6 host TMA stores on SM103 (#12685)",
+   "pr": 12685,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "IR 定义",
+  "Gluon",
+  "前端语言"
+ ],
+ "areas": [
+  "NVIDIA",
+  "GLUON"
+ ],
+ "paths": [
+  "python/src",
+  "python/triton/experimental/gluon",
+  "lib/Dialect/TritonNvidiaGPU/IR",
+  "lib/Dialect/TritonGPU/IR",
+  "test/TritonNvidiaGPU",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "third_party/nvidia/backend",
+  "lib/Dialect/TritonNvidiaGPU/Transforms"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "191d4024ae83",
+  "analyzed_at": "2026-12-16T10:44:22Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

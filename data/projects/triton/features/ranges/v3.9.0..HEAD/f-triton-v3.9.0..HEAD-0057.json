@@ -1,0 +1,216 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0057",
+ "project": "triton",
+ "name": "解释器正确性持续修复",
+ "definition": "持续修复 TRITON_INTERPRET 下解释器与编译路径不一致的问题：浮点转换的 NaN/Inf/舍入处理、原子内存序规范化、比较结果类型、负 axis 与 tuple 输入的 reduce/scan、float 参数注解转换等。只包含解释器运行时改动；不包含编译器前端修复。",
+ "what": "持续修复 TRITON_INTERPRET 下解释器与编译路径行为不一致的一批正确性问题（浮点转换舍入/NaN/Inf、比较返回类型、reduce/scan axis 处理、原子内存序、整型常量越界、float 参数注解转换等）。",
+ "steps": [
+  "#12028 修复浮点 downcast 丢弃 RTNE 舍入模式的问题，重写 _convert_float 的 RTNE 实现并补 bf16/fp8 边界测试",
+  "#12174 统一比较运算结果类型，binary_op 增加 ret_type、新增 comparison_op 返回 tl.int1",
+  "#12168 重写 create_fp_to_fp，支持 numpy 不直接支持的浮点/整数位模式互转",
+  "#12207、#12540 修复 tuple 输入全轴 reduce 的展平错误，并用 _wrap_axis 规范化负 axis 的 reduce/scan",
+  "#12520、#12586 修复解释器运行时杂项：runtime metadata/debug 标志传递、callable grid 解析、嵌套调用后恢复 language patch",
+  "#12489 修复 _convert_float 中 FP8 特殊编码与 RTZ 下小 payload NaN 的处理",
+  "#12710 在 interpreter.cc 规范化原子操作的内存序（acq_rel/release 在 load/compare_exchange 失败序处）",
+  "#12730、#12620 让越界整型常量和 float 参数注解转换与编译路径一致（_int_constant、_implicit_cvt 增加 annotation）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动集中在 python/triton/runtime/interpreter.py 和 python/src/interpreter.cc，而 AscendInterpreterBuilder（third_party/ascend/backend/ascend_interpreter.py）直接继承上游 InterpreterBuilder，且 interpreter.py 被 triton-ascend-3.6.0.patch 直接修改；binary_op 新增 ret_type、create_fp_to_fp 重写、_implicit_cvt 加 annotation 参数等接口变化会传导到昇腾的解释器子类，patch 也需要 rebase。",
+ "impact": {
+  "level": "medium",
+  "rationale": "interpreter.py 是 Ascend patch 直接修改的文件；同时 AscendInterpreterBuilder 继承上游 builder，binary_op 新增 ret_type 参数、create_fp_to_fp/_implicit_cvt 签名变化，昇腾若覆写或调用这些方法需同步，否则 TRITON_INTERPRET 下昇腾行为与上游不一致。",
+  "reasons": [
+   "tools"
+  ],
+  "affected_components": [
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "InterpreterBuilder.binary_op(ret_type 新增参数)",
+   "InterpreterBuilder.create_fp_to_fp",
+   "GridExecutor/_implicit_cvt(annotation)",
+   "interpreter.cc 原子内存序规范化（上游 C++ 实现，昇腾继承）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基线是上游 3.6.0，这批解释器修复要随整体升级合入，patch 需在新版本上重新应用。",
+  "patch_hits": [
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 interpreter.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "interpreter.py 被 patch 直接修改且本特性大改该文件（_convert_float 重写、comparison_op、_int_constant、_implicit_cvt 等），需要 rebase patch 并解决冲突。"
+   },
+   {
+    "title": "同步 AscendInterpreterBuilder 到新的上游解释器接口",
+    "kind": "code",
+    "module": "tools",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py"
+    ],
+    "detail": "检查 AscendInterpreterBuilder 对 binary_op、create_fp_to_fp、_implicit_cvt 等方法的覆写与调用：补 ret_type 参数、适配按 annotation 的 float 参数转换和负 axis/tuple reduce 的新语义，保证 NPU 解释结果与编译路径一致。"
+   },
+   {
+    "title": "验证解释器修复在昇腾上的行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut"
+    ],
+    "detail": "用 TRITON_INTERPRET=1 跑解释器相关单测（比较结果类型、fp8 NaN/Inf 转换、负 axis reduce/scan、原子内存序、越界整型常量、float 参数注解），与编译路径对拍。"
+   }
+  ],
+  "tests": [
+   "TRITON_INTERPRET=1 下跑上游 test_core / test_type_conversion 相关用例（NaN/Inf、舍入、越界常量）",
+   "昇腾 unittest/pytest_ut 中解释器相关用例",
+   "原子操作内存序用例（acq_rel/release）在 NPU 解释器下不崩溃"
+  ],
+  "risks": [
+   "_convert_float/create_fp_to_fp 重写后昇腾 cann/tla 扩展里依赖 _get_np_dtype、TensorHandle 的自定义转换逻辑可能与新实现不一致",
+   "bf16 截断实现（取 fp32 高 16 位）与昇腾 driver 的参数转换行为需对拍确认"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-03",
+ "last_seen": "2026-11-23",
+ "commits": [
+  {
+   "sha": "6fe3348e6e907584e07e593ab19a35caee95c37a",
+   "date": "2026-10-03",
+   "title": "[INTERPRETER] Preserve cast rounding modes and fix shared RTNE (#12028)",
+   "pr": 12028,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6dd1f8401b3bf133f0681a73b993993a22a426ad",
+   "date": "2026-10-09",
+   "title": "[INTERPRETER] Fix comparison result types (#12174)",
+   "pr": 12174,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8627ec5be64b6d5767edf313668de2e145a2718b",
+   "date": "2026-10-09",
+   "title": "[INTERPRETER] More comprehensive floating point conversion for types not supported in numpy (#12168)",
+   "pr": 12168,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "15164f01c5641544a09ab428fade18ceb62b39da",
+   "date": "2026-10-12",
+   "title": "[INTERPRETER] Fix tuple reductions over all axes (#12207)",
+   "pr": 12207,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0cf3bf6e2a55f1e7cf201fdb93f821053574d687",
+   "date": "2026-10-28",
+   "title": "[INTERPRETER] Fix multiple interpreter runtime issues (#12520)",
+   "pr": 12520,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b89bce47e2d9e1c7fb4bd568c1e55e19c476a31e",
+   "date": "2026-10-29",
+   "title": "[INTERPRETER] Handle negative reduce/scan ops (#12540)",
+   "pr": 12540,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cbcc0a11aafd8446973d79423691fcad19fa71f3",
+   "date": "2026-10-29",
+   "title": "[Interpreter] Fix NaN/Inf handling in interpreter float conversions (#12489)",
+   "pr": 12489,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e5398af4141c111c914f814a1e75facf89710aab",
+   "date": "2026-11-03",
+   "title": "[Interpreter] Restore language patches after nested calls (#12586)",
+   "pr": 12586,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "add426adc3b89435fb5341a07aaeae0e0b270f43",
+   "date": "2026-11-11",
+   "title": "[Interpreter] Normalize atomic memory ordering (#12710)",
+   "pr": 12710,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "68a16da2563fbd30fffb480712f02e6e09a83d0b",
+   "date": "2026-11-13",
+   "title": "[INTERPRETER] wrap out-of-range integer constants like the compiled path (#12730)",
+   "pr": 12730,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7d4f88e3c7065f134b598b2832a46549babf4368",
+   "date": "2026-11-23",
+   "title": "[Interpreter] Convert float arguments the way compiled kernels do (#12620)",
+   "pr": 12620,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动"
+ ],
+ "areas": [
+  "INTERPRETER"
+ ],
+ "paths": [
+  "python/triton/runtime",
+  "python/test/unit/language",
+  "python/test/unit/runtime",
+  "",
+  "python/test/unit",
+  "python/triton",
+  "python/src"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "55d6ac512398",
+  "analyzed_at": "2026-12-16T10:47:44Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

@@ -1,0 +1,75 @@
+{
+ "sha": "4e7583686871216fbde2c3fe284fc03fd78f1b4f",
+ "title": "[NVIDIA] Use generic min/max for symmetric FP64 clamps (#12994)",
+ "desc": "Use generic min/max for symmetric FP64 clamps",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 12994,
+ "backport_pr": null,
+ "author": {
+  "name": "ylwang",
+  "email": "ylwangff@gmail.com"
+ },
+ "committed_at": "2026-11-30T10:47:55-08:00",
+ "date": "2026-11-30",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/ElementwiseOpToLLVM.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 4
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 7,
+  "deletions": 6
+ },
+ "body_excerpt": "On SM90 and newer, compiling `tl.clamp(x, -1.0, 1.0)` with an FP64 input\nfails during LLVM translation. The NVIDIA lowering recognizes the\nsymmetric bounds and requests `llvm.nvvm.fmin.xorsign.abs`, but the\ninstruction has no FP64 variant. The same failure occurs when the upper\nbound comes from a tensor and the lower bound is its negation.\n\nOnly select the symmetric-clip optimization for its supported FP16, BF16\nand FP32 element types. This lets FP64 use Triton’s existing min/max\nlowering, including its two NaN propagation modes. Addresses the FP64\ncompilation failure in #12973. The reported signed-zero behavior for\nlower-precision clamps is a separate question.\n\n## Testing\n\nBuilt the compiler before and after the change and ran the existing\nclamp tests with FP64 added on an RTX 5090 (SM120). On main, three of\nthe five new cases failed during LLVM translation: symmetric scalar\nbounds with each NaN mode and symmetric bounds loaded at runtime. The\ntwo controls with independently loaded bounds passed. With the change,\nall 56 cases in `test_clamp` and `test_clamp_symmetric` passed.\n\nI also compared generated PTX and GPU outputs for constant and runtime\nbounds. Symmetric clamps still em",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[NVIDIA] Use generic min/max for symmetric FP64 clamps",
+  "base": "main",
+  "merge_commit_sha": "4e7583686871216fbde2c3fe284fc03fd78f1b4f",
+  "labels": [],
+  "body": "On SM90 and newer, compiling `tl.clamp(x, -1.0, 1.0)` with an FP64 input fails during LLVM translation. The NVIDIA lowering recognizes the symmetric bounds and requests `llvm.nvvm.fmin.xorsign.abs`, but the instruction has no FP64 variant. The same failure occurs when the upper bound comes from a tensor and the lower bound is its negation.\n\nOnly select the symmetric-clip optimization for its supported FP16, BF16 and FP32 element types. This lets FP64 use Triton’s existing min/max lowering, including its two NaN propagation modes. Addresses the FP64 compilation failure in #12973. The reported signed-zero behavior for lower-precision clamps is a separate question.\n\n## Testing\n\nBuilt the compiler before and after the change and ran the existing clamp tests with FP64 added on an RTX 5090 (SM120). On main, three of the five new cases failed during LLVM translation: symmetric scalar bounds with each NaN mode and symmetric bounds loaded at runtime. The two controls with independently loaded bounds passed. With the change, all 56 cases in `test_clamp` and `test_clamp_symmetric` passed.\n\nI also compared generated PTX and GPU outputs for constant and runtime bounds. Symmetric clamps still emit the optimized instruction for FP16, BF16 and FP32. The FP64 cases matched the reference with finite inputs, infinities and NaNs.\n\n## New contributor declaration\n\n- [x] This fixes a compiler failure on a supported floating-point input.\n- [x] I have described why the change is needed.\n- [x] I ran pre-commit from the upstream main revision to HEAD.\n- [x] I added regression coverage in `python/test/unit/language/test_core.py`.\n- [x] I have not added any lit tests.\n\n",
+  "body_excerpt": "On SM90 and newer, compiling `tl.clamp(x, -1.0, 1.0)` with an FP64 input fails during LLVM translation. The NVIDIA lowering recognizes the symmetric bounds and requests `llvm.nvvm.fmin.xorsign.abs`, but the instruction has no FP64 variant. The same failure occurs when the upper bound comes from a tensor and the lower bound is its negation.\n\nOnly select the symmetric-clip optimization for its supported FP16, BF16 and FP32 element types. This lets FP64 use Triton’s existing min/max lowering, including its two NaN propagation modes. Addresses the FP64 compilation failure in #12973. The reported signed-zero behavior for lower-precision clamps is a separate question.\n\n## Testing\n\nBuilt the compiler before and after the change and ran the existing clamp tests with FP64 added on an RTX 5090 (SM120). On main, three of the five new cases failed during LLVM translation: symmetric scalar bounds with each NaN mode and symmetric bounds loaded at runtime. The two controls with independently loaded bounds passed. With the change, all 56 cases in `test_clamp` and `test_clamp_symmetric` passed.\n\nI also compared generated PTX and GPU outputs for constant and runtime bounds. Symmetric clamps still emit the optimized instruction for FP16, BF16 and FP32. The FP64 cases matched the reference with finite inputs, infinities and NaNs.\n\n## New contributor declaration\n\n- [x] This fixes a compiler failure on a supported floating-point input.\n- [x] I have described why the change is needed.\n- [x] I ran p",
+  "linked_issues": [
+   12973
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:37Z",
+ "card": {
+  "summary": "修复 NVIDIA 后端在 SM90+ 上对 FP64 输入的 tl.clamp(-1.0, 1.0) 编译失败的问题，将对称 clamp 的 fmin.xorsign.abs 优化限制在 FP16/BF16/FP32。",
+  "changes": [
+   "ElementwiseOpToLLVM.cpp 中 isClipPattern 增加元素类型参数，仅对支持的 FP16、BF16、FP32 选择对称 clip 优化，FP64 回退到通用 min/max lowering。",
+   "在 test_core.py 的 test_clamp 与 test_clamp_symmetric 中补充 FP64 回归用例。"
+  ],
+  "layers": [
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

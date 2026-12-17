@@ -1,0 +1,83 @@
+{
+ "sha": "ee43bb0b26b294017ac1d9b849ad7c4dde495f2e",
+ "title": "[NVIDIA] Wrap int8 MMAv2 accumulation instead of saturating (#13026)",
+ "desc": "Wrap int8 MMAv2 accumulation instead of saturating",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 13026,
+ "backport_pr": null,
+ "author": {
+  "name": "ndthr",
+  "email": "355519201+ndthr@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-04T08:47:03-05:00",
+ "date": "2026-12-04",
+ "files": [
+  {
+   "path": "python/test/unit/language/test_core.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/DotOpToLLVM/MMAv2.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 4,
+  "deletions": 5
+ },
+ "body_excerpt": "<!---\nThe core Triton is a small number of people, and we receive many PRs\n(thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the\nfollowing\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]`\nwith\n`[x]` to indicate you have done them.\n-->\n\nmmav2 lowers int8 tl.dot to a mma.sync (.satfinite).\nCombineDotAddI folds the tl.dot's \"+ c\" into the dot's accumulator. on\nsm_80/89, the add saturates at INT32_MAX instead of wrapping. The\naddition wraps even when the fold doesnt apply and wgmma already emits\nint8 mma without .satfinite.\n\nCloses #12990.\n\nTested on A100s. I reproduced the issue, confirmed it was fixed and ran\na short benchmark & lit suite.\n\n<details>\n<summary>benchmark</summary>\n\n```python\nimport torch\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef matmul_i8(A, B, C, M, N, K, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):\n    rm = tl.program_id(0) * BM + tl.arange(0, BM)\n    rn = tl.program_id(1) * BN + tl.arange(0, BN)\n    rk = tl.arange(0, BK)\n    acc = tl.zeros((BM, BN), dtype=tl.in",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[NVIDIA] Wrap int8 MMAv2 accumulation instead of saturating",
+  "base": "main",
+  "merge_commit_sha": "ee43bb0b26b294017ac1d9b849ad7c4dde495f2e",
+  "labels": [],
+  "body": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\nmmav2 lowers int8 tl.dot to a mma.sync (.satfinite).\r\nCombineDotAddI folds the tl.dot's \"+ c\" into the dot's accumulator. on sm_80/89, the add saturates at INT32_MAX instead of wrapping. The addition wraps even when the fold doesnt apply and wgmma already emits int8 mma without .satfinite.\r\n\r\nCloses #12990.\r\n\r\nTested on A100s. I reproduced the issue, confirmed it was fixed and ran a short benchmark & lit suite. \r\n\r\n<details>\r\n<summary>benchmark</summary>\r\n\r\n```python\r\nimport torch\r\nimport triton\r\nimport triton.language as tl\r\n\r\n\r\n@triton.jit\r\ndef matmul_i8(A, B, C, M, N, K, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):\r\n    rm = tl.program_id(0) * BM + tl.arange(0, BM)\r\n    rn = tl.program_id(1) * BN + tl.arange(0, BN)\r\n    rk = tl.arange(0, BK)\r\n    acc = tl.zeros((BM, BN), dtype=tl.int32)\r\n    for k in range(0, K, BK):\r\n        a = tl.load(A + rm[:, None] * K + (k + rk)[None, :])\r\n        b = tl.load(B + (k + rk)[:, None] * N + rn[None, :])\r\n        acc += tl.dot(a, b)\r\n    tl.store(C + rm[:, None] * N + rn[None, :], acc)\r\n\r\n\r\nM = N = K = 8192\r\na = torch.randint(-128, 128, (M, K), dtype=torch.int8, device=\"cuda\")\r\nb = torch.randint(-128, 128, (K, N), dtype=torch.int8, device=\"cuda\")\r\nc = torch.empty((M, N), dtype=torch.int32, device=\"cuda\")\r\nms = triton.testing.do_bench(lambda: matmul_i8[(M // 128, N // 128)](a, b, c, M, N, K, 128, 128, 64, num_warps=4, num_stages=4))\r\nprint(f\"{2 * M * N * K / ms / 1e9:.1f} TOPS\")\r\n```\r\n\r\n</details>\r\n\r\n### New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n    \r\ncc @Jokeren ",
+  "body_excerpt": "<!---\r\nThe core Triton is a small number of people, and we receive many PRs (thank\r\nyou!).  To help us review your code more quickly, **if you are a new\r\ncontributor (less than 3 PRs merged) we ask that you complete the following\r\ntasks and include the filled-out checklist in your PR description.**\r\n\r\nComplete the following tasks before sending your PR, and replace `[ ]` with\r\n`[x]` to indicate you have done them.\r\n-->\r\n\r\nmmav2 lowers int8 tl.dot to a mma.sync (.satfinite).\r\nCombineDotAddI folds the tl.dot's \"+ c\" into the dot's accumulator. on sm_80/89, the add saturates at INT32_MAX instead of wrapping. The addition wraps even when the fold doesnt apply and wgmma already emits int8 mma without .satfinite.\r\n\r\nCloses #12990.\r\n\r\nTested on A100s. I reproduced the issue, confirmed it was fixed and ran a short benchmark & lit suite. \r\n\r\n<details>\r\n<summary>benchmark</summary>\r\n\r\n```python\r\nimport torch\r\nimport triton\r\nimport triton.language as tl\r\n\r\n\r\n@triton.jit\r\ndef matmul_i8(A, B, C, M, N, K, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):\r\n    rm = tl.program_id(0) * BM + tl.arange(0, BM)\r\n    rn = tl.program_id(1) * BN + tl.arange(0, BN)\r\n    rk = tl.arange(0, BK)\r\n    acc = tl.zeros((BM, BN), dtype=tl.int32)\r\n    for k in range(0, K, BK):\r\n        a = tl.load(A + rm[:, None] * K + (k + rk)[None, :])\r\n        b = tl.load(B + (k + rk)[:, None] * N + rn[None, :])\r\n        acc += tl.dot(a, b)\r\n    tl.store(C + rm[:, None] * N + rn[None, :], acc)\r\n\r\n\r\nM = N = K = 8192\r\na ",
+  "linked_issues": [
+   12990
+  ],
+  "closing_issues": [
+   12990
+  ],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0053",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:37Z",
+ "card": {
+  "summary": "修复 sm_80/sm_89 上 int8 MMAv2 累加在 INT32_MAX 处饱和的问题：将 DotOpToLLVM/MMAv2.cpp 中的溢出行为从 .satfinite 改为 wrapped，使 tl.dot 的累加按回绕语义执行。",
+  "changes": [
+   "MMAv2.cpp 中把 intOverflow 从 NVVM::MMAIntOverflow::satfinite 改为 wrapped",
+   "新增/更新 lit 测试 test/Conversion/tritongpu_to_llvm.mlir 与 test_core.py 中的相关用例"
+  ],
+  "layers": [
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

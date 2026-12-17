@@ -1,0 +1,218 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0055",
+ "project": "triton",
+ "name": "缩短构建时间的构建清理",
+ "definition": "通过清理共享 dialect 头文件的传递性 include、合并 CLI 工具的 dialect/pass 注册并把实现移出 header、迁移 MLIR 弃用的 Op::create builder 并移除 -Wno-error 编译标志，缩短 Triton 构建时间。不包含依赖升级。",
+ "what": "通过清理 dialect 头文件的传递性 include、合并 CLI 工具的注册代码、迁移 MLIR 弃用的 Op::create builder 并移除 -Wno-error 标志，把 Triton 构建时间从约 40 分钟降到 32 分钟。",
+ "steps": [
+  "#12545 把 lib/Conversion、TritonGPU transforms、python/src/ir.cc 及 AMD 后端里 MLIR 弃用的 Op::create builder 调用迁移到新重载，并从 CMakeLists.txt 删除 -Wno-error=deprecated-declarations（#12545）",
+  "#12816 新增 bin/RegisterTritonDialects.cpp，把注册逻辑从 inline header 改为一次编译，并把 isZeroFillConst、ReduceOpHelper 等实现从 Analysis/Utility.h 移到 .cpp、NVIDIA/AMD 辅助函数移出 header（#12816）",
+  "#12817 从 Triton/TritonGPU/TritonNvidiaGPU 的 dialect 与 utility 头文件中移除对 Arith、SCF 等 MLIR dialect 的传递性 include，改用前向声明，并在 78 个真正使用处显式包含标准头文件（#12817）"
+ ],
+ "one_thing": "是",
+ "category": "build",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#12816 把 bin/RegisterTritonDialects.h 的注册逻辑改成 RegisterTritonDialects.cpp，而 Ascend patch 正是改 RegisterTritonDialects.h/.cpp 来注册 Ascend dialect，build/setup_patch.py 也引用 RegisterTritonDialects；#12817 清掉了 Triton Dialect.h 等头文件里对 Arith/SCF/Func 的传递性 include，昇腾 136 个包含 Dialect.h 的 C++ 文件以及 DynamicCVPipeline 用的 Analysis/Utility.h 可能隐式依赖这些 include，会编译失败；#12545 还动了被 patch 修改的 python/src/ir.cc 和 CMakeLists.txt。",
+ "impact": {
+  "level": "high",
+  "rationale": "三个 PR 都命中昇腾依赖面：被 patch 修改的 RegisterTritonDialects.h、ir.cc、CMakeLists.txt 要 rebase；头文件布局变化要求昇腾自己的 C++ 代码补显式 include 并适配 Utility.h 里被移出的实现。",
+  "reasons": [
+   "tools",
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/build/setup_patch.py",
+   "third_party/ascend/include/Dialect",
+   "third_party/ascend/lib/TritonToLinalg",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/TritonToGraph",
+   "third_party/ascend/lib/DynamicCVPipeline",
+   "third_party/ascend/ascend_ir.cc",
+   "third_party/ascend/triton_ascend.cc"
+  ],
+  "upstream_interfaces": [
+   "bin/RegisterTritonDialects.h（注册逻辑移入 RegisterTritonDialects.cpp）",
+   "include/triton/Analysis/Utility.h（isZeroFillConst、ReduceOpHelper 等实现移出 header）",
+   "triton/Dialect/Triton/IR/Dialect.h 等头文件不再传递包含 Arith/SCF/Func dialect",
+   "python/src/ir.cc 的 Op::create 调用方式（Properties{} 重载）"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线是 3.6.0，这批是 v3.9.0 之后的构建清理，rebase 时与 triton-ascend-3.6.0.patch 中 RegisterTritonDialects.h、ir.cc、CMakeLists.txt 的改动正面冲突。",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "bin/CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "bin/RegisterTritonDialects.h",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/Combine.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/ReorderBroadcast.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版本上重新应用涉及 RegisterTritonDialects、ir.cc、CMakeLists.txt 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "bin/RegisterTritonDialects.cpp",
+     "python/src/ir.cc",
+     "CMakeLists.txt",
+     "bin/CMakeLists.txt"
+    ],
+    "detail": "注册 Ascend dialect 与 pass 的 patch 从 RegisterTritonDialects.h 挪到新的 RegisterTritonDialects.cpp；ir.cc 的 Op::create 相关 patch 按新的 Properties 重载 rebase；CMake patch 对齐删掉 -Wno-error 后的目标结构。"
+   },
+   {
+    "title": "适配 tools 侧注册方式的变化",
+    "kind": "code",
+    "module": "tools",
+    "files": [
+     "third_party/ascend/build/setup_patch.py",
+     "third_party/ascend/patch"
+    ],
+    "detail": "setup_patch.py 里对 RegisterTritonDialects 的引用和 patch 生成逻辑改为指向 .cpp 文件的注册函数，确认 triton-opt 等工具仍注册 Ascend dialect 与 pass。"
+   },
+   {
+    "title": "给昇腾 C++ 代码补显式 include 并适配 Utility.h 实现移出",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/include/Dialect",
+     "third_party/ascend/lib/TritonToLinalg",
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToGraph",
+     "third_party/ascend/lib/DynamicCVPipeline",
+     "third_party/ascend/lib/BlockAuto",
+     "third_party/ascend/ascend_ir.cc"
+    ],
+    "detail": "上游头文件不再传递包含 Arith/SCF/Func/MLIR dialect，逐个编译昇腾的 pass 目标，在使用 arith::/scf::/func:: op 的文件里显式包含对应 dialect 头；若昇腾代码用到 Analysis/Utility.h 里被移出的 inline 实现，改为链接 lib/Analysis 或本地实现。"
+   },
+   {
+    "title": "全量构建与 lit/pytest 验证",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "重新构建确认所有 Ascend 目标编译通过、无 deprecated-declaration 报错，跑 unittest lit 与 tutorials 的端到端用例。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 下的 lit 测试全量通过",
+   "tutorials 01~10 端到端跑通",
+   "triton-opt 加载 Ascend dialect/pass 的冒烟测试",
+   "确认构建日志中无 -Wno-error=deprecated-declarations 相关的新告警/错误"
+  ],
+  "risks": [
+   "昇腾 136 个包含 Dialect.h 的文件中隐式依赖传递 include 的数量未知，补 include 的工作量可能偏大",
+   "RegisterTritonDialects patch 冲突 rebase 后可能漏注册 Ascend pass，导致运行期 pass 找不到",
+   "Analysis/Utility.h 里 isZeroFillConst 等移出 header 后，若昇腾有同名 inline 使用会出现 ODR 或链接问题"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-29",
+ "last_seen": "2026-11-19",
+ "commits": [
+  {
+   "sha": "f53372790560b2f79833bd16613adee2c518af9f",
+   "date": "2026-10-29",
+   "title": "[NFC] Migrate from deprecated mlir Op::create builder (#12545)",
+   "pr": 12545,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bc33ace0b53f735a796dd3bc2f0e2ba19c9da6c7",
+   "date": "2026-11-18",
+   "title": "[BUILD] Reduce Triton build time on macos CI (#12816)",
+   "pr": 12816,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "94efac2feff0907be550bcc1925142b09506fd53",
+   "date": "2026-11-19",
+   "title": "[BUILD] Trim transitive MLIR dialect includes (#12817)",
+   "pr": 12817,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "构建与 CI",
+  "AMD 后端",
+  "编译 pass",
+  "NVIDIA 后端"
+ ],
+ "areas": [
+  "BUILD",
+  "NFC"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Dialect/TritonGPU/Transforms",
+  "lib/Conversion/TritonGPUToLLVM",
+  "third_party/nvidia/hopper/lib",
+  "third_party/proton/Dialect/lib",
+  "include/triton/Conversion/TritonGPUToLLVM"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "71085d687979",
+  "analyzed_at": "2026-12-16T10:47:41Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

@@ -1,0 +1,183 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0043",
+ "project": "triton",
+ "name": "IR 与前端 verifier 收紧",
+ "definition": "集中收紧 IR/前端校验：num_warps/num_ctas 必须为正 2 的幂、TMA 拷贝形状与 CTA split 校验（BC breaking）、非 AMD 目标拒绝 generic_linear、跨 CTA subview 校验等。不包含 combine/callback 纯度校验（单列）与 CDNA5 TDM 专属 verifier。",
+ "what": "收紧 IR 与前端 verifier：num_warps/num_ctas 必须为正 2 的幂、TMA/async-copy 形状校验、非 AMD 拒绝 generic_linear、dot_scaled E8M0 要求 K≥32 等。",
+ "steps": [
+  "为 Gluon async-copy 补元素类型匹配的 IR verifier（#12341）",
+  "为 TMA op 增加 CTA split 覆盖校验（#12420）",
+  "在 TritonGPU dialect 校验 num_warps/num_ctas 为正 2 的幂（#12497）",
+  "非 AMD 目标拒绝 generic linear encoding（#12572）",
+  "收紧 TMA 拷贝的 buffer 形状 verifier，改到 Triton Ops.cpp 的 verifyDescriptorLoadStoreOp（#12721）",
+  "Gluon 前端拒绝非 2 的幂的 shape（#13053）",
+  "semantic.py 中要求 E8M0 dot_scaled 的 K 至少为 32（#13207）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "特性主体（TritonGPU/TritonNvidiaGPU verifier、Gluon、NVIDIA compiler）昇腾用不到，但 #12721 改了被 Ascend patch 修改的 lib/Dialect/Triton/IR/Ops.cpp（verifyDescriptorLoadStoreOp 改了校验规则），#13207 改了被 patch 修改的 python/triton/language/semantic.py（dot_scaled 新增 E8M0 K>=32 断言），两处 patch 都要 rebase；dot_scaled 语义变化对昇腾是合入即生效的行为变化，需验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 和 semantic.py 都在 Ascend patch 直接修改的文件里，上游逻辑变了必须重新应用 patch；dot_scaled 在昇腾 4 个文件中有调用点，K>=32 的新断言会随合入直接生效。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/language",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "verifyDescriptorLoadStoreOp（lib/Dialect/Triton/IR/Ops.cpp）",
+   "tl.dot_scaled 语义检查（python/triton/language/semantic.py）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线是 3.6.0，这两个文件在 triton-ascend-3.6.0.patch 中均有改动，同步到 3.9+ 时需 rebase。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ops.cpp 与 semantic.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游在 Ops.cpp 改了 verifyDescriptorLoadStoreOp 的形状校验逻辑、在 semantic.py 给 dot_scaled 加了 K>=32 断言，patch 上下文对不上，需 rebase，patch 逻辑本身不变。"
+   },
+   {
+    "title": "验证 dot_scaled E8M0 断言对昇腾的影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/language",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "昇腾 4 个文件涉及 dot_scaled；确认昇腾路径下 E8M0 scale 的用例 K 均 >=32，跑 dot_scaled 相关单测确认不因新断言失败。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/language 中 dot_scaled 相关用例",
+   "third_party/ascend/unittest 中 dot_scaled / attention 相关测试"
+  ],
+  "risks": []
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-21",
+ "last_seen": "2026-12-11",
+ "commits": [
+  {
+   "sha": "93035c4472eb820f78074de0e28341fa321a759d",
+   "date": "2026-10-21",
+   "title": "[GLUON] Reject async copies between mismatched element types (#12341)",
+   "pr": 12341,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "b10bbbd3a6b9b600746149a3fee05e5e8afcd447",
+   "date": "2026-10-23",
+   "title": "[NVIDIA] Reject TMA views smaller than their CTA splits (#12420)",
+   "pr": 12420,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "4c315b2d10ee13aa504555dccf52cc80a27b5b73",
+   "date": "2026-10-26",
+   "title": "[GPU] Validate warp and CTA are positive powers of two (#12497)",
+   "pr": 12497,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "a972119e92a27b445cd160017ea461e56148590c",
+   "date": "2026-11-03",
+   "title": "[GPU] Reject generic linear encodings on non-AMD targets (#12572)",
+   "pr": 12572,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "1601d160cb78c90b527be9832729afa1333359d1",
+   "date": "2026-11-24",
+   "title": "[BC-Breaking][NVIDIA] Tighten buffer shape verifier for TMA copies (#12721)",
+   "pr": 12721,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "66a1c32b00203646525cc8990f1ccbeda261143e",
+   "date": "2026-12-02",
+   "title": "[Gluon] Reject non-power-of-two shapes before layout conversion (#13053)",
+   "pr": 13053,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "bc04fcf55a05acbc9497efdbbea4a7c16e1e17aa",
+   "date": "2026-12-11",
+   "title": "[FRONTEND] Require at least 32 K elements for E8M0 dot scales (#13207)",
+   "pr": 13207,
+   "votes": "2/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "Gluon",
+  "NVIDIA 后端",
+  "前端语言"
+ ],
+ "areas": [
+  "GLUON",
+  "NVIDIA",
+  "GPU",
+  "BC BREAKING",
+  "FRONTEND"
+ ],
+ "paths": [
+  "python/test/gluon",
+  "test/TritonGPU",
+  "python/triton/experimental/gluon",
+  "test/TritonNvidiaGPU",
+  "lib/Dialect/TritonGPU/IR",
+  "python/test/unit/language",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Dialect/TritonNvidiaGPU/IR"
+ ],
+ "confidence": 0.95,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "3828def0336e",
+  "analyzed_at": "2026-12-16T10:46:43Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

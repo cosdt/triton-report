@@ -1,0 +1,74 @@
+{
+ "sha": "8e132888147966b7b4f66323c78207011554d0f4",
+ "title": "[Membar] Follow descriptors through branch arguments (#13118)",
+ "desc": "Follow descriptors through branch arguments",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13118,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-05T10:57:38+00:00",
+ "date": "2026-12-05",
+ "files": [
+  {
+   "path": "lib/Analysis/Membar/SmemModel.cpp",
+   "status": "M",
+   "additions": 16,
+   "deletions": 11
+  },
+  {
+   "path": "test/TritonNvidiaGPU/tmem_barrier_insertion.mlir",
+   "status": "M",
+   "additions": 12,
+   "deletions": 5
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 28,
+  "deletions": 16
+ },
+ "body_excerpt": "Passing a descriptor around a loop can make Membar lose track of which\nwarp-specialized partition uses it. If the analysis treats a private\nTMEM tile as shared with a worker, it waits for a store to that tile\nbefore an unrelated release atomic.\n\nFor example, a helper can swap two private tiles on each iteration and\nreturn one of them. Whichever tile it returns, the store can stay\npending across the release and a same-warp load.\n\n```mlir\nttng.tmem_store %values, %private, %true\ntt.atomic_rmw add, release, cta, %flag, %one\nttng.tmem_load %private\n...\nttng.tmem_wait store\nttg.warp_specialize\n```\n\n`usesStayLocal` now follows each branch operand to the corresponding\nsuccessor block argument. It visits each SSA value once, so it can\nfollow loop backedges and trace the returned descriptor into the caller.\nA tile captured by the worker still needs its store to finish before the\nrelease.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Follow descriptors through branch arguments",
+  "base": "main",
+  "merge_commit_sha": "8e132888147966b7b4f66323c78207011554d0f4",
+  "labels": [],
+  "body": "Passing a descriptor around a loop can make Membar lose track of which warp-specialized partition uses it. If the analysis treats a private TMEM tile as shared with a worker, it waits for a store to that tile before an unrelated release atomic.\n\nFor example, a helper can swap two private tiles on each iteration and return one of them. Whichever tile it returns, the store can stay pending across the release and a same-warp load.\n\n```mlir\nttng.tmem_store %values, %private, %true\ntt.atomic_rmw add, release, cta, %flag, %one\nttng.tmem_load %private\n...\nttng.tmem_wait store\nttg.warp_specialize\n```\n\n`usesStayLocal` now follows each branch operand to the corresponding successor block argument. It visits each SSA value once, so it can follow loop backedges and trace the returned descriptor into the caller. A tile captured by the worker still needs its store to finish before the release.",
+  "body_excerpt": "Passing a descriptor around a loop can make Membar lose track of which warp-specialized partition uses it. If the analysis treats a private TMEM tile as shared with a worker, it waits for a store to that tile before an unrelated release atomic.\n\nFor example, a helper can swap two private tiles on each iteration and return one of them. Whichever tile it returns, the store can stay pending across the release and a same-warp load.\n\n```mlir\nttng.tmem_store %values, %private, %true\ntt.atomic_rmw add, release, cta, %flag, %one\nttng.tmem_load %private\n...\nttng.tmem_wait store\nttg.warp_specialize\n```\n\n`usesStayLocal` now follows each branch operand to the corresponding successor block argument. It visits each SSA value once, so it can follow loop backedges and trace the returned descriptor into the caller. A tile captured by the worker still needs its store to finish before the release.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "修复 Membar 分析在描述符经过分支参数传递时丢失局部性判断的问题：让 usesStayLocal 沿着分支操作数追踪到后继 block 参数，避免对私有 TMEM tile 插入不必要的 barrier。",
+  "changes": [
+   "将 SmemModel.cpp 中 usesStayLocal 改为基于 worklist 的遍历，每个 SSA 值只访问一次，从而可以沿循环回边和函数调用结果追踪描述符。",
+   "对 BranchOpInterface 通过 getSuccessorBlockArgument 把分支操作数映射到对应后继 block 参数继续追踪。"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

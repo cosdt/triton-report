@@ -1,0 +1,142 @@
+{
+ "sha": "42eb720df63a4ced1f0aa297fadd1f0c4af2dc25",
+ "title": "[Membar] Narrow shared-memory dependencies to warp scope (#13044)",
+ "desc": "Narrow shared-memory dependencies to warp scope",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13044,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-03T12:16:31+01:00",
+ "date": "2026-12-03",
+ "files": [
+  {
+   "path": "include/triton/Analysis/BufferRegion.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 3
+  },
+  {
+   "path": "include/triton/Analysis/Membar/SmemModel.h",
+   "status": "M",
+   "additions": 29,
+   "deletions": 2
+  },
+  {
+   "path": "include/triton/Dialect/TritonGPU/IR/Dialect.h",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Analysis/Membar/Dependencies.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 17
+  },
+  {
+   "path": "lib/Analysis/Membar/SmemModel.cpp",
+   "status": "M",
+   "additions": 37,
+   "deletions": 12
+  },
+  {
+   "path": "lib/Dialect/TritonGPU/IR/Ops.cpp",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonNvidiaGPU/Transforms/MBarrierUtilities.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 10
+  },
+  {
+   "path": "python/test/gluon/test_core.py",
+   "status": "M",
+   "additions": 4,
+   "deletions": 2
+  },
+  {
+   "path": "test/Analysis/test-membar-ttng.mlir",
+   "status": "M",
+   "additions": 3,
+   "deletions": 3
+  },
+  {
+   "path": "test/Analysis/test-membar.mlir",
+   "status": "M",
+   "additions": 296,
+   "deletions": 269
+  },
+  {
+   "path": "test/Conversion/amd/amdgpu_membar.mlir",
+   "status": "M",
+   "additions": 8,
+   "deletions": 8
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar.mlir",
+   "status": "M",
+   "additions": 115,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/amd/python/test/test_gluon_cdna5.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 13,
+  "additions": 553,
+  "deletions": 329
+ },
+ "body_excerpt": "Compute the warp owning each element from the register layout. When two\nconflicting accesses assign every overlapping byte to the same warp, a\nwarp barrier suffices to order them.\n\nKeep the producer live after demanding warp ordering, as subsequent\naccesses may still require cross-warp synchronization.\n\n### Example\n\n```diff\n for tile in tiles:\n     scores = tmem_load(qk[tile])\n     wait_tmem_loads()\n-    region_barrier()\n-    if region_leader: arrive(qk_free, count=4)\n+    warp_barrier()\n+    if warp_leader: arrive(qk_free, count=1)\n     smem_store(probabilities[warp], softmax(scores))\n```",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Narrow shared-memory dependencies to warp scope",
+  "base": "codex/membar-pipeline-tmem",
+  "merge_commit_sha": "42eb720df63a4ced1f0aa297fadd1f0c4af2dc25",
+  "labels": [],
+  "body": "Compute the warp owning each element from the register layout. When two\nconflicting accesses assign every overlapping byte to the same warp, a\nwarp barrier suffices to order them.\n\nKeep the producer live after demanding warp ordering, as subsequent\naccesses may still require cross-warp synchronization.\n\n### Example\n\n```diff\n for tile in tiles:\n     scores = tmem_load(qk[tile])\n     wait_tmem_loads()\n-    region_barrier()\n-    if region_leader: arrive(qk_free, count=4)\n+    warp_barrier()\n+    if warp_leader: arrive(qk_free, count=1)\n     smem_store(probabilities[warp], softmax(scores))\n```",
+  "body_excerpt": "Compute the warp owning each element from the register layout. When two\nconflicting accesses assign every overlapping byte to the same warp, a\nwarp barrier suffices to order them.\n\nKeep the producer live after demanding warp ordering, as subsequent\naccesses may still require cross-warp synchronization.\n\n### Example\n\n```diff\n for tile in tiles:\n     scores = tmem_load(qk[tile])\n     wait_tmem_loads()\n-    region_barrier()\n-    if region_leader: arrive(qk_free, count=4)\n+    warp_barrier()\n+    if warp_leader: arrive(qk_free, count=1)\n     smem_store(probabilities[warp], softmax(scores))\n```",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:37Z",
+ "card": {
+  "summary": "Membar 分析根据 register layout 计算每个元素所属的 warp，冲突访问的字节若都属于同一 warp 则只需 warp 级同步。",
+  "changes": [
+   "SmemModel 新增 SMemWarpLayout、sameWarp 和 getWarpLayout，用 elementToWarp 映射判断访问是否在同一 warp。",
+   "TritonGPU Dialect 新增 LocalLoadStore 结构统一描述 LocalLoadOp/LocalStoreOp/LocalAllocOp，并用于 MBarrierUtilities。",
+   "BufferRegionView 新增 origin() 与 hasSameOrigin，Dependencies.cpp 中按 sameWarp 决定是否只需 warp 级同步。"
+  ],
+  "layers": [
+   "passes",
+   "ir",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

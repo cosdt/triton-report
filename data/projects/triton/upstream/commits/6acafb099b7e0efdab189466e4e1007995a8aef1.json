@@ -1,0 +1,79 @@
+{
+ "sha": "6acafb099b7e0efdab189466e4e1007995a8aef1",
+ "title": "[FPSan] Preserve TMEM scale addresses across reinterpret views (#13090)",
+ "desc": "Preserve TMEM scale addresses across reinterpret views",
+ "area": "FPSan",
+ "areas": [
+  "FPSan"
+ ],
+ "type": null,
+ "pr": 13090,
+ "backport_pr": null,
+ "author": {
+  "name": "pawelszczerbuk",
+  "email": "153013546+pawelszczerbuk@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-14T13:31:17-08:00",
+ "date": "2026-12-14",
+ "files": [
+  {
+   "path": "include/triton/Dialect/TritonInstrument/Transforms/FpSanitizerUtils.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 240,
+   "deletions": 98
+  },
+  {
+   "path": "python/test/gluon/test_fpsan.py",
+   "status": "M",
+   "additions": 70,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 3,
+  "additions": 313,
+  "deletions": 98
+ },
+ "body_excerpt": "A TMEM reinterpret aliases physical bytes. FPSan kept the scratch\npointer but used the new descriptor's row count as the column stride.\nThat can make the sanitizer miss a real change and report a difference\nfor an unrelated byte.\n\nFor example, store B scales as `[128, 4]` and use them through a `[64,\n4]` scale descriptor. For row 0, group 1, ordinary MMA reads the\noriginal `[0, 1]`. FPSan read `[64, 0]`. On GB300, changing only `[0,\n1]` from 127 to 126 halved 128 outputs in a one-product test without\nchanging any FPSan signatures. Changing only `[64, 0]` changed 128 FPSan\nsignatures without changing any ordinary outputs.\n\nThe fix maps view coordinates through the TMEM layout back to the\nallocation’s compact scratch offsets. Reads and writes use the same map,\nincluding predicated stores and shared copies. Views that preserve the\noriginal indexing retain strided access. The pass rejects mappings it\ncannot represent in compact scratch, including unaligned slices of\nremapped views.\n\nThe `load` and `store` cases exercise both directions. The 64-row\ndescriptor has eight groups because carrying over the original stride is\nnot sufficient: its group 4 starts at wide row 64, group 0.\n\nThe `b",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[FPSan] Preserve TMEM scale addresses across reinterpret views",
+  "base": "main",
+  "merge_commit_sha": "6acafb099b7e0efdab189466e4e1007995a8aef1",
+  "labels": [],
+  "body": "A TMEM reinterpret aliases physical bytes. FPSan kept the scratch pointer but used the new descriptor's row count as the column stride. That can make the sanitizer miss a real change and report a difference for an unrelated byte.\n\nFor example, store B scales as `[128, 4]` and use them through a `[64, 4]` scale descriptor. For row 0, group 1, ordinary MMA reads the original `[0, 1]`. FPSan read `[64, 0]`. On GB300, changing only `[0, 1]` from 127 to 126 halved 128 outputs in a one-product test without changing any FPSan signatures. Changing only `[64, 0]` changed 128 FPSan signatures without changing any ordinary outputs.\n\nThe fix maps view coordinates through the TMEM layout back to the allocation’s compact scratch offsets. Reads and writes use the same map, including predicated stores and shared copies. Views that preserve the original indexing retain strided access. The pass rejects mappings it cannot represent in compact scratch, including unaligned slices of remapped views.\n\nThe `load` and `store` cases exercise both directions. The 64-row descriptor has eight groups because carrying over the original stride is not sufficient: its group 4 starts at wide row 64, group 0.\n\nThe `both` case stores and reads through the same 32-row view. Below 64 rows, one scale byte can have multiple physical copies. If the allocation is uninitialized and every use reinterprets it to the same scale type, FPSan uses that type as the scratch layout. There is no wide access to disambiguate. Genuinely ambiguous mixed views still fail.\n\n## Validation\n\n**Narrow-only follow-up (`eae56fd73e`).** The new `both` case failed to compile on the original PR head and compiles with this change. In six offline SM103 comparisons (16, 32, and 64 rows, each with 4 and 16 groups), FPSan produced byte-identical cubins to allocating the narrow shape directly. Lit: 310 passed, 2 unsupported. GPU coverage for this follow-up is through [PR CI](https://github.com/triton-lang/triton/actions/runs/47371712835).\n\n**Original fix (`2476ec8d9e`), before the narrow-only follow-up:**\n\n- Base: `13eeb4ccc8de` on `main`. GB300, ptxas 13.5.37.\n- `python/test/gluon/test_fpsan.py::test_tcgen05_mma_scaled_reinterpret`: the `load` and `store` cases failed on the base (4,224/8,192 and 8,448/16,384 mismatches) and both passed with the fix.\n- Full Gluon FPSan file: 269 passed, 118 skipped, 1 expected failure.\n- Local lit suite: 310 passed, 2 unsupported plugin tests.\n- Standalone four- and eight-group comparison: all views match their direct controls within each mode after the fix. All four ordinary cubins and both direct-control FPSan cubins stayed byte-identical. Only the two reinterpreted FPSan cubins changed.\n- Fourteen additional device checks passed, covering predication, shared copy, chained views, an aligned slice, and matching narrow reads and writes, in ordinary and FPSan modes.",
+  "body_excerpt": "A TMEM reinterpret aliases physical bytes. FPSan kept the scratch pointer but used the new descriptor's row count as the column stride. That can make the sanitizer miss a real change and report a difference for an unrelated byte.\n\nFor example, store B scales as `[128, 4]` and use them through a `[64, 4]` scale descriptor. For row 0, group 1, ordinary MMA reads the original `[0, 1]`. FPSan read `[64, 0]`. On GB300, changing only `[0, 1]` from 127 to 126 halved 128 outputs in a one-product test without changing any FPSan signatures. Changing only `[64, 0]` changed 128 FPSan signatures without changing any ordinary outputs.\n\nThe fix maps view coordinates through the TMEM layout back to the allocation’s compact scratch offsets. Reads and writes use the same map, including predicated stores and shared copies. Views that preserve the original indexing retain strided access. The pass rejects mappings it cannot represent in compact scratch, including unaligned slices of remapped views.\n\nThe `load` and `store` cases exercise both directions. The 64-row descriptor has eight groups because carrying over the original stride is not sufficient: its group 4 starts at wide row 64, group 0.\n\nThe `both` case stores and reads through the same 32-row view. Below 64 rows, one scale byte can have multiple physical copies. If the allocation is uninitialized and every use reinterprets it to the same scale type, FPSan uses that type as the scratch layout. There is no wide access to disambiguate. Genu",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0003",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "修复 FPSan 在 TMEM reinterpret view 下的 scale 地址计算：原先沿用 scratch 指针但用新描述符的行数做列 stride，导致漏报或误报；现改为通过 TMEM layout 把 view 坐标映射回分配时的紧凑 scratch 偏移。",
+  "changes": [
+   "在 FpSanitizer.cpp 中新增 scaleOffset、scaleViewPointers、getTmemPointers、createScratchPointers、createPointerTensorStrided2D 等函数，统一读写（含谓词 store 与 shared copy）的 scale 地址映射。",
+   "新增 foldUnusedScaleLayouts，并在 FpSanitizerUtils.h 中为 aScaleOffsets/bScaleOffsets 增加 LinearLayout 支持；对无法在紧凑 scratch 中表示的映射（如 remapped view 的非对齐切片）报错。"
+  ],
+  "layers": [
+   "instrument"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

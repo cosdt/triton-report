@@ -1,0 +1,114 @@
+{
+ "sha": "1a42da4478e0d77c86424293553b9a789940c207",
+ "title": "[AMD] Enable intra-wave atomic reduction on gfx1250 (#13193)",
+ "desc": "Enable intra-wave atomic reduction on gfx1250",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 13193,
+ "backport_pr": null,
+ "author": {
+  "name": "Umang Yadav",
+  "email": "29876643+umangyadav@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-14T14:14:02+00:00",
+ "date": "2026-12-14",
+ "files": [
+  {
+   "path": "test/Conversion/amd/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 11,
+   "deletions": 3
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_to_llvm_cdna5.mlir",
+   "status": "M",
+   "additions": 59,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/AtomicRMWOpsEmitter.cpp",
+   "status": "M",
+   "additions": 61,
+   "deletions": 87
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 144,
+  "deletions": 102
+ },
+ "body_excerpt": "For atomics whose result is unused, the AMD backend can combine the\nvalues of lanes that target the same address inside a wavefront, so that\nonly one leader lane per address issues the memory atomic\nThis was enabled only on CDNA3/CDNA4, so on gfx1250 every lane\nissued its own contended atomic.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Enable intra-wave atomic reduction on gfx1250",
+  "base": "main",
+  "merge_commit_sha": "1a42da4478e0d77c86424293553b9a789940c207",
+  "labels": [],
+  "body": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n\r\n# [AMD] Enable intra-wave atomic reduction on gfx1250\r\n\r\n\r\nFixes #12946.\r\n\r\nFor atomics whose result is unused, the AMD backend can combine the values of lanes that target the same address inside a wavefront, so that only one leader lane per address issues the memory atomic (`AtomicRMWEmitter::atomicIntraWaveReduce`). This was enabled only on CDNA3/CDNA4, so on gfx1250 every lane issued its own contended atomic.\r\n\r\nEnabling it for gfx1250 is not enough on its own:\r\n- It used two GFX9-only DPP controls, which gfx1250 rejects:\r\n  - `row_bcast:15/31`, in the prefix sum that compacts active lanes;\r\n  - `wave_shl:1` (`0x130`), in the adjacent-address check.\r\n- Two constants assumed 64-lane waves: the neighbour threshold `32` and the first reduction step `32`.\r\n\r\n### Changes\r\n\r\n`LoadStoreOpToLLVM.cpp`:\r\n- Enable the reduction for CDNA5.\r\n\r\n`TargetFeatures`/`TargetInfo`:\r\n- Rename `supportDppBroadcast()` to `supportDppCrossRow()`. It gates the DPP controls that move data across 16-lane rows, which GFX10+ removed: `row_bcast:15/31` (DPP warp reduction) and the wave shifts (`wave_shl:1` in the neighbour check).\n\r\n`AtomicRMWOpsEmitter.cpp`:\r\n- Compact active lanes on all targets with a ballot + `mbcnt` lane index: `select(mask, mbcnt(ballot(mask)), waveSize - 1)`. The 7-step DPP prefix sum is removed.\r\n- On targets without cross-row DPP (`TargetInfo::supportDppCrossRow()`), read the right neighbour's address with `shuffleDown(1)` instead of `wave_shl:1`. CDNA2/3/4 keep the DPP move.\r\n- Derive the neighbour threshold and the first reduction step from the wave size (`waveSize / 2`).\r\n- Make ballots wave-sized (i32 on wave32, which also drops the unused `mbcnt.hi` there), and count bits with `llvm.ctpop` instead of a hand-written 64-bit popcount.\r\n\r\nOn CDNA2/3/4 the neighbour check, grouping loop and reduction are unchanged; the lane compaction and popcounts need fewer instructions (no DPP prefix sum and no 64-bit multiplies).\r\n\r\n### Tests\r\n\r\n- New gfx1250 lit test in `tritongpu_to_llvm_cdna5.mlir` checking that the reduction uses ballot/`mbcnt`/lane shuffles, no DPP, and is sized for a 32-lane wave.\r\n- Fixed a malformed FileCheck directive in the gfx942 reduction test in `tritongpu_to_llvm.mlir`.\r\n- `python/test/unit/language/test_core.py -k atomic` passes on gfx1250.\r\n\r\n\r\ncc: @AlexAUT \r\n\r\n\n",
+  "body_excerpt": "# New contributor declaration\r\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\r\n\r\n- [x] I have written a PR description following these\r\n  [rules](https://cbea.ms/git-commit/#why-not-how).\r\n\r\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\r\n\r\n- Select one of the following.\r\n  - [x] I have added tests.\r\n    - `/test` for `lit` tests\r\n    - `/unittest` for C++ tests\r\n    - `/python/test` for end-to-end tests\r\n  - [ ] This PR does not need a test because `FILL THIS IN`.\r\n\r\n- Select one of the following.\r\n  - [ ] I have not added any `lit` tests.\r\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\r\n    including the \"tests should be minimal\" section. (Usually running Python code\r\n    and using the instructions it generates is not minimal.)\r\n\r\n# [AMD] Enable intra-wave atomic reduction on gfx1250\r\n\r\n\r\nFixes #12946.\r\n\r\nFor atomics whose result is unused, the AMD backend can combine the values of lanes that target the same address inside a wavefront, so that only one leader lane per address issues the memory atomic (`AtomicRMWEmitter::atomicIntraWaveReduce`). This was enabled only on CDNA3/CDNA4, so on gfx1250 every lane issued its own contended atomic.\r\n\r\nEnabling it for gfx1250 is not enough on its own:\r\n- It used two GFX9-only DPP controls, which gfx1250 rejects:\r\n  - `row_bcast:15/31`, in the prefix sum that compacts active lanes;\r\n  ",
+  "linked_issues": [
+   12946
+  ],
+  "closing_issues": [
+   12946
+  ],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "在 AMD 后端为 gfx1250 (CDNA5) 启用 wave 内 atomic reduction，并重构实现使其不依赖 GFX9 专有的 DPP 控制和 64-lane 假设。",
+  "changes": [
+   "在 LoadStoreOpToLLVM.cpp 中把 intra-wave atomic reduction 的启用条件扩展到 CDNA5，并将 supportDppBroadcast() 重命名为 supportDppCrossRow() 且对 CDNA5 返回支持。",
+   "AtomicRMWOpsEmitter.cpp 中用 ballot + mbcnt 的 lane index 替换 7 步 DPP prefix sum 来压缩活跃 lane，并在不支持 cross-row DPP 的目标上用 shuffleDown(1) 代替 wave_shl:1 读取邻居地址。",
+   "邻居阈值和首个归约步长改为由 waveSize/2 推导，ballot 类型按 wave 大小选择（wave32 用 i32），并用 LLVM::CtPopOp 计算位计数替代手写 64 位 popcount。"
+  ],
+  "layers": [
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

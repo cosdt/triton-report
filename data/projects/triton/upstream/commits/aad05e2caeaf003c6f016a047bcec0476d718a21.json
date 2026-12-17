@@ -1,0 +1,177 @@
+{
+ "sha": "aad05e2caeaf003c6f016a047bcec0476d718a21",
+ "title": "[NVIDIA] Use relaxed shared stores for potentially redundant writers (#13201)",
+ "desc": "Use relaxed shared stores for potentially redundant writers",
+ "area": "NVIDIA",
+ "areas": [
+  "NVIDIA"
+ ],
+ "type": null,
+ "pr": 13201,
+ "backport_pr": null,
+ "author": {
+  "name": "peterbell10",
+  "email": "peterbell10@openai.com"
+ },
+ "committed_at": "2026-12-11T06:40:28-08:00",
+ "date": "2026-12-11",
+ "files": [
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",
+   "status": "M",
+   "additions": 7,
+   "deletions": 4
+  },
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/Utility.h",
+   "status": "M",
+   "additions": 9,
+   "deletions": 3
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ConvertLayoutOpToLLVM.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 5
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/GatherOpToLLVM.cpp",
+   "status": "M",
+   "additions": 8,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/HistogramOpToLLVM.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/MemoryOpToLLVM.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 3
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ReduceScanCommon.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 2
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ScanOpToLLVM.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 4
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/Utility.cpp",
+   "status": "M",
+   "additions": 53,
+   "deletions": 13
+  },
+  {
+   "path": "python/test/gluon/test_core.py",
+   "status": "M",
+   "additions": 18,
+   "deletions": 2
+  },
+  {
+   "path": "python/test/gluon/test_lowerings.py",
+   "status": "M",
+   "additions": 66,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/scan_to_llvm.mlir",
+   "status": "M",
+   "additions": 6,
+   "deletions": 3
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 11,
+   "deletions": 10
+  },
+  {
+   "path": "test/Conversion/tritonnvidiagpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 5,
+   "deletions": 5
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/ConvertLayoutOpToLLVM.cpp",
+   "status": "M",
+   "additions": 8,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 37,
+   "deletions": 28
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 19,
+  "additions": 264,
+  "deletions": 93
+ },
+ "body_excerpt": "Replicated layouts can make multiple threads write the same shared\naddress. On SM70 and newer, use scoped relaxed stores for those writes\nand keep `st.shared` when each address has a single writer. There is no\nconfiguration flag.\n\n### Choosing the store\n\nFor each transfer, including packed tuples in reductions and scans, the\nlayout check includes the destination CTA and shared offset. After\naccounting for the store predicate, each lane, warp and block bit must\nadd an independent dimension to the set of addresses reachable by one\nthread. This allows repeated addresses within a thread and separate\ncopies in different CTAs. A runtime scatter index can vary freely, so a\nscatter stays weak when the other coordinates keep the writers disjoint.\n\nUnconditional relaxed stores through 64 bits use LLVM monotonic stores.\nAt 128 bits, inline PTX preserves a single vector store with per-element\nsemantics and avoids LLVM's 128-bit exchange. Predicated stores retain\ntheir predicate. Local stores use CTA scope and remote stores use\ncluster scope.\n\nThis changes ordinary shared stores handled by `storeDShared`. Barriers,\nloads, matrix stores, async operations and warp-specialization state\nwrites outs",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[NVIDIA] Use relaxed shared stores for potentially redundant writers",
+  "base": "main",
+  "merge_commit_sha": "aad05e2caeaf003c6f016a047bcec0476d718a21",
+  "labels": [],
+  "body": "Replicated layouts can make multiple threads write the same shared address. On SM70 and newer, use scoped relaxed stores for those writes and keep `st.shared` when each address has a single writer. There is no configuration flag.\n\n### Choosing the store\n\nFor each transfer, including packed tuples in reductions and scans, the layout check includes the destination CTA and shared offset. After accounting for the store predicate, each lane, warp and block bit must add an independent dimension to the set of addresses reachable by one thread. This allows repeated addresses within a thread and separate copies in different CTAs. A runtime scatter index can vary freely, so a scatter stays weak when the other coordinates keep the writers disjoint.\n\nUnconditional relaxed stores through 64 bits use LLVM monotonic stores. At 128 bits, inline PTX preserves a single vector store with per-element semantics and avoids LLVM's 128-bit exchange. Predicated stores retain their predicate. Local stores use CTA scope and remote stores use cluster scope.\n\nThis changes ordinary shared stores handled by `storeDShared`. Barriers, loads, matrix stores, async operations and warp-specialization state writes outside that helper are unchanged. Relaxed ordering does not select a winner for conflicting scatter values.\n\n### Validation\n\nOn GB300, 135 targeted Gluon tests passed, including unique and replicated scan writers, both scatter axes, and local and remote stores through 128 bits. `make test-lit` passed 311 tests with two unsupported. Pre-commit passed.\n\n### Performance\n\nAcross 38 GB300 configurations, all outputs matched the weak-store baseline exactly. All 38 had byte-identical cubin `.text` sections and unchanged register, spill and shared-memory counts. Five configurations emitted relaxed 32-bit stores. The measurements do not cover the performance of redundant wide stores.\n\nMedian paired latency changes ranged from −0.41% to +0.11% (geometric mean −0.02%). In the same run, relaxing every store slowed 8-bit gather by 18.3%. With selective lowering, gather retained the baseline's packed `STS.64` and its latency changed by +0.01%.\n\nThe comparison used LLVM `18f9e623` and `ptxas` 13.5.79. We reassembled the weak and all-relaxed PTX saved from `ef2b72c`, verified the machine code against the original cubins, and included a second copy of the weak PTX as a timing control. Each CUDA graph ran 64 launches over warm buffers, with 20 paired rounds in randomized then reversed order.",
+  "body_excerpt": "Replicated layouts can make multiple threads write the same shared address. On SM70 and newer, use scoped relaxed stores for those writes and keep `st.shared` when each address has a single writer. There is no configuration flag.\n\n### Choosing the store\n\nFor each transfer, including packed tuples in reductions and scans, the layout check includes the destination CTA and shared offset. After accounting for the store predicate, each lane, warp and block bit must add an independent dimension to the set of addresses reachable by one thread. This allows repeated addresses within a thread and separate copies in different CTAs. A runtime scatter index can vary freely, so a scatter stays weak when the other coordinates keep the writers disjoint.\n\nUnconditional relaxed stores through 64 bits use LLVM monotonic stores. At 128 bits, inline PTX preserves a single vector store with per-element semantics and avoids LLVM's 128-bit exchange. Predicated stores retain their predicate. Local stores use CTA scope and remote stores use cluster scope.\n\nThis changes ordinary shared stores handled by `storeDShared`. Barriers, loads, matrix stores, async operations and warp-specialization state writes outside that helper are unchanged. Relaxed ordering does not select a winner for conflicting scatter values.\n\n### Validation\n\nOn GB300, 135 targeted Gluon tests passed, including unique and replicated scan writers, both scatter axes, and local and remote stores through 128 bits. `make test-lit` passed 3",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "当 replicated layout 使多个线程写同一 shared 地址时，NVIDIA 后端在 SM70+ 上将这些 shared store 降为 relaxed store，避免竞争；单写者场景仍保留普通 st.shared。核心是通过 layout 分析判断 store 是否可能冗余，并扩展 storeShared/storeDShared 接口传递该标志。",
+  "changes": [
+   "新增 mayHaveRedundantWriters 工具函数，基于 LinearLayout 与 fixedLaneMask 判断一次传输是否可能有多线程写同一地址，并在 ConvertLayoutOp、Gather、Histogram、Memory、ReduceScan 等 lowering 中调用。",
+   "TargetInfoBase::storeShared/storeDShared 及 NVIDIA、AMD 的 TargetInfo 实现新增 mayBeRedundant 参数，NVIDIA 侧据此在 compute capability >= 70 时发射 scoped relaxed store（含 128 位 inline PTX 向量 store，local 用 CTA scope、remote 用 cluster scope）。"
+  ],
+  "layers": [
+   "nvidia",
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

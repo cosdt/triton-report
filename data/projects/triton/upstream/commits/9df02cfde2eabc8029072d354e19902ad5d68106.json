@@ -1,0 +1,65 @@
+{
+ "sha": "9df02cfde2eabc8029072d354e19902ad5d68106",
+ "title": "[FPSan] Benchmark kernel latency, cold compilation and output hashes (#13054)",
+ "desc": "Benchmark kernel latency, cold compilation and output hashes",
+ "area": "FPSan",
+ "areas": [
+  "FPSan"
+ ],
+ "type": null,
+ "pr": 13054,
+ "backport_pr": null,
+ "author": {
+  "name": "pawelszczerbuk",
+  "email": "153013546+pawelszczerbuk@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-09T10:53:59-08:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "python/test/microbenchmark/fpsan_performance.py",
+   "status": "A",
+   "additions": 242,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 242,
+  "deletions": 0
+ },
+ "body_excerpt": "Part 10 of 10. **The diff here is just the benchmark.** The compiler\nchanges are in #13107 through #13115.\n\nMeasure 21 Blackwell kernels with and without FPSan. The benchmark\nreports graph replay latency, optionally with L2 flushed before each\nlaunch, cold compiler stage times, resource use and output hashes.\n\n## Review order\n\nGitHub stack `13116` targets `main`. Start with #13107 and follow the\nstack from bottom to top. Each PR shows the change relative to the\npreceding branch.\n\n1. #13107 — Keep reductions in payload form and embed before broadcasts\n2. #13108 — Pack narrow payloads and copy FP32 sign bits on NVIDIA\n3. #13109 — Load whole MMA operands and aligned subtiles from shared\nmemory\n4. #13110 — Use native byte dots and the short K=16 integer MMA\n5. #13111 — Reconstruct signed i16 dots one MMA fragment at a time\n6. #13112 — Accumulate byte products across K before reconstruction\n7. #13113 — Encode private shared MMA operands once\n8. #13114 — Encode staged MMA inputs before writing private pipeline\nbuffers\n9. #13115 — Keep private TCGen5 loop accumulators in registers\n10. #13054 — Benchmark kernel latency, cold compilation and output\nhashes (this PR)\n\nRebased on `0595365920`.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[FPSan] Benchmark kernel latency, cold compilation and output hashes",
+  "base": "codex/fpsan-loop-tmem",
+  "merge_commit_sha": "9df02cfde2eabc8029072d354e19902ad5d68106",
+  "labels": [],
+  "body": "Part 10 of 10. **The diff here is just the benchmark.** The compiler changes are in #13107 through #13115.\n\nMeasure 21 Blackwell kernels with and without FPSan. The benchmark reports graph replay latency, optionally with L2 flushed before each launch, cold compiler stage times, resource use and output hashes.\n\n## Review order\n\nGitHub stack `13116` targets `main`. Start with #13107 and follow the stack from bottom to top. Each PR shows the change relative to the preceding branch.\n\n1. #13107 — Keep reductions in payload form and embed before broadcasts\n2. #13108 — Pack narrow payloads and copy FP32 sign bits on NVIDIA\n3. #13109 — Load whole MMA operands and aligned subtiles from shared memory\n4. #13110 — Use native byte dots and the short K=16 integer MMA\n5. #13111 — Reconstruct signed i16 dots one MMA fragment at a time\n6. #13112 — Accumulate byte products across K before reconstruction\n7. #13113 — Encode private shared MMA operands once\n8. #13114 — Encode staged MMA inputs before writing private pipeline buffers\n9. #13115 — Keep private TCGen5 loop accumulators in registers\n10. #13054 — Benchmark kernel latency, cold compilation and output hashes (this PR)\n\nRebased on `0595365920`. The top commit retains `cba12846e8` as its second parent to preserve the merge base of the existing downstream branches. #13073 keeps its original eight-file diff.\n\n## Full stack on GB300\n\nEach kernel has equal weight in the geometric mean of per-kernel ratios. **Added time** is instrumented latency minus plain latency. **Total time** is instrumented latency. Each column reports a reduction relative to the baseline.\n\n| Kernels | Added, replay | Total, replay | Added, flushed | Total, flushed | Cold FPSan JIT |\n|:--|--:|--:|--:|--:|--:|\n| All 21 | 60.7% | 51.4% | 64.3% | 48.4% | 25.8% |\n| Excluding K=16 | 53.2% | 41.8% | 57.8% | 38.0% | 27.3% |\n| Excluding K=16 and short sum | 47.7% | 41.1% | 52.3% | 37.9% | 26.4% |\n\nAll 21 instrumented kernels ran faster in both modes. Short sum has only 0.37 µs of added time on replay, making the overhead ratio sensitive to timing noise. The last row omits it.\n\nSummed cold FPSan JIT time fell from 14.97 s to 10.68 s. Five cases took longer to compile. Pipelined BF16 had the largest increase (825 → 1277 ms).\n\n### Changes relative to each preceding PR\n\nNegative values mean less time. The last column counts instrumented kernels with changes in executable CUDA sections. Small JIT differences can reflect host variation.\n\n| PR | Change | FPSan kernel time | Cold FPSan JIT time | Binaries changed |\n|:--|:--|--:|--:|--:|\n| #13107 | Reductions and broadcasts | −17.1% | −18.9% | 10 |\n| #13108 | NVIDIA payloads | −13.7% | −4.3% | 21 |\n| #13109 | Shared loads | −3.6% | −6.2% | 13 |\n| #13110 | K=16 and byte dots | −16.6% | +1.4% | 3 |\n| #13111 | i16 fragments | +0.5% | −7.2% | 11 |\n| #13112 | Accumulation across K | −2.3% | −0.2% | 5 |\n| #13113 | Private operands | −6.4% | +1.0% | 9 |\n| #13114 | Staged inputs | −1.4% | +4.0% | 2 |\n| #13115 | Loop accumulators | −6.7% | +3.5% | 8 |\n\nWith the rest of the compiler stack in place, #13112 reduced total FPSan time by 2.8% on replay and 2.3% with L2 flushed, relative to disabling both of its optimizations. The isolated FP16 pipeline and BF16 64×64 regressions were removed. See #13112 for details.\n\n<details>\n<summary>Per-kernel latency and cold compilation time</summary>\n\nThe arrows show baseline → full stack. Latencies are in µs. Plain results pool the baseline and full stack.\n\n| Kernel | Plain, replay | FPSan, replay | Plain, flushed | FPSan, flushed | FPSan JIT (ms) |\n|:--|--:|--:|--:|--:|--:|\n| `sum` | 4.49 | 13.75 → 7.69 | 14.58 | 20.73 → 15.39 | 122.4 → 52.1 |\n| `softmax` | 17.91 | 51.33 → 32.10 | 21.41 | 52.47 → 33.84 | 393.4 → 161.7 |\n| `rmsnorm` | 7.45 | 40.69 → 24.99 | 12.40 | 42.20 → 27.29 | 248.1 → 167.6 |\n| `swiglu` | 12.73 | 54.23 → 48.38 | 18.80 | 57.32 → 52.32 | 304.0 → 297.0 |\n| `bf16_k16` | 41.95 | 43722.58 → 581.39 | 45.65 | 43784.73 → 585.37 | 315.8 → 346.5 |\n| `bf16_64x64` | 29.32 | 445.27 → 258.04 | 29.63 | 453.80 → 268.66 | 401.8 → 263.8 |\n| `bf16_128x128` | 21.42 | 496.63 → 304.64 | 24.38 | 497.57 → 317.51 | 567.9 → 604.4 |\n| `fp16_rect` | 23.56 | 486.97 → 300.50 | 24.68 | 493.69 → 340.26 | 446.3 → 397.9 |\n| `fp8` | 12.95 | 253.78 → 85.40 | 14.73 | 252.65 → 85.91 | 516.0 → 541.2 |\n| `mxfp8` | 14.75 | 769.87 → 432.83 | 16.93 | 770.68 → 434.46 | 998.4 → 716.4 |\n| `mxfp4` | 11.66 | 609.02 → 394.91 | 12.62 | 606.86 → 396.63 | 710.0 → 456.2 |\n| `attention` | 21.28 | 437.03 → 280.25 | 37.24 | 438.43 → 281.83 | 1493.3 → 1135.6 |\n| `causal_attention` | 21.22 | 518.22 → 280.81 | 37.14 | 534.86 → 297.22 | 4873.3 → 2013.3 |\n| `sum_short` | 5.18 | 11.84 → 5.55 | 8.01 | 13.65 → 8.24 | 71.4 → 42.0 |\n| `softmax_short` | 6.53 | 27.52 → 11.35 | 12.05 | 28.81 → 13.29 | 158.7 → 73.6 |\n| `rmsnorm_wide` | 9.04 | 47.42 → 33.56 | 13.94 | 52.08 → 46.20 | 498.4 → 331.2 |\n| `swiglu_short` | 6.52 | 21.29 → 19.10 | 10.10 | 23.83 → 21.10 | 103.2 → 98.4 |\n| `bf16_pipe` | 33.46 | 1831.10 → 1197.98 | 40.44 | 1830.65 → 1243.38 | 825.3 → 1277.1 |\n| `bf16_tall` | 47.74 | 947.94 → 646.91 | 56.33 | 960.49 → 664.52 | 465.0 → 309.3 |\n| `fp16_pipe` | 25.96 | 850.53 → 550.66 | 32.55 | 850.87 → 553.71 | 714.1 → 812.0 |\n| `fp8_pipe` | 15.87 | 474.53 → 149.32 | 18.07 | 474.54 → 150.30 | 747.7 → 581.9 |\n\n</details>\n\n## Validation\n\nAll revisions built with NVIDIA and AMD enabled and passed pre-commit, 311 lit tests (2 unsupported) and 322 C++ tests. On GB300 the final build passed 303 Gluon FPSan tests (119 skipped, 1 expected failure), 209 related tests and 120 ordinary lowering tests. Each compiler revision passed its Gluon FPSan suite and the 209 related tests.\n\nEach compiler revision matched all 21 baseline FPSan output hashes for seeds 2026 and 731, and seed 177 with homomorphic casts. All 21 plain output hashes and executable CUDA sections were identical on the baseline and final builds. GPU validation here is limited to GB300.\n\n<details>\n<summary>Reproduce the benchmark</summary>\n\nUse the benchmark and attention tutorial from this checkout with each installed compiler. Set `TRITON_SRC` to the root of this checkout. Run each command in a separate process.\n\n```sh\nbench=\"$TRITON_SRC/python/test/microbenchmark/fpsan_performance.py\"\nTRITON_INSTRUMENTATION_MODE= python \"$bench\" --rep 25\nTRITON_INSTRUMENTATION_MODE=fpsan python \"$bench\" --rep 25\nTRITON_INSTRUMENTATION_MODE= python \"$bench\" --flush-l2 --rep 4\nTRITON_INSTRUMENTATION_MODE=fpsan python \"$bench\" --flush-l2 --rep 4\nTRITON_CACHE_DIR=\"$(mktemp -d)\" TRITON_INSTRUMENTATION_MODE=fpsan python \"$bench\" --compile-only\n```\n\nThese measurements used Release builds on one GB300 (driver 580.196.07, PTXAS 13.5.37). Replay uses the median of 30 CUDA graph samples across three runs. The plain reference pools 60 samples. With `--flush-l2`, `do_bench_cudagraph_proton` clears L2 before each launch and excludes the flush from kernel timing. Each entry is the median of three run medians, with six pooled plain medians. Proton and event timing measure different intervals. Compare the two builds within each mode.\n\nCold JIT is the median of three fresh-cache runs. The compiler listener includes PTXAS and result storage after a separate specialization warms up the driver and LLVM.\n\nCompare hashes only within the same mode and seed. Repeat with `--seed 731`, then `--seed 177` and `TRITON_FPSAN_HOMOMORPHIC_CASTS=1`. Use `--dump` with a destination directory to inspect the generated code.\n\n</details>",
+  "body_excerpt": "Part 10 of 10. **The diff here is just the benchmark.** The compiler changes are in #13107 through #13115.\n\nMeasure 21 Blackwell kernels with and without FPSan. The benchmark reports graph replay latency, optionally with L2 flushed before each launch, cold compiler stage times, resource use and output hashes.\n\n## Review order\n\nGitHub stack `13116` targets `main`. Start with #13107 and follow the stack from bottom to top. Each PR shows the change relative to the preceding branch.\n\n1. #13107 — Keep reductions in payload form and embed before broadcasts\n2. #13108 — Pack narrow payloads and copy FP32 sign bits on NVIDIA\n3. #13109 — Load whole MMA operands and aligned subtiles from shared memory\n4. #13110 — Use native byte dots and the short K=16 integer MMA\n5. #13111 — Reconstruct signed i16 dots one MMA fragment at a time\n6. #13112 — Accumulate byte products across K before reconstruction\n7. #13113 — Encode private shared MMA operands once\n8. #13114 — Encode staged MMA inputs before writing private pipeline buffers\n9. #13115 — Keep private TCGen5 loop accumulators in registers\n10. #13054 — Benchmark kernel latency, cold compilation and output hashes (this PR)\n\nRebased on `0595365920`. The top commit retains `cba12846e8` as its second parent to preserve the merge base of the existing downstream branches. #13073 keeps its original eight-file diff.\n\n## Full stack on GB300\n\nEach kernel has equal weight in the geometric mean of per-kernel ratios. **Added time** is instrumented latenc",
+  "linked_issues": [
+   13073,
+   13107,
+   13108,
+   13109,
+   13110,
+   13111,
+   13112,
+   13113,
+   13114,
+   13115
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": false,
+  "breaking": false,
+  "skip_reason": "non_code_paths",
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.9.0..HEAD"
+}

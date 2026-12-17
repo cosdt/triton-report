@@ -1,0 +1,73 @@
+{
+ "sha": "d6a3f7210c627c0612402cf18bd6101bc3b9624b",
+ "title": "[Membar] Use thread ordering for signals after mbarrier waits (#13091)",
+ "desc": "Use thread ordering for signals after mbarrier waits",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13091,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-04T19:28:27+01:00",
+ "date": "2026-12-04",
+ "files": [
+  {
+   "path": "test/TritonNvidiaGPU/membar.mlir",
+   "status": "M",
+   "additions": 27,
+   "deletions": 104
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Membar.cpp",
+   "status": "M",
+   "additions": 12,
+   "deletions": 24
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 39,
+  "deletions": 128
+ },
+ "body_excerpt": "Membar can require synchronization between a wait and a subsequent\narrival for two independent reasons.\n\n- **Thread ordering.** The arrival must publish the work of every\nparticipating thread, including its preceding wait.\n- **Storage hazard.** The wait and arrival may access the same mbarrier.\nCompleting the next phase before every thread has observed the previous\none can cause a thread to miss its wait.\n\nThread ordering already covers the storage hazard in both cases.\n\n- With a scalar arrival, the whole region synchronizes before one thread\nperforms the arrival. All threads have finished waiting by then.\n- With per-warp arrivals, each warp synchronizes before contributing its\nshare. The next phase cannot complete until every contributing warp has\narrived, which implies they have all finished waiting.\n\nPreviously, we only skipped the storage hazard for direct signals on the\nsame SSA descriptor. For example, when `%selected` could alias `%first`,\nthe storage hazard forced a CTA barrier even though per-warp arrivals\nwere sufficient.\n\n```diff\n ttng.wait_barrier %first, %phase\n-ttg.barrier local\n-ttng.arrive_barrier %selected, 1\n+ttg.barrier warp local\n+ttng.arrive_barrier %selected, ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Use thread ordering for signals after mbarrier waits",
+  "base": "main",
+  "merge_commit_sha": "d6a3f7210c627c0612402cf18bd6101bc3b9624b",
+  "labels": [],
+  "body": "Membar can require synchronization between a wait and a subsequent arrival for two independent reasons.\n\n- **Thread ordering.** The arrival must publish the work of every participating thread, including its preceding wait.\n- **Storage hazard.** The wait and arrival may access the same mbarrier. Completing the next phase before every thread has observed the previous one can cause a thread to miss its wait.\n\nThread ordering already covers the storage hazard in both cases.\n\n- With a scalar arrival, the whole region synchronizes before one thread performs the arrival. All threads have finished waiting by then.\n- With per-warp arrivals, each warp synchronizes before contributing its share. The next phase cannot complete until every contributing warp has arrived, which implies they have all finished waiting.\n\nPreviously, we only skipped the storage hazard for direct signals on the same SSA descriptor. For example, when `%selected` could alias `%first`, the storage hazard forced a CTA barrier even though per-warp arrivals were sufficient.\n\n```diff\n ttng.wait_barrier %first, %phase\n-ttg.barrier local\n-ttng.arrive_barrier %selected, 1\n+ttg.barrier warp local\n+ttng.arrive_barrier %selected, 4 {per_warp}\n```\n\nGeneralize the skip to arrivals and expectations regardless of descriptor identity or CTA routing. If a CTA does not contribute to a routed signal, ordering its wait with another CTA's signal requires a separate cross-CTA handoff.\n\nKeep the storage hazard for incrementing `cp.async.mbarrier.arrive`, which must register its increment before the last contribution completes the phase.",
+  "body_excerpt": "Membar can require synchronization between a wait and a subsequent arrival for two independent reasons.\n\n- **Thread ordering.** The arrival must publish the work of every participating thread, including its preceding wait.\n- **Storage hazard.** The wait and arrival may access the same mbarrier. Completing the next phase before every thread has observed the previous one can cause a thread to miss its wait.\n\nThread ordering already covers the storage hazard in both cases.\n\n- With a scalar arrival, the whole region synchronizes before one thread performs the arrival. All threads have finished waiting by then.\n- With per-warp arrivals, each warp synchronizes before contributing its share. The next phase cannot complete until every contributing warp has arrived, which implies they have all finished waiting.\n\nPreviously, we only skipped the storage hazard for direct signals on the same SSA descriptor. For example, when `%selected` could alias `%first`, the storage hazard forced a CTA barrier even though per-warp arrivals were sufficient.\n\n```diff\n ttng.wait_barrier %first, %phase\n-ttg.barrier local\n-ttng.arrive_barrier %selected, 1\n+ttg.barrier warp local\n+ttng.arrive_barrier %selected, 4 {per_warp}\n```\n\nGeneralize the skip to arrivals and expectations regardless of descriptor identity or CTA routing. If a CTA does not contribute to a routed signal, ordering its wait with another CTA's signal requires a separate cross-CTA handoff.\n\nKeep the storage hazard for incrementing `cp.async",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "修改 NVIDIA 后端 Membar lowering：mbarrier wait 之后紧跟 ArriveBarrierOp/BarrierExpectOp 信号时，用线程顺序（warp barrier）代替 CTA barrier 满足同步需求。",
+  "changes": [
+   "在 third_party/nvidia 的 Membar.cpp 中，将原先基于同一 SSA descriptor 的跳过逻辑泛化为：WaitBarrierOp 之后到 ArriveBarrierOp/BarrierExpectOp 的依赖由线程顺序覆盖，不需 CTA barrier。",
+   "保留对带增量语义的 cp.async.mbarrier.arrive（AsyncCopyMbarrierArriveOp 非 noIncrement）的存储 hazard 检查。"
+  ],
+  "layers": [
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

@@ -1,0 +1,160 @@
+{
+ "sha": "6d3e584cf19eab544b4e5534410597f03628020e",
+ "title": "[AMD] Add warp_pipeline_stage(schedule_hint=\"mfma-valu\") and delay=N for gfx950 (#12587)",
+ "desc": "Add warp_pipeline_stage(schedule_hint=\"mfma-valu\") and delay=N for gfx950",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 12587,
+ "backport_pr": null,
+ "author": {
+  "name": "Lixun Zhang",
+  "email": "Lixun.Zhang@amd.com"
+ },
+ "committed_at": "2026-12-02T11:32:21-07:00",
+ "date": "2026-12-02",
+ "files": [
+  {
+   "path": "python/src/gluon_ir.cc",
+   "status": "M",
+   "additions": 5,
+   "deletions": 3
+  },
+  {
+   "path": "python/triton/experimental/gluon/language/amd/warp_pipeline.py",
+   "status": "M",
+   "additions": 32,
+   "deletions": 3
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-convert-warp-pipeline-schedule-hint-gfx942.mlir",
+   "status": "A",
+   "additions": 34,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-convert-warp-pipeline-schedule-hint.mlir",
+   "status": "A",
+   "additions": 120,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/backend/compiler.py",
+   "status": "M",
+   "additions": 3,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/Target/MFMASchedule/CMakeLists.txt",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/Target/MFMASchedule/MFMAMemSchedule.cpp",
+   "status": "R",
+   "additions": 6,
+   "deletions": 126
+  },
+  {
+   "path": "third_party/amd/lib/Target/MFMASchedule/MFMAMemSchedule.h",
+   "status": "R",
+   "additions": 6,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/amd/lib/Target/MFMASchedule/MFMAScheduleUtils.h",
+   "status": "A",
+   "additions": 145,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/Target/MFMASchedule/MFMAVALUSchedule.cpp",
+   "status": "A",
+   "additions": 691,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/Target/MFMASchedule/MFMAVALUSchedule.h",
+   "status": "A",
+   "additions": 26,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpPipeline.cpp",
+   "status": "M",
+   "additions": 174,
+   "deletions": 6
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Utility.h",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/WarpPipeliner.cpp",
+   "status": "M",
+   "additions": 41,
+   "deletions": 14
+  },
+  {
+   "path": "third_party/amd/python/test/test_mfma_valu_schedule.py",
+   "status": "A",
+   "additions": 133,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/python/triton_amd.cc",
+   "status": "M",
+   "additions": 7,
+   "deletions": 3
+  }
+ ],
+ "diff_stat": {
+  "files": 16,
+  "additions": 1427,
+  "deletions": 164
+ },
+ "body_excerpt": "## Summary\n\nAdds two stage-level knobs to the AMD Gluon warp pipeline,\n`warp_pipeline_stage(schedule_hint=\"mfma-valu\")` and\n`warp_pipeline_stage(delay=N)`, and the LLVM-IR pass behind the first\none.\n\n```python\nwith gl.amd.warp_pipeline_stage(\"dot\", schedule_hint=\"mfma-valu\"):\n    acc = cdna4.mfma(p, v, acc)\n    p_next = gl.exp2(qk - m)        # the softmax of the previous tile\nwith gl.amd.warp_pipeline_stage(\"mem\", delay=16):\n    k = k_smem.index(i).load(k_layout)\n```\n\n### `schedule_hint=\"mfma-valu\"` (gfx950 only)\n\nAsks the compiler to interleave the stage's MFMAs with its VALU and\ntranscendental work, so the vector work issues in the shadow of the\nmatrix instructions. The hint flows from the frontend through the border\nmarker onto the stage's `scf.execute_region`.\n\n* **`ConvertWarpPipeline`** checks that the stage qualifies:\nregister-only (no loads, stores or shared-memory scratch),\nstraight-line, at least one `tt.dot` and some VALU work, and no VALU\nwork that depends on the stage's own dot results or feeds its dot\noperands (walking through free ops such as constants, shape ops and\nregister-only converts). A qualifying stage gets a mask-0, size-0\n`llvm.amdgcn.sched.group.barrier` ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Add warp_pipeline_stage(schedule_hint=\"mfma-valu\") and delay=N for gfx950",
+  "base": "main",
+  "merge_commit_sha": "6d3e584cf19eab544b4e5534410597f03628020e",
+  "labels": [],
+  "body": "## Summary\n\nAdds two stage-level knobs to the AMD Gluon warp pipeline, `warp_pipeline_stage(schedule_hint=\"mfma-valu\")` and `warp_pipeline_stage(delay=N)`, and the LLVM-IR pass behind the first one.\n\n```python\nwith gl.amd.warp_pipeline_stage(\"dot\", schedule_hint=\"mfma-valu\"):\n    acc = cdna4.mfma(p, v, acc)\n    p_next = gl.exp2(qk - m)        # the softmax of the previous tile\nwith gl.amd.warp_pipeline_stage(\"mem\", delay=16):\n    k = k_smem.index(i).load(k_layout)\n```\n\n### `schedule_hint=\"mfma-valu\"` (gfx950 only)\n\nAsks the compiler to interleave the stage's MFMAs with its VALU and transcendental work, so the vector work issues in the shadow of the matrix instructions. The hint flows from the frontend through the border marker onto the stage's `scf.execute_region`.\n\n* **`ConvertWarpPipeline`** checks that the stage qualifies: register-only (no loads, stores or shared-memory scratch), straight-line, at least one `tt.dot` and some VALU work, and no VALU work that depends on the stage's own dot results or feeds its dot operands (walking through free ops such as constants, shape ops and register-only converts). A qualifying stage gets a mask-0, size-0 `llvm.amdgcn.sched.group.barrier` at its head as a marker; a failing one gets a warning naming the stage and the op, and the hint is dropped. Other architectures warn and ignore the hint.\n* **`MFMAVALUSchedule.cpp`**, a new pass in the `TritonAMDMFMASchedule` library, runs on the optimized IR after the MFMA scheduler and turns each marked stage into a `sched.group.barrier` declaration that `AMDGPUIGroupLP` realizes:\n  1. *inventory*: every instruction is an MFMA, a VALU or a TRANS instruction with its issue cycles, or nothing that issues (a packed f32 op counts as one instruction and two slots, since `SIPreEmitPeephole` unpacks it in an MFMA shadow; the inner max/min of a chain folds into `v_maximum3`; `fneg`/`fabs` become source modifiers);\n  2. *depth*: instructions are grouped into blocks by the number of transcendentals on their longest in-stage dependency path, a topological order of class-homogeneous blocks (independent VALU, then the exp2s, then the VALU that consumes them);\n  3. *pack*: each block is cut into windows of one MFMA's co-execution capacity (the shortest MFMA's cycles minus 8), balanced so no window overflows; surplus MFMAs go before the last block, and when the work does not fit, packed ops are the ones left exposed;\n  4. *emit*: `[MFMA 1][VALU n]` / `[MFMA 1][TRANS n]` groups at the end of the stage.\n\n  The pass only inserts intrinsics; it never moves or rewrites an instruction. A declaration adds DAG edges that `AMDGPUIGroupLP` refuses when they would form a cycle, so it is binding where legal and ignored where not, and the generated code is correct whatever the pass emits. The instruction classifier and MFMA cycle table are shared with the MFMA scheduler through `MFMAScheduleUtils.h`.\n\n### `delay=N`\n\nInserts `N` idle cycles (`s_nop`) at the head of a stage, between the cluster barrier and the `sched.barrier` that closes it, so nothing of the stage can be scheduled above them. It is a phase-tuning knob for two-wave pipelines: delaying one wave's memory stage slightly keeps its LDS traffic from colliding with the other wave's.\n\n## Results\n\nMI355X, gfx950 Gluon tutorial attention kernels, batch 32, 8 heads, seqlen 8192, head dim 128, bf16, `DISABLE_LLVM_OPT=disable-machine-sink` (also expressible per kernel through `llvm_cl_opts`), measured on the rebased head on one GPU, all configurations interleaved over 3 rounds. TFLOPS is `rocprofv3 --kernel-trace` with `AMD_SERIALIZE_KERNEL=3`, the mean of the last 100 of 1000 dispatches, averaged over the rounds (round-to-round spread at most 2.1 TFLOPS, except 10.6 on stock fmha_v4). MFMA efficiency is in-loop, per SIMD, from an ATT instruction trace of one dispatch.\n\n| kernel | schedule | TFLOPS | in-loop MFMA | cycles / iteration |\n|---|---|---:|---:|---:|\n| fmha_v4 | stock | 1207 | 72.9% | 5616 |\n| fmha_v4 | `mfma-valu` + `delay=16` | 1286 (+6.6%) | 88.1% | 4648 |\n| fmha_v3 | stock | 1150 | 66.2% | 6191 |\n| fmha_v3 | `mfma-valu` + `delay=16` | 1194 (+3.9%) | 77.1% | 5313 |\n\n## Tests\n\n* `test/TritonGPU/amd/amd-convert-warp-pipeline-schedule-hint.mlir` (marker and `s_nop` emission, dependent stage dropped with a warning, memory in stage dropped) and `-gfx942.mlir` (warning and no marker on other targets).\n* `third_party/amd/python/test/test_mfma_valu_schedule.py` (Gluon kernel: masks and group counts of the declaration, the marker is gone, `delay=16` yields two `s_nop 7`, a dependent stage drops the hint with a warning).\n\n## Also in this PR\n\nA second, NFC commit renames the MFMA scheduler's files by what the pass interleaves, now that there are two: `MFMASchedule.{cpp,h}` → `MFMAMemSchedule.{cpp,h}`, `runMFMASchedulePass` → `runMFMAMemSchedulePass`, binding `add_mfma_schedule_pass` → `add_mfma_mem_schedule_pass`. The library, the directory and the user-facing `schedule_hint=\"mfma-schedule\"` value are unchanged.\n",
+  "body_excerpt": "## Summary\n\nAdds two stage-level knobs to the AMD Gluon warp pipeline, `warp_pipeline_stage(schedule_hint=\"mfma-valu\")` and `warp_pipeline_stage(delay=N)`, and the LLVM-IR pass behind the first one.\n\n```python\nwith gl.amd.warp_pipeline_stage(\"dot\", schedule_hint=\"mfma-valu\"):\n    acc = cdna4.mfma(p, v, acc)\n    p_next = gl.exp2(qk - m)        # the softmax of the previous tile\nwith gl.amd.warp_pipeline_stage(\"mem\", delay=16):\n    k = k_smem.index(i).load(k_layout)\n```\n\n### `schedule_hint=\"mfma-valu\"` (gfx950 only)\n\nAsks the compiler to interleave the stage's MFMAs with its VALU and transcendental work, so the vector work issues in the shadow of the matrix instructions. The hint flows from the frontend through the border marker onto the stage's `scf.execute_region`.\n\n* **`ConvertWarpPipeline`** checks that the stage qualifies: register-only (no loads, stores or shared-memory scratch), straight-line, at least one `tt.dot` and some VALU work, and no VALU work that depends on the stage's own dot results or feeds its dot operands (walking through free ops such as constants, shape ops and register-only converts). A qualifying stage gets a mask-0, size-0 `llvm.amdgcn.sched.group.barrier` at its head as a marker; a failing one gets a warning naming the stage and the op, and the hint is dropped. Other architectures warn and ignore the hint.\n* **`MFMAVALUSchedule.cpp`**, a new pass in the `TritonAMDMFMASchedule` library, runs on the optimized IR after the MFMA scheduler and turns each ",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0038",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:37Z",
+ "card": {
+  "summary": "为 AMD Gluon warp pipeline 新增两个 stage 级选项：warp_pipeline_stage(schedule_hint=\"mfma-valu\") 让编译器把 stage 的 MFMA 与 VALU/transcendental 交织调度（gfx950），以及 warp_pipeline_stage(delay=N) 在 stage 头部插入 N 个 s_nop 空周期；并实现背后的 MFMAVALUSchedule LLVM-IR pass。同时把原 MFMA 调度 pass 重命名为 MFMAMemSchedule。",
+  "changes": [
+   "warp_pipeline.py 与 gluon_ir.cc 的 create_warp_pipeline_border 增加 schedule_hint 和 delay 参数，WarpPipeliner.cpp 将其写入 triton.warp_pipeline.schedule_hint/delay 属性。",
+   "ConvertWarpPipeline.cpp 新增 checkMFMAVALUStage 资格检查（寄存器-only、直线代码、含 tt.dot、VALU 不依赖自身 dot 结果等），合格则在 stage 头部插入 mask-0 size-0 的 llvm.amdgcn.sched.group.barrier 标记，并实现 delay 的 s_nop 发射。",
+   "新增 MFMAVALUSchedule pass（TritonAMDMFMASchedule 库）与共享的 MFMAScheduleUtils.h，将标记 stage 转成 sched.group.barrier 声明；将 MFMASchedule.{cpp,h} 重命名为 MFMAMemSchedule.{cpp,h}，绑定改为 add_mfma_mem_schedule_pass，新增 add_mfma_valu_schedule_pass（仅 gfx950 启用）。"
+  ],
+  "layers": [
+   "amd",
+   "gluon",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

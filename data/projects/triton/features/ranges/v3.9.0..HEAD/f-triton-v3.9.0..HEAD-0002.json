@@ -1,114 +1,258 @@
 {
  "id": "f-triton-v3.9.0..HEAD-0002",
  "project": "triton",
- "name": "AMD 后端清理与弃用",
- "kind": "refactor",
- "summary": "删除过时代码、清理 AMD 后端注释/头文件，弃用 pre-CDNA2 目标支持并调整 CI 和构建。",
- "range": {
-  "label": "v3.9.0..HEAD",
-  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
-  "to_sha": "8d26b1157254473b1672331565758c5db859090a"
- },
- "first_seen": "2026-10-01",
- "last_seen": "2026-11-27",
- "commits": [
-  {
-   "sha": "79141cb19d815d7a7b250f59991c0ff6ab09c52b",
-   "date": "2026-10-01",
-   "title": "[AMD] Enable test_debug.py in CI (#12050)",
-   "pr": 12050,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "4a5147d919defd3064388d4cdd202fb5e9403b61",
-   "date": "2026-10-06",
-   "title": "[AMD] Remove pre-CDNA2 target support (#12146)",
-   "pr": 12146,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "ce867e0f284ef818f50d4d72816c61b393e875af",
-   "date": "2026-10-07",
-   "title": "[AMD] NFC: Remove dead code in the AMD backend (#12163)",
-   "pr": 12163,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "c22f8106df8f4a2a1e3c7954d1b639045aa6a78c",
-   "date": "2026-10-08",
-   "title": "[AMD] NFC: Move scaled upcast HW helpers out of Utility.h (#12164)",
-   "pr": 12164,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "753b56ecb704cfc712daebcae554fbf78ca7343a",
-   "date": "2026-10-24",
-   "title": "[AMD] Enable IEEE maximum/minimum for RDNA4 (#12480)",
-   "pr": 12480,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "8afd743d38de3937f8a2874b48dfcd781312342f",
-   "date": "2026-10-28",
-   "title": "[AMD][GFX1250-strict] Enable HW-accelerated block32 scaled_upcast (#12499)",
-   "pr": 12499,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "a94dac3739e83f1a4a0c70146e5ed4906447decc",
-   "date": "2026-11-02",
-   "title": "[AMD] Fix exponential traversal in pointer canonicalization (#12601)",
-   "pr": 12601,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "116ce1aa1d1f79c707ff43ffa3cb36419f2231a1",
-   "date": "2026-11-25",
-   "title": "[AMD] Fix signed tl.atomic_max/min in intra-wave reduction (#12948)",
-   "pr": 12948,
-   "role": "related",
-   "area": "AMD"
-  },
-  {
-   "sha": "2b7c54326a9a5b5d0265449890cf520a10dbfaa3",
-   "date": "2026-11-27",
-   "title": "[AMD][Gluon] Fix scaled_downcast for CDNA4 verification and repeated registers (#12691)",
-   "pr": 12691,
-   "role": "related",
-   "area": "AMD"
-  }
+ "name": "ConSan 持续改进",
+ "definition": "本版本对 ConSan（共享内存竞争检测插桩）的一系列改进：按物理地址/实际到达 CTA 做冲突检测、建模隐式 cluster barrier、修复 poison/代理栅栏/commit counter 等误报漏报，并支持 AMD async-copy mbarrier arrive 插桩与 CDNA5 测试启用。包含 ConSan pass 及其运行时记账；不包含 Membar 分析本身和 GSan/FPSan。",
+ "what": "对 ConSan（共享内存竞争检测插桩）做了一轮持续改进：按实际物理地址/CTA 做冲突检测、建模隐式 cluster barrier、修复一批误报漏报（poison、fence、commit counter、mbarrier 字节计数等），并在 AMD 上启用 async-copy mbarrier arrive 插桩和 CDNA5 测试。",
+ "steps": [
+  "修复 AMD 上启用 ConSan 暴露的问题：锁释放线程判定与 CDNA5 测试启用（#12157），commit counter 溢出与 wait-count 处理（#12208），异步读写可见性拆分（#12210），async-copy mbarrier arrive 插桩（#12320）",
+  "修复多 CTA 下的初始化与同步问题：跨 CTA poison 同步（#11908）、初始化顺序调整（#12333）、启动 cluster barrier（#12646）、含指针元素分配的初始化（#12460）",
+  "改进 TMA/bulk 访问的跟踪：用 TMA 布局推导目标 CTA（#12419）、按发起 CTA 跟踪写入足迹（#12421）、每个 CTA 跟踪最近的 bulk load（#12871）、多播副本与 barrier 对应（#12872）、FP6 打包 TMA 计数（#13169）、交织 layout 按 mbarrier 计字节（#13162）",
+  "改为按物理地址与实际 CTA 做冲突检测：共享内存布局地址检查（#12870）、gather/scatter 实际 CTA 目标（#12869）、cluster scratch 写入归属检查（#13070）",
+  "修复记账与误报漏报：隐式 cluster barrier 建模（#12868）、proxy fence 只覆盖可见写（#12812）、waiting flag 写屏障（#12824）、helper 按函数类型匹配（#13038）",
+  "编译性能与特化优化：单 CTA shadow lock 特化（#12796）、合并相同断言块（#12792）、插桩后 IR 用 normal region simplification（#12843）"
  ],
- "areas": [
-  "AMD"
- ],
- "paths": [
-  "third_party/amd",
-  "test/TritonGPU",
-  "python/triton",
-  "python/test",
-  "test/Conversion",
-  ".github/workflows",
-  "include/triton",
-  "lib/Dialect"
- ],
- "confidence": 0.7,
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "全部改动落在 ConSan（TritonInstrument dialect、ConcurrencySanitizer pass、InstrumentationToLLVM lowering）及 NVIDIA/AMD 专属后端路径，昇腾不接入上游 sanitizer（自己的 --enable-sanitizer 与之无关），也没有 ttgir 阶段；diff 中的标识符在昇腾代码里均无调用点，也未命中任何 Ascend patch 文件。",
  "impact": null,
  "adaptation": null,
- "continues": null,
- "provisional": false,
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-08",
+ "last_seen": "2026-12-09",
+ "commits": [
+  {
+   "sha": "c4ad3a17e0bbdad1d5eb5b9fc8c3d04098bd9239",
+   "date": "2026-10-08",
+   "title": "[AMD] Enable ConSan on gfx1250 rocjitsu (#12157)",
+   "pr": 12157,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "11523f38065f52a8117dc3c4d74a2ac59936c19e",
+   "date": "2026-10-09",
+   "title": "[AMD][ConSan] Fix commit-counter overflow and wait-count handling (#12208)",
+   "pr": 12208,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "16491796407ec76ef223f8227e7d9a96c3723363",
+   "date": "2026-10-20",
+   "title": "[ConSan] Synchronize allocation poisoning across CTAs (#11908)",
+   "pr": 11908,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5c8eae7e93c21c433ee1db941c5de9a07ff5a960",
+   "date": "2026-10-22",
+   "title": "[ConSan] Initialize shared allocations with pointer elements (#12460)",
+   "pr": 12460,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e6ee20ba9113c0f8673393a3f5d40dd6073b6e43",
+   "date": "2026-10-22",
+   "title": "[AMD][ConSan] Improve async-copy waits and load/store tracking (#12210)",
+   "pr": 12210,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2fecfecf5ff7965580725b1e7544348857b49a94",
+   "date": "2026-10-23",
+   "title": "[ConSan] Fix TMA recipient tracking for shared-memory subviews (#12419)",
+   "pr": 12419,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "941849d2e508931f0cb8cec2f67c0d3a6127828c",
+   "date": "2026-10-23",
+   "title": "[ConSan] Track TMA write footprints per issuing CTA (#12421)",
+   "pr": 12421,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f8cddb947b471d6902a39f62d0894d1e552e5e75",
+   "date": "2026-11-04",
+   "title": "[AMD][ConSan] Support async-copy mbarrier arrive (#12320)",
+   "pr": 12320,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "547e5806242933c6ddf2bb39b1e40c495da68edb",
+   "date": "2026-11-05",
+   "title": "[ConSan] Initialize all state before the startup barrier (#12333)",
+   "pr": 12333,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "eaf56d5e020480ca8b65fa6d5b687ba480cc7838",
+   "date": "2026-11-10",
+   "title": "[AMD][ConSan] Handle startup cluster barrier synchronization in multi-CTA kernels (#12646)",
+   "pr": 12646,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "cc64e25bd5b087f3281c230ddf6bf157a99f57b0",
+   "date": "2026-11-17",
+   "title": "[NVIDIA] Share identical terminal ConSan assertion reports (#12792)",
+   "pr": 12792,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e765124bedffe7191e054a8dbf54a15e48bb1d47",
+   "date": "2026-11-18",
+   "title": "[ConSan] Specialize shadow locks for single-CTA programs (#12796)",
+   "pr": 12796,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1d3df3d403ae133edd01d45d1719ae0a09ce133f",
+   "date": "2026-11-19",
+   "title": "[ConSan] Publish waiting flags before checking for deadlock (#12824)",
+   "pr": 12824,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "08272053e7dd011e873a8bdb1ffaf13b313e9a53",
+   "date": "2026-11-20",
+   "title": "[ConSan] Model implicit cluster barriers during shared-memory reuse (#12868)",
+   "pr": 12868,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1434128f95031223ebfce4b91e761a83aad9bd91",
+   "date": "2026-11-20",
+   "title": "[ConSan] Only fence visible cp.async writes (#12812)",
+   "pr": 12812,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "00718bd873d1f56956d4e5be00f33260ccc8c563",
+   "date": "2026-11-24",
+   "title": "[ConSan] Track the latest bulk or TMA load until each CTA acquires it (#12871)",
+   "pr": 12871,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7134a4516cd4c59e7c6c8aabbfaf201e3786d5ba",
+   "date": "2026-11-24",
+   "title": "[ConSan] Use the shared-memory layout to check each CTA's accesses (#12870)",
+   "pr": 12870,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8096bbaf5678fa43151612c137c2643ebb7711f1",
+   "date": "2026-11-24",
+   "title": "[ConSan] Match each multicast replica to its completion barrier (#12872)",
+   "pr": 12872,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a02631ce996f10d9117d352db011faf11b5bdd25",
+   "date": "2026-11-24",
+   "title": "[ConSan] Use actual CTA targets for indexed shared-memory accesses (#12869)",
+   "pr": 12869,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b96b9571fb3e8dd615113c93052d95a970dc3b7e",
+   "date": "2026-11-25",
+   "title": "[ConSan] Use normal region simplification (#12843)",
+   "pr": 12843,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7cdc378cabd55394ab7ee1ecf731e25b15d694f4",
+   "date": "2026-12-02",
+   "title": "[ConSan] Match cached helpers by function type (#13038)",
+   "pr": 13038,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8c4970c6e2e9334bf03f8ad7c90a8777f1e7d666",
+   "date": "2026-12-03",
+   "title": "[ConSan] Check cluster scratch writes in the owning CTA (#13070)",
+   "pr": 13070,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a1afb13b3be67593717bad636d18d5ac70ecd857",
+   "date": "2026-12-08",
+   "title": "[ConSan] Fix packed FP6 TMA loads on NVIDIA GPUs (#13169)",
+   "pr": 13169,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "889e9dc969d6f4c781d26af7208f5678f780a510",
+   "date": "2026-12-09",
+   "title": "[BUGFIX][ConSan] Count bytes per mbarrier for interleaved shared layouts (#13162)",
+   "pr": 13162,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "插桩与 sanitizer",
+  "NVIDIA 后端",
+  "编译 pass",
+  "AMD 后端"
+ ],
+ "areas": [
+  "CONSAN",
+  "AMD",
+  "NVIDIA",
+  "BUGFIX"
+ ],
+ "paths": [
+  "include/triton/Dialect/TritonInstrument",
+  "lib/Dialect/TritonInstrument/IR",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "test/TritonGPU",
+  "python/test/gluon",
+  "third_party/amd/python/test",
+  "test/TritonGPU/amd",
+  "lib/Dialect/TritonNvidiaGPU/Transforms"
+ ],
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-11-30T06:27:18Z",
-  "model": "deepseek-v4-pro",
-  "clusters": [
-   "c007",
-   "c010"
-  ]
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "92cee1cc42fd",
+  "analyzed_at": "2026-12-16T10:43:45Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
  }
 }

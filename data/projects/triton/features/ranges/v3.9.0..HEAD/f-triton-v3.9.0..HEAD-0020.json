@@ -1,0 +1,122 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0020",
+ "project": "triton",
+ "name": "scan lowering 泛化与优化",
+ "definition": "把 scan 的 lowering 泛化到线性布局并优化：支持 distributed/sliced/MMA/dot-operand 布局、跨 CTA 且 CTA rank 与 scan 顺序不同的 carry 路由、有符号 shuffle 距离、lane-local 轴跳过 shuffle、复用 layout 贡献减少编译时间。包含 ScanOp lowering 及 TargetInfo 配套改动；不包含 tt.scan 的 warp specialization 分区（归 WS）与 reduce lowering。",
+ "what": "把 tt.scan 的 TritonGPUToLLVM lowering 泛化到任意线性布局并做优化（跨 CTA carry 路由、有符号 shuffle 距离、lane-local 跳过 shuffle、复用偏移减少编译时间）。",
+ "steps": [
+  "将 ScanOpConversion 重写为基于 LinearLayout 的实现，支持 distributed/sliced/MMA/dot-operand 布局，并抽出共享的布局转换辅助（#12184）",
+  "让 TargetInfo::shuffleUp 同时返回越界谓词并在全 warp scan 中复用（#12642）",
+  "scan 轴为 lane-local 时跳过 carry 的 shuffle（#12186）",
+  "新增 TargetInfo::shuffleDown，支持有符号 shuffle 距离以优化反向 scan（#12191）",
+  "按逻辑段路由 carry，支持跨 CTA 且 CTA rank 与 scan 顺序不同的 scan（#12924）",
+  "用 layout 投影理清 grouped scan 的 carry 路由并覆盖 replicated CTA（#12934）",
+  "复用 lane/warp 偏移降低 grouped scan 的编译时间（#12935）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "全部改动落在 lib/Conversion/TritonGPUToLLVM、NVIDIA/AMD 后端的 TargetInfo 与 Utility、Allocation 分析和 Gluon 测试，昇腾没有 ttgir 阶段，用自己的 TritonToStructured/TritonToLLVM 做 scan lowering；diff 里的符号（ScanLoweringHelper、TargetInfoBase::shuffleUp 等）在昇腾代码中无调用点，也未命中任何 Ascend patch 文件。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-11-04",
+ "last_seen": "2026-11-25",
+ "commits": [
+  {
+   "sha": "bf11e3c21d3ea597bd71fed285c8a87e7ac28f20",
+   "date": "2026-11-04",
+   "title": "[BACKEND] Generalize scan lowering to linear layouts (#12184)",
+   "pr": 12184,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "27ee20c554e516db15040cf683296b88304a78e9",
+   "date": "2026-11-06",
+   "title": "[NVIDIA] Reuse shuffle-up bounds predicates in full-warp scans (#12642)",
+   "pr": 12642,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b760c68dfda067938d72c387d4c44cd9f557a763",
+   "date": "2026-11-09",
+   "title": "[BACKEND] Skip lane-local scan carry shuffles (#12186)",
+   "pr": 12186,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "87f2c453dd88f5108140d7567e405f4be981e0a5",
+   "date": "2026-11-12",
+   "title": "[BACKEND] Support signed shuffle distances for reverse scans (#12191)",
+   "pr": 12191,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "856833f7901e863196b053be3741c3b8c7049dfe",
+   "date": "2026-11-23",
+   "title": "[GPU] Route scan carries by logical segment and support scans across CTAs (#12924)",
+   "pr": 12924,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5f0fbb9a871761b56b70a0d841ffdcefbe5cda75",
+   "date": "2026-11-24",
+   "title": "[GPU] Clarify grouped scan carry routing and cover replicated CTAs (#12934)",
+   "pr": 12934,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "2f590a43cc64881f1165ac920bff18e9f11569e3",
+   "date": "2026-11-25",
+   "title": "[GPU] Reuse lane and warp offsets across grouped scan registers (#12935)",
+   "pr": 12935,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "AMD 后端",
+  "NVIDIA 后端",
+  "Gluon"
+ ],
+ "areas": [
+  "BACKEND",
+  "GPU",
+  "NVIDIA"
+ ],
+ "paths": [
+  "lib/Conversion/TritonGPUToLLVM",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "test/Conversion",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "include/triton/Conversion/TritonGPUToLLVM",
+  "python/test/gluon",
+  "lib/Analysis",
+  "include/triton/Analysis"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "f9c09b2699e4",
+  "analyzed_at": "2026-12-16T10:44:55Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

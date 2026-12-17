@@ -1,0 +1,54 @@
+{
+ "sha": "933da0f08816ea2cbf8e5ff3594afe3e8c0990de",
+ "title": "[triton_kernels] Fix bench_dense_matmul --profile-dir with non-persistent matmul (#13140)",
+ "desc": "Fix bench_dense_matmul --profile-dir with non-persistent matmul",
+ "area": "triton_kernels",
+ "areas": [
+  "triton_kernels"
+ ],
+ "type": null,
+ "pr": 13140,
+ "backport_pr": null,
+ "author": {
+  "name": "Yueyang Zhong",
+  "email": "landy.zhong1004@gmail.com"
+ },
+ "committed_at": "2026-12-05T21:21:53-05:00",
+ "date": "2026-12-05",
+ "files": [
+  {
+   "path": "python/triton_kernels/bench/bench_dense_matmul.py",
+   "status": "M",
+   "additions": 2,
+   "deletions": 1
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 2,
+  "deletions": 1
+ },
+ "body_excerpt": "`bench_dense_matmul.py --profile-dir` reads the matmul time back from\nthe Proton profile, but `read_proton_matmul_avg_ms` only looks for\n`_p_matmul` frames. `matmul` launches `_matmul` instead whenever\n`opt_flags` picks `is_persistent=False`, so the script fails with\n\n```\nRuntimeError: No matmul kernel found in Proton profile ...\n```\n\nThis happens with the default arguments on any pre-Hopper GPU (no TMA),\nand on Hopper and newer for shapes with fewer than two tiles per SM,\ne.g. `--m 512 --n 512`.\n\nThis PR accepts frames from either kernel. Both carry the same metrics,\nso the rest of the function is unchanged.\n\nChecked by running the script with and without `--profile-dir`, before\nand after the change:\n\n| GPU | args | before | after (`--profile-dir`) | cuda_graph |\n| --- | --- | --- | --- | --- |\n| RTX A5000 (sm_86) | defaults (8192³) | RuntimeError | 14.305 ms / 76.9\nTFLOPS | 14.379 ms |\n| RTX A5000 (sm_86) | `--m 512 --n 512` | RuntimeError | 0.073 ms |\n0.083 ms |\n| RTX 5060 Laptop (sm_120) | `--m 512 --n 512` | RuntimeError | 0.153 ms\n| 0.153 ms |\n| RTX 5060 Laptop (sm_120) | defaults (`_p_matmul`) | 29.892 ms | 29.874\nms | 29.916 ms |\n\nNumbers are for `transpose_w=False`. The A5",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[triton_kernels] Fix bench_dense_matmul --profile-dir with non-persistent matmul",
+  "base": "main",
+  "merge_commit_sha": "933da0f08816ea2cbf8e5ff3594afe3e8c0990de",
+  "labels": [],
+  "body": "`bench_dense_matmul.py --profile-dir` reads the matmul time back from the Proton profile, but `read_proton_matmul_avg_ms` only looks for `_p_matmul` frames. `matmul` launches `_matmul` instead whenever `opt_flags` picks `is_persistent=False`, so the script fails with\n\n```\nRuntimeError: No matmul kernel found in Proton profile ...\n```\n\nThis happens with the default arguments on any pre-Hopper GPU (no TMA), and on Hopper and newer for shapes with fewer than two tiles per SM, e.g. `--m 512 --n 512`.\n\nThis PR accepts frames from either kernel. Both carry the same metrics, so the rest of the function is unchanged.\n\nChecked by running the script with and without `--profile-dir`, before and after the change:\n\n| GPU | args | before | after (`--profile-dir`) | cuda_graph |\n| --- | --- | --- | --- | --- |\n| RTX A5000 (sm_86) | defaults (8192³) | RuntimeError | 14.305 ms / 76.9 TFLOPS | 14.379 ms |\n| RTX A5000 (sm_86) | `--m 512 --n 512` | RuntimeError | 0.073 ms | 0.083 ms |\n| RTX 5060 Laptop (sm_120) | `--m 512 --n 512` | RuntimeError | 0.153 ms | 0.153 ms |\n| RTX 5060 Laptop (sm_120) | defaults (`_p_matmul`) | 29.892 ms | 29.874 ms | 29.916 ms |\n\nNumbers are for `transpose_w=False`. The A5000 runs used the 3.9.0 wheel with `triton_kernels` from `v3.9.0` plus this patch; the benchmark script is identical there and on main. The Proton number for `--m 512 --n 512` on the A5000 is lower than cuda_graph because the profile path only reports the matmul kernel, not the split-k `_reduce_forward` that follows it; that is existing behaviour.\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [x] This PR does not need a test because `it only changes how a benchmark script parses its Proton profile; the scripts under python/triton_kernels/bench are not covered by the test suite, and the fix was checked by running the script on sm_86 and sm_120`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n",
+  "body_excerpt": "`bench_dense_matmul.py --profile-dir` reads the matmul time back from the Proton profile, but `read_proton_matmul_avg_ms` only looks for `_p_matmul` frames. `matmul` launches `_matmul` instead whenever `opt_flags` picks `is_persistent=False`, so the script fails with\n\n```\nRuntimeError: No matmul kernel found in Proton profile ...\n```\n\nThis happens with the default arguments on any pre-Hopper GPU (no TMA), and on Hopper and newer for shapes with fewer than two tiles per SM, e.g. `--m 512 --n 512`.\n\nThis PR accepts frames from either kernel. Both carry the same metrics, so the rest of the function is unchanged.\n\nChecked by running the script with and without `--profile-dir`, before and after the change:\n\n| GPU | args | before | after (`--profile-dir`) | cuda_graph |\n| --- | --- | --- | --- | --- |\n| RTX A5000 (sm_86) | defaults (8192³) | RuntimeError | 14.305 ms / 76.9 TFLOPS | 14.379 ms |\n| RTX A5000 (sm_86) | `--m 512 --n 512` | RuntimeError | 0.073 ms | 0.083 ms |\n| RTX 5060 Laptop (sm_120) | `--m 512 --n 512` | RuntimeError | 0.153 ms | 0.153 ms |\n| RTX 5060 Laptop (sm_120) | defaults (`_p_matmul`) | 29.892 ms | 29.874 ms | 29.916 ms |\n\nNumbers are for `transpose_w=False`. The A5000 runs used the 3.9.0 wheel with `triton_kernels` from `v3.9.0` plus this patch; the benchmark script is identical there and on main. The Proton number for `--m 512 --n 512` on the A5000 is lower than cuda_graph because the profile path only reports the matmul kernel, not the split-k `_reduce_forw",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": false,
+  "breaking": false,
+  "skip_reason": "non_code_paths",
+  "version": 5
+ },
+ "feature_id": "other",
+ "first_seen_range": "v3.9.0..HEAD"
+}

@@ -1,0 +1,79 @@
+{
+ "sha": "e541d86110252f0a5eb5c30a0833a1894d2c66e3",
+ "title": "[FPSan] Accumulate byte products across K before reconstruction (#13112)",
+ "desc": "Accumulate byte products across K before reconstruction",
+ "area": "FPSan",
+ "areas": [
+  "FPSan"
+ ],
+ "type": null,
+ "pr": 13112,
+ "backport_pr": null,
+ "author": {
+  "name": "pawelszczerbuk",
+  "email": "153013546+pawelszczerbuk@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-09T10:53:57-08:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonInstrument/Transforms/FpSanitizer.cpp",
+   "status": "M",
+   "additions": 87,
+   "deletions": 37
+  },
+  {
+   "path": "test/TritonGPU/nvidia-fpsan.mlir",
+   "status": "M",
+   "additions": 22,
+   "deletions": 2
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 109,
+  "deletions": 39
+ },
+ "body_excerpt": "Part 6 of 10 in [FPSan stack\n13116](https://github.com/triton-lang/triton/pull/13054#review-order).\nDepends on #13111. Next is #13113.\n\nFor small output tiles, keep the low, cross and high terms in separate\ni32 accumulators across K. Shifts distribute over wrapping addition, so\nreconstruction can happen once after the loop. For larger register\ntiles, process two K groups together when possible to bound register\npressure.\n\nKeeping three sums live while encoding raw inputs can raise register\npressure. With only two K groups and no reuse of B across M tiles, keep\nthe single-accumulator path. #13113 relaxes this rule when both inputs\narrive already encoded.\n\nMLIR checks both the three-accumulator loop and the short K fallback.\nGluon compares the output with an integer oracle.\n\nCompared with #13111 on GB300, FPSan kernel time changed by **−2.3%**\nand cold JIT time by **−0.2%** across 21 kernels (geometric means, three\nrounds). `attention` ran in 387.8 → 320.7 µs.\n\nThe earlier FP16 pipeline slowdown was reproducible (629.6 → 692.4 µs).\nAfter the change, the FP16 pipeline and BF16 64×64 generate the same\nexecutable CUDA sections as #13111, with 157 and 168 registers per\nthread respectivel",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[FPSan] Accumulate byte products across K before reconstruction",
+  "base": "codex/fpsan-i16-fragments",
+  "merge_commit_sha": "e541d86110252f0a5eb5c30a0833a1894d2c66e3",
+  "labels": [],
+  "body": "Part 6 of 10 in [FPSan stack 13116](https://github.com/triton-lang/triton/pull/13054#review-order). Depends on #13111. Next is #13113.\n\nFor small output tiles, keep the low, cross and high terms in separate i32 accumulators across K. Shifts distribute over wrapping addition, so reconstruction can happen once after the loop. For larger register tiles, process two K groups together when possible to bound register pressure.\n\nKeeping three sums live while encoding raw inputs can raise register pressure. With only two K groups and no reuse of B across M tiles, keep the single-accumulator path. #13113 relaxes this rule when both inputs arrive already encoded.\n\nMLIR checks both the three-accumulator loop and the short K fallback. Gluon compares the output with an integer oracle.\n\nCompared with #13111 on GB300, FPSan kernel time changed by **−2.3%** and cold JIT time by **−0.2%** across 21 kernels (geometric means, three rounds). `attention` ran in 387.8 → 320.7 µs.\n\nThe earlier FP16 pipeline slowdown was reproducible (629.6 → 692.4 µs). After the change, the FP16 pipeline and BF16 64×64 generate the same executable CUDA sections as #13111, with 157 and 168 registers per thread respectively.\n\nIn a separate comparison at the top of the stack, disabling both diagonal accumulation and K=64 grouping slowed pipelined FP16 (550.7 → 609.3 µs) and attention (280.3 → 338.8 µs). Keeping these optimizations reduced total FPSan time by 2.8% with graph replay and 2.3% with Proton flushing L2. Cold JIT changed by +1.3%.\n\nBoth backends built. Pre-commit, 311 lit tests and 322 C++ tests passed. On GB300, 285 Gluon FPSan tests and 209 related tests passed (118 skipped, 1 expected failure). All 21 FPSan output hashes matched the baseline for three inputs, including homomorphic casts. See #13054 for the benchmark and methodology.",
+  "body_excerpt": "Part 6 of 10 in [FPSan stack 13116](https://github.com/triton-lang/triton/pull/13054#review-order). Depends on #13111. Next is #13113.\n\nFor small output tiles, keep the low, cross and high terms in separate i32 accumulators across K. Shifts distribute over wrapping addition, so reconstruction can happen once after the loop. For larger register tiles, process two K groups together when possible to bound register pressure.\n\nKeeping three sums live while encoding raw inputs can raise register pressure. With only two K groups and no reuse of B across M tiles, keep the single-accumulator path. #13113 relaxes this rule when both inputs arrive already encoded.\n\nMLIR checks both the three-accumulator loop and the short K fallback. Gluon compares the output with an integer oracle.\n\nCompared with #13111 on GB300, FPSan kernel time changed by **−2.3%** and cold JIT time by **−0.2%** across 21 kernels (geometric means, three rounds). `attention` ran in 387.8 → 320.7 µs.\n\nThe earlier FP16 pipeline slowdown was reproducible (629.6 → 692.4 µs). After the change, the FP16 pipeline and BF16 64×64 generate the same executable CUDA sections as #13111, with 157 and 168 registers per thread respectively.\n\nIn a separate comparison at the top of the stack, disabling both diagonal accumulation and K=64 grouping slowed pipelined FP16 (550.7 → 609.3 µs) and attention (280.3 → 338.8 µs). Keeping these optimizations reduced total FPSan time by 2.8% with graph replay and 2.3% with Proton flushing L2. Col",
+  "linked_issues": [
+   13054,
+   13111,
+   13113
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0003",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "在 FPSan 的字节点积中，把低、交叉、高三个乘积项各自在 i32 累加器中沿 K 跨迭代累加，循环结束后一次性重构，减少重构开销。",
+  "changes": [
+   "新增 extractLimb，将 payload 按 limb 右移、截断为 i8 并做 ConvertLayoutOp 得到每个 limb 的 dot 操作数。",
+   "对小输出 tile 使用三个独立 i32 累加器沿 K 累加，最后统一重构（利用移位对环绕加法的分配律）。",
+   "对较大的寄存器 tile 尽量一次处理两个 K 组以控制寄存器压力；仅两个 K 组且 B 不跨 M tile 复用时保留单累加器路径。"
+  ],
+  "layers": [
+   "passes",
+   "instrument"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

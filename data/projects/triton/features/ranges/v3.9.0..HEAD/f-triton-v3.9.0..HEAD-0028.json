@@ -1,0 +1,171 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0028",
+ "project": "triton",
+ "name": "Proton 持续改进",
+ "definition": "对 Proton profiler 的持续工作：支持运行时注册独立打包的后端、Chrome trace 的 flow id 与 graph kernel 归属修复、profile buffer 复用崩溃修复、viewer 排序修复、AMD TargetInfo 改用 intrinsic。仅含 Proton 目录内改动；不包含编译器插桩。",
+ "what": "Proton profiler 的持续改进：支持运行时注册外部后端、修复 chrome trace 的 flow id 与 graph kernel 归属、修复 profile buffer 复用导致的 SIGFPE、修复 viewer 排序，以及 AMD TargetInfo 改用 intrinsic。",
+ "steps": [
+  "新增运行时后端注册：proton::registerBackend()、DeviceType::EXTERNAL，HatchetMsgPack 设备名改从注册信息获取（#12118）",
+  "修复 profiling 开始前创建的 CUDA graph kernel 在 chrome trace 中报 CPU scope 找不到的问题（#12142）",
+  "改进 flow id 处理，用自增 nextFlowId 并将无 CPU 时间范围的事件归属到祖父节点（#12165）",
+  "AMD Proton TargetInfo 改用 llvm.amdgcn.s.getreg intrinsic，删除 GCNAsmFormat（#12216）",
+  "修复 proton-viewer --print-sorted 丢弃最高帧的问题（#12573）",
+  "修复 profile buffer 跨 launch 复用导致 profile_scratch_size 为 0 的除零崩溃（#13239）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "该特性改动了 third_party/proton/csrc/lib/Data/TraceData.cpp（#12142、#12165）和 third_party/proton/proton/hooks/instrumentation.py（#13239），这两个文件都被 proton_patch.patch 直接修改，昇腾 patch 需要在新版本上 rebase；此外 #12118 的后端注册表接口（registerBackend / DeviceType::EXTERNAL）是昇腾 MSPTI 后端接入 Proton 时可能用到的机制。",
+ "impact": {
+  "level": "medium",
+  "rationale": "proton_patch.patch 修改了 37 个 Proton 文件以接入昇腾（MSPTI、CANN 驱动、插桩 hook），本特性改了其中被 patch 的 TraceData.cpp 和 instrumentation.py，patch 上下文对不上需要重新应用；若昇腾后端是按构建期注册接入的，还需评估 #12118 运行时注册接口对其注册方式的影响。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/lib/ProtonToHIVM"
+  ],
+  "upstream_interfaces": [
+   "proton/csrc/lib/Data/TraceData.cpp（launchEventId/DummyId 处理）",
+   "proton/proton/hooks/instrumentation.py（InstrumentationHook.buffer 生命周期）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线对应上游 3.6.0，Proton 在 3.6.0..HEAD 区间改动较多，rebase proton_patch.patch 时这两处改动会与昇腾的 MSPTI hook 改动相邻。",
+  "patch_hits": [
+   {
+    "path": "third_party/proton/csrc/lib/Data/TraceData.cpp",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   },
+   {
+    "path": "third_party/proton/proton/hooks/instrumentation.py",
+    "patches": [
+     "proton_patch.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 proton_patch.patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/proton_patch.patch"
+    ],
+    "detail": "把对 TraceData.cpp 和 instrumentation.py 的昇腾改动（MSPTI hook、buffer 处理）rebase 到含 #12142/#12165/#13239 的新版本上，保持 patch 逻辑不变；注意 #13239 把 buffer 置 None 的逻辑与昇腾 hook 的改动是否冲突。"
+   },
+   {
+    "title": "验证 Proton 在昇腾上的插桩与 trace 输出",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/lib/ProtonToHIVM"
+    ],
+    "detail": "跑昇腾的 Proton 相关测试（pytest_ut / ProtonToHIVM 单测），确认无 scope kernel 连续启动不再崩溃、chrome trace 导出正常。"
+   }
+  ],
+  "tests": [
+   "昇腾 Proton 端到端测试（profile + chrome trace 导出）",
+   "ProtonToHIVM 单元测试"
+  ],
+  "risks": [
+   "proton_patch.patch 与 #13239 的 instrumentation.py 改动位置重叠，rebase 时可能引入 buffer 生命周期逻辑错误",
+   "#12118 改变了设备类型枚举（新增 EXTERNAL、名称改从注册信息获取），若昇腾后端注册方式依赖旧的 COUNT 遍历，HatchetMsgPack 输出可能缺昇腾设备名"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-05",
+ "last_seen": "2026-12-13",
+ "commits": [
+  {
+   "sha": "fea7e5ed91d2399f629e789a673c72a4d2376804",
+   "date": "2026-10-05",
+   "title": "[PROTON][triton-ext] Allow registering a backend at runtime (#12118)",
+   "pr": 12118,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "31cfd99aba08840301d92208e683601ca0ab96c0",
+   "date": "2026-10-07",
+   "title": "[PROTON] Fix chrome trace for graphs created before profiling starts (#12142)",
+   "pr": 12142,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "56b8f54d7941c21179f7b9476330fd73e831b031",
+   "date": "2026-10-09",
+   "title": "[PROTON] Better flow handling (#12165)",
+   "pr": 12165,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "3078daa76bbd55c1c3509f7ee8e899b1ed6a127e",
+   "date": "2026-10-10",
+   "title": "[AMD][Proton] Use llvm.amdgcn.s.getreg for hwreg reads (#12216)",
+   "pr": 12216,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "19a5c66d023edacb12c0a64a4fb39c8e549bcd4b",
+   "date": "2026-11-01",
+   "title": "[PROTON] Don't drop the top frame in proton-viewer --print-sorted (#12573)",
+   "pr": 12573,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c5af85793579a8e26e9224dc9182f56fa309a7ba",
+   "date": "2026-12-13",
+   "title": "[PROTON] Fix SIGFPE for a kernel without scopes launched after a scoped kernel (#13239)",
+   "pr": 13239,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "Proton",
+  "AMD 后端"
+ ],
+ "areas": [
+  "PROTON",
+  "TRITON-EXT",
+  "AMD"
+ ],
+ "paths": [
+  "third_party/proton/csrc/lib",
+  "third_party/proton/test",
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "third_party/proton/common/include",
+  "third_party/proton/csrc/include",
+  "third_party/proton/docs",
+  "third_party/proton/test/unittest",
+  "test/Proton/amd"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "2bd6d5cc60bf",
+  "analyzed_at": "2026-12-16T10:45:34Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

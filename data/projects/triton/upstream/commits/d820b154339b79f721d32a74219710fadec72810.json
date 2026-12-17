@@ -1,0 +1,95 @@
+{
+ "sha": "d820b154339b79f721d32a74219710fadec72810",
+ "title": "[AMD] Fix rounding-mode handling in FpToFpOp lowering (#12813)",
+ "desc": "Fix rounding-mode handling in FpToFpOp lowering",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 12813,
+ "backport_pr": null,
+ "author": {
+  "name": "Umang Yadav",
+  "email": "29876643+umangyadav@users.noreply.github.com"
+ },
+ "committed_at": "2026-11-30T10:03:42-08:00",
+ "date": "2026-11-30",
+ "files": [
+  {
+   "path": "lib/Dialect/Triton/IR/Ops.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 9
+  },
+  {
+   "path": "test/Conversion/amd/invalid_fp_to_fp.mlir",
+   "status": "A",
+   "additions": 36,
+   "deletions": 0
+  },
+  {
+   "path": "test/Triton/invalid.mlir",
+   "status": "M",
+   "additions": 8,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonGPU/combine.mlir",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertFpCastOpToLLVM.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 37
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 70,
+  "deletions": 47
+ },
+ "body_excerpt": "This PR fixes AMD downcast handling and aligns widening-cast\nverification across backends.\n\n### 1. Unsupported rounding modes report an error instead of asserting\nA converter signals a rounding mode it does not support by returning\nzero elements or no values.\n- **Before:** `createDestOps` asserted on both, so combinations such as\nf16 -> f8E4M3FN with RTZ aborted the compiler. With assertions disabled,\nlowering continued in an invalid state.\n- **After:** they fail to compile with an \"Unsupported conversion\" error\non the op, like conversions without a converter.\n\n### 2. f16 -> f8E5M2FNUZ with RTZ is rejected (miscompile fix)\nRTZ was lowered by keeping the high byte of the fp16 value. This path\nrelies on OCP E5M2 sharing fp16's exponent bias of 15. FNUZ E5M2 uses a\nbias of 16.\n- **Before:** f16 -> f8E5M2FNUZ with RTZ compiled, but the results were\noff by a factor of two.\n- **After:** the RTZ path is limited to OCP E5M2, so this conversion\nfails to compile with an \"Unsupported conversion\" error.\n\n### 3. Reject explicit rounding on widening casts in the shared verifier\nThe Python frontend already rejects explicit rounding when the\ndestination is wider. Hand-written IR could bypass that ",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Fix rounding-mode handling in FpToFpOp lowering",
+  "base": "main",
+  "merge_commit_sha": "d820b154339b79f721d32a74219710fadec72810",
+  "labels": [],
+  "body": "<!---\nThe core Triton is a small number of people, and we receive many PRs (thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the following\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]` with\n`[x]` to indicate you have done them.\n-->\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n\n## [AMD] Fix rounding-mode handling in FpToFpOp lowering\n\nThis PR fixes AMD downcast handling and aligns widening-cast verification across backends.\n\n> **Follow-up:** #12814 is stacked on this PR and moves the FpToFpOp lowering to a table of conversion rules (NFC).\n\n### 1. Unsupported rounding modes report an error instead of asserting\nA converter signals a rounding mode it does not support by returning zero elements or no values.\n- **Before:** `createDestOps` asserted on both, so combinations such as f16 -> f8E4M3FN with RTZ aborted the compiler. With assertions disabled, lowering continued in an invalid state.\n- **After:** they fail to compile with an \"Unsupported conversion\" error on the op, like conversions without a converter.\n\n### 2. f16 -> f8E5M2FNUZ with RTZ is rejected (miscompile fix)\nRTZ was lowered by keeping the high byte of the fp16 value. This path relies on OCP E5M2 sharing fp16's exponent bias of 15. FNUZ E5M2 uses a bias of 16.\n- **Before:** f16 -> f8E5M2FNUZ with RTZ compiled, but the results were off by a factor of two.\n- **After:** the RTZ path is limited to OCP E5M2, so this conversion fails to compile with an \"Unsupported conversion\" error.\n\n### 3. Reject explicit rounding on widening casts in the shared verifier\nThe Python frontend already rejects explicit rounding when the destination is wider. Hand-written IR could bypass that check and cause NVIDIA lowering to abort. The shared `tt.fp_to_fp` verifier now rejects the attribute before either backend runs. Narrowing casts still require a mode; equal-width casts are unchanged.\n\n### Tests\n- Added a verifier diagnostic test for a rounded FP8 → FP16 cast and updated the layout-combine fixture to use an unrounded upcast.\n- AMD negative tests cover unsupported conversions, including FP16 → E5M2FNUZ with RTZ.\n- Local verification: all applicable pre-commit hooks passed; lit: 309 passed, 2 unsupported; C++ unit tests: 317 passed. On the SM90 lowering path, the unrounded cast succeeds and both RTNE and RTZ produce a verifier diagnostic instead of an abort.\n\ncc: @AlexAUT @dhernandez0  @nzaghen  @jungpark-mlir @justinrosner \n",
+  "body_excerpt": "<!---\nThe core Triton is a small number of people, and we receive many PRs (thank\nyou!).  To help us review your code more quickly, **if you are a new\ncontributor (less than 3 PRs merged) we ask that you complete the following\ntasks and include the filled-out checklist in your PR description.**\n\nComplete the following tasks before sending your PR, and replace `[ ]` with\n`[x]` to indicate you have done them.\n-->\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [ ] I have not added any `lit` tests.\n  - [x] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n\n## [AMD] Fix rounding-mode handling in FpToFpOp lowering\n\nThis PR fixes AMD downcast handling and aligns widening-cast verification across backends.\n\n> **Follow-up:** #12814 is stacked on this PR and moves the",
+  "linked_issues": [
+   12814
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0036",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:37Z",
+ "card": {
+  "summary": "修复 AMD 后端 FpToFpOp lowering 中舍入模式的处理，并在共享 verifier 中统一拒绝拓宽转换上的显式舍入模式。改动涉及 Triton IR verifier 与 AMD 的 ConvertFpCastOpToLLVM。",
+  "changes": [
+   "在 Ops.cpp 的 tt.fp_to_fp verifier 中重写宽度检查：缩窄转换必须带舍入模式，拓宽转换带舍入模式则报 'Rounding mode is not allowed for FP upcast'。",
+   "AMD 的 ConvertFpCastOpToLLVM.cpp 中，converter 缺失或返回空时通过 emitUnsupported 报编译错误而非断言失败，并将 RTZ 路径限制为 OCP E5M2，拒绝 f16 -> f8E5M2FNUZ with RTZ（修复 2 倍偏差的 miscompile）。",
+   "新增/更新 lit 测试：amd/invalid_fp_to_fp.mlir、Triton/invalid.mlir 与 TritonGPU/combine.mlir。"
+  ],
+  "layers": [
+   "amd",
+   "ir"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

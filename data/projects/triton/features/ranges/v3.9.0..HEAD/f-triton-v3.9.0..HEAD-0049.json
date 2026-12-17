@@ -1,0 +1,198 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0049",
+ "project": "triton",
+ "name": "Python JIT 运行时与缓存改进",
+ "definition": "改进 Python 运行时：JIT 缓存键包含源文件与源位置、缓存组文件可搬移、preload 支持序列化类与 GluonJITFunction 等 constexpr 参数、同组并发编译加锁合并、首次启动 CompiledKernel 加载竞态修复。只包含运行时缓存/启动路径；不包含 AOT 编译器改动。",
+ "what": "改进 Python JIT 运行时的缓存与启动路径：缓存键包含源位置、缓存组文件可搬移、preload 支持序列化类与 Gluon 函数 constexpr、同组并发编译加锁、跳过无 hook 的 launch metadata、修复首次启动加载竞态。",
+ "steps": [
+  "让缓存组文件以相对路径存储子项，使缓存目录可搬移后继续命中（#12001）",
+  "让 JIT 缓存键始终包含源文件与源位置信息（#11832）",
+  "让 preload 支持序列化 class 类型的 constexpr 参数（#12430）",
+  "让 preload 支持 GluonJITFunction 作为 constexpr 参数，用 isinstance 替代精确类名匹配（#12514）",
+  "为同一文件缓存组的并发编译加锁合并，避免重复编译（#12795）",
+  "无 hook 注册时跳过 launch metadata 生成，减少启动开销（#13035）",
+  "按 kernel 加锁串行化首次加载，并在二进制加载完成后再发布 launcher，修复竞态（#13087）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "成员直接修改了 Ascend patch 覆盖的 python/triton/runtime/jit.py、cache.py 和 python/triton/compiler/compiler.py，patch 需要重新 rebase；#13087 改动了 _init_handles / _run 的加载流程，而昇腾 backend/block_batching.py、backend/reuse/registry.py 直接调用了 _init_handles，需要核对行为是否一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "jit.py、cache.py、compiler.py 均被 triton-ascend-3.6.0.patch 直接修改，#11832/#12430/#12795/#13035/#13087 都落在这三个文件上，rebase 时上下文必然对不上；#13087 引入 _load_handles/_init_lock/_launcher 并改变了 _init_handles 的时序，昇腾的 block_batching 和 reuse 模块里有 _init_handles 的调用点，要确认仍能拿到有效 function handle。",
+  "reasons": [
+   "jit"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/backend/block_batching.py",
+   "third_party/ascend/backend/reuse/registry.py"
+  ],
+  "upstream_interfaces": [
+   "JITFunction.cache_key",
+   "CompiledKernel._init_handles",
+   "FileCacheManager.get_group/put_group",
+   "serialize_specialization_data"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线对应上游 3.6.0，这批改动落在被 patch 修改的三个核心运行时文件上，合并时 patch 冲突概率高。",
+  "patch_hits": [
+   {
+    "path": "python/triton/compiler/compiler.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/cache.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/jit.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 Ascend 对 jit.py / cache.py / compiler.py 的 patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "按 #11832（cache_key 源位置哈希、DependenciesFinder 签名）、#12795（_lock_compile 编译锁）、#13035/#13087（compiler.py 加载与 hook 逻辑）重排 patch 上下文，保持昇腾 patch 的原有逻辑不变。"
+   },
+   {
+    "title": "核对昇腾对 _init_handles / _run 的调用在新加载流程下的行为",
+    "kind": "code",
+    "module": "jit",
+    "files": [
+     "third_party/ascend/backend/block_batching.py",
+     "third_party/ascend/backend/reuse/registry.py"
+    ],
+    "detail": "#13087 把 launcher 发布推迟到 _load_handles 完成后，昇腾 block_batching 与 reuse/registry 里调用 _init_handles 后直接使用 _run 的路径要确认 launcher 已就绪，必要时改为经 _launcher 访问。"
+   },
+   {
+    "title": "验证缓存与并发启动行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut/"
+    ],
+    "detail": "跑昇腾的缓存命中、编译复用（reuse）、block batching 相关 pytest，并补一个多线程首次启动同一 kernel 的回归测试。"
+   }
+  ],
+  "tests": [
+   "python/test/unit/runtime/test_cache.py 在昇腾后端上的对应子集",
+   "third_party/ascend/unittest/reuse_ut/",
+   "block_batching 相关单测",
+   "多线程并发首次启动 kernel 的回归测试"
+  ],
+  "risks": [
+   "cache_key 加入源位置哈希后旧缓存全部失效，需确认昇腾缓存复用（reuse/identity.py 的 get_cache_key）仍一致",
+   "_init_handles 时序变化可能导致 block_batching 预热路径拿到未就绪的 launcher",
+   "patch rebase 冲突解决时遗漏昇腾 patch 中对 cache/jit 的定制逻辑"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-03",
+ "last_seen": "2026-12-03",
+ "commits": [
+  {
+   "sha": "745efac57446898aa0f171f5ea8c7849347703f2",
+   "date": "2026-10-03",
+   "title": "[RUNTIME] Store file cache group children relative to the cache dir (#12001)",
+   "pr": 12001,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "4e207e68fefe83bf2e619452a3581889eb47fc4c",
+   "date": "2026-10-14",
+   "title": "[JIT] Hash source locations in cache keys (#11832)",
+   "pr": 11832,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "473737fea3f594f270b12c018199e772b124e821",
+   "date": "2026-10-21",
+   "title": "[Runtime] Serialize class-valued constexprs for preload (#12430)",
+   "pr": 12430,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "0bad43da903188ee14de128792b04cf28ee119a6",
+   "date": "2026-10-27",
+   "title": "[Runtime] Serialize Gluon function constexprs for preload (#12514)",
+   "pr": 12514,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "c4895fe25050e3e3fa110ad00392e4e17684bc78",
+   "date": "2026-11-18",
+   "title": "[Runtime] Coalesce concurrent compilation of the same file cache group (#12795)",
+   "pr": 12795,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "1b912f1391e7b70d1fc2207df7609d0fbdc06b56",
+   "date": "2026-12-03",
+   "title": "[RUNTIME] Skip launch metadata when no hooks are registered (#13035)",
+   "pr": 13035,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "31392b547eda91d4806f935fbb785a944688abfd",
+   "date": "2026-12-03",
+   "title": "[Runtime] Publish the kernel launcher after loading the binary (#13087)",
+   "pr": 13087,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "运行时与驱动",
+  "Gluon"
+ ],
+ "areas": [
+  "RUNTIME",
+  "JIT"
+ ],
+ "paths": [
+  "python/test/unit/runtime",
+  "python/triton/runtime",
+  "python/triton/compiler",
+  "python/triton",
+  "python/test/microbenchmark"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "50b5930fcec7",
+  "analyzed_at": "2026-12-16T10:47:14Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

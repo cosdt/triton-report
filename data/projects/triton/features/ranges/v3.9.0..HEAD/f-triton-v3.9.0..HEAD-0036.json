@@ -1,0 +1,184 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0036",
+ "project": "triton",
+ "name": "AMD 浮点/FP8 转换硬件化",
+ "definition": "让 AMD 上的 FP8 转换走硬件路径并修正语义：gfx1170 与 RDNA4 启用硬件 OCP FP8 upcast、RDNA4 RTNE 下转做 satfinite 钳位、软件路径 fp8e4nv→fp16 改用打包乘法提速，并做 FpToFp lowering 表驱动重构。不包含矩阵核与调度改动。",
+ "what": "让 AMD（gfx1170/RDNA4）的 FP8/浮点转换走硬件 cvt 指令并修正 RTNE/RTZ 语义，同时把 FpToFpOp 的 verifier 收紧、AMD lowering 重构为表驱动。",
+ "steps": [
+  "在 gfx1170 上为 OCP FP8 转换启用硬件 cvt 指令（#11486）",
+  "RDNA4 上启用硬件 OCP FP8 upcast，并修复 gfx12 汇编限制（#11809）",
+  "RDNA4 RTNE 下转对 ±inf 做 satfinite 钳位，并启用相关测试（#12167）",
+  "软件路径 fp8e4nv→fp16 改用打包 fmul 提速（#12492）",
+  "收紧 tt.fp_to_fp verifier：拓宽转换禁止舍入模式；修复 AMD RTZ 路径 miscompile（#12813）",
+  "AMD FpToFpOp lowering 改为表驱动并做 NFC 清理（#12814、#13072）"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#12813 改了 lib/Dialect/Triton/IR/Ops.cpp 中 tt.fp_to_fp 的 verifier（缩窄必须带舍入模式、拓宽不允许舍入模式），该文件被 triton-ascend-3.6.0.patch 直接修改，patch 需要 rebase；且 verifier 规则变化会影响昇腾 FpToFp lowering（lib/TritonToLinalg/TritonOpConverter.cpp 等出现 FpToFpOp 的调用点）接受的 IR 范围。其余 PR 落在 third_party/amd 和 TritonGPUToLLVM，昇腾不用。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp 被 Ascend patch 修改且其 verifier 语义变了；昇腾多个 pass 消费 FpToFpOp，需要确认新 verifier 规则下昇腾生成的 fp_to_fp 仍合法（尤其拓宽转换不应带舍入模式）。",
+  "reasons": [
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+   "third_party/ascend/lib/TritonToHFusion/TritonToHFusion.cpp"
+  ],
+  "upstream_interfaces": [
+   "tt.fp_to_fp verifier（Ops.cpp）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "triton-ascend 基线为 3.6.0，升级时该 verifier 变更与 patch 中 Ops.cpp 的改动需合并。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新基线上重新应用 Ops.cpp 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "lib/Dialect/Triton/IR/Ops.cpp"
+    ],
+    "detail": "把 patch 中对 Ops.cpp 的修改 rebase 到包含新 fp_to_fp verifier 的版本，确认无冲突或解决冲突。"
+   },
+   {
+    "title": "检查昇腾 FpToFpOp 处理与新 verifier 规则一致",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToLinalg/TritonOpConverter.cpp",
+     "third_party/ascend/lib/TritonToHFusion/TritonToHFusion.cpp",
+     "third_party/ascend/language/tla/cpp/tla_builder.cc"
+    ],
+    "detail": "昇腾生成或消费 tt.fp_to_fp 时，确保拓宽转换不携带舍入模式、缩窄转换带舍入模式，避免被新 verifier 拒绝；如 tla_builder 或转换器里有生成拓宽+舍入模式的路径需修正。"
+   },
+   {
+    "title": "跑 fp8/浮点转换相关测试验证",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "运行涉及 fp_to_fp、float8 转换的单元测试和教程，确认 verifier 收紧后昇腾编译与结果不变。"
+   }
+  ],
+  "tests": [
+   "unittest 中 TritonToLinalg / conversion 相关测试",
+   "float8 与 fp16/bf16 转换的 pytest 用例",
+   "test/Triton/invalid.mlir 对应行为在昇腾上的编译检查"
+  ],
+  "risks": [
+   "昇腾某条 lowering 路径生成带舍入模式的拓宽 fp_to_fp，升级后被 verifier 拒绝导致编译失败",
+   "patch 与新 Ops.cpp 冲突需人工合并，可能遗漏昇腾自定义 verifier 逻辑"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-07",
+ "last_seen": "2026-12-09",
+ "commits": [
+  {
+   "sha": "fa2e589b55706d0de73d25641840e134f20a2c65",
+   "date": "2026-10-07",
+   "title": "[AMD] Use hardware cvt instructions for OCP fp8 casts on gfx1170 (#11486)",
+   "pr": 11486,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "426b081740bcfcc7abdf0c5a9620722933e77b87",
+   "date": "2026-10-08",
+   "title": "[AMD] Saturate infinities in RDNA4 HW OCP FP8 downcasts (#12167)",
+   "pr": 12167,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7e239bb6fe4e8e48a552fa2dc38f4e360bed2c93",
+   "date": "2026-10-08",
+   "title": "[AMD] Use hardware OCP FP8 upcasts on RDNA4 (#11809)",
+   "pr": 11809,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "7e0b1a07009d3746fedffbc397b3c389e1015078",
+   "date": "2026-10-26",
+   "title": "[AMD] Speed up SW fp8e4nv -> fp16 upcast with packed fmul (#12492)",
+   "pr": 12492,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "d820b154339b79f721d32a74219710fadec72810",
+   "date": "2026-11-30",
+   "title": "[AMD] Fix rounding-mode handling in FpToFpOp lowering (#12813)",
+   "pr": 12813,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "f5070fe9a583a8c93a9fef87ce8010cd903c77c8",
+   "date": "2026-12-07",
+   "title": "[AMD][NFC] Table-driven FpToFpOp lowering (#12814)",
+   "pr": 12814,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "b5ee37944a2622468407bc03748bb2d2e89f2013",
+   "date": "2026-12-09",
+   "title": "[AMD][NFC] Clean up the FpToFpOp lowering (#13072)",
+   "pr": 13072,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "AMD 后端",
+  "IR 定义"
+ ],
+ "areas": [
+  "AMD",
+  "NFC"
+ ],
+ "paths": [
+  "third_party/amd/lib/TritonAMDGPUToLLVM",
+  "test/Conversion/amd",
+  "python/test/unit/language",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "lib/Dialect/Triton/IR",
+  "test/Triton",
+  "test/TritonGPU",
+  "third_party/amd/include/Dialect"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "7c9175bca71d",
+  "analyzed_at": "2026-12-16T10:46:23Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

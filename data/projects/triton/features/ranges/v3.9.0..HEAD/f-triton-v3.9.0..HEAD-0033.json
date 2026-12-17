@@ -1,0 +1,178 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0033",
+ "project": "triton",
+ "name": "tt.annotate 与参数 hint 绑定修复",
+ "definition": "新增单结果 tt.annotate 恒等 op，使多结果 tt.call 的编译器 hint 在内联后绑定正确返回值；让 tl.multiple_of/max_contiguous 等作用于函数参数的 hint 不再被静默丢弃，reorder-broadcast 不再错误复制 hint，并修复 AMD 侧 tt.annotate 与 pointer_range=32 的编译问题。不包含 AxisInfo 分析改动。",
+ "what": "新增单结果恒等 op tt.annotate，把 tl.multiple_of/max_contiguous 等编译器 hint 正确绑定到内联后的多结果返回值和函数参数上，并修复 AMD 侧与 reorder-broadcast 对该 op 的处理。",
+ "steps": [
+  "#12388 新增 tt.annotate op（TTIR 定义、fold/canonicalizer），多结果 tt.call 内联时用 AnnotateOp 包装结果携带 hint，并在 AxisInfo、TritonGPU lowering 中支持该 op",
+  "#12701 让作用于函数参数的 tl.multiple_of/max_contiguous 等 hint 不再被丢弃，改为在 entry block 开头发出 tt.annotate（ir.cc 的 set_attr）",
+  "#12716 AMD 后端在 pointer canonicalization 和 buffer ops 转换中穿透 tt.annotate，修复 pointer_range=32 下无法编译的问题",
+  "#13212 修复 triton-reorder-broadcast，不再把 axis hint 错误复制到内层 elementwise op，改用 clone 保留属性并留在 splat/broadcast 上"
+ ],
+ "one_thing": "是",
+ "category": "fix",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "特性改动了被 Ascend patch 直接修改的 Ops.cpp、ir.cc、ReorderBroadcast.cpp（三个 patch 文件都要 rebase）；更重要的是新增了 TTIR op tt.annotate，且 #12701 之后函数参数上的 hint 会生成 tt.annotate 进入 TTIR——昇腾 make_ttir 之后的 TritonToStructured/TritonToLLVM 等自己的 pass 不认识该 op，AxisInfo 直通逻辑（BlockAuto 用的上游 AxisInfo）也需要确认。",
+ "impact": {
+  "level": "medium",
+  "rationale": "Ops.cpp/ir.cc/ReorderBroadcast.cpp 被 triton-ascend-3.6.0.patch 修改，本特性对这三个文件的改动会使 patch 冲突；新增的 tt.annotate op 会出现在 hint 参数的 TTIR 中，昇腾自己的 ttir 层 pass（TritonToStructured 等）需要能消费或擦除它，BlockAuto 的 AxisInfo 使用也要确认 AnnotateOp 直通。",
+  "reasons": [
+   "ttir"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/lib/TritonToStructured",
+   "third_party/ascend/lib/BlockAuto",
+   "third_party/ascend/lib/Utils"
+  ],
+  "upstream_interfaces": [
+   "TT_AnnotateOp (tt.annotate)",
+   "TritonInlinerInterface::handleResult",
+   "ir.cc set_attr（函数参数 hint 路径）",
+   "ReorderBroadcast pass"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线在 3.6.0，本特性落在 v3.9.0..HEAD，合并时三个 patch 文件几乎必然冲突，需手工 rebase。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/Transforms/ReorderBroadcast.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在新上游上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "Ops.cpp、ReorderBroadcast.cpp、ir.cc 三个被 patch 修改的文件都动了，按新结构手工 rebase，保留昇腾 patch 原有逻辑。"
+   },
+   {
+    "title": "昇腾 ttir 层 pass 处理 tt.annotate",
+    "kind": "code",
+    "module": "ttir",
+    "files": [
+     "third_party/ascend/lib/TritonToStructured",
+     "third_party/ascend/lib/TritonToLLVM",
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+    ],
+    "detail": "对函数参数 hint 生成的 tt.annotate，昇腾的 TritonToStructured/TritonToLLVM 等转换要能识别（读出属性后直通/擦除，类似上游 lowering 的处理）；BlockAuto 用的 AxisInfo 若用上游新版的 AnnotateOp 直通逻辑则同步，否则自行处理。"
+   },
+   {
+    "title": "验证带参数 hint 的 kernel 在昇腾上的编译与结果",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest"
+    ],
+    "detail": "跑 tl.multiple_of/max_contiguous 作用于函数参数和多结果内联调用的用例，确认 tt.annotate 被正确消费、不残留到设备编译输入。"
+   }
+  ],
+  "tests": [
+   "python test/unit/language/test_hint.py 类用例（参数 hint、多结果内联 hint）",
+   "unittest 中 multi-result tt.call + hint 的 lit/pytest 用例",
+   "tutorial 基准回归确认无性能回退"
+  ],
+  "risks": [
+   "tt.annotate 若未被昇腾 pass 擦除会泄漏到 AscendNPU-IR 编译输入导致设备编译失败",
+   "AxisInfo 不识别 AnnotateOp 会使 BlockAuto 丢失 divisibility 信息，影响分块决策",
+   "patch 冲突 rebase 时可能丢失昇腾在 Ops.cpp/ReorderBroadcast.cpp 里的定制逻辑"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-20",
+ "last_seen": "2026-12-11",
+ "commits": [
+  {
+   "sha": "3a4e1d6635b7c3b72b0114a293c6852ba37cb466",
+   "date": "2026-10-20",
+   "title": "[FRONTEND] Preserve per-result hints through inlining (#12388)",
+   "pr": 12388,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "ea8ea5de1a8376b56009428169bc59ad53828850",
+   "date": "2026-11-10",
+   "title": "[Frontend] Preserve hints on function arguments with tt.annotate (#12701)",
+   "pr": 12701,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "a8efb87552816f3c6d7a7f0cfa3cc3e734699aeb",
+   "date": "2026-11-12",
+   "title": "[AMD] Handle tt.annotate in Pointer Canonicalization (#12716)",
+   "pr": 12716,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "dee8e92648d6896896f194a62986782e089c218d",
+   "date": "2026-12-11",
+   "title": "[TRITON] Preserve axis hints on reordered splats and broadcasts (#13212)",
+   "pr": 13212,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义",
+  "前端语言",
+  "AMD 后端"
+ ],
+ "areas": [
+  "FRONTEND",
+  "AMD",
+  "TRITON"
+ ],
+ "paths": [
+  "lib/Dialect/Triton/IR",
+  "python/src",
+  "test/Triton",
+  "test/TritonGPU/amd",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "lib/Dialect/Triton/Transforms",
+  "include/triton/Dialect/Triton",
+  "lib/Analysis"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "9068db0956e9",
+  "analyzed_at": "2026-12-16T10:46:11Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

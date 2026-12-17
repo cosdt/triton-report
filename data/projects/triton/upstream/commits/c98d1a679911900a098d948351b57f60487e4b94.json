@@ -1,0 +1,120 @@
+{
+ "sha": "c98d1a679911900a098d948351b57f60487e4b94",
+ "title": "[AMD] Make acquire atomics invalidate every wave's L0 in WGP mode (#12992)",
+ "desc": "Make acquire atomics invalidate every wave's L0 in WGP mode",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 12992,
+ "backport_pr": null,
+ "author": {
+  "name": "Lei Zhang",
+  "email": "antiagainst@gmail.com"
+ },
+ "committed_at": "2026-12-06T10:09:14-08:00",
+ "date": "2026-12-06",
+ "files": [
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/Utility.h",
+   "status": "M",
+   "additions": 6,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/MemoryOpToLLVM.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/Utility.cpp",
+   "status": "M",
+   "additions": 26,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/amd/barrier_op_to_llvm.mlir",
+   "status": "M",
+   "additions": 98,
+   "deletions": 24
+  },
+  {
+   "path": "test/Conversion/amd/tritongpu_to_llvm_rdna.mlir",
+   "status": "M",
+   "additions": 7,
+   "deletions": 3
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/MemoryOpToLLVM.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 7
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp",
+   "status": "M",
+   "additions": 20,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.h",
+   "status": "M",
+   "additions": 7,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 9,
+  "additions": 176,
+  "deletions": 36
+ },
+ "body_excerpt": "On RDNA in WGP mode a workgroup's waves can run on both CUs of a WGP,\neach with its own L0. A scalar or warp-redundant atomic runs in one\nthread, so its acquire invalidates only the issuing wave's L0; waves on\nthe other CU can keep reading stale lines after the barrier that hands\nout the result. #10906 avoided this by giving up the local-tagged\nbarrier lowering on RDNA, and #11911 brought it back only in CU mode, so\nevery LDS-only barrier in WGP mode still pays for `buffer_gl0_inv` (or\n`global_inv scope:SCOPE_SE` on gfx12) and a store wait.\n\nMove that cost to the atomics that need it instead:\n\n- Add `TargetInfoBase::acquireAfterAtomicBarrier`, the counterpart of\n`releaseBeforeAtomicBarrier`. It runs in every thread after the barrier\nthat follows an acquire atomic or broadcasts its result: the trailing\nbarrier in `insertAtomicOrderingBarriers`, `broadcastScalarResult`,\n`broadcastTensorResult`, and the `atomic_poll` rendezvous. The hook is a\nno-op by default.\n- On AMD in WGP mode, emit a global-only workgroup acquire fence there,\nwhich invalidates the wave's L0. In WGP mode the release hook also\ncovers `cta` scope, since waves on the other CU need their own store\nwait. CDNA and CU mo",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Make acquire atomics invalidate every wave's L0 in WGP mode",
+  "base": "main",
+  "merge_commit_sha": "c98d1a679911900a098d948351b57f60487e4b94",
+  "labels": [],
+  "body": "On RDNA in WGP mode a workgroup's waves can run on both CUs of a WGP, each with its own L0. A scalar or warp-redundant atomic runs in one thread, so its acquire invalidates only the issuing wave's L0; waves on the other CU can keep reading stale lines after the barrier that hands out the result. #10906 avoided this by giving up the local-tagged barrier lowering on RDNA, and #11911 brought it back only in CU mode, so every LDS-only barrier in WGP mode still pays for `buffer_gl0_inv` (or `global_inv scope:SCOPE_SE` on gfx12) and a store wait.\n\nMove that cost to the atomics that need it instead:\n\n- Add `TargetInfoBase::acquireAfterAtomicBarrier`, the counterpart of `releaseBeforeAtomicBarrier`. It runs in every thread after the barrier that follows an acquire atomic or broadcasts its result: the trailing barrier in `insertAtomicOrderingBarriers`, `broadcastScalarResult`, `broadcastTensorResult`, and the `atomic_poll` rendezvous. The hook is a no-op by default.\n- On AMD in WGP mode, emit a global-only workgroup acquire fence there, which invalidates the wave's L0. In WGP mode the release hook also covers `cta` scope, since waves on the other CU need their own store wait. CDNA and CU mode share one L0 and emit nothing.\n- Drop the WGP-mode guard from `BarrierOpConversion`, so `ttg.barrier local` lowers to a plain `s_barrier` on RDNA again. User barriers use `AddrSpace::All` and keep the full fences.",
+  "body_excerpt": "On RDNA in WGP mode a workgroup's waves can run on both CUs of a WGP, each with its own L0. A scalar or warp-redundant atomic runs in one thread, so its acquire invalidates only the issuing wave's L0; waves on the other CU can keep reading stale lines after the barrier that hands out the result. #10906 avoided this by giving up the local-tagged barrier lowering on RDNA, and #11911 brought it back only in CU mode, so every LDS-only barrier in WGP mode still pays for `buffer_gl0_inv` (or `global_inv scope:SCOPE_SE` on gfx12) and a store wait.\n\nMove that cost to the atomics that need it instead:\n\n- Add `TargetInfoBase::acquireAfterAtomicBarrier`, the counterpart of `releaseBeforeAtomicBarrier`. It runs in every thread after the barrier that follows an acquire atomic or broadcasts its result: the trailing barrier in `insertAtomicOrderingBarriers`, `broadcastScalarResult`, `broadcastTensorResult`, and the `atomic_poll` rendezvous. The hook is a no-op by default.\n- On AMD in WGP mode, emit a global-only workgroup acquire fence there, which invalidates the wave's L0. In WGP mode the release hook also covers `cta` scope, since waves on the other CU need their own store wait. CDNA and CU mode share one L0 and emit nothing.\n- Drop the WGP-mode guard from `BarrierOpConversion`, so `ttg.barrier local` lowers to a plain `s_barrier` on RDNA again. User barriers use `AddrSpace::All` and keep the full fences.",
+  "linked_issues": [
+   10906,
+   11911
+  ],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0040",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "AMD 在 WGP 模式下把 L0 缓存失效开销从每个 LDS barrier 移到 acquire atomic 上，新增 TargetInfoBase::acquireAfterAtomicBarrier 钩子并恢复 ttg.barrier local 到 s_barrier 的直接降低。",
+  "changes": [
+   "在 TargetInfoBase 新增虚函数 acquireAfterAtomicBarrier，并在 Utility.cpp 中新增同名辅助函数，在 acquire/acquire_release atomic 之后的 barrier 处调用。",
+   "AMD TargetInfo 在 WGP 模式下实现该钩子，发射 global 范围的 acquire fence 使本 wave 的 L0 失效，并让 release 钩子也覆盖 cta scope。",
+   "删除 BarrierOpConversion 中的 WGP 模式守卫，使 ttg.barrier local 在 RDNA 上重新降低为 s_barrier。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

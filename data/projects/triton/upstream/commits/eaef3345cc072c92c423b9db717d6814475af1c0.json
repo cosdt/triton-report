@@ -1,0 +1,111 @@
+{
+ "sha": "eaef3345cc072c92c423b9db717d6814475af1c0",
+ "title": "[Membar] Use a warp barrier when a store and load share a selected descriptor (#13101)",
+ "desc": "Use a warp barrier when a store and load share a selected descriptor",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13101,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-05T10:07:30+00:00",
+ "date": "2026-12-05",
+ "files": [
+  {
+   "path": "include/triton/Analysis/BufferRegion.h",
+   "status": "M",
+   "additions": 11,
+   "deletions": 4
+  },
+  {
+   "path": "include/triton/Analysis/Membar/SmemModel.h",
+   "status": "M",
+   "additions": 4,
+   "deletions": 6
+  },
+  {
+   "path": "lib/Analysis/BufferRegion.cpp",
+   "status": "M",
+   "additions": 2,
+   "deletions": 5
+  },
+  {
+   "path": "lib/Analysis/Membar/Dependencies.cpp",
+   "status": "M",
+   "additions": 18,
+   "deletions": 20
+  },
+  {
+   "path": "lib/Analysis/Membar/SmemModel.cpp",
+   "status": "M",
+   "additions": 14,
+   "deletions": 24
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar.mlir",
+   "status": "M",
+   "additions": 8,
+   "deletions": 2
+  },
+  {
+   "path": "third_party/amd/include/Analysis/Membar.h",
+   "status": "M",
+   "additions": 1,
+   "deletions": 1
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUToLLVM/ConvertWarpPipeline.cpp",
+   "status": "M",
+   "additions": 6,
+   "deletions": 11
+  }
+ ],
+ "diff_stat": {
+  "files": 8,
+  "additions": 64,
+  "deletions": 73
+ },
+ "body_excerpt": "A store and a load through the same `arith.select` result use the same\nview. Membar currently compares every possible store origin with every\npossible load origin. If the two candidate views overlap at different\noffsets, it can require a CTA barrier for a pair of views that the two\naccesses can never select together.\n\nFor example, when the store and load assign each element to the same\nwarp, either choice of `%tile` gives the same ordering requirement.\n\n```diff\n %tile = arith.select %pred, %lo, %hi : !mem\n ttg.local_store %values, %tile : !tile -> !mem\n-ttg.barrier local\n+ttg.barrier warp local\n %v = ttg.local_load %tile : !mem -> tensor<128xi64, #lanes>\n```\n\nThe first commit lets `mayOverlap` filter pairs of views and passes the\npath's rebind flag into the conflict check. The second uses the shared\ndescriptor binding to prove warp ownership. If a loop backedge or a call\ncan rebind the descriptor, Membar checks all overlapping origins and\nkeeps any stronger barrier specific to those paths.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Use a warp barrier when a store and load share a selected descriptor",
+  "base": "main",
+  "merge_commit_sha": "eaef3345cc072c92c423b9db717d6814475af1c0",
+  "labels": [],
+  "body": "A store and a load through the same `arith.select` result use the same view. Membar currently compares every possible store origin with every possible load origin. If the two candidate views overlap at different offsets, it can require a CTA barrier for a pair of views that the two accesses can never select together.\n\nFor example, when the store and load assign each element to the same warp, either choice of `%tile` gives the same ordering requirement.\n\n```diff\n %tile = arith.select %pred, %lo, %hi : !mem\n ttg.local_store %values, %tile : !tile -> !mem\n-ttg.barrier local\n+ttg.barrier warp local\n %v = ttg.local_load %tile : !mem -> tensor<128xi64, #lanes>\n```\n\nThe first commit lets `mayOverlap` filter pairs of views and passes the path's rebind flag into the conflict check. The second uses the shared descriptor binding to prove warp ownership. If a loop backedge or a call can rebind the descriptor, Membar checks all overlapping origins and keeps any stronger barrier specific to those paths.",
+  "body_excerpt": "A store and a load through the same `arith.select` result use the same view. Membar currently compares every possible store origin with every possible load origin. If the two candidate views overlap at different offsets, it can require a CTA barrier for a pair of views that the two accesses can never select together.\n\nFor example, when the store and load assign each element to the same warp, either choice of `%tile` gives the same ordering requirement.\n\n```diff\n %tile = arith.select %pred, %lo, %hi : !mem\n ttg.local_store %values, %tile : !tile -> !mem\n-ttg.barrier local\n+ttg.barrier warp local\n %v = ttg.local_load %tile : !mem -> tensor<128xi64, #lanes>\n```\n\nThe first commit lets `mayOverlap` filter pairs of views and passes the path's rebind flag into the conflict check. The second uses the shared descriptor binding to prove warp ownership. If a loop backedge or a call can rebind the descriptor, Membar checks all overlapping origins and keeps any stronger barrier specific to those paths.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "Membar 中当 store 与 load 通过同一 arith.select 结果的 descriptor 访问时，利用共享的 descriptor 绑定证明 warp 归属，从而用 warp barrier 替代 CTA barrier。",
+  "changes": [
+   "重构 BufferRegion：删除 AllocationOrigin 枚举，mayOverlap 改为接受 ViewFilter 过滤函数，并新增 sameAllocation 辅助函数",
+   "重构 SMemAccess 接口：conflict 改为 conflicts 并新增 rebound 参数，sameWarp 接受 rebound，hasStorageHazard 接受 ViewFilter",
+   "更新 Membar Dependencies.cpp 中的 trackRebind 逻辑以跟踪回边重绑定，并适配 AMD 侧 Membar.h 与 ConvertWarpPipeline.cpp 的调用"
+  ],
+  "layers": [
+   "passes",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

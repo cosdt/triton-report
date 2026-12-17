@@ -1,0 +1,101 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0021",
+ "project": "triton",
+ "name": "NVIDIA warp 归约与布尔 vote 优化",
+ "definition": "优化 NVIDIA 后端的 warp 归约 lowering：集中到 warpReduce32、布尔归约改用 vote/ballot 指令与交织谓词链、16 位归约输出打包为 32 位 shuffle。不包含 scan 专属改动和 reduce 正确性修复。",
+ "what": "优化 NVIDIA 后端的 warp 归约 lowering：归约逻辑集中到 warpReduce32，布尔归约改用 vote/ballot 指令与三条谓词链，16 位归约输出打包成 32 位 shuffle，以提升 min/max 和位运算归约性能。",
+ "steps": [
+  "将一对独立的 16 位归约输出打包为一次 32 位 warp shuffle（#12057）",
+  "把 warp 归约启发式集中到 warpReduce32，64b 等归约统一走该函数（#12067）",
+  "全 warp 的 i1 AND/OR 及无符号 min/max 归约 lower 为 NVVM vote 指令（#12635）",
+  "布尔 subgroup 归约改用 vote/ballot 加组掩码判断，LayoutUtils 新增 getGroupZeroMask（#12647）",
+  "any/all 布尔归约改用三条交织谓词链，新增 TargetInfoBase::preferThreePredicateChains（#12650）"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "与昇腾无关",
+ "verdict_reason": "改动全部落在 lib/Conversion/TritonGPUToLLVM/ReduceOpToLLVM.cpp、third_party/nvidia 的 TargetInfo.cpp 和 LayoutUtils 等 NVIDIA 专属 lowering 路径上；昇腾后端没有 ttgir 阶段，不走 TritonGPUToLLVM，diff 里的符号（warpReduce32、ReduceOpHelper、preferThreePredicateChains 等）在昇腾代码中均无调用点，也没有命中 Ascend patch 文件。",
+ "impact": null,
+ "adaptation": null,
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-02",
+ "last_seen": "2026-11-07",
+ "commits": [
+  {
+   "sha": "596bd304220ebabc84fa877d4ac794ca1046e710",
+   "date": "2026-10-02",
+   "title": "[NVIDIA] Pack independent 16-bit reduction shuffles (#12057)",
+   "pr": 12057,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e45c3c2404159624e47affa4b199a2db0f075bf1",
+   "date": "2026-10-02",
+   "title": "[BACKEND] Centralize the REDUX heuristics under `warpReduce32` (#12067)",
+   "pr": 12067,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "8045cd1e01d8af8987b83f6693efa17c64d477bc",
+   "date": "2026-11-06",
+   "title": "[NVIDIA] Lower full-warp boolean reductions to votes (#12635)",
+   "pr": 12635,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "527657e26b33e1cfd13a5fae38ae2369ff65daaf",
+   "date": "2026-11-07",
+   "title": "[NVIDIA] Use warp votes and ballots for Boolean subgroup reductions (#12647)",
+   "pr": 12647,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "e8dda3400e82957bf3408c8251619790c78d8d5c",
+   "date": "2026-11-07",
+   "title": "[NVIDIA] Fold wide Boolean register reductions with three predicate chains (#12650)",
+   "pr": 12650,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "NVIDIA 后端",
+  "编译 pass"
+ ],
+ "areas": [
+  "NVIDIA",
+  "BACKEND"
+ ],
+ "paths": [
+  "test/Conversion",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "lib/Conversion/TritonGPUToLLVM",
+  "include/triton/Analysis",
+  "lib/Analysis",
+  "python/test/gluon",
+  "python/test/unit/language",
+  "include/triton/Dialect/Triton"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "9a4a4d0fb00a",
+  "analyzed_at": "2026-12-16T10:44:55Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

@@ -1,0 +1,166 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0016",
+ "project": "triton",
+ "name": "OptimizeThreadRegions 线程区域优化",
+ "definition": "引入并持续改进 tritongpu-optimize-thread-regions pass：把只需单线程执行的区域及其消费者放到所属线程上执行，修复 thread handoff 回退、非 kernel 函数误插 cluster barrier，并把单线程轮询区域改为 warp 区域以保证 reconvergence。只包含该 pass 及 handoff/AxisInfo 配套改动。",
+ "what": "引入并迭代 tritongpu-optimize-thread-regions pass，把只需单线程/单 warp 执行的区域下沉到所属线程或 warp 执行，并修复其回退、非 kernel 函数误插 cluster barrier 及轮询循环 reconvergence 问题。",
+ "steps": [
+  "#12202 引入 OptimizeThreadRegions pass 及 TTG_ThreadPredicateOp/ThreadScopeOp/ThreadDomainAttr，配套修改 Allocation/Membar 等分析和 NVIDIA/AMD lowering，实现延迟广播的单线程区域执行",
+  "#12505 修复回退：AxisInfo 为 ThreadHandoffOp 保留轴信息，并收窄 full-domain handoff 的允许条件",
+  "#12568 把 canIntroduceClusterBarrier 限制为仅 kernel 函数，修复 noinline 设备函数中误插 cluster_barrier",
+  "#12638 在 elected-thread 作用域省略冗余内存谓词；semantic.py 新增 _atomic_bitwise 把浮点 atomic and/or/xor 转成同位宽整数，AtomicRMWOp 增加 verifier",
+  "#13067 把单线程轮询区域改为 warp 区域（WarpScopeOp/WarpScopeYieldOp），通过 warp shuffle 广播原子结果，保证 reconvergence"
+ ],
+ "one_thing": "是",
+ "category": "perf",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "主体是 TritonGPU pass 和 NVIDIA/AMD lowering，昇腾没有 ttgir 阶段、用不到；但 #12638 改了被 Ascend patch 直接修改的 python/triton/language/semantic.py（新增 _atomic_bitwise，浮点 atomic and/or/xor 在语义层转成整数）并给 AtomicRMWOp 加了 verifier，昇腾 patch 要 rebase 并验证昇腾后端/解释器对新语义的行为。",
+ "impact": {
+  "level": "medium",
+  "rationale": "semantic.py 被 triton-ascend-3.6.0.patch 修改，上游在 #12638 新增 _atomic_bitwise 并要求 AtomicRMWOp 的 AND/OR/XOR 为整数元素类型，昇腾合入后需重新应用 patch，并确认 AscendInterpreterBuilder 的 create_atomic_rmw 与 op_dtype_config.py 对浮点位运算 atomic 的新语义（转整数后）仍正确；OptimizeThreadRegions、TritonGPUToLLVM 等改动昇腾不运行。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch",
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/backend/op_dtype_config.py"
+  ],
+  "upstream_interfaces": [
+   "triton.language.semantic._atomic_bitwise（semantic.py，被 Ascend patch 修改）",
+   "AtomicRMWOp verifier（TritonOps.td hasVerifier）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线为 3.6.0，semantic.py patch 需在含 _atomic_bitwise 的新版本上重新应用。",
+  "patch_hits": [
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本上重新应用 semantic.py 的 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "上游 #12638 在 semantic.py 的 atomic 处理路径中新增 _atomic_bitwise（浮点转同位宽无符号整数），昇腾在 semantic.py 上的 patch 需 rebase 解决上下文冲突，逻辑不变。"
+   },
+   {
+    "title": "验证昇腾侧浮点位运算 atomic 的新语义",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/backend/op_dtype_config.py"
+    ],
+    "detail": "确认 tl.atomic_and/or/xor 传浮点张量时经 _atomic_bitwise 转成整数后，昇腾编译路径与解释器 create_atomic_rmw 行为正确；AtomicRMWOp 新 verifier 要求整数元素类型，检查昇腾侧不会产生浮点 AND/OR/XOR 的 atomic_rmw。只验证，不改代码。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 中 atomic 相关用例（atomic_and/or/xor 的 int 与 float 输入）",
+   "解释器模式下的 core/atomic 测试（python/triton/runtime/interpreter 相关 unittest）"
+  ],
+  "risks": [
+   "若昇腾自身 language 扩展或 patch 在 semantic 层对 atomic 操作数类型有特殊处理，可能与 _atomic_bitwise 的类型转换冲突；若昇腾某条路径直接生成浮点 AND/OR/XOR 的 atomic_rmw，将被新 verifier 拒绝。"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-26",
+ "last_seen": "2026-12-05",
+ "commits": [
+  {
+   "sha": "1c5d5f6a100331df65a6d24fc554387ada9b2245",
+   "date": "2026-10-26",
+   "title": "[BACKEND] Mask/Broadcast regions that can be executed with just one thread (#12202)",
+   "pr": 12202,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "75b1612805abe2127abc14297a67f932dfd48a7b",
+   "date": "2026-10-27",
+   "title": "[NVIDIA] Fix thread-region optimization regressions (#12505)",
+   "pr": 12505,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fbbb964e3e1d0d379fa25ae1bc9d1eb3bb4ea97d",
+   "date": "2026-11-02",
+   "title": "[TritonGPU] Restrict canIntroduceClusterBarrier to kernel functions (#12565) (#12568)",
+   "pr": 12568,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "6d93d0e7f19c773b443b62630fd8302fd1a8bec8",
+   "date": "2026-11-06",
+   "title": "[GPU] Omit redundant memory predicates in elected-thread scopes (#12638)",
+   "pr": 12638,
+   "votes": "2/3",
+   "breaking": false
+  },
+  {
+   "sha": "f81a7d962ff09653d6566046b8f05048d382345a",
+   "date": "2026-12-05",
+   "title": "[NVIDIA] Keep scalar polling loops converged in single-warp partitions (#13067)",
+   "pr": 13067,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "编译 pass",
+  "IR 定义",
+  "NVIDIA 后端",
+  "Gluon"
+ ],
+ "areas": [
+  "NVIDIA",
+  "BACKEND",
+  "TRITONGPU",
+  "GPU"
+ ],
+ "paths": [
+  "lib/Analysis",
+  "include/triton/Dialect/TritonGPU",
+  "test/Conversion",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Dialect/TritonGPU/Transforms",
+  "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM",
+  "python/test/gluon",
+  "include/triton/Conversion/TritonGPUToLLVM"
+ ],
+ "confidence": 0.93,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "6b3ff6ea3196",
+  "analyzed_at": "2026-12-16T10:44:46Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

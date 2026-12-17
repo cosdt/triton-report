@@ -1,0 +1,105 @@
+{
+ "sha": "5c6f4bb5394447c19cd62db5adb3f017f4899b2a",
+ "title": "[AMD] Support scheduling and LDS prefetch for sliced GEMM kernels  (#12233)",
+ "desc": "Support scheduling and LDS prefetch for sliced GEMM kernels",
+ "area": "AMD",
+ "areas": [
+  "AMD"
+ ],
+ "type": null,
+ "pr": 12233,
+ "backport_pr": null,
+ "author": {
+  "name": "Ognjen Plavsic",
+  "email": "Plavsic.Ognjen@amd.com"
+ },
+ "committed_at": "2026-12-09T15:56:34-07:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/Pipeliner/ScheduleLoops.cpp",
+   "status": "M",
+   "additions": 15,
+   "deletions": 8
+  },
+  {
+   "path": "test/TritonGPU/amd/amd-pipeline-tdm.mlir",
+   "status": "M",
+   "additions": 181,
+   "deletions": 7
+  },
+  {
+   "path": "test/TritonGPU/pipeline-schedule-loop.mlir",
+   "status": "M",
+   "additions": 24,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/LowerLoops.cpp",
+   "status": "M",
+   "additions": 300,
+   "deletions": 84
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/ScheduleLoops.cpp",
+   "status": "M",
+   "additions": 17,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/StreamOps.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "third_party/amd/lib/TritonAMDGPUTransforms/Pipeliner/StreamOps.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 7,
+  "additions": 545,
+  "deletions": 99
+ },
+ "body_excerpt": "This PR improves scheduling for user-sliced Triton kernels.\n\nLarge tiles often need to be sliced so that loads and compute can be\ninterleaved, which hides latency and uses resources more effectively. In\nGluon the user makes those decisions: pipelining strategy, placement\ninside the loop, and so on. In Triton the compiler has to do that work.\n\nAutomatic slicing would mean choosing which ops to slice, along which\ndimension, and at what granularity. Getting that right needs cost models\nfor latency and resources, or extra tuning knobs and environment\nvariables, plus a lot of compiler infrastructure. Both are unattractive.\n\nThis PR takes a different approach: it improves code generation for\nkernels the user has already sliced. The user chooses which operations\nto slice, how finely, and along which dimension; the compiler then\nbuilds a better schedule than it would for an unsliced kernel.\n\nConcretely, it adds following improvements:\n\n- **TDM copies before the wait.** With LDS prefetch (gfx1250 TDM loads,\n`num_stages >= 3`), the next tile's TDM copies are issued before the\nasync wait, so they stay in flight across it. This applies to every such\nloop, including single-dot GEMMs.\n- **Interl",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD] Support scheduling and LDS prefetch for sliced GEMM kernels ",
+  "base": "main",
+  "merge_commit_sha": "5c6f4bb5394447c19cd62db5adb3f017f4899b2a",
+  "labels": [],
+  "body": "This PR improves scheduling for user-sliced Triton kernels.\r\n\r\nLarge tiles often need to be sliced so that loads and compute can be interleaved, which hides latency and uses resources more effectively. In Gluon the user makes those decisions: pipelining strategy, placement inside the loop, and so on. In Triton the compiler has to do that work.\r\n\r\nAutomatic slicing would mean choosing which ops to slice, along which dimension, and at what granularity. Getting that right needs cost models for latency and resources, or extra tuning knobs and environment variables, plus a lot of compiler infrastructure. Both are unattractive.\r\n\r\nThis PR takes a different approach: it improves code generation for kernels the user has already sliced. The user chooses which operations to slice, how finely, and along which dimension; the compiler then builds a better schedule than it would for an unsliced kernel.\r\n\r\nConcretely, it adds following improvements:\r\n\r\n- **TDM copies before the wait.** With LDS prefetch (gfx1250 TDM loads, `num_stages >= 3`), the next tile's TDM copies are issued before the async wait, so they stay in flight across it. This applies to every such loop, including single-dot GEMMs.\r\n- **Interleaving independent dots.** Among those loops, the ones with several independent dots and as many pipelined loads as dots (2x2 M/N slicing, with or without a K split) repeat the cluster sequence once per dot, so the body interleaves. Only the leading dot's operands are prefetched across the back-edge. Every other operand is read from LDS in the same iteration, in the group before the dot that consumes it, and its buffer is refilled up to half the groups later.\r\n- **Dot placement.** Every dot that consumes a pipelined load is scheduled in the compute cluster, so it keeps its program-order place. Before, a dot whose loads had all been claimed by earlier dots stayed unscheduled and sank to the end of the loop body.\r\n\r\nTODO:\r\nFollow-up PR will include subtile fusion:\r\nSlicing a Triton dot also slices the global loads, because shared memory is not exposed. Performance usually wants the shared-memory tile sliced, while TDM prefers fewer, larger copies. Loads that share a descriptor are fused into one TDM copy (if possible); the shared-memory view stays sliced for compute.\r\n\r\n",
+  "body_excerpt": "This PR improves scheduling for user-sliced Triton kernels.\r\n\r\nLarge tiles often need to be sliced so that loads and compute can be interleaved, which hides latency and uses resources more effectively. In Gluon the user makes those decisions: pipelining strategy, placement inside the loop, and so on. In Triton the compiler has to do that work.\r\n\r\nAutomatic slicing would mean choosing which ops to slice, along which dimension, and at what granularity. Getting that right needs cost models for latency and resources, or extra tuning knobs and environment variables, plus a lot of compiler infrastructure. Both are unattractive.\r\n\r\nThis PR takes a different approach: it improves code generation for kernels the user has already sliced. The user chooses which operations to slice, how finely, and along which dimension; the compiler then builds a better schedule than it would for an unsliced kernel.\r\n\r\nConcretely, it adds following improvements:\r\n\r\n- **TDM copies before the wait.** With LDS prefetch (gfx1250 TDM loads, `num_stages >= 3`), the next tile's TDM copies are issued before the async wait, so they stay in flight across it. This applies to every such loop, including single-dot GEMMs.\r\n- **Interleaving independent dots.** Among those loops, the ones with several independent dots and as many pipelined loads as dots (2x2 M/N slicing, with or without a K split) repeat the cluster sequence once per dot, so the body interleaves. Only the leading dot's operands are prefetched across th",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0017",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "AMD 后端对用户手工切分的 GEMM 内核改进 pipeliner 调度：TDM copy 提前到 async wait 之前发射、交错独立 dot，并保证每个消费 pipelined load 的 dot 被调度到 compute cluster。",
+  "changes": [
+   "在通用 `ScheduleLoops.cpp` 中按 stage 顺序对 users 排序并基于嵌套操作数处理调度。",
+   "在 AMD pipeliner 的 `LowerLoops.cpp` 中新增 `getInterleavableDots`、`ReadPlacement`/`FillPlacement`，实现多个独立 dot 的交错与非首 dot 操作数的同迭代 LDS 读取与延迟回填。",
+   "在 AMD `ScheduleLoops.cpp` 中对未被调度的 `DotOpInterface` 通过反向切片判断是否消费 pipelined load 并放入 compute cluster，并在 `StreamOps.h/.cpp` 中新增 `getChainLocalLoad`；更新 `amd-pipeline-tdm.mlir` 和 `pipeline-schedule-loop.mlir` 测试。"
+  ],
+  "layers": [
+   "amd",
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

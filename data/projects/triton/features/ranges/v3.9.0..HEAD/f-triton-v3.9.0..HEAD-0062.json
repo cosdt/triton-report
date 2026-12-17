@@ -1,0 +1,157 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0062",
+ "project": "triton",
+ "name": "fp4/e8m0 原生 IR 类型",
+ "definition": "为 fp4 和 e8m0 引入原生 IR 类型（PackedFloat4E2M1Type、Float8E8M0FNUType）并在各 pass 清理，不暴露新前端功能。不包含 FP6 数据类型支持。",
+ "what": "为 fp4 和 e8m0 引入原生 IR 类型（PackedFloat4E2M1Type / Float8E8M0FNUType），把类型约束、位宽查询和各 pass 里的临时处理统一到新类型上，不暴露新的前端功能。",
+ "steps": [
+  "一步完成：在 TritonTypes.td 新增 TT_FP4E2M1x2 并扩展 TT_Float/TT_Tensor/TT_Type 约束，把各处 getIntOrFloatBitWidth 统一改为 getIntOrFloatOrPtrBitWidth、新增 MemDescType::getElementTypeBitWidth，放宽 DotOp/Upcast 等约束并在 RewriteTensorDescriptorToPointer 中处理新类型零值（#12315）"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动直接修改了被 Ascend patch 覆盖的 include/triton/Dialect/Triton/IR/TritonTypes.td、lib/Dialect/Triton/IR/Ops.cpp 和 python/triton/language 的 core.py/semantic.py/__init__.py，昇腾 rebase 时 patch 上下文会冲突；TT_Type/TT_Tensor 约束扩展到了昇腾 136 个文件包含的 Triton Dialect.h，但昇腾代码没有调用被改名的 getIntOrFloatBitWidth 等符号，逻辑上不需改代码，只需重放 patch 并验证。",
+ "impact": {
+  "level": "medium",
+  "rationale": "TritonTypes.td 和 Ops.cpp 都在 triton-ascend-3.6.0.patch 直接修改的文件清单里，新类型定义和约束扩展会与昇腾 patch 的上下文冲突，必须重新应用；昇腾自己的 TritonAscendOps.td 引用 TT_Type/TT_Tensor/TT_Ptr 等约束，约束集合扩大不破坏现有用法，但需重新编译验证。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendOps.td",
+   "third_party/ascend/lib/Dialect",
+   "third_party/ascend/language"
+  ],
+  "upstream_interfaces": [
+   "TT_Type/TT_Tensor/TT_Float 类型约束（TritonTypes.td）",
+   "Triton Dialect op 定义（Ops.cpp，含 DotOp 约束放宽）"
+  ],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾基线是上游 3.6.0，此次改动涉及昇腾 patch 直接修改的 7 个文件中的 5 个（TritonTypes.td、Ops.cpp、language/__init__.py、core.py、semantic.py），rebase 冲突面不小。",
+  "patch_hits": [
+   {
+    "path": "include/triton/Dialect/Triton/IR/TritonTypes.td",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "lib/Dialect/Triton/IR/Ops.cpp",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/src/ir.cc",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/_utils.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/__init__.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/semantic.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在包含 #12315 的新基线上重新应用 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "解决 TritonTypes.td、Ops.cpp、python/triton/language/{__init__,core,semantic}.py 上的上下文冲突，保持昇腾 patch 原有逻辑不变。"
+   },
+   {
+    "title": "验证类型约束扩展后昇腾 Dialect 与 passes 正常编译运行",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendOps.td",
+     "third_party/ascend/lib/BlockAuto/Analysis.cpp"
+    ],
+    "detail": "重新构建（tablegen、C++ passes、Python 绑定），确认引用 TT_Type/TT_Tensor/TT_Ptr 的昇腾 dialect 定义仍通过，AxisInfo 相关的 BlockAuto 分析（上游改用 getIntOrFloatOrPtrBitWidth）编译通过；跑 third_party/ascend/unittest 和 tutorials 的 pytest 确认无回归。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest 全量 lit/pytest",
+   "third_party/ascend/tutorials 下 01~10 示例跑通",
+   "重点跑 Analysis/ 与 BlockBatching/ 相关用例覆盖 AxisInfo 路径"
+  ],
+  "risks": [
+   "Ops.cpp / TritonTypes.td 上昇腾 patch 与新类型约束改动交织，解决冲突时可能误删上游新约束或昇腾 patch 逻辑",
+   "上游 pass 内部对非 int/float 类型位宽的处理变化（AxisInfo 走 getIntOrFloatOrPtrBitWidth）在昇腾路径上的行为需回归确认"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-15",
+ "last_seen": "2026-10-15",
+ "commits": [
+  {
+   "sha": "4283dc7bb52e6977b07ef2465e5411e5aaa7b036",
+   "date": "2026-10-15",
+   "title": "Add support for native types for fp4 and e8m0 (#12315)",
+   "pr": 12315,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "IR 定义",
+  "编译 pass",
+  "NVIDIA 后端"
+ ],
+ "areas": [],
+ "paths": [
+  "lib/Dialect/TritonGPU/Transforms",
+  "third_party/amd/lib/TritonAMDGPUTransforms",
+  "python/triton/experimental/gluon",
+  "include/triton/Dialect/Triton",
+  "include/triton/Dialect/TritonGPU",
+  "lib/Conversion/TritonGPUToLLVM",
+  "lib/Dialect/Triton/IR",
+  "lib/Dialect/TritonGPU/IR"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "88461b2d36cd",
+  "analyzed_at": "2026-12-16T10:48:10Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

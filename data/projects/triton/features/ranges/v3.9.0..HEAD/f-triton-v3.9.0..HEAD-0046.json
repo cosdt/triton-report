@@ -1,0 +1,142 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0046",
+ "project": "triton",
+ "name": "tl.argmin/argmax 两遍归约重写",
+ "definition": "把 tl.argmin/argmax 改为两遍归约：先用原生 min/max 求极值再找最左匹配下标，并为 min/max 增加 propagate_nan 配置。不包含后端归约 lowering 优化。",
+ "what": "把 tl.argmin/argmax 从配对归约改为两遍归约（先原生 min/max 求极值，再找最左匹配下标），并给 tl.min/max 增加 propagate_nan 参数。",
+ "steps": [
+  "在 #12046 中一次性完成：standard.py 删除 _reduce_with_indices 配对归约路径、新增 _argminmax_index 与 ignore/propagate_nan 辅助函数，core.py 的 min/max 新增 propagate_nan 参数，interpreter.py 重写 min_max 特殊处理。"
+ ],
+ "one_thing": "是",
+ "category": "new",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "改动的 core.py、standard.py、interpreter.py 都被 triton-ascend-3.6.0.patch 直接修改，需要 rebase；且昇腾的 AscendInterpreterBuilder（backend/ascend_interpreter.py）自己实现了 min_max 特判并引用 _argmax_combine_tie_break_left、_elementwise_max_propagate_nan 等辅助函数，上游删掉配对归约路径、改按 combine_fn 映射 np.nanmax/nanmin 后，昇腾的解释器实现要同步重写，否则 tl.argmin/argmax 在昇腾解释器下行为与上游不一致。",
+ "impact": {
+  "level": "medium",
+  "rationale": "standard.py/core.py/interpreter.py 均是 Ascend patch 直接修改的上游文件，patch 上下文必然冲突；昇腾解释器 ascend_interpreter.py 复制实现了 min_max 特判并引用被删除/改名的 _reduce_with_indices、_argmax_combine_tie_break_left 等符号，需要按新的两遍归约结构重写。",
+  "reasons": [
+   "language"
+  ],
+  "affected_components": [
+   "third_party/ascend/backend/ascend_interpreter.py",
+   "third_party/ascend/language/tla/scalar.py",
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+  ],
+  "upstream_interfaces": [
+   "tl.min/tl.max 的 propagate_nan 参数",
+   "standard.py 的 argmin/argmax 辅助函数（_argminmax_index、_elementwise_max/min_propagate_nan 等）",
+   "interpreter.py 的 min_max 特殊处理"
+  ],
+  "patch_conflict_risk": "high",
+  "context_note": "昇腾基线对应上游 3.6.0，language 与 interpreter 的 patch 需要在新版本上重新应用。",
+  "patch_hits": [
+   {
+    "path": "python/triton/language/core.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/language/standard.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   },
+   {
+    "path": "python/triton/runtime/interpreter.py",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "M",
+  "steps": [
+   {
+    "title": "在含 #12046 的上游版本上重新应用 language/interpreter 相关 Ascend patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+     "python/triton/language/core.py",
+     "python/triton/language/standard.py",
+     "python/triton/runtime/interpreter.py"
+    ],
+    "detail": "上游删除了 _reduce_with_indices 路径并重写了 interpreter 的 min_max 处理，patch 中这三处上下文会冲突，按新代码结构重新落 patch。"
+   },
+   {
+    "title": "同步 AscendInterpreterBuilder 的 min_max 特判与 tla 的 PropagateNan 使用",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/backend/ascend_interpreter.py",
+     "third_party/ascend/language/tla/scalar.py"
+    ],
+    "detail": "ascend_interpreter.py 里引用的 _argmax_combine_tie_break_left、_elementwise_max_propagate_nan 等被删除/重命名，按上游新的按 combine_fn 映射 np.nanmax/nanmin/max/min 的方式重写昇腾解释器的 min_max 处理；检查 tla/scalar.py 对 PropagateNan 的引用与新 core.py 定义是否一致，tl.min/max 新增的 propagate_nan 参数在昇腾侧语义检查/op_dtype_config 中同步。"
+   },
+   {
+    "title": "验证 argmin/argmax 与 min/max 的 NaN 行为",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/unittest/pytest_ut"
+    ],
+    "detail": "跑上游 core/test_core.py 中 argmin/argmax/propagate_nan 相关用例和昇腾解释器测试，确认两遍归约在昇腾 lowering 下结果正确。"
+   }
+  ],
+  "tests": [
+   "上游 python/test/unit/language/test_core.py 中 argmin/argmax、min/max propagate_nan 相关测试",
+   "昇腾解释器（ascend_interpreter）相关单测",
+   "昇腾 pytest_ut 中涉及归约算子的用例"
+  ],
+  "risks": [
+   "两遍归约依赖昇腾 lowering 对 min/max 原子归约与后续比较扫描的正确处理，可能暴露后端归约问题",
+   "patch 冲突较多，rebase 时可能漏掉昇腾在 standard.py 里的自定义语义处理"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-13",
+ "last_seen": "2026-10-13",
+ "commits": [
+  {
+   "sha": "4ee1a827440d453ca276ded4219190d5e7346b8b",
+   "date": "2026-10-13",
+   "title": "[LANGUAGE] Use two-pass argmin and argmax reductions (#12046)",
+   "pr": 12046,
+   "votes": "3/3",
+   "breaking": false
+  }
+ ],
+ "layers": [
+  "前端语言",
+  "运行时与驱动"
+ ],
+ "areas": [
+  "LANGUAGE"
+ ],
+ "paths": [
+  "python/test/gluon",
+  "python/test/unit/language",
+  "python/triton/language",
+  "python/triton/runtime"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "28f97fd9b4e1",
+  "analyzed_at": "2026-12-16T10:47:02Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

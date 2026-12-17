@@ -1,150 +1,212 @@
 {
  "id": "f-triton-v3.9.0..HEAD-0004",
  "project": "triton",
- "name": "性能调优与向量化",
- "kind": "perf",
- "summary": "针对 NVIDIA/AMD 后端进行标量/归约/扫描的向量化和指令级优化，以及编译时间改进。",
+ "name": "GSan 持续改进",
+ "definition": "对 GSan（全局内存竞争检测）的持续工作：可配置 shadow granularity 的多内存池分配器、独立 async proxy 向量时钟与 fence_async_global、gsan-profile 访问 profiler 模式、虚拟地址预留调整及性能与误报修复。包含 GSan 插桩、分配器、运行时与相关 Gluon IR；不包含 ConSan/FPSan 和 max_occupancy 选项本身。",
+ "what": "对 GSan（上游全局内存竞争检测器）做的一系列持续改进：多内存池可配置 shadow granularity 的分配器、gsan-profile 访问 profiler、独立 async proxy 向量时钟与 fence_async_global、误报与性能修复及 HIP 后端分配器支持。",
+ "steps": [
+  "重写分配器为多内存池并支持按分配配置 shadow granularity（#11639），随后把 shadow 锁改为 32 位原子提速（#12078）、扩大每 pool 虚拟地址预留（#12728）并改为 base-relative shadow 寻址（#12723）",
+  "修复误报：mbarrier 表容量按底层分配计算（#12323）、warp-specialized 下使用非对齐 barrier（#12389）、只读 acquire 前释放 shadow 锁（#12704）",
+  "新增 gsan-profile 内存访问 profiler 模式及 ProfileAllocator、分布式汇总（#12338）",
+  "补齐 TMA 相关追踪：解码 descriptor stride 高位（#12808）、追踪 TMA im2col load（#12874）",
+  "引入独立 async proxy 向量时钟并在 Gluon 新增 fence_async_global（#12754）",
+  "为 GSan 分配器增加 HIP 后端支持（#12234）"
+ ],
+ "one_thing": "是：全部成员都是对 GSan 这一个 sanitizer 的分步改进",
+ "category": "tooling",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "所有 GSan/Gluon/NVIDIA/HIP 代码昇腾都不接入，符号对照也显示昇腾没有调用点；但 #12338 改动了顶层 CMakeLists.txt，而该文件被 triton-ascend-3.6.0.patch 直接修改，patch 需要在新版本上重新应用。",
+ "impact": {
+  "level": "medium",
+  "rationale": "改动主体在昇腾不用的 GSan/Gluon/NVIDIA/AMD 路径里，昇腾代码无需改动；只有顶层 CMakeLists.txt 的构建结构变化（#12338 新增 gsan_profile 子模块等目标）会让 Ascend patch 上下文对不上，需要 rebase patch。",
+  "reasons": [
+   "patch"
+  ],
+  "affected_components": [
+   "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+   "third_party/ascend/build/setup_patch.py"
+  ],
+  "upstream_interfaces": [],
+  "patch_conflict_risk": "medium",
+  "context_note": "昇腾当前基线是 3.6.0，本特性落在 3.9.0 之后，随整体升级一起 rebase patch",
+  "patch_hits": [
+   {
+    "path": "CMakeLists.txt",
+    "patches": [
+     "triton-ascend-3.6.0.patch"
+    ]
+   }
+  ]
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "在新版本 CMakeLists.txt 上重新应用 Ascend 目标的 patch",
+    "kind": "patch",
+    "module": null,
+    "files": [
+     "CMakeLists.txt",
+     "third_party/ascend/patch/triton-ascend-3.6.0.patch"
+    ],
+    "detail": "把加入 Ascend 目标的 patch 段 rebase 到含 gsan_profile 等新目标的上游 CMakeLists.txt 上，解决上下文冲突，逻辑不变。"
+   },
+   {
+    "title": "验证昇腾构建与功能不受影响",
+    "kind": "verify",
+    "module": null,
+    "files": [
+     "third_party/ascend/build/setup_patch.py",
+     "third_party/ascend/tutorials"
+    ],
+    "detail": "应用 patch 后完整构建 triton-ascend，确认 GSan 相关新目标被昇腾构建排除或正常编译，跑 tutorial/单元测试冒烟确认无回归。"
+   }
+  ],
+  "tests": [
+   "patch 应用后完整构建（含 third_party/ascend 全部目标）",
+   "tutorial 01~03 冒烟测试",
+   "unittest/pytest_ut 抽样回归"
+  ],
+  "risks": [
+   "CMake 结构变化导致 patch 冲突较多，需人工合并；GSan 新增的 CUDA 专属源文件若被昇腾构建意外包含会编译失败"
+  ]
+ },
  "range": {
-  "label": "v3.9.0..HEAD",
+  "from": "v3.9.0",
+  "to": "HEAD",
   "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
-  "to_sha": "8d26b1157254473b1672331565758c5db859090a"
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
  },
  "first_seen": "2026-10-02",
- "last_seen": "2026-11-29",
+ "last_seen": "2026-12-07",
  "commits": [
   {
-   "sha": "596bd304220ebabc84fa877d4ac794ca1046e710",
+   "sha": "9fe38d528bd600e67dcedf29b47c4dcfca7308d2",
    "date": "2026-10-02",
-   "title": "[NVIDIA] Pack independent 16-bit reduction shuffles (#12057)",
-   "pr": 12057,
-   "role": "core",
-   "area": "NVIDIA"
+   "title": "[GSan] Add configurable per-allocation shadow granularity (#11639)",
+   "pr": 11639,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "0888aa798f997144766676b9026cff1a7e7d8955",
+   "sha": "d357d441ff44b2c9c3051ad068d4d5159a980e75",
    "date": "2026-10-02",
-   "title": "[BACKEND] Make noncommutative reduction results agree across lanes (#12045)",
-   "pr": 12045,
-   "role": "related",
-   "area": "BACKEND"
+   "title": "[GSan] Use 32-bit atomics for shadow lock (#12078)",
+   "pr": 12078,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "78e80b9e9f7bf720945f828947e6e196284f7e6a",
-   "date": "2026-10-13",
-   "title": "[BACKEND] Replace NVIDIA SLP with target-aware arithmetic vectorization (#11478)",
-   "pr": 11478,
-   "role": "related",
-   "area": "BACKEND"
+   "sha": "2d0eee9c8ade47f9bcdda7bf9ae77b935d883b39",
+   "date": "2026-10-15",
+   "title": "[GSan] Size mbarrier tables from backing allocations (#12323)",
+   "pr": 12323,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "4eda6cc91e86553a2517d1c764ea2967985553ad",
-   "date": "2026-10-14",
-   "title": "[NVIDIA] Account for BF16 mixed-precision adds in the vectorizer (#12304)",
-   "pr": 12304,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "f37fda82e1a3d36b86328769f8ec3d82c9ca6953",
+   "sha": "99a346f0012692b928fd5f0f3cef3a82a2f9f090",
    "date": "2026-10-20",
-   "title": "[NVIDIA] Preserve unpacked vector loads with a conservative TTI (#12337)",
-   "pr": 12337,
-   "role": "related",
-   "area": "NVIDIA"
+   "title": "[GSan] Use unaligned barriers for warp-specialized synchronization (#12389)",
+   "pr": 12389,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "bf11e3c21d3ea597bd71fed285c8a87e7ac28f20",
-   "date": "2026-11-04",
-   "title": "[BACKEND] Generalize scan lowering to linear layouts (#12184)",
-   "pr": 12184,
-   "role": "related",
-   "area": "BACKEND"
+   "sha": "6caee94f73b140877238364d3ce37b9688e7dfb9",
+   "date": "2026-10-21",
+   "title": "[GSan] Add memory access profiler (#12338)",
+   "pr": 12338,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "e8dda3400e82957bf3408c8251619790c78d8d5c",
-   "date": "2026-11-07",
-   "title": "[NVIDIA] Fold wide Boolean register reductions with three predicate chains (#12650)",
-   "pr": 12650,
-   "role": "related",
-   "area": "NVIDIA"
-  },
-  {
-   "sha": "b760c68dfda067938d72c387d4c44cd9f557a763",
-   "date": "2026-11-09",
-   "title": "[BACKEND] Skip lane-local scan carry shuffles (#12186)",
-   "pr": 12186,
-   "role": "related",
-   "area": "BACKEND"
-  },
-  {
-   "sha": "7c1a7ca5dc89fd1b6fc7008436cad04f0dea1b1e",
-   "date": "2026-11-11",
-   "title": "[AMD] Invalidate the compilation cache on the MIR swap knobs (#12669)",
-   "pr": 12669,
-   "role": "core",
-   "area": "AMD"
-  },
-  {
-   "sha": "87f2c453dd88f5108140d7567e405f4be981e0a5",
+   "sha": "75ee3c18ad3b865a9ddc9370b1b327c193166374",
    "date": "2026-11-12",
-   "title": "[BACKEND] Support signed shuffle distances for reverse scans (#12191)",
-   "pr": 12191,
-   "role": "related",
-   "area": "BACKEND"
+   "title": "[GSan] Increase per-pool virtual address reserves (#12728)",
+   "pr": 12728,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "cc64e25bd5b087f3281c230ddf6bf157a99f57b0",
-   "date": "2026-11-17",
-   "title": "[NVIDIA] Share identical terminal ConSan assertion reports (#12792)",
-   "pr": 12792,
-   "role": "related",
-   "area": "NVIDIA"
+   "sha": "8d8cb6752544db4b70a3fbe0afe96e3be141a93d",
+   "date": "2026-11-12",
+   "title": "[GSan] Use base-relative shadow addressing (#12723)",
+   "pr": 12723,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "5f0fbb9a871761b56b70a0d841ffdcefbe5cda75",
+   "sha": "ac50465c2971fd9e98a021eeb35c13cd3e263566",
+   "date": "2026-11-12",
+   "title": "[GSan] Release shadow locks before read-only acquire imports (#12704)",
+   "pr": 12704,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "5ceff0f3529b30dabee60e64ba43cab9937071fe",
+   "date": "2026-11-18",
+   "title": "[GSan] Decode high bits of tensor descriptor strides (#12808)",
+   "pr": 12808,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "70f54437e853fe9d9432ecfa75ac5ab7db7b0e48",
    "date": "2026-11-24",
-   "title": "[GPU] Clarify grouped scan carry routing and cover replicated CTAs (#12934)",
-   "pr": 12934,
-   "role": "related",
-   "area": "GPU"
+   "title": "[GSan] Track memory reads from TMA im2col loads (#12874)",
+   "pr": 12874,
+   "votes": "3/3",
+   "breaking": false
   },
   {
-   "sha": "8d26b1157254473b1672331565758c5db859090a",
-   "date": "2026-11-29",
-   "title": "[BACKEND] Fix reduce lowering when only warps hold the reduced axis (#12984)",
-   "pr": 12984,
-   "role": "related",
-   "area": "BACKEND"
+   "sha": "366be27ec5e90ed52652fe8952d8809919fdf518",
+   "date": "2026-12-03",
+   "title": "[GSan] Track a separate async proxy vector clock (#12754)",
+   "pr": 12754,
+   "votes": "3/3",
+   "breaking": false
+  },
+  {
+   "sha": "fd7c3d9f2544fca8ab95ffb2b8b17eebc2cd5fdd",
+   "date": "2026-12-07",
+   "title": "[GSan] Support the HIP backend in the GSan allocator (#12234)",
+   "pr": 12234,
+   "votes": "3/3",
+   "breaking": false
   }
  ],
+ "layers": [
+  "插桩与 sanitizer",
+  "运行时与驱动",
+  "Gluon",
+  "NVIDIA 后端"
+ ],
  "areas": [
-  "AMD",
-  "BACKEND",
-  "GPU",
-  "NVIDIA"
+  "GSAN"
  ],
  "paths": [
-  "lib/Conversion",
-  "lib/Target",
-  "include/triton",
-  "python/test",
-  "third_party/nvidia",
+  "python/triton/experimental/gsan",
+  "python/test/gsan",
   "test/Conversion",
-  "python/src",
-  "test/LLVMIR"
+  "lib/Conversion/TritonInstrumentToLLVM",
+  "lib/Dialect/TritonInstrument/Transforms",
+  "test/TritonGPU",
+  "docs/gluon/api",
+  "python/triton/experimental/gluon"
  ],
- "confidence": 0.8,
- "impact": null,
- "adaptation": null,
- "continues": null,
- "provisional": false,
+ "confidence": 1.0,
  "provenance": {
-  "clustered_at": "2026-11-30T06:27:18Z",
-  "model": "deepseek-v4-pro",
-  "clusters": [
-   "c038",
-   "c039",
-   "c047"
-  ]
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "1653e22dacec",
+  "analyzed_at": "2026-12-16T10:43:54Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
  }
 }

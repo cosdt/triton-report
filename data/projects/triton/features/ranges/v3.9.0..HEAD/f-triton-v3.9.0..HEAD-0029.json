@@ -1,0 +1,117 @@
+{
+ "id": "f-triton-v3.9.0..HEAD-0029",
+ "project": "triton",
+ "name": "FP 融合改为显式开启",
+ "definition": "把隐式 FP 融合改为默认禁用、需通过 TRITON_ALLOW_FP_FUSION 显式开启，替换原 TRITON_FORCE_DISABLE_FP_FUSION，并从 triton_kernels 移除显式 enable_fp_fusion 选项。不包含其他编译选项改动。",
+ "what": "把隐式 FP 融合改为默认禁用、需用 TRITON_ALLOW_FP_FUSION 显式开启，并从 triton_kernels 移除显式 enable_fp_fusion 选项。",
+ "steps": [
+  "先从 triton_kernels 的 matmul、reduce、topk 内核中移除显式 enable_fp_fusion 参数，交由默认行为处理（#12456）",
+  "再把 knobs.py / GetEnv.h 里的 TRITON_FORCE_DISABLE_FP_FUSION 换成 TRITON_ALLOW_FP_FUSION，未设置时无论 kernel 的 enable_fp_fusion 请求如何都禁用融合（#12479）"
+ ],
+ "one_thing": "是",
+ "category": "api",
+ "reverted": false,
+ "revert_note": "",
+ "verdict": "需要适配",
+ "verdict_reason": "#12479 改了 knobs.py 里 language.default_fp_fusion 的取值逻辑（默认禁用、需 TRITON_ALLOW_FP_FUSION 才遵循 enable_fp_fusion / TRITON_DEFAULT_FP_FUSION），而昇腾 backend/knobs.py 继承 base_knobs、backend/compiler.py 读取 enable_fp_fusion，属共用的通用默认开关语义变化；合入后昇腾上的 FP 融合默认行为会随之改变，需要确认/同步昇腾侧的默认值与环境变量约定。",
+ "impact": {
+  "level": "medium",
+  "rationale": "默认 FP 融合行为从开启变为禁用，昇腾 compiler.py 直接消费 enable_fp_fusion 与 knobs，需评估是否跟随新默认或在昇腾 knobs 中给出自己的回退，并同步文档/测试。",
+  "reasons": [
+   "language"
+  ],
+  "affected_components": [
+   "third_party/ascend/backend/knobs.py",
+   "third_party/ascend/backend/compiler.py"
+  ],
+  "upstream_interfaces": [
+   "knobs.language.default_fp_fusion（原 force_disable_fp_fusion → allow_fp_fusion，TRITON_ALLOW_FP_FUSION）"
+  ],
+  "patch_conflict_risk": "low",
+  "context_note": "昇腾基线为上游 3.6.0，合入 3.9+ 时该 knobs 逻辑变化随基线升级一起带入。"
+ },
+ "adaptation": {
+  "effort": "S",
+  "steps": [
+   {
+    "title": "确认并同步 FP 融合默认行为",
+    "kind": "code",
+    "module": "language",
+    "files": [
+     "third_party/ascend/backend/knobs.py",
+     "third_party/ascend/backend/compiler.py"
+    ],
+    "detail": "对照上游新的 allow_fp_fusion 逻辑，决定昇腾是否跟随'默认禁用、TRITON_ALLOW_FP_FUSION 显式开启'；如需保持昇腾原有默认，在 knobs.ascend 或 compiler.py 中覆盖 default_fp_fusion 的回退值，并保证 enable_fp_fusion 的读取路径一致。"
+   },
+   {
+    "title": "验证融合行为与既有 kernel 结果",
+    "kind": "verify",
+    "module": null,
+    "files": [],
+    "detail": "跑昇腾 tutorials 与 pytest_ut 中依赖 fp fusion 的用例，分别在设置/不设置 TRITON_ALLOW_FP_FUSION 下验证数值与性能。"
+   }
+  ],
+  "tests": [
+   "third_party/ascend/unittest/pytest_ut 下与 fp fusion 相关的用例",
+   "tutorials/02-fused-softmax.py、05-layer-norm.py 在两种环境变量设置下的数值对比"
+  ],
+  "risks": [
+   "默认禁用融合可能使昇腾既有 kernel 性能回退",
+   "若昇腾文档/脚本仍引用 TRITON_FORCE_DISABLE_FP_FUSION 会失效"
+  ]
+ },
+ "range": {
+  "from": "v3.9.0",
+  "to": "HEAD",
+  "from_sha": "aad2a60d958f945420c5c40936b37d411fb02e89",
+  "to_sha": "25be66b5595004cac9e727d19311ae2a3a1a8d40"
+ },
+ "first_seen": "2026-10-22",
+ "last_seen": "2026-10-23",
+ "commits": [
+  {
+   "sha": "e6aa06ce22e330ff982ff4d0d9c672b7db9e4023",
+   "date": "2026-10-22",
+   "title": "[triton_kernels] Remove explicit FP fusion options (#12456)",
+   "pr": 12456,
+   "votes": "3/3",
+   "breaking": true
+  },
+  {
+   "sha": "1d503a35275625d2c236605a42855bfd81267047",
+   "date": "2026-10-23",
+   "title": "Require an opt-in to honor enable_fp_fusion (#12479)",
+   "pr": 12479,
+   "votes": "3/3",
+   "breaking": true
+  }
+ ],
+ "layers": [
+  "算子库与基准",
+  "运行时与驱动",
+  "前端语言"
+ ],
+ "areas": [
+  "TRITON_KERNELS"
+ ],
+ "paths": [
+  "python/triton_kernels/triton_kernels",
+  "",
+  "include/triton/Tools/Sys",
+  "python/test/unit/language",
+  "python/test/unit",
+  "python/triton",
+  "third_party/amd/python/test"
+ ],
+ "confidence": 1.0,
+ "provenance": {
+  "built_at": "2026-12-16T10:43:08Z",
+  "model": "glm-5.4",
+  "pipeline": "cards > feature list > assignment > review",
+  "members_hash": "a7895ab5ef6f",
+  "analyzed_at": "2026-12-16T10:45:41Z",
+  "analysis_model": "glm-5.4",
+  "context": "map 2026-12-08-3 / ascend 5d9f37f5 / baseline 3.6.0 / patches 7ec18f4e",
+  "analysis_version": 4
+ }
+}

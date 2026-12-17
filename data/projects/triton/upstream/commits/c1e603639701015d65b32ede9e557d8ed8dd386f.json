@@ -1,0 +1,73 @@
+{
+ "sha": "c1e603639701015d65b32ede9e557d8ed8dd386f",
+ "title": "[TritonGPU] Scope hoisted layout conversions to individual yields (#13195)",
+ "desc": "Scope hoisted layout conversions to individual yields",
+ "area": "TritonGPU",
+ "areas": [
+  "TritonGPU"
+ ],
+ "type": null,
+ "pr": 13195,
+ "backport_pr": null,
+ "author": {
+  "name": "Keren Zhou",
+  "email": "kerenzhou@openai.com"
+ },
+ "committed_at": "2026-12-10T10:51:31-05:00",
+ "date": "2026-12-10",
+ "files": [
+  {
+   "path": "lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp",
+   "status": "M",
+   "additions": 27,
+   "deletions": 26
+  },
+  {
+   "path": "test/TritonGPU/combine.mlir",
+   "status": "M",
+   "additions": 72,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 2,
+  "additions": 99,
+  "deletions": 26
+ },
+ "body_excerpt": "Hoist a layout conversion into the branch that needs it by converting\nthat branch’s yield operand, so both branches can safely use a shared\nrematerialized value.\n\n**Before**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #blocked>\n%x = arith.sitofp %indices : tensor<16x16xi32, #blocked> to tensor<16x16xf16, #blocked>\n%selected = scf.if %cond -> tensor<16x16xf16, #blocked> {\n  %r = tt.reshape %x : tensor<16x16xf16, #blocked> -> tensor<16x2x8xf16, #blocked1>\n  %neg = arith.negf %r : tensor<16x2x8xf16, #blocked1>\n  %v = tt.reshape %neg : tensor<16x2x8xf16, #blocked1> -> tensor<16x16xf16, #blocked>\n  scf.yield %v : tensor<16x16xf16, #blocked>\n} else {\n  scf.yield %x : tensor<16x16xf16, #blocked>\n}\n%lhs = ttg.convert_layout %selected : tensor<16x16xf16, #blocked> -> tensor<16x16xf16, #dot>\n%sum = tt.dot %lhs, %rhs, %acc : tensor<16x16xf16, #dot> * tensor<16x16xf16, #rhs> -> tensor<16x16xf32, #mma>\n```\n\n**After**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #linear>\n%x_new = arith.sitofp %indices : tensor<16x16xi32, #linear> to tensor<16x16xf16, #linear>\n%lhs = scf.if %cond -> tensor<16x16xf16, #dot> {\n  %r = tt.reshape %x_new : tensor<16x16xf16, #linear> -> ten",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[TritonGPU] Scope hoisted layout conversions to individual yields",
+  "base": "main",
+  "merge_commit_sha": "c1e603639701015d65b32ede9e557d8ed8dd386f",
+  "labels": [],
+  "body": "Hoist a layout conversion into the branch that needs it by converting that branch’s yield operand, so both branches can safely use a shared rematerialized value.\n\n**Before**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #blocked>\n%x = arith.sitofp %indices : tensor<16x16xi32, #blocked> to tensor<16x16xf16, #blocked>\n%selected = scf.if %cond -> tensor<16x16xf16, #blocked> {\n  %r = tt.reshape %x : tensor<16x16xf16, #blocked> -> tensor<16x2x8xf16, #blocked1>\n  %neg = arith.negf %r : tensor<16x2x8xf16, #blocked1>\n  %v = tt.reshape %neg : tensor<16x2x8xf16, #blocked1> -> tensor<16x16xf16, #blocked>\n  scf.yield %v : tensor<16x16xf16, #blocked>\n} else {\n  scf.yield %x : tensor<16x16xf16, #blocked>\n}\n%lhs = ttg.convert_layout %selected : tensor<16x16xf16, #blocked> -> tensor<16x16xf16, #dot>\n%sum = tt.dot %lhs, %rhs, %acc : tensor<16x16xf16, #dot> * tensor<16x16xf16, #rhs> -> tensor<16x16xf32, #mma>\n```\n\n**After**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #linear>\n%x_new = arith.sitofp %indices : tensor<16x16xi32, #linear> to tensor<16x16xf16, #linear>\n%lhs = scf.if %cond -> tensor<16x16xf16, #dot> {\n  %r = tt.reshape %x_new : tensor<16x16xf16, #linear> -> tensor<16x2x8xf16, #linear1>\n  %neg = arith.negf %r : tensor<16x2x8xf16, #linear1>\n  %v = tt.reshape %neg : tensor<16x2x8xf16, #linear1> -> tensor<16x16xf16, #dot>\n  scf.yield %v : tensor<16x16xf16, #dot>\n} else {\n  %converted = ttg.convert_layout %x_new : tensor<16x16xf16, #linear> -> tensor<16x16xf16, #dot>\n  scf.yield %converted : tensor<16x16xf16, #dot>\n}\n%sum = tt.dot %lhs, %rhs, %acc : tensor<16x16xf16, #dot> * tensor<16x16xf16, #rhs> -> tensor<16x16xf32, #mma>\n```\n",
+  "body_excerpt": "Hoist a layout conversion into the branch that needs it by converting that branch’s yield operand, so both branches can safely use a shared rematerialized value.\n\n**Before**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #blocked>\n%x = arith.sitofp %indices : tensor<16x16xi32, #blocked> to tensor<16x16xf16, #blocked>\n%selected = scf.if %cond -> tensor<16x16xf16, #blocked> {\n  %r = tt.reshape %x : tensor<16x16xf16, #blocked> -> tensor<16x2x8xf16, #blocked1>\n  %neg = arith.negf %r : tensor<16x2x8xf16, #blocked1>\n  %v = tt.reshape %neg : tensor<16x2x8xf16, #blocked1> -> tensor<16x16xf16, #blocked>\n  scf.yield %v : tensor<16x16xf16, #blocked>\n} else {\n  scf.yield %x : tensor<16x16xf16, #blocked>\n}\n%lhs = ttg.convert_layout %selected : tensor<16x16xf16, #blocked> -> tensor<16x16xf16, #dot>\n%sum = tt.dot %lhs, %rhs, %acc : tensor<16x16xf16, #dot> * tensor<16x16xf16, #rhs> -> tensor<16x16xf32, #mma>\n```\n\n**After**\n\n```mlir\n%indices = tt.splat %i : i32 -> tensor<16x16xi32, #linear>\n%x_new = arith.sitofp %indices : tensor<16x16xi32, #linear> to tensor<16x16xf16, #linear>\n%lhs = scf.if %cond -> tensor<16x16xf16, #dot> {\n  %r = tt.reshape %x_new : tensor<16x16xf16, #linear> -> tensor<16x2x8xf16, #linear1>\n  %neg = arith.negf %r : tensor<16x2x8xf16, #linear1>\n  %v = tt.reshape %neg : tensor<16x2x8xf16, #linear1> -> tensor<16x16xf16, #dot>\n  scf.yield %v : tensor<16x16xf16, #dot>\n} else {\n  %converted = ttg.convert_layout %x_new : tensor<16x16xf16, #linear> -> tensor<16x16xf16",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0019",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "修改 RemoveLayoutConversions pass，把提升（hoist）的 layout 转换限定到真正需要它的 scf.if 分支的 yield 操作数上，使两个分支可以安全共享重物化的值。",
+  "changes": [
+   "在 hoistConvertOpIntoConditionals 相关函数中新增 yieldConversions（OpOperand 到 Attribute 的映射）参数，用于指定各 yield 边上需要的编码。",
+   "对需要转换的 yield 边在其所在分支内创建 ConvertLayoutOp 并以 cloneWithEncoding 的类型转换 yield 值，同时用 domInfo 检查值是否被支配，不支配时回退到原边上的值。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

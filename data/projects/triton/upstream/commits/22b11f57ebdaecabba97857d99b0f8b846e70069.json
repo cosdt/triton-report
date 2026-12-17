@@ -1,0 +1,69 @@
+{
+ "sha": "22b11f57ebdaecabba97857d99b0f8b846e70069",
+ "title": "[AMD][TRITON_KERNELS] Improve MXFP4 matmul_ogs config on CDNA3 (#13066)",
+ "desc": "Improve MXFP4 matmul_ogs config on CDNA3",
+ "area": "AMD",
+ "areas": [
+  "AMD",
+  "TRITON_KERNELS"
+ ],
+ "type": null,
+ "pr": 13066,
+ "backport_pr": null,
+ "author": {
+  "name": "Tuan Nguyen Gia",
+  "email": "tnguyeng@amd.com"
+ },
+ "committed_at": "2026-12-06T12:28:27-08:00",
+ "date": "2026-12-06",
+ "files": [
+  {
+   "path": "python/triton_kernels/triton_kernels/matmul_details/opt_flags.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 1,
+  "additions": 11,
+  "deletions": 0
+ },
+ "body_excerpt": "Add CDNA3-specific BF16 x MXFP4 `matmul_ogs` configs (MI300X / MI325X,\ngfx942).\n\nOn CDNA3 the AMD default picks `num_warps = 2` for `m <= 16` and `8`\nabove, `block_n` up to 256 and `block_k = 128`. For MoE expert GEMMs\nwith few rows per expert, this leaves most CUs idle. Following the\nexisting CDNA4 and RDNA paths, add a CDNA3 block:\n\n- an expert gets <= 16 rows (`slice_size <= 16`, the decode /\nsmall-batch case): `block_m = 16`, `block_n = 64`, `block_k = 256`,\n`num_warps = 4`\n- otherwise: default `block_m`, `block_n = 128`, `num_warps = 4`\n- `split_k = 1` in both cases\n\nThe configs come from an exhaustive tile sweep (432 combinations per\nGEMM for small M, 216 for large M) on MI325X over GPT-OSS-120B,\nGPT-OSS-20B and MiniMax-M3.1-Flash MoE shapes; the rule above is the\nsimplest one that matches the per-shape winners. All tiles fit in\ngfx942's 64 KiB LDS.\n\nBenchmark: per-call time of the gate-up (`w13`) and down (`w2`)\n`matmul_ogs` calls with ragged expert routing and BF16 activations x\nMXFP4 weights, captured in a CUDA graph and replayed (so small M\nmeasures GPU time, not launch overhead). `tokens` is the batch before\ntop-k (rows = tokens x top-k). Outputs are bitwise identical to",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[AMD][TRITON_KERNELS] Improve MXFP4 matmul_ogs config on CDNA3",
+  "base": "main",
+  "merge_commit_sha": "22b11f57ebdaecabba97857d99b0f8b846e70069",
+  "labels": [],
+  "body": "Add CDNA3-specific BF16 x MXFP4 `matmul_ogs` configs (MI300X / MI325X, gfx942).\n\nOn CDNA3 the AMD default picks `num_warps = 2` for `m <= 16` and `8` above, `block_n` up to 256 and `block_k = 128`. For MoE expert GEMMs with few rows per expert, this leaves most CUs idle. Following the existing CDNA4 and RDNA paths, add a CDNA3 block:\n\n- an expert gets <= 16 rows (`slice_size <= 16`, the decode / small-batch case): `block_m = 16`, `block_n = 64`, `block_k = 256`, `num_warps = 4`\n- otherwise: default `block_m`, `block_n = 128`, `num_warps = 4`\n- `split_k = 1` in both cases\n\nThe configs come from an exhaustive tile sweep (432 combinations per GEMM for small M, 216 for large M) on MI325X over GPT-OSS-120B, GPT-OSS-20B and MiniMax-M3.1-Flash MoE shapes; the rule above is the simplest one that matches the per-shape winners. All tiles fit in gfx942's 64 KiB LDS.\n\nBenchmark: per-call time of the gate-up (`w13`) and down (`w2`) `matmul_ogs` calls with ragged expert routing and BF16 activations x MXFP4 weights, captured in a CUDA graph and replayed (so small M measures GPU time, not launch overhead). `tokens` is the batch before top-k (rows = tokens x top-k). Outputs are bitwise identical to the current default on every case below.\n\nMI325X, geomean speedup over tokens 1, 4, 8, 16, 32, 128, 512, 2048, 8192 (both GEMMs):\n\n| MoE shape (experts, hidden, intermediate per rank, top-k) | geomean | min | max |\n| --- | --- | --- | --- |\n| GPT-OSS-120B, TP2 (128, 2880, 1440, 4) | 1.63x | 1.04x | 5.69x |\n| GPT-OSS-20B, TP1 (32, 2880, 2880, 4) | 1.56x | 0.99x | 5.72x |\n| MiniMax-M3.1-Flash, TP2 (128, 6144, 1536, 4) | 1.75x | 1.09x | 7.58x |\n| MiniMax-M3.1-Flash, TP4 (128, 6144, 768, 4) | 1.67x | 0.95x | 6.44x |\n\nGPT-OSS-120B (TP2), time per call in us:\n\n| tokens | w13 baseline | w13 new | speedup | w2 baseline | w2 new | speedup |\n| --- | --- | --- | --- | --- | --- | --- |\n| 1 | 115.1 | 20.2 | 5.69x | 61.6 | 11.6 | 5.32x |\n| 4 | 121.9 | 43.5 | 2.80x | 65.3 | 23.0 | 2.84x |\n| 8 | 131.6 | 82.2 | 1.60x | 70.3 | 43.6 | 1.61x |\n| 32 | 293.9 | 202.6 | 1.45x | 160.3 | 107.4 | 1.49x |\n| 128 | 397.8 | 302.1 | 1.32x | 223.9 | 163.5 | 1.37x |\n| 512 | 449.9 | 431.3 | 1.04x | 251.2 | 229.0 | 1.10x |\n| 2048 | 632.7 | 570.9 | 1.11x | 348.7 | 322.3 | 1.08x |\n| 8192 | 1797.0 | 1629.6 | 1.10x | 996.3 | 922.7 | 1.08x |\n\nThree cases are at or slightly below 1.0x: MiniMax TP4 `w2` at 512 tokens (0.95x), GPT-OSS-20B `w13` at 128 tokens and `w2` at 512 tokens (0.99x).\n\nEnd to end (SGLang, MiniMax-M3.1-Flash MXFP4, 2x MI325X TP2, speculative decoding, 8192 input / 1024 output tokens, only this change between the two runs): output throughput +35% at concurrency 1, +25% at 4, +18% at 16, +5% at 64; GSM8K unchanged (0.964 vs 0.967).\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a comment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [ ] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [x] This PR does not need a test because it only changes the default tile choice for BF16 x MXFP4 `matmul_ogs` on CDNA3, which the existing `mxfloat4_e2m1` cases in `python/triton_kernels/tests/test_matmul.py` already exercise on AMD CI; outputs are bitwise identical to the previous default in the benchmark above. (`test_matmul.py` was not run locally: it needs Triton `main`, and the benchmark machine has Triton 3.7.0.)\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n  - [ ] The `lit` tests I have added follow these [best practices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\n    including the \"tests should be minimal\" section. (Usually running Python code\n    and using the instructions it generates is not minimal.)\n",
+  "body_excerpt": "Add CDNA3-specific BF16 x MXFP4 `matmul_ogs` configs (MI300X / MI325X, gfx942).\n\nOn CDNA3 the AMD default picks `num_warps = 2` for `m <= 16` and `8` above, `block_n` up to 256 and `block_k = 128`. For MoE expert GEMMs with few rows per expert, this leaves most CUs idle. Following the existing CDNA4 and RDNA paths, add a CDNA3 block:\n\n- an expert gets <= 16 rows (`slice_size <= 16`, the decode / small-batch case): `block_m = 16`, `block_n = 64`, `block_k = 256`, `num_warps = 4`\n- otherwise: default `block_m`, `block_n = 128`, `num_warps = 4`\n- `split_k = 1` in both cases\n\nThe configs come from an exhaustive tile sweep (432 combinations per GEMM for small M, 216 for large M) on MI325X over GPT-OSS-120B, GPT-OSS-20B and MiniMax-M3.1-Flash MoE shapes; the rule above is the simplest one that matches the per-shape winners. All tiles fit in gfx942's 64 KiB LDS.\n\nBenchmark: per-call time of the gate-up (`w13`) and down (`w2`) `matmul_ogs` calls with ragged expert routing and BF16 activations x MXFP4 weights, captured in a CUDA graph and replayed (so small M measures GPU time, not launch overhead). `tokens` is the batch before top-k (rows = tokens x top-k). Outputs are bitwise identical to the current default on every case below.\n\nMI325X, geomean speedup over tokens 1, 4, 8, 16, 32, 128, 512, 2048, 8192 (both GEMMs):\n\n| MoE shape (experts, hidden, intermediate per rank, top-k) | geomean | min | max |\n| --- | --- | --- | --- |\n| GPT-OSS-120B, TP2 (128, 2880, 1440, 4) | 1.63x | 1.04x |",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0027",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "为 CDNA3（MI300X/MI325X, gfx942）新增 BF16 x MXFP4 matmul_ogs 的专用 tile 配置，解决 MoE 小 M 场景下大部分 CU 空闲的问题。",
+  "changes": [
+   "在 opt_flags.py 中新增 CDNA3 分支：slice_size <= 16 时使用 block_m=16、block_n=64、block_k=256、num_warps=4，否则 block_n=128、num_warps=4。",
+   "CDNA3 分支下 split_k 固定为 1。"
+  ],
+  "layers": [
+   "kernels",
+   "amd"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

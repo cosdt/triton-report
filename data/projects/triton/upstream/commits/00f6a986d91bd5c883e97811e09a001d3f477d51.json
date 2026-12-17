@@ -1,0 +1,122 @@
+{
+ "sha": "00f6a986d91bd5c883e97811e09a001d3f477d51",
+ "title": "[GPU] Pack tuple fields and share barriers in reduce and scan (#12941)",
+ "desc": "Pack tuple fields and share barriers in reduce and scan",
+ "area": "GPU",
+ "areas": [
+  "GPU"
+ ],
+ "type": null,
+ "pr": 12941,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-10T15:29:23+01:00",
+ "date": "2026-12-10",
+ "files": [
+  {
+   "path": "include/triton/Conversion/TritonGPUToLLVM/Utility.h",
+   "status": "M",
+   "additions": 27,
+   "deletions": 5
+  },
+  {
+   "path": "include/triton/Tools/GenericSwizzling.h",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ConvertLayoutOpToLLVM.cpp",
+   "status": "M",
+   "additions": 196,
+   "deletions": 81
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ReduceScanCommon.h",
+   "status": "M",
+   "additions": 25,
+   "deletions": 35
+  },
+  {
+   "path": "lib/Conversion/TritonGPUToLLVM/ScanOpToLLVM.cpp",
+   "status": "M",
+   "additions": 67,
+   "deletions": 34
+  },
+  {
+   "path": "lib/Tools/GenericSwizzling.cpp",
+   "status": "M",
+   "additions": 49,
+   "deletions": 20
+  },
+  {
+   "path": "python/test/gluon/test_lowerings.py",
+   "status": "M",
+   "additions": 11,
+   "deletions": 0
+  },
+  {
+   "path": "test/Conversion/scan_to_llvm.mlir",
+   "status": "M",
+   "additions": 98,
+   "deletions": 32
+  },
+  {
+   "path": "test/Conversion/tritongpu_to_llvm.mlir",
+   "status": "M",
+   "additions": 91,
+   "deletions": 0
+  },
+  {
+   "path": "unittest/Dialect/TritonGPU/SwizzleTest.cpp",
+   "status": "M",
+   "additions": 75,
+   "deletions": 0
+  }
+ ],
+ "diff_stat": {
+  "files": 10,
+  "additions": 644,
+  "deletions": 207
+ },
+ "body_excerpt": "Tuple reductions and inter-warp scans can issue separate shared-memory\naccesses for each field. The general layout conversion also synchronizes\nseparately for each field. Here we\n\n- Pack/unpack multiple inputs into powers of two\n- Emit code as: store all the inputs ; bar.sync ; load all the outputs\n(for every rep)\n\nWe then use this in:\n- **Reduce and general scan** store all active packs, synchronize once,\nthen load them. A barrier before each subsequent round protects scratch\nreuse.\n- **Grouped scan** uses the same packing rule when each thread scans\nmultiple independent lines. It loads and combines one segment at a time\nto keep register lifetimes short.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[GPU] Pack tuple fields and share barriers in reduce and scan",
+  "base": "main",
+  "merge_commit_sha": "00f6a986d91bd5c883e97811e09a001d3f477d51",
+  "labels": [],
+  "body": "Tuple reductions and inter-warp scans can issue separate shared-memory accesses for each field. The general layout conversion also synchronizes separately for each field. Here we\n\n- Pack/unpack multiple inputs into powers of two\n- Emit code as: store all the inputs ; bar.sync ; load all the outputs (for every rep)\n\nWe then use this in:\n- **Reduce and general scan** store all active packs, synchronize once, then load them. A barrier before each subsequent round protects scratch reuse.\n- **Grouped scan** uses the same packing rule when each thread scans multiple independent lines. It loads and combines one segment at a time to keep register lifetimes short.",
+  "body_excerpt": "Tuple reductions and inter-warp scans can issue separate shared-memory accesses for each field. The general layout conversion also synchronizes separately for each field. Here we\n\n- Pack/unpack multiple inputs into powers of two\n- Emit code as: store all the inputs ; bar.sync ; load all the outputs (for every rep)\n\nWe then use this in:\n- **Reduce and general scan** store all active packs, synchronize once, then load them. A barrier before each subsequent round protects scratch reuse.\n- **Grouped scan** uses the same packing rule when each thread scans multiple independent lines. It loads and combines one segment at a time to keep register lifetimes short.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0022",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "在 reduce/scan 的共享内存布局转换中把多个 tuple 字段打包为二的幂次宽度的向量，并让所有字段共享一次同步屏障。主要改动集中在 TritonGPUToLLVM 的 Reduce/Scan/ConvertLayout lowering 和 GenericSwizzling 工具。",
+  "changes": [
+   "新增 SharedMemoryPack 结构和 encode/decode 方法，用于把多个输入打包/解包为向量化的共享内存访问。",
+   "修改 ReduceScanCommon.h 和 ScanOpToLLVM.cpp，reduce 与 scan 改为一次 store 全部 pack、单次 bar.sync、再 load，并在后续轮次前加屏障保护 scratch 复用。",
+   "ConvertLayoutOpToLLVM.cpp 引入 SharedTransfer/prepareTransfer 重构通用布局转换，GenericSwizzling 新增 getCommonRegBases 并按向量位宽选择转换方案。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

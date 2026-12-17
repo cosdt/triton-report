@@ -1,0 +1,93 @@
+{
+ "sha": "c80daa5a687669b1b0a9aa24a91144a2f536decf",
+ "title": "[Membar] Allow per-warp arrivals and expectations on the same mbarrier (#13170)",
+ "desc": "Allow per-warp arrivals and expectations on the same mbarrier",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13170,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-09T09:15:31+01:00",
+ "date": "2026-12-09",
+ "files": [
+  {
+   "path": "include/triton/Analysis/Membar/SmemModel.h",
+   "status": "M",
+   "additions": 3,
+   "deletions": 0
+  },
+  {
+   "path": "lib/Analysis/Membar/MBarrierArrivals.cpp",
+   "status": "M",
+   "additions": 40,
+   "deletions": 43
+  },
+  {
+   "path": "lib/Analysis/Membar/SmemModel.cpp",
+   "status": "M",
+   "additions": 5,
+   "deletions": 0
+  },
+  {
+   "path": "test/TritonNvidiaGPU/membar.mlir",
+   "status": "M",
+   "additions": 16,
+   "deletions": 7
+  },
+  {
+   "path": "third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/Membar.cpp",
+   "status": "M",
+   "additions": 1,
+   "deletions": 5
+  }
+ ],
+ "diff_stat": {
+  "files": 5,
+  "additions": 65,
+  "deletions": 55
+ },
+ "body_excerpt": "An mbarrier can count both ordinary arrivals and arrivals that\nregister an expected byte count. When they share a counter, Membar\ncurrently keeps both operations scalar. This can force a CTA barrier\nbefore either operation.\n\nFor example, suppose four warps share a counter with one ordinary\narrival and one expectation. We can distribute the expectation by\nscaling the arrival count by four.\n\n```diff\n-ttng.init_barrier %bar, 2\n+ttng.init_barrier %bar, 8\n ...\n-ttng.arrive_barrier %bar, 1\n+ttng.arrive_barrier %bar, 4\n tt.store %out, %value\n-ttg.barrier local\n-ttng.barrier_expect %bar, 0, %true\n+ttg.barrier warp local\n+ttng.barrier_expect %bar, 0 {per_warp}, %true\n```\n\nThe scalar arrival contributes four and each warp contributes one.\nFor a nonzero expectation, the warps split the bytes evenly. Compute\none scale for all arrivals on the counter and check that the counts\nfit the hardware limits.\n\nShare `completesTransactions` with `canSkipBarSync` so `collectGroups`\ncan skip operations that update only the byte count on the mbarrier.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Allow per-warp arrivals and expectations on the same mbarrier",
+  "base": "main",
+  "merge_commit_sha": "c80daa5a687669b1b0a9aa24a91144a2f536decf",
+  "labels": [],
+  "body": "An mbarrier can count both ordinary arrivals and arrivals that\nregister an expected byte count. When they share a counter, Membar\ncurrently keeps both operations scalar. This can force a CTA barrier\nbefore either operation.\n\nFor example, suppose four warps share a counter with one ordinary\narrival and one expectation. We can distribute the expectation by\nscaling the arrival count by four.\n\n```diff\n-ttng.init_barrier %bar, 2\n+ttng.init_barrier %bar, 8\n ...\n-ttng.arrive_barrier %bar, 1\n+ttng.arrive_barrier %bar, 4\n tt.store %out, %value\n-ttg.barrier local\n-ttng.barrier_expect %bar, 0, %true\n+ttg.barrier warp local\n+ttng.barrier_expect %bar, 0 {per_warp}, %true\n```\n\nThe scalar arrival contributes four and each warp contributes one.\nFor a nonzero expectation, the warps split the bytes evenly. Compute\none scale for all arrivals on the counter and check that the counts\nfit the hardware limits.\n\nShare `completesTransactions` with `canSkipBarSync` so `collectGroups` can skip operations that update only the byte count on the mbarrier.",
+  "body_excerpt": "An mbarrier can count both ordinary arrivals and arrivals that\nregister an expected byte count. When they share a counter, Membar\ncurrently keeps both operations scalar. This can force a CTA barrier\nbefore either operation.\n\nFor example, suppose four warps share a counter with one ordinary\narrival and one expectation. We can distribute the expectation by\nscaling the arrival count by four.\n\n```diff\n-ttng.init_barrier %bar, 2\n+ttng.init_barrier %bar, 8\n ...\n-ttng.arrive_barrier %bar, 1\n+ttng.arrive_barrier %bar, 4\n tt.store %out, %value\n-ttg.barrier local\n-ttng.barrier_expect %bar, 0, %true\n+ttg.barrier warp local\n+ttng.barrier_expect %bar, 0 {per_warp}, %true\n```\n\nThe scalar arrival contributes four and each warp contributes one.\nFor a nonzero expectation, the warps split the bytes evenly. Compute\none scale for all arrivals on the counter and check that the counts\nfit the hardware limits.\n\nShare `completesTransactions` with `canSkipBarSync` so `collectGroups` can skip operations that update only the byte count on the mbarrier.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:26:00Z",
+ "card": {
+  "summary": "允许 Membar 在同一个 mbarrier 上混合每 warp 的 arrive 与 expect，通过缩放 arrive 计数避免强插 CTA barrier。",
+  "changes": [
+   "MBarrierArrivals.cpp 中为所有 arrive 计算统一 scale（各 warp 数的最小公倍数），并使非零 expect 由各 warp 均分字节",
+   "新增 membar::completesTransactions 并与 NVIDIA Membar.cpp 中的 canSkipBarSync 共享，让 collectGroups 跳过仅更新字节计数的操作",
+   "更新 test/TritonNvidiaGPU/membar.mlir 验证 init_barrier/arrive_barrier/barrier_expect 的 per_warp 形式"
+  ],
+  "layers": [
+   "passes",
+   "nvidia"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}

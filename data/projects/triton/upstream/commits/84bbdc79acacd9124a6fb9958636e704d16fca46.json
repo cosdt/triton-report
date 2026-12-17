@@ -1,0 +1,86 @@
+{
+ "sha": "84bbdc79acacd9124a6fb9958636e704d16fca46",
+ "title": "[Membar] Let a TMEM overwrite cover earlier transfers to the same tile (#13160)",
+ "desc": "Let a TMEM overwrite cover earlier transfers to the same tile",
+ "area": "Membar",
+ "areas": [
+  "Membar"
+ ],
+ "type": null,
+ "pr": 13160,
+ "backport_pr": null,
+ "author": {
+  "name": "Mario Lezcano Casado",
+  "email": "3291265+lezcano@users.noreply.github.com"
+ },
+ "committed_at": "2026-12-08T18:57:43+00:00",
+ "date": "2026-12-08",
+ "files": [
+  {
+   "path": "include/triton/Analysis/Membar/TmemModel.h",
+   "status": "M",
+   "additions": 12,
+   "deletions": 11
+  },
+  {
+   "path": "lib/Analysis/Membar/Dependencies.cpp",
+   "status": "M",
+   "additions": 16,
+   "deletions": 18
+  },
+  {
+   "path": "lib/Analysis/Membar/TmemModel.cpp",
+   "status": "M",
+   "additions": 30,
+   "deletions": 40
+  },
+  {
+   "path": "test/TritonNvidiaGPU/tmem_barrier_insertion.mlir",
+   "status": "M",
+   "additions": 13,
+   "deletions": 4
+  }
+ ],
+ "diff_stat": {
+  "files": 4,
+  "additions": 71,
+  "deletions": 73
+ },
+ "body_excerpt": "Suppose `%b` selects either `%a` or a slice shifted by one column.\nThe shift can change which warp owns an overlapping word, but every\naccess through the same binding of `%b` sees the same slice.\n\n```mlir\n%b = arith.select %shift, %shifted, %a\nttng.tmem_store %data, %b, %true\n%old = ttng.tmem_load %b\n%next = arith.addf %old, %data\nttng.tmem_store %next, %b, %true\nttng.tmem_wait store\nttg.barrier local\nttng.tmem_store %data, %a, %true\n```\n\nEach word belongs to the same warp across all three transfers through\n`%b`, so they can pipeline. The unconditional store overwrites every\nword read by the load. The store wait and CTA barrier then order\nboth transfers before another warp can write through `%a`.\n\nStop following the earlier transfer at the overwrite. If a backedge\nor call can rebind the descriptor between the transfers, compare\nall possible physical origins instead.",
+ "pr_meta": {
+  "is_pr": true,
+  "title": "[Membar] Let a TMEM overwrite cover earlier transfers to the same tile",
+  "base": "main",
+  "merge_commit_sha": "84bbdc79acacd9124a6fb9958636e704d16fca46",
+  "labels": [],
+  "body": "Suppose `%b` selects either `%a` or a slice shifted by one column.\nThe shift can change which warp owns an overlapping word, but every\naccess through the same binding of `%b` sees the same slice.\n\n```mlir\n%b = arith.select %shift, %shifted, %a\nttng.tmem_store %data, %b, %true\n%old = ttng.tmem_load %b\n%next = arith.addf %old, %data\nttng.tmem_store %next, %b, %true\nttng.tmem_wait store\nttg.barrier local\nttng.tmem_store %data, %a, %true\n```\n\nEach word belongs to the same warp across all three transfers through\n`%b`, so they can pipeline. The unconditional store overwrites every\nword read by the load. The store wait and CTA barrier then order\nboth transfers before another warp can write through `%a`.\n\nStop following the earlier transfer at the overwrite. If a backedge\nor call can rebind the descriptor between the transfers, compare\nall possible physical origins instead.",
+  "body_excerpt": "Suppose `%b` selects either `%a` or a slice shifted by one column.\nThe shift can change which warp owns an overlapping word, but every\naccess through the same binding of `%b` sees the same slice.\n\n```mlir\n%b = arith.select %shift, %shifted, %a\nttng.tmem_store %data, %b, %true\n%old = ttng.tmem_load %b\n%next = arith.addf %old, %data\nttng.tmem_store %next, %b, %true\nttng.tmem_wait store\nttg.barrier local\nttng.tmem_store %data, %a, %true\n```\n\nEach word belongs to the same warp across all three transfers through\n`%b`, so they can pipeline. The unconditional store overwrites every\nword read by the load. The store wait and CTA barrier then order\nboth transfers before another warp can write through `%a`.\n\nStop following the earlier transfer at the overwrite. If a backedge\nor call can rebind the descriptor between the transfers, compare\nall possible physical origins instead.",
+  "linked_issues": [],
+  "closing_issues": [],
+  "closing_external": [],
+  "link_source": "github"
+ },
+ "pr_meta_error": null,
+ "phase1": {
+  "changes_product_code": true,
+  "breaking": false,
+  "skip_reason": null,
+  "version": 5
+ },
+ "feature_id": "f-triton-v3.9.0..HEAD-0001",
+ "first_seen_range": "v3.9.0..HEAD",
+ "phase1_at": "2026-12-16T10:25:48Z",
+ "card": {
+  "summary": "改进 Membar 的 TMEM 分析：允许 TMEM store 覆盖（Covered）同一 tile 上更早的传输，从而不为其插入多余 barrier。",
+  "changes": [
+   "将 TmemModel.h 中的 Scope/State 枚举替换为 Dependency {None, Warp, Region, Covered}，并以 observe(sink, rebound) 取代原 pipelinesWith/observe 接口。",
+   "修改 TmemModel.cpp 中 TMemAccess::sameWarp（新增 sameBinding 参数）与 TMemData::observe 的实现，识别被无条件 store 覆盖的情况。",
+   "在 Dependencies.cpp 的 walkEdges 中遇到 Dependency::Covered 时终止对更早传输的追踪，Region 依赖走 WaitThenOrder 路径。"
+  ],
+  "layers": [
+   "passes"
+  ],
+  "version": 2
+ },
+ "card_at": "2026-12-16T10:28:29Z"
+}
