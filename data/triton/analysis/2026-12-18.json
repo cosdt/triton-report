@@ -1,0 +1,135 @@
+{
+  "date": "2026-12-18",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-19T05:28:32.001901+08:00",
+  "daily_summary": "当日变更集中在三个方向：(1) NVIDIA/GPU 路径的多个正确性修复与特性增强——修复 sm_100 上 LICM 将 accumulator reset 提升到循环外导致 optimize accumulator init pass 崩溃的问题，回退 FPSan 的 i16 dot 重构以避免 MMA worker 寄存器溢出，并新增 Gluon mbarrier 的 relaxed/cluster-scope arrival/wait 与配套 Membar/ConSan/GSan/PTX lowering 支持；(2) AMD 后端的重要扩展——CDNA4(gfx950) 按访问宽度区分 LDS bank 数（32 vs 64）以消除 b32 LDS bank conflict，以及 GSan（Global Sanitizer）在 gfx1250 wave32 上的首个完整支持（含 slot 表、wave 协作锁、GSanTargetHooks 抽象、AMD 专用 runtime/passes/driver）；(3) 为支持 AMD GSan 而把共享 GSan lowering 的目标特定部分抽象为 GSanTargetHooks 接口（NFC 重构）。",
+  "ascend_impact_summary": "当日 5 个 commit 中，绝大多数变更位于 TritonGPU/NVIDIA/AMD/Gluon 路径与 GSan 实验性模块，属于 Ascend 明确不使用的路径，因此不影响 triton-ascend。唯一需要关注的是 commit 20016b8（CDNA4 32 LDS banks）：它修改了公共接口 TargetInfoBase::getSharedMemoryBanks() 的签名（新增 int32_t vecBitwidth 参数）以及共享 lowering 中的调用点（ConvertLayoutOpToLLVM.cpp、ReduceScanCommon.h、ScanOpToLLVM.cpp、python/src/gluon_ir.cc）。虽然 Ascend 不走 TritonGPU→LLVM 路径（由 bishengir 完成 codegen），但其 TargetInfo 子类若继承了 TargetInfoBase 的带默认实现虚方法，签名变更为纯签名不含纯虚，理论上只需在编译时确认无 override 版本即可，实际不破坏 Ascend 编译；python/src/gluon_ir.cc 属 Ascend 可能依赖的 pybind 绑定层，本次仅为 bank 数参数传递，不改变对外 API 语义。FPSan i16 dot 回退、accu-init 修复、GSan 目标 hooks 重构与 Gluon mbarrier relaxed 特性均为 NVIDIA/AMD 专属，对 Ascend 无功能与测试影响。",
+  "commits": [
+    {
+      "sha": "f2adf6c133537d76a26e37952973c7b9962b3001",
+      "comment": "修复 sm_100 上 OptimizeAccumulatorInit pass 的崩溃：当 LICM 将一个条件不变的 accumulator reset（tmem_alloc 提供的零值）提升到循环体外时，该 pass 原本会把它当作循环体内的 reset 并改写为 MMA 的 use-accumulator flag，但该 flag 只对位于循环体内的 reset 有效。修复方式是在 findZeroInitOp 中增加一条判断：若 defining op 的 block 不是 forOp 的 body，则返回 nullopt，使得被提升的 reset 保留为 accumulator 的 init 值而不再被误匹配。改动极小（1 行逻辑 + 1 个 MLIR 测试），逻辑清晰，风险低；测试新增 tmem_alloc 使用循环外 arith.select 结果的场景并校验 mma 仍使用原有 use-accumulator 形式及 select 结果被正确作为 tmem_alloc 初始值。该测试同时移除了原测试对 cnd 参数的不必要结构，属于 GPU layout 路径的 pass 逻辑，不影响前端语义。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "triton-gpu",
+        "optimize-accumulator-init"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[tritongpu] fix crash when an accumulator reset sits outside the loop (#13323)\n\nOn sm_100, if you reset the accumulator of a tl.dot to zero under a\ncondition that doesn't change in the loop, licm hoists the reset out of\nthe loop and optimize accumulator init asserts. The pass turns a reset\ninto the mma's use-accumulator flag, which only works when the reset\nruns inside the loop body.\n\nNow the pass only matches resets inside the loop body. A hoisted reset\nstays as the accumulator's init value.\n\nCloses #13214.\n\nTested with the reproducer from the issue on a B200 and a new case in\naccumulator-init.mlir.\n\ncc @Jokeren\n\nAI disclosure: 6.3 astra helped write the PR desc & test"
+    },
+    {
+      "sha": "20016b874e911b3ceaae826dc492e24b44f53dd6",
+      "comment": "为 AMD CDNA4(gfx950) 修正 LDS bank 数建模：b64/b128 宽指令可用 64 bank（256 B/cycle），而 <=32-bit 的窄 LDS 指令（ds_read_b32/write_b32/b16/b8）仅有 32 个有效 bank（128 B/cycle）。实现上把 TargetInfoBase::getSharedMemoryBanks() 与 AMD TargetFeatures::getSharedMemoryBanks() 的签名改为带 int32_t vecBitwidth 参数，并在 ConvertLayoutOpToLLVM、ReduceScanCommon、ScanOpToLLVM、AMDGPUAllocation、python/src/gluon_ir.cc 等调用点传入由 getVecBitwidthLdSt 计算得到的向量位宽；AMD 实现中在 CDNA4 且 vecBitwidth<64 时返回 32，其余保持 info.getLDSBankCount().value_or(32)。改动有两处需注意：(1) 这是公共基类 TargetInfoBase 的带默认实现虚方法签名变更，任何覆盖了 getSharedMemoryBanks() 的下游 TargetInfo 子类需同步签名（NVIDIA/AMD 已更新，Ascend 若覆盖需注意）；(2) ScanOpToLLVM 将 numBanks 移入 pack 循环内部，按每个 pack 的位宽单独计算 bank 数，属正确性改进。测试新增 3 个 ds_read_b32 的 bank_conflicts 用例并验证 b64/b128 路径回归。",
+      "tags": [
+        "performance",
+        "AMD",
+        "medium-risk",
+        "cdna4",
+        "target-info-base"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "TargetInfoBase::getSharedMemoryBanks() 签名由 getSharedMemoryBanks() const 变为 getSharedMemoryBanks(int32_t vecBitwidth) const。由于该方法是带默认实现的虚方法（非纯虚），Ascend 的 TargetInfo 若未覆盖该方法则无需改动即可编译；若 Ascend 的 TargetInfo 实现了同名 override，则必须同步签名否则编译失败。此外 python/src/gluon_ir.cc（Ascend 可能依赖的 pybind 绑定层）中 bank_conflicts 计算改为按 vecBitwidth 取 bank 数，属 gluon 专用诊断路径，不改变 Ascend 的任何对外接口语义。",
+        "testing": "若 Ascend 端有基于 Gluon bank_conflicts 或 LDS 布局的测试，理论上不影响；但如 Ascend TargetInfo 覆盖了 getSharedMemoryBanks，则相关 C++ 单测编译会受影响需同步。",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][CDNA4] Use 32 effective LDS banks for <=32-bit ops (#13292)\n\nOn AMD CDNA4 (`gfx950`), LDS exposes 64 banks (256 B/cycle) for wide\n`b64`/`b128` instructions, while narrower `<= 32-bit` LDS instructions\n(`ds_read_b32`, `ds_write_b32`, `b16`, `b8`) only access 32 effective\nbanks (128 B/cycle across two 32-lane half-wavefronts).\n\nPreviously, `getSharedMemoryBanks()` unconditionally returned 64 on\nCDNA4 regardless of access width. As a result:\n- Swizzled layout conversions, reductions, and scans lowered with\n`vecBitwidth < 64` assumed 64 conflict-free banks and emitted 2-way\nintra-wave LDS bank conflicts on `gfx950`.\n- Gluon's `bank_conflicts()` misreported `b32` shared-memory layouts on\nCDNA4.\n\nThis revives #12708 (credit to @borontion) now that the #11169\nworkaround has been dropped in #12810 (and `llvm/llvm-project#206825` is\nfixed), rebased onto `TargetFeatures` (#12686) and the updated\n`ScanOpToLLVM` / `ReduceScanCommon` lowering (#12941):\n- Pass `vecBitwidth` to `TargetInfoBase::getSharedMemoryBanks(int32_t\nvecBitwidth)` and `AMD::TargetFeatures::getSharedMemoryBanks(int32_t\nvecBitwidth)`.\n- Return `32` when `getISAFamily() == ISAFamily::CDNA4 && vecBitwidth <\n64`, preserving `info.getLDSBankCount().value_or(32)` (64 banks) for\n`b64`/`b128` on CDNA4 and all widths on CDNA5.\n- Update all call sites (`ConvertLayoutOpToLLVM`, `ReduceScanCommon`,\n`ScanOpToLLVM`, `AMDGPUAllocation`, `gluon_ir.cc`) and add the three\nCDNA4 `ds_read_b32` test cases to `test_bank_conflicts_amd`.\n\n### Verification (AMD Instinct MI350X / `gfx950`, `rocprofv3`)\n\n| Kernel | `SQ_LDS_BANK_CONFLICT` (before → after) | Latency (before →\nafter) | Numerical diff |\n|---|---:|---:|---:|\n| `solve_tril_16x16` (`num_warps=4`) | `36,700,160 → 7,340,032` (−80.0%)\n| `214.73 → 211.36 µs` (1.02×) | `0.00e+00` |\n| `solve_tril_16x16` (`num_warps=8`) | `73,400,320 → 14,680,064`\n(−80.0%) | `467.33 → 454.58 µs` (1.03×) | `0.00e+00` |\n| `cumsum_128x16` (`num_warps=4`) | `17,825,792 → 16,777,216` (−5.9%) |\n`153.54 → 155.46 µs` (0.99×) | `0.00e+00` |\n| `cumsum_256x8` (`num_warps=4`) | `17,825,792 → 16,777,216` (−5.9%) |\n`166.48 → 167.81 µs` (0.99×) | `0.00e+00` |\n| `ctrl_reduce_32x64` (`b128`, control) | `0 → 0` | `186.41 → 184.35 µs`\n(1.01×) | `0.00e+00` |\n| `ctrl_dot_bf16` (MFMA `b64`/`b128`, control) | `0 → 0` | `29.32 →\n29.36 µs` (1.00×) | `0.00e+00` |\n\nNote: wall-clock impact on barrier-heavy `solve_tril` is modest (+2–3%),\nsince the primary win is hardware-model accuracy (eliminating intra-wave\n`b32` LDS conflicts and fixing Gluon `bank_conflicts()` on CDNA4) with\nzero regression on `b64`/`b128` paths.\n\n**Test suites:**\n- `pytest python/test/gluon/test_frontend.py -k test_bank_conflicts_amd`\non MI350X (`gfx950`): **19/19 passed**\n- Full `lit` suite: **313/313 passed** (`2 Unsupported`, `0 Failed`,\nincluding all 54/54 `Conversion/amd` tests)\n\n# New contributor declaration\n- [x] I am not making a trivial change, such as fixing a typo in a\ncomment.\n\n- [x] I have written a PR description following these\n  [rules](https://cbea.ms/git-commit/#why-not-how).\n\n- [x] I have run `pre-commit run --from-ref origin/main --to-ref HEAD`.\n\n- Select one of the following.\n  - [x] I have added tests.\n    - `/test` for `lit` tests\n    - `/unittest` for C++ tests\n    - `/python/test` for end-to-end tests\n  - [ ] This PR does not need a test because `FILL THIS IN`.\n\n- Select one of the following.\n  - [x] I have not added any `lit` tests.\n- [ ] The `lit` tests I have added follow these [best\npractices](https://mlir.llvm.org/getting_started/TestingGuide/#filecheck-best-practices),\nincluding the \"tests should be minimal\" section. (Usually running Python\ncode\n    and using the instructions it generates is not minimal.)",
+      "deep_analysis": {
+        "ascend_affected_confirmed": false,
+        "affected_interfaces": [],
+        "adaptation_effort": "low",
+        "adaptation_guide": "",
+        "risk": ""
+      }
+    },
+    {
+      "sha": "97a0a288bf4f83e88bbb238c4ba1e4b404894664",
+      "comment": "回退 FPSan(#13111) 的 i16 dot 重构：在 GB300 上 NVFP4 warp-specialized matmul 的 inner MMA 循环因该重构产生了 190 次 local load 与 178 次 local store（寄存器溢出），通过禁用 tti.dot_i16 选择即可恢复。本 commit 删除 TTI_DotI16Op 定义及其 verifier、FpSanitizer 中对该 op 的选择逻辑、NVIDIA FPSanDot.cpp 中 convertMMA(DotI16Op) 的 lowering 及相关 lit 测试。保持了 #13112 的跨 K 累加和 MMAv2 共享 helper（convertByteDot 等），并把 DotI8Op 的 verifier 内联简化。属纯 NVIDIA/FPSan 路径回退，删除约 206 行代码，lit 测试从 tti.dot_i16 更新回多路 tti.dot_i8 检查。风险低（回退性质且经 GB300 实测验证），仅需注意 PR 描述中提到的后续 draft 系列（#13086）直接使用了 DotI16Op，需在其 rebase 时适配。",
+      "tags": [
+        "refactor",
+        "bugfix",
+        "low-risk",
+        "fpsan",
+        "NVIDIA",
+        "triton-instrument"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[FPSan] Revert i16 dot reconstruction to avoid spilling in MMA workers (#13306)\n\nReverts the i16 dot reconstruction from #13111. On GB300, a bisect found\nthat a warp-specialized NVFP4 matmul slowed down at this commit. Its\ninner MMA loop went from zero local-memory accesses to 190 loads and 178\nstores. Disabling just the `tti.dot_i16` selection eliminated those\naccesses and recovered the runtime.\n\nThis restores the previous decomposition into i8 dot products for all\nkernels and deletes the unused i16 op and its lowering. It preserves\n#13112’s accumulation across K and the shared MMAv2 helpers used by\nsubsequent operand-packing changes.\n\nThe draft series ending at #13086 adds a direct use of `DotI16Op`. It\nwill need to adapt that use or reintroduce the op when rebased.\n\nThe standalone Gluon example below uses a 128 × 256 × 128 NVFP4 tile.\nWith one MMA worker warp requesting 24 registers per thread, the stack\nframe falls from 376 to 32 bytes. Across the kernel, `cuobjdump` shows\n107 local loads and 105 local stores on main, and 7 of each with the\nrevert.\n\nI also tested disabling dynamic register redistribution, as GSan does.\nFor the regressed kernel on main, `ptxas` reports `C7507` and already\nignores `setmaxnreg`. The MMA loop uses `R165` despite the 24-register\nrequest. Removing the directives leaves the spill counts unchanged.\n\nThe GB300 build, pre-commit and full lit suite passed (313 passed, 2\nunsupported). The lit tests check the signedness and number of byte\nproducts, including short-K and block-scaled MMAs.\n\n<details>\n<summary>Standalone GB300 reproducer</summary>\n\nSave as `scaled_tile.py` and run `TRITON_INSTRUMENTATION_MODE=fpsan\npython scaled_tile.py`. The columns are worker warps, requested\nregisters per worker thread, CUDA graph replay times in µs,\ndriver-reported spills, and the output digest.\n\n```python\nimport hashlib\n\nimport torch\nimport triton\nimport triton.testing\nfrom triton.experimental import gluon\nfrom triton.experimental.gluon import language as gl\nfrom triton.experimental.gluon.language.nvidia import blackwell as bw\n\n\n@gluon.jit\ndef offsets(rows: gl.constexpr, cols: gl.constexpr, layout: gl.constexpr):\n    r = gl.arange(0, rows, layout=gl.SliceLayout(1, layout))\n    c = gl.arange(0, cols, layout=gl.SliceLayout(0, layout))\n    return r[:, None] * cols + c[None, :]\n\n\n@gluon.jit\ndef operand(x, scales, rows: gl.constexpr):\n    layout: gl.constexpr = gl.BlockedLayout([1, 4], [2, 16], [4, 1], [1, 0])\n    tile = gl.load(x + offsets(rows, 64, layout))\n    shared: gl.constexpr = gl.NVMMASharedLayout.get_default_for([rows, 64], gl.uint8)\n    data = gl.allocate_shared_memory(gl.uint8, [rows, 64], shared, tile)\n    s = bw.allocate_tensor_memory(gl.float8e4nv, [rows, 8], layout=bw.TensorMemoryScalesLayout())\n    s.store(gl.load(scales + offsets(rows, 8, s.get_reg_layout())))\n    return data, s\n\n\n@gluon.jit\ndef idle():\n    pass\n\n\n@gluon.jit\ndef multiply(a, sa, b, sb, acc, done):\n    bw.tcgen05_mma_scaled(a, b.permute((1, 0)), acc, sa, sb, \"e2m1\", \"e2m1\",\n                          use_acc=False, mbarriers=[done])\n\n\n@gluon.jit\ndef scaled_tile(A, SA, B, SB, C, W: gl.constexpr, R: gl.constexpr):\n    a, sa = operand(A, SA, 128)\n    b, sb = operand(B, SB, 256)\n    acc = bw.allocate_tensor_memory(gl.float32, [128, 256],\n                                    layout=bw.TensorMemoryLayout((128, 256), col_stride=1))\n    done = bw.mbarrier.allocate_mbarrier()\n    bw.mbarrier.init(done, count=1)\n    gl.warp_specialize([(idle, ()), (multiply, (a, sa, b, sb, acc, done))], [W], [R])\n    bw.mbarrier.wait(done, phase=0, deps=[a, b])\n    bw.mbarrier.invalidate(done)\n    out = C + gl.program_id(0) * 128 * 256\n    gl.store(out + offsets(128, 256, acc.get_reg_layout()), acc.load())\n\n\ndef inputs(rows):\n    packed = torch.randint(256, (rows, 64), device=\"cuda\", dtype=torch.uint8)\n    scales = torch.rand((rows, 8), device=\"cuda\").to(torch.float8_e4m3fn)\n    return packed, scales\n\n\nif __name__ == \"__main__\":\n    triton.set_allocator(lambda size, align, stream: torch.empty(size, device='cuda', dtype=torch.uint8))\n    torch.manual_seed(0)\n    blocks = torch.cuda.get_device_properties(0).multi_processor_count\n    a, sa = inputs(128)\n    b, sb = inputs(256)\n    out = torch.empty((blocks, 128, 256), device=\"cuda\")\n    launch = scaled_tile[(blocks,)]\n    for warps, regs in [(1, 24), (2, 24), (2, 128)]:\n        def run():\n            return launch(a, sa, b, sb, out, warps, regs)\n\n        kernel = run()\n        times = [triton.testing.do_bench_cudagraph(run, rep=100) * 1e3 for _ in range(3)]\n        digest = hashlib.sha256(out.cpu().numpy().tobytes()).hexdigest()\n        print(warps, regs, times, kernel.n_spills, digest)\n```\n</details>"
+    },
+    {
+      "sha": "aafeec29255f150469c6c6eafc8e5857890a38d3",
+      "comment": "为 AMD gfx1250(wave32) 增加首个完整的 GSan(Global Sanitizer) 支持。核心设计差异：AMD workgroup 可被抢占并迁移到其他 CU，故无法用 CU/SM id 作为参与者身份，改为在 kernel entry 从固定 slot 表中以 CAS 抢占一个 slot、exit 释放，slot 索引即 ThreadState 索引；AMD wave 内 lane 无独立进度，所以 shadow cell 加锁必须 wave 协作单步推进（tensorAccessCooperative 使用 ballot 轮询 + try-lock），编译器生成的 atomic 路径则按 lane 串行化（emitLockedLaneRegion 的 waterfall 实现）。实现涉及大量文件：GSan.h 中新增 SlotEntry、getSlotTable 及对齐计算；GSanLibrary.cu 拆分出 GSanTargetNVIDIA.cuh / GSanTargetAMD.cuh 目标原语（含 s_barrier、agent-scope fence、__assert_fail 用 s_trap 2 避免 StructurizeCFG 挂死）；GSanAllocator/GSanDriver 增加 HIP 适配（runtime >= 7.16 校验、hipMemAddressReserve 手动对齐、host access 探测、sticky error 清理）；GSanTargetHooks 接口新增 createArgBuffer / emitLockedLaneRegion / supportsUserAtomicRMW；AMD 后端新增 GSanInstrument pass 拒绝无法检查的全局内存操作（buffer ops、async copy、TDM、descriptor_load）与 warp specialization/本地 barrier；HIP 后端在 parse_options 启用 GSan（仅 gfx1250）、禁 async copy/block pingpong/buffer ops、在 make_llir 阶段插入 gsan_instrument 与 global_sanitizer、_reserve_gsan_lds 预留全部 320KB LDS 以限制驻留；HIPLauncher 追加 gsan_globals/launch_table/launch_index 三参数并检查 HIP graph capture；driver.c 新增 hipStreamIsCapturing。测试方面新增 test/TritonGPU/amd 与 test/Conversion/amd 的 GSan lit 测试、python/test/gsan 下的 AMD 用例（slot oversubscription、stale clock history、independent stream WAW、relaxed CAS RAW）、以及大量测试基础设施（gsan_helpers.py、run_in_process 的 allow_abort 支持）。风险点：为占位/限制设计的 320KB LDS 预留会显著降低 occupancy，属已知权衡；多 GPU 未验证仅打印警告；graph plan 在 HIP 上抛 NotImplementedError。",
+      "tags": [
+        "feature",
+        "AMD",
+        "medium-risk",
+        "gsan",
+        "gfx1250"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][GSan] Initial GSan support for gfx1250 (#13232)\n\nThis adds basic AMD device runtime and instrumentation for GSan.\nSpecifically, it supports AMD gfx1250 (wave32) for ordinary global\nloads, stores, and atomics on a single GPU.\n\nAMD workgroups can be preempted and resumed on another CU (Compute\nUnit), so CU ids cannot identify GSan participants.\nEach block instead acquires a slot from a fixed table at kernel entry.\nAMD waves also lack independent thread progress, so shadow cells are\nlocked with wave-cooperative try-lock rounds rather than per-lane spin\nlocks.\n\nNote that this ought to be a stacked PR against\nhttps://github.com/triton-lang/triton/pull/13226, but since I don't have\nwrite access to the Triton repo to make branches there (which I believe\nis needed for the stack PR feature) I'm just making a series of PRs that\neach add one more commit. So for this PR just review the top commit, the\nlower commit is in the other PR."
+    },
+    {
+      "sha": "02df39615382a3b378932a95be3906146f425106",
+      "comment": "NFC 重构：把共享 GSan lowering（lib/Conversion/TritonInstrumentToLLVM/GSanToLLVM.cpp）中直接调用 NVIDIA 专属代码的部分抽到新的 GSanTargetHooks 抽象接口（include/triton/Conversion/TritonInstrumentToLLVM/GSanTargetHooks.h），包括 emitInitCall / emitStreamClockCall / emitUserAtomicRMW / emitUserAtomicCAS 及带默认实现的 mbarrier/cluster 相关钩子（emitElectWarp0Predicate、getLeaderCTAPredicate、getCGABroadcastMask、createMulticastMask，默认实现报 fatal error）。populateGSanToLLVMPatterns 新增 GSanTargetHooks 参数。同时把各 GSan pattern 继承关系重构为 GSanOpConversion<OpT> 基类以集中 targetInfo/hooks/axisInfoAnalysis。NVIDIA 侧新增 third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/GSanTargetHooks.cpp 实现，TritonGPUToLLVM.cpp 负责创建 hooks 并传入。改动标记为 NFC（NVIDIA 输出不变），但变更了 include/triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h 中 populateGSanToLLVMPatterns 的公共签名，任何调用该函数的 GPU 后端（AMD 在下一个 commit 适配）必须同步更新。",
+      "tags": [
+        "refactor",
+        "low-risk",
+        "gsan",
+        "NVIDIA",
+        "triton-gpu-to-llvm"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[GSan] Move target-specific lowering behind GSan target hooks (NFC) (#13226)\n\nCurrently the shared GSan (Global Sanitizer) lowering in\n`GSanToLLVM.cpp` calls NVIDIA-specific code directly, so another backend\ncannot reuse the shared patterns. This change adds a `GSanTargetHooks`\ninterface for those target-specific pieces. `populateGSanToLLVMPatterns`\ntakes the hooks, and the NVIDIA backend passes its implementation.\nNVIDIA lowering output is unchanged."
+    },
+    {
+      "sha": "bcee1eb1eca77520877ab1ff9178ccee98a6f455",
+      "comment": "为 Gluon mbarrier 增加 relaxed/cluster-scope 语义支持并使其与 Membar/ConSan/GSan 的 TMEM 可见性推理打通。Hopper/Blackwell 的 mbarrier.arrive/wait 新增 sem 与 scope 关键字参数（arrive: release/relaxed，wait: acquire/relaxed，scope: cta/cluster，省略则保持既有无限定的 PTX），Gluon 前端（hopper/mbarrier.py、gluon_ir.cc）做参数校验与 attr 传递。TTNG dialect 新增 MBarrierScopeAttr 枚举、WaitBarrierOp/ArriveBarrierOp 增加 sem/scope 属性与 verifier；BarrierOpToLLVM 按 sem/scope 生成带限定符的 PTX（并校验 SM90/PTX 版本要求）。TmemModel 对 relaxed arrival/wait 直接返回空，不做 TMEM 可见性推断；新增 TensorMemoryUtils::hasExplicitTMemFence 检查显式 tcgen05 fence 与 mbarrier 的邻接关系，discoverTMemCompletions 据此允许显式 fenced 的 relaxed 端点中继完成。ConSan（ConSanNVIDIA/ConcurrencySanitizer）与 GSan（GlobalSanitizer/GSanLibrary.cu）相应增加 PhaseOnly / TensorMemory 追踪模式与 acquireClock/publishClock 标志，仅 cluster scope 且非 relaxed 才跨 CTA 传递时钟。改动跨 30 个文件、647 行新增，属功能增强但结构清晰、层次分明（前端 → dialect → Membar/ConSan/GSan → PTX），测试覆盖 frontend/lowerings/consan/gsan 及 lit。潜在风险：GSan 中 arrive.expect_tx 改为隐式 CTA scope 不发布时钟（行为收紧），未指定 sem/scope 的既有 mbarrier 用法在 GSan 下跨 CTA 不再传播时钟，需要用户显式标注 scope=\"cluster\"，相关测试已相应更新。",
+      "tags": [
+        "feature",
+        "NVIDIA",
+        "medium-risk",
+        "gluon",
+        "mbarrier",
+        "consan",
+        "gsan",
+        "membar"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Gluon] Add relaxed cluster-scope mbarrier arrivals and waits (#13300)\n\nStacked on #13291. This PR uses its TMEM fence analysis to distinguish\nmbarriers that publish data from those that only signal phase progress.\n\nWhen two CTAs share a TMEM slot, readers can signal an mbarrier to tell\nthe producer when it can reuse the slot. An acquire wait makes that\nhandoff visible to the compiler so it can insert the `tcgen05` acquire\nbefore the next MMA.\n\n### Gluon mbarriers\n\nThe Hopper and Blackwell APIs now expose `sem` and `scope`\nindependently.\n\n```python\nmbarrier.arrive(bar, sem=\"release\", scope=\"cluster\")\nmbarrier.wait(bar, phase, sem=\"acquire\", scope=\"cluster\")\n```\n\nArrivals accept `\"release\"` or `\"relaxed\"`. Waits accept `\"acquire\"` or\n`\"relaxed\"`. Both support `\"cta\"` and `\"cluster\"` scope. Omitting both\nkeywords preserves the existing unqualified PTX. Scope controls\nsynchronization, while the descriptor determines the barrier address.\nRelaxed operations synchronize the phase without providing general\nmemory ordering.\n\nAt either scope, Membar does not infer a `tcgen05` fence from a relaxed\narrival or wait. For a TMEM handoff, use `tcgen05_fence(sem=\"release\")`\nbefore a relaxed arrival and `tcgen05_fence(sem=\"acquire\")` after a\nrelaxed wait. The compiler still waits for pending TMEM loads and stores\nbefore an explicit release.\n\nThe compiler chooses when to distribute arrivals across warps and\nadjusts the barrier count accordingly. For per-warp arrivals, it\nsynchronizes the warp after a TMEM release fence and before the warp\nleader signals.\n\n### Validation\n\n- The four phase tests exercise release/acquire and relaxed ordering at\nCTA and cluster scope on GB300. They check the PTX qualifiers and verify\nthat phase-only loops stay free of `tcgen05` fences.\n- The lit tests cover relaxed copy waits, completion forwarding, and a\nwarp-specialized handoff with explicit fences. The handoff starts with a\ncount of one and checks that the compiler selects four warp leaders and\nplaces the warp barrier after the release fence.\n- All 37 focused tests passed on a GB300 host, including the phase\ntests, frontend checks, and automatic arrivals across CTAs and in\nnon-inlined functions.\n- `make test-lit` passed 313 tests with two unsupported plugin tests.\nPre-commit passed."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}
