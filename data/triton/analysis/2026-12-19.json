@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-19",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-20T04:45:00.063707+08:00",
+  "daily_summary": "当日共有 3 个 commit：1) 版本号从 3.9.0 推进到 3.10.0（docs/conf.py、python/triton/__init__.py、setup.py 各改一处字符串），纯发布管理变更；2) AMD GSan（全局内存竞态检测器）扩展支持 AMD buffer ops 与 direct async copies：新增 GSanBufferAccess 的地址重建/掩码逻辑、扩展 tti.experimental_gsan_atomic_cas 增加可选 mask 操作数、在 AMD GSan 插桩 pass 中新增 486 行 buffer op 与 async copy 插桩，并放开 HIPBackend 对 buffer ops/async copies 的 GSan 禁制；3) Gluon NVIDIA 侧新增 fence_sync_restrict（5 种 kind）的方言操作、PTX 降级与 Membar 分析支持，同时把 ThreadEffects::PeerWait 重命名为 BeforeNotify 并新增 SharedAccess 位以支持受限 release 的 gather 语义。三者均为平台特定或发布管理，未触及 Ascend 依赖的上游核心接口。",
+  "ascend_impact_summary": "当日 3 个 commit 对 triton-ascend 均无实质影响：版本号提升仅更改元数据字符串，triton-ascend 按自身 3.6.0 版本管理；AMD GSan 变更全部落在 third_party/amd 与 AMD 专属 TritonAMDGPU 方言，以及 GSan 专属 TritonInstrument 方言（Ascend 不使用 GSan 路径）；Gluon fence_sync_restrict 变更落在 NVIDIA 专属 TritonNvidiaGPU 方言、third_party/nvidia 与 Membar 分析中，Ascend 不走 TritonGPU/TRITON_NVIDIA 路径且 Membar 分析不由 Ascend 使用。无需更新 Ascend 测试。",
+  "commits": [
+    {
+      "sha": "73f70d61b48b1c6875386fbd71e2dfe3bfd1c149",
+      "comment": "纯版本号推进：将 setup.py 的 TRITON_VERSION、python/triton/__init__.py 的 __version__ 及 docs/conf.py 的 smv_tag_whitelist 由 3.9.0 改为 3.10.0，标志着 3.9 分支发布完毕后的 main 版本提升，与 #11891 的同类操作一致。无代码逻辑变化，风险极低。需注意 python/triton/__init__.py 的 __version__ 会被运行时/缓存相关代码消费，若下游打包或缓存 key 依赖版本字符串，版本变更会导致首次全量重新编译（属预期行为）。",
+      "tags": [
+        "chore",
+        "low-risk"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "Advance version 3.9.0->3.10.0 (#13329)\n\nUpdate the Triton version on main from 3.9 -> 3.10 to reflect that the\n3.9 release is finished (v3.9.0 was released on 2026-10-27). Same change\nas #11891: `setup.py`, `python/triton/__init__.py` and the docs\n`smv_tag_whitelist`.\n\n---\n*This description was AI-generated with Claude Code.*\n\nCo-authored-by: Andrey Talman <atalman@users.noreply.github.com>"
+    },
+    {
+      "sha": "7f14c5c50992a2eb23ad4f41a7c828f57aae5832",
+      "comment": "将 AMD GSan（全局内存竞态检测）能力从 tt.load/tt.store/atomic 扩展到 AMD buffer ops（amdg.buffer_load/store/atomic_*）与 direct async copies（amdg.async_copy_local_to_global）。核心实现：1) GSanInstrument.cpp 新增 BufferBase/getBufferBase 追踪 amdg.make_buffer_desc 的 base 与 num_records（loop-carried 或 block-arg 描述符显式报错），buildBufferByteOffsets 按硬件语义重建 elemBytes*(zext(offsets)+zext(soffset))，buildInBoundsMask 以 ule 比较实现 bound 判定，并通过 AxisInfo 派生 MergeHints（contiguity/divisibility/constancy）作为 tt.contiguity/tt.divisibility/tt.constancy 可丢弃属性附着，使 GSan 共享 pass 能将 per-element 检查合并为整 cell 访问（16-byte shadow pool 需要）；2) buffer atomics 被替换为 GSan 原子（结果按 mask 选零，拒绝被丢弃元素本来返回 0 的硬件语义差异）；3) TritonInstrumentOps.td 的 tti.experimental_gsan_atomic_cas 新增 Optional<TT_BoolLike> mask 操作数（影响 assemblyFormat 与 TypesMatchWith 约束），GSanToLLVM 与 GlobalSanitizer 相应适配；4) BufferOpsEmitter 与新增 getBufferOpElemBytes 统一 sub-byte（packed FP4）元素字节宽度口径；5) HIPBackend.add_stages 去掉 GSan 对 use_buffer_ops/use_async_copy 的禁用（保留 block_pingpong 禁用）。风险点：描述符必须在同函数直接由 make_buffer_desc 定义（否则报错），这是新限制；buffer CAS 被替换为带 mask 的 GSan CAS，需依赖新 operand；Hints 依赖 AxisInfo 推导，若 hint 过于乐观可能漏报。变更全部位于 AMD/GSan 专属路径。",
+      "tags": [
+        "feature",
+        "test",
+        "medium-risk",
+        "amd-gsan"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][GSan] expand support to buffer ops and direct async copies (#13307)\n\nThis expand's the AMD GSan support to buffer ops and direct async copies\nfor gfx1250.\n\nA buffer op addresses `base + soffset + offsets[i]` (each product\nwrapped in i32), and the hardware drops elements outside the descriptor\nbound.\nGSan reconstructs these global addresses and masks before the original\nop, so masked and out-of-bounds elements add no false accesses.\n\n## Changes\n\n- `GSanBufferAccess.{h,cpp}`: rebuilds the global pointers and in-bounds\nmasks of buffer accesses, with axis-analysis hints so per-element checks\nmerge into whole-cell accesses (needed by 16-byte pools).\n- `TritonAMDGPUGSanInstrument`:\n- buffer loads and stores get a GSan tensor access check before the op;\n- buffer atomics are replaced by GSan atomics on the global addresses\n(gfx1250 drops partly out-of-bounds elements whole, so whole elements\nare checked);\n- `amdg.async_copy_local_to_global` gets a global write check; pointer\nglobal-to-LDS copies are checked by the shared GSan pass;\n  - the reject phase no longer rejects these operations.\n- `experimental_gsan_atomic_cas` takes an optional mask, so\nout-of-bounds lanes of a buffer CAS perform neither the check nor the\ncompare-exchange.\n- GSan uses `kDefaultBufferSizeBytes` as the bound of pointer-based\nbuffer descriptors, matching `BufferOpsEmitter`.\n- `compiler.py`: removes the GSan exceptions for buffer-op conversion\nand async copies.\n- Tests: buffer footprints, results, atomic semantics, races, and direct\nasync copies; shared shadow-mask helpers move to `gsan_helpers.py`; the\nwrite-once async-copy test runs on gfx1250.\n- Lit: buffer-op and direct-async instrumentation, masked GSan CAS\nlowering; reject cases updated.\n- README: limitations updated."
+    },
+    {
+      "sha": "c7a97a0301a98adf48bd63b35d71b767aa946b48",
+      "comment": "为 Gluon NVIDIA 侧新增同步受限共享内存 fence：1) TritonNvidiaGPUEnums.td 新增 TTNG_FenceSyncRestrictKindAttr（ACQUIRE/RELEASE/ASYNC_ACQUIRE/ASYNC_RELEASE/ASYNC_RELEASE_READ），Ops.td 新增 ttng.fence_sync_restrict op；2) gluon_ir.cc 新增 create_fence_sync_restrict builder，并在 hopper/blackwell/rubin 的 Python API 中暴露 fence_sync_restrict(kind)（校验 kind 为 constexpr 字符串）；3) BarrierOpToLLVM 新增 FenceSyncRestrictOpConversion，按 kind 生成对应 PTX fence（SM90+ 且 PTX 8.6+，ASYNC_RELEASE_READ 需 PTX 9.4），不满足目标时 emitOpError；4) Membar 分析扩展：ThreadEffects 位宽由 uint8_t 提升到 uint16_t，新增 SharedAccess 位并把 PeerWait 重命名为 BeforeNotify，SmemModel 为 RELEASE/ASYNC_RELEASE 生成 joins=SharedAccess|SharedCompletion 以在 release 前汇合 pending，Pass.cpp 新增 findReleaseArrivals 在无覆盖屏障时把 arrival 改为 per-warp，使每个 warp leader 各自 gather 后再 release；5) 相应更新 test-membar-ttng/mlir、proxy_fence_insertion、membar-cluster、membar.mlir、tmem_barrier_insertion 与若干 Gluon/compile-only 测试。风险点：ThreadEffects 位宽与枚举值变更会影响所有使用 Membar/ThreadEffects 的 pass（含 third_party/amd/lib/Analysis/Membar.cpp 已同步重命名），若下游有自定义 Membar 消费者需跟随；新增 op 需在 NVIDIA lowering 中全部处理，否则 GSan/其他 pass 可能拒绝；fence 语义依赖匹配的同步模式，误用可能导致数据竞态。",
+      "tags": [
+        "feature",
+        "test",
+        "medium-risk",
+        "membar",
+        "gluon"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[Gluon][NVIDIA] Expose shared-memory sync_restrict fences (#13326)\n\nA single thread can signal that a shared tile is ready even when several\nwarps wrote it. The PTX [`sync_restrict`\nfences](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-membar)\norder accesses for the issuing thread. Gluon needs to preserve the whole\nblock’s ordering around that signal.\n\nExpose `fence_sync_restrict(kind)` on Hopper, Blackwell and Rubin. The\ngeneric and async-proxy release/acquire forms require SM90 and PTX 8.6.\nThe non-cumulative `async_release_read` form requires PTX 9.4.\n\nMembar gathers pending shared accesses before a cumulative release and\njoins an acquire before a dependent access. Independent global reads can\npass through. For a read-only release, each reader fences its own reads\nbefore the threads rendezvous for notification. The fences leave cluster\nbarriers, async proxy transitions and TMEM waits to their existing\nanalyses.\n\n## Testing\n\n- `pre-commit` passed on the PR diff.\n- `make test-lit` passed 316 tests with 2 unsupported.\n- Gluon frontend and compile-only pytest suites passed 833 cases with\n184 skipped. I excluded `test_signature_ordering` because it requires an\nactive driver.\n- All five forms compiled and assembled to SM90 cubins. Validation was\noffline, with no GPU execution."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}
