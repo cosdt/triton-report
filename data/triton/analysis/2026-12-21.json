@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-21",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-22T07:56:40.120068+08:00",
+  "daily_summary": "当日三个 commit 全部聚焦 AMD HIP 后端：第一个修复 gfx942 软件模拟 scaled FP8 上转时 E4M3 NaN 丢失与 bf16 舍入方向错误（改为 +0x7FFF + lsb 的 RNE），第二个为 gfx1250 的 FP4×FP4 缩放矩阵乘启用 32x16x128 WMMA 指令（并相应修正 AMDWmmaEncodingAttr 的 shared layout 计算与 scale layout 选择），第三个修正 AMDRotatingSharedEncodingAttr::toLinearLayout 在 rank>=2 时误用未切分的 shape 而非 shapePerCTA 的 bug。三者均局限于 AMD 专属路径（third_party/amd 与 AMD 专用布局编码的 toLinearLayout），未触及 Triton 通用抽象层。",
+  "ascend_impact_summary": "当日三个 commit 均为 AMD 专用实现：改动集中在 third_party/amd/（TritonAMDGPUDialectToLLVM、TritonAMDGPUToLLVM、TritonAMDGPUTransforms）以及 AMD 专属编码（AMDWmmaEncodingAttr、AMDRotatingSharedEncodingAttr）在 lib/Dialect/TritonGPU/IR 中的 toLinearLayout/composeSharedLayoutForOperand 实现。这些路径属于 Ascend 明确不使用的 TritonGPU 布局方言与 AMD lowering 代码，Ascend 后端从 TTIR 直接走自有 TritonToLinalg/HIVM lowering，不使用 TritonGPU 路径、不使用 third_party/amd。因此对 triton-ascend 功能与测试均无影响，无需更新测试。",
+  "commits": [
+    {
+      "sha": "a925e9c7e1b17d744f70164875540a78dadd06ec",
+      "comment": "修复 gfx942 上 amdg.scaled_upcast_fp8 的软件模拟上转不符合 OCP MX 规则的问题。两处改动：1) third_party/amd/lib/TritonAMDGPUToLLVM/Utility.cpp 的 convertF8ToF32_SW 在把 E4M3FN 转 f32 时，将 0x7F<<20（S.1111.111 NaN 码）显式 select 为 f32 NaN 0x7FC00000，避免 NaN 码被当作普通值乘 2^120 后变成 ±480；2) third_party/amd/lib/TritonAMDGPUDialectToLLVM/ScaledUpcastToLLVM.cpp 的 ScaledUpcastFp8OpPattern 在 bf16 路径上，从直接截断 f32 高 16 位改为 RNE 舍入（bits + 0x7FFF + lsb 再右移 16），并补充 E2M1 路径截断精确性的注释。测试侧新增 python/test/unit/language/test_core.py 的全码位×全 scale 字节对拍用例（CPU 参考 + 身份矩阵乘法），以及 test/TritonGPU/amd/amd-scaled-upcast-gfx942.mlir 的 lit 测试，检查生成的 LLVM 指令序列。风险点：RNE 从 f32 截断到 bf16 的位运算对 NaN 的保持依赖所有可能 NaN 结果低 16 位为 0 的前提（注释已论证），实现正确；但该模式仅针对 gfx942（无硬件指令）软件模拟路径，CDNA4/5 的硬件转换路径不受影响。整体为纯 AMD 后端数值正确性修复，范围清晰，风险低。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "amd",
+        "triton-amdgpu-to-llvm"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Keep E4M3 NaN and round bf16 in the software scaled upcast (#13336)\n\nOn gfx942 `amdg.scaled_upcast_fp8` is emulated in software, and it\ndoesn't follow the OCP MX rules: an E4M3 NaN element becomes ±480, and\nbf16 results are rounded toward zero instead of to nearest even. This\nfixes both, so gfx942 gives the same results as the CDNA4/CDNA5 hardware\nconversions checked for\nhttps://github.com/triton-lang/triton/pull/13246.\n\n---------\n\nCo-authored-by: Alexander Weinrauch <aweinrau@amd.com>"
+    },
+    {
+      "sha": "56961f9194aca0dfd09f9d4282dd218e7972e425",
+      "comment": "为 gfx1250 的 FP4×FP4 缩放点积启用 32x16x128 scaled WMMA 指令。核心变更：1) third_party/amd/lib/TritonAMDGPUTransforms/AccelerateAMDMatmul.cpp 的 ScaledBlockedToScaledWMMAF8F6F4 pattern 构造时新增 nonKDim 与 unsupportedWmmaFeatures 参数；对 isFp4xFp4 且 nonKDim != 16 的情形探测 WmmaScaleIntrinsic::get(wmmaVersion, 32, 16, f4, f4, ...)，若该特性不被目标支持（在 unsupportedFeatures 中）则回退；通过 planWarps 判断每个 warp 能否分到完整指令 tile 后再采用 32x16，否则保持 16x16；同时用 resultTile lambda 正确处理「非对称转置 WMMA 会交换操作数，结果 tile 并非简单 {instrM, instrN}」的语义。2) lib/Dialect/TritonGPU/IR/Dialect.cpp 的 AMDWmmaEncodingAttr::composeSharedLayoutForOperand 把 max rows 从 instrShape[0] 改为 getOperandNonKDim(operandIdx)，适配非对称指令形状。3) LinearLayoutConversions.cpp 的 chooseScaledWmmaScaleLayout 由 `wmmaMDim > 16` 判断改为 `depth == 1`（非 K 维等于 warp size 时 scale 已填满全部 lane），这是对 32x16 指令下 scale layout 的正确泛化。测试侧更新 python/test/unit/language/test_matmul.py 对 CDNA5 按设备架构与非 K 维断言具体指令助记符（_f32_16x16x128_f8f6f4 vs _f32_32x16x128_f4），并放宽仅 CDNA4 的 skip 条件；mlir 测试 test/TritonGPU/amd/accelerate-amd-matmul-wmma-cdna5.mlir 增加 GFX1250/WMMA16 两套 check-prefix 与 gfx1250 matrix-instruction-size=16 运行分支，覆盖 16x32 与 32x16 tile 场景。风险点在于 chooseScaledWmmaScaleLayout 的判定条件语义从「M 维 > 16」变为「depth==1」，需保证所有既有 wmma 形状（16x16/32x16/32x32 等）下 depth 行为一致；已有 lit 测试覆盖了 16x16 与 32x16 两种情形。整体为 AMD 专属性能优化。",
+      "tags": [
+        "performance",
+        "feature",
+        "medium-risk",
+        "amd",
+        "triton-amdgpu-transforms",
+        "layout"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Use 32x16x128 scaled WMMA for FP4 x FP4 dots on gfx1250 (#13268)\n\nEnable the `32x16x128` scaled WMMA instruction for FP4 × FP4 dot\noperations on gfx1250.\n\nPreviously, scaled WMMA lowering selected a `16x16x128` instruction for\nFP4 × FP4 dots even when the target supported the larger instruction\nshape. Using the `32x16x128` instruction allows twice as many output\nelements to be computed per instruction."
+    },
+    {
+      "sha": "da482a66f11536dd88d079143a1751476eb7f565",
+      "comment": "修复 AMDRotatingSharedEncodingAttr::toLinearLayout 在 rank>=2 时未使用 shapePerCTA 的问题。该函数顶部已计算 shapePerCTA 并用于 rank==1 分支，但 numCols/numRows 以及 i>=2 的剩余维仍直接取未切分的 shape[dim]，导致 ctaSplit > 1 时 ctaLayout 与实际每 CTA 形状不符。改为使用 shapePerCTA[colDim]/[rowDim]/[dim]，与相邻的 SwizzledSharedEncodingAttr::toLinearLayout 保持一致；末尾 combineCtaCgaWithShape 仍传入完整 shape，正确性由该函数按 CTA 切分完成。unittest/Dialect/TritonGPU/LinearLayoutConversionsTest.cpp 新增 AMDRotatingShared2D_8x32_ctaSplit 用例验证 {1,2} 的 ctaPerCga/cSplit 情形下生成 layout 的 block 维映射为 {0,16}。影响范围仅限于 AMD rotating shared encoding 的布局转换，且仅当 ctaSplit>1 时行为发生实质改变（此前结果错误）；单 CTA 场景不变。纯 AMD 布局 bug 修复，风险低。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "amd",
+        "layout"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Use shapePerCTA in AMDRotatingSharedEncodingAttr::toLinearLayout (#13128)\n\n`AMDRotatingSharedEncodingAttr::toLinearLayout` computes `shapePerCTA`\nat the top and uses it for the `rank == 1` branch, but uses the unsplit\n`shape` for `numCols`, `numRows`, and remaining dims (`i >= 2`) before\ncalling `combineCtaCgaWithShape`.\n\nThis matches `SwizzledSharedEncodingAttr::toLinearLayout` right above it\nby using `shapePerCTA` for `rank >= 2` as well, and adds a `ctaSplit >\n1` unit test in `LinearLayoutConversionsTest.cpp`."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}

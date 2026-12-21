@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-21",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-22T07:56:45.854642+08:00",
+  "daily_summary": "当日仅有一处针对 Ascend DynamicCVPipeline 中 ComputeBlockOpt 的 MergeOuterVectorBlockPass 的修复：使 isTaskLocalGMLoad 识别经 scope.scope（load scope）打包的 GM load，从而在非 legacy load pipeline 下正确保留 '首个事件保护 if 内、仅被 Cube matmul 使用的 task-local load' 并让其结果穿越 guard yield 续用，同时为 legacy 路径保持原有直接 to_tensor 判定不变；附带两条 MLIR lit 用例覆盖 pack-load 与 legacy 回退行为。",
+  "test_impact_summary": "本次变更属于纯编译器 pass 的语义修复，风险集中在 ComputeBlockOpt 的判定条件与工作列表滚动（walk）逻辑：新增的 load scope 解包分支以及 walk 中对 loadBlock terminator 的 skip 处理改变了 op 遍历范围，若覆盖不足可能引入漏判或误判（把非法形态的 task-local load 误保留到 Cube 上，导致后续 core type 分配/调度错误）。仓库已在 third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt/keep_outer_task_load_in_cube.mlir 中以 CHECK 模式新增 packed_q_load（期望保留并 yield scope 结果）与 legacy_packed_q_load（期望 legacy 路径不识别、保持原架构）两个用例，是合适的看护点；现有用例未覆盖 scope 内多结果、scope 内含非 copy/多 copy、padding fill 在 copy 之后等负向与边界组合，建议后续补充以巩固该判定函数的健壮性。未见需要同步更新其他测试或用例的情况。",
+  "commits": [
+    {
+      "sha": "204e11ff77165bb1f96f07a28084e89e8651632c",
+      "comment": "修复 (ssbuffer) MergeOuterVectorBlockPass 中 isTaskLocalGMLoad 无法识别 'packed load' 的问题。原实现假设 entry(首个事件控制的 scf.if) then 块内直接存在 bufferization.to_tensor，且要求它与其 memref.alloc 同块；在新 load pipeline 下，GM load 会先被 scope.scope 打包（tag ssbuffer.load），to_tensor 位于 scope body 内，导致 thenYield 的操作数不是 to_tensor 而直接返回 false，进而 keepTaskLoadWithMatmul 无法把仅有一个 Cube matmul 使用的 task-local load 保留为 Cube core type，可能造成该 load 被错误地归属/调度。本次改动将接口由接收 ToTensorOp 改为接收 yielded Value：先校验 producer 位于 then 块，若 !usesLegacyLoadPipeline(entry) 且 producer 为 isLoadScope，则下钻到 scope body、取 terminator 的 operand 作为 tensor，并在 walk 中 skip terminator（同时允许 loadScope 自身被 advance），沿用到 alloc/copy/padding 的位置关系校验；keepTaskLoadWithMatmul 相应改为传递 thenYield 操作数与 map.lookup(yielded)，把 scope 结果作为 guard 之后可见值。风险点：1) 判定放宽后新增了 multiple-result scope、多 copy、fill 相对顺序等组合路径，若与 UsesLegacyLoadPipeline 或 scope body 结构假设不符可能引入误判；2) walk 的 skip/advance 调整改变了检查范围，边界上需确保不越过 loadBlock 之外、不误将 build 阶段生成的双重 scf.yield 计入；3) 变更仅作用于 DynamicCVPipeline 的 ComputeBlockOpt（A5/950 路径），与上游 TTIR/dialect 契约无关，不涉及 BaseBackend/DriverBase 等后端抽象，影响面局限在 scheduler 的 core type 分配。测试方面新增了两条对照 lit 用例，覆盖 packed 与 legacy 行为，方向正确。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "scheduler",
+        "DynamicCVPipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "该修复改变了核心判定函数 isTaskLocalGMLoad 的输入形态（Value 而非 ToTensorOp）与 walk 遍历范围，并新增了 scope 解包分支；仓库已同步在 third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt/keep_outer_task_load_in_cube.mlir 中补充 packed_q_load 与 legacy_packed_q_load 两条 CHECK 用例，验证新路径保留 pack-load 结果并将其 yield 给 Cube matmul、legacy 路径保持原有不识别行为。测试已随 commit 更新，无需再新增其他文件，但建议后续补充负向与边界组合以加强看护。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt/keep_outer_task_load_in_cube.mlir",
+          "third_party/ascend/unittest/DynamicCVPipeline_ut/",
+          "third_party/ascend/lib/DynamicCVPipeline/ComputeBlockOpt/MergeOuterVectorBlockPass.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) merge-outer-vector-block adapter pack-load (#3990)\n\nCo-authored-by: shaoyiyang <shaoyiyang1@huawei.com>"
+    }
+  ],
+  "architecture_based_on_sha": "403a9be60872bd33f6f2b42dac4c1a3bc79417d4",
+  "architecture_generated_at": "2026-12-16T09:49:12.703960+08:00"
+}
