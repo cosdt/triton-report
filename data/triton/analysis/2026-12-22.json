@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-22",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-23T06:40:10.562927+08:00",
+  "daily_summary": "当日两个变更均属后端专属优化与修复。其一为 NVIDIA 后端：将 mbarrier 初始化从内联 PTX 统一迁移到 NVVM 方言（nvvm.mbarrier.init / nvvm.fence.mbarrier.init），并让初始化栅栏无条件发射以匹配 CUTLASS 语义，同时抽取出共享 createMBarrierInit 辅助函数。其二为 AMD 后端：在 CDNA3/CDNA4/CDNA5 上移除 scaled dot 上转后的逐元素 NaN select，改为依赖硬件上转自身对 E8M0 0xFF 比例的 NaN 传播。两者均不触及 Triton 共享核心（BaseBackend/DriverBase、TTIR、编译器编排、前端语义），对 triton-ascend 无功能影响。",
+  "ascend_impact_summary": "当日所有变更均位于 third_party/nvidia 与 third_party/amd 平台专属后端及其测试（含 NVIDIA/AMD 专属的 mbarrier、scaled dot/MFMA upcast 逻辑），未涉及 python/triton/backends、compiler、language、runtime、TTIR 等 Ascend 依赖的共享接口或路径，因此对 triton-ascend 无影响，无需更新测试。",
+  "commits": [
+    {
+      "sha": "44df0c849d3384fc59c52c50bdbb05900ea42e41",
+      "comment": "该提交将 mbarrier 初始化的 lowering 从 PTXBuilder 内联 PTX 字符串统一迁移到 NVVM 方言 op：新增共享辅助函数 NVIDIA::createMBarrierInit（内部按 v1 layout 能力决定是否带 layout=1，并构造 predicated NVVM::MBarrierInitOp），BarrierOpToLLVM.cpp 的 InitBarrierOpConversion 与 ClusterOpsToLLVM.cpp 的 InitializeWSClusterBarriers 均改用该辅助函数；FenceMBarrierInitReleaseClusterOpConversion 改为直接 replaceOpWithNewOp<NVVM::FenceMbarrierInitOp>，删除了原先需二次 election 的 PTX fence 生成路径与 createFenceMBarrierInitReleaseCluster 声明。同时 warp-specialization 集群屏障初始化谓词从 tid==0 改为 LLVM::NVIDIA::createElectPredicateWarp0，与 Gluon 路径一致。行为上关键变化是 mbarrier 初始化栅栏从 predicated 改为无条件发射：语义上该 fence 只对同一线程发出的 mbarrier.init 排序，既然初始化已由 warp0 的单次 election 谓词限定，无条件 fence 可覆盖该初始化者而无需第二次 election，符合 CUTLASS 做法，避免竞态。相关测试（PTX 正则、mlir FileCheck）同步更新为匹配 NVVM op 与 @%p 前缀的 predicated init 形态。潜在风险有限：主要在于 Predicate/Elect 组合语义需正确覆盖 CTA 内所有初始化线程，且对不具备 v1 layout 或计数超过 9bit 上限时回退到 v0 形态的判定由 createMBarrierInit 集中处理，需确认所有调用点 count 与 targetInfo 传参正确；另外 test/Conversion 中 tmem_ptx 流水线新增了 --convert-nvvm-to-llvm pass，说明部分测试需显式完成 NVVM→LLVM 转换。",
+      "tags": [
+        "bugfix",
+        "refactor",
+        "low-risk",
+        "nvidia-backend",
+        "barrier-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[NVIDIA] Emit the mbarrier initialization fence unconditionally (#13379)\n\nThe initialization fence only orders `mbarrier.init` operations issued\nby the same thread. Follow\n[CUTLASS](https://github.com/NVIDIA/cutlass/blob/e85fea63e8f7c25dbfef3077ba440dab3a033f3a/include/cutlass/arch/barrier.h#L766-L783)\nand issue the fence unconditionally so it covers the initializer without\na second election.\n\nGluon and warp-specialization setup now use the same predicated NVVM\ninitialization and layout selection, followed by an unconditional NVVM\nfence before the relaxed cluster rendezvous."
+    },
+    {
+      "sha": "9e605764874a32c2a8ebc52ed4cc69808d5c9947",
+      "comment": "该提交移除 AMD CDNA3/CDNA4/CDNA5 在 MFMA 路径下 tl.dot_scaled 分解时对 MX（e2m1/e4m3/e5m2）操作数上转后逐元素执行的 maskNan select(scale == 0xFF, NaN, x)。理由是 amdg.scaled_upcast_fp4/fp8 的硬件 lowering 本身在 scale 为 E8M0 NaN（0xFF）时即产生 NaN，因此逐元素 select 是冗余的，移除后可减少大量元素级选择指令，同时使 IR 与测试更简洁。实现上 AccelerateAMDMatmul.cpp 中直接返回 result 并更新注释，测试侧同步删除 arith.select 的 CHECK 并新增 mfma_dot_scaled_bf16_fp4_no_fast_math 用例（含 fastMath=false 的路径）验证 0xFF 比例下不再出现 select。test_scaled_dot 端到端测试也增加了在 HIP 上人为注入 0xFF 比例块以验证 NaN 传播（equal_nan=nan_scale），并放宽上转结果有限性断言为仅在非 0xFF 块上要求有限。潜在风险在于正确性完全依赖各 CDNA 架构上 amdg.scaled_upcast 对 0xFF 比例产生 NaN 的硬件行为一致性（尤其 fastMath 开关下），若某代硬件或某数据类型组合不满足，将引入静默数值错误；该风险由新增的数值测试部分覆盖。",
+      "tags": [
+        "performance",
+        "refactor",
+        "medium-risk",
+        "amd-backend",
+        "scaled-dot"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Drop the per-element NaN select after scaled upcasts on CDNA3/CDNA4/CDNA5 (#13246)\n\nWhen `tl.dot_scaled` with a bf16/fp16 operand and an MX (e2m1/e4m3/e5m2)\noperand is decomposed on MFMA targets, the MX operand is upcast with\n`amdg.scaled_upcast_fp4/fp8` and `maskNan` then adds `select(scale ==\n0xFF, NaN, x)` per element.\n\nThis path is unnecessary as each AMD hardware maintains the actual NaN propagation when the scale is 0xFF."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}
