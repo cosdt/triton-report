@@ -1,0 +1,121 @@
+{
+  "date": "2026-12-23",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-24T06:27:36.963861+08:00",
+  "daily_summary": "当日变更几乎全部集中在 AMD（HIP/ROCm）后端：修复多元素非 relaxed 全局 atomic 的 fence 提升（将 release/acquire fence 提到每条指令循环之外，并在所有元素上降级为 monotonic，避免 masked 分支跳过 fence）、为 GFX1250/CDNA5 启用 8bit 宽的 global_load_async_to_lds（16bit 仍不支持）、修复 OptimizeBufferOpPtr 的 AdvanceBasePointer 重建 scf.for 时丢失 llvm.loop_annotation 属性、修正 UpdateAsyncWaitCount 对 padded_shared 分区布局的向量化宽度计算；此外有一项 TritonGPU 共享层修复，为 warp specialization 的命令/捕获参数传递改用 CTA scope relaxed atomic store 并统一打包字段偏移，修复并发写竞争与捕获覆盖命令的 bug（涉及共享的 TritonGPUToLLVM 与 TritonGPU Ops）；最后一项是 ConSan（并发 sanitizer）新增对跨 cluster mbarrier 的 directed async fence 建模，仅触达 TritonInstrument 方言与 NVIDIA 专属测试。整体以 AMD 后端 bugfix 为主，另有一处共享层 warp specialization 正确性修复。",
+  "ascend_impact_summary": "当日 6 个 commit 中有 5 个是纯 AMD 后端代码（third_party/amd/** 与 test/Conversion/amd、test/TritonGPU/amd），triton-ascend 不走 AMD/GPU 路径，因此无影响；第 4 个 commit 修改 lib/Conversion/TritonGPUToLLVM/WarpSpecializeUtility.cpp 与 lib/Dialect/TritonGPU/IR/Ops.cpp，属于 TritonGPU→LLVM 共享底层与 GPU 布局方言，在架构上下文的跨项目影响规则中明确属于 Ascend 绝不使用的路径（Ascend 由 bishengir 完成 codegen，不走 TritonGPU），故同样不影响；第 6 个 commit 修改 TritonInstrument（ConSan）方言与 NVIDIA Hopper/Blackwell 专属测试，Ascend 的 profiler 集成不涉及 ConSan 检查器与任何共享接口。综上，当日变更对 triton-ascend 无功能与测试影响。",
+  "commits": [
+    {
+      "sha": "c68bbcd2939cd5368228e0f354a57485cac7043b",
+      "comment": "AMD 后端原子操作 lowering 的语义修复：原先对多元素、非 relaxed 的 tt.atomic_rmw，只在首个元素上发射 release、末个元素上发射 acquire（中间为 monotonic），但当元素被 predicated mask 关闭时，对应的 fence 会被跳过，造成内存可见性错误。本 commit 引入 hoistFences 逻辑：当 elemsPerThread > vec 且 sem != RELAXED 时，在循环之前发射一条无条件 release fence，循环内所有元素统一设为 monotonic，循环之后再发射一条无条件 acquire fence。同时移除了旧的 ACQUIRE_RELEASE 特判分支。实现位于 third_party/amd/lib/TritonAMDGPUToLLVM/LoadStoreOpToLLVM.cpp，仅影响 AMD 的 atomic RMW lowering，并辅以 test/Conversion/amd/tritongpu_to_llvm.mlir 的 masked 场景测试。分析：修复正确性问题的同时减少了每元素重复的 cache writeback/invalidate，性能亦有改善；风险在于该变换假定 hoist 的 fence 在语义上等价于逐元素 ordering，需依赖已有的 CTA/agent 同步模型，测试已覆盖 gpu/cta/sys 三种 scope 与 release/acquire/acq_rel。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "amd-backend",
+        "atomic-lowering"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Hoist fences for multi-element non-relaxed global atomics (#13380)\n\nInstead of having a per instruction fence hoist the fences before (release) and after (acquire) the emitted instructions. This will correctly handle masking which would otherwise skip a fence if we only apply it on the first (releast) and last (acquire) instruction, as has been implemented for acquire_release.\n\nA similar optimization is already implemented for buffer atomics."
+    },
+    {
+      "sha": "edea000e7beebd730661455a26e0d7dac74455db",
+      "comment": "AMD GFX1250（CDNA5）后端特性启用：TargetFeatures::supportsDirectToLdsLoadBitWidth 对 CDNA5 放开 8bit 支持（16bit 仍不支持，因硬件不提供），并在 AsyncCopyGlobalToLocalOpConversion 中新增 case 8，使用 ROCDL::GlobalLoadAsyncToLDSB8Op / ClusterLoadAsyncToLDSB8Op 发射 8bit global_load_async_to_lds。测试层面更新 third_party/amd/python/test/test_gluon_cdna5.py：把原先 vec_size*dtype.itemsize < 4 才报错的假设改为仅 2 字节（16bit）报错，同时修复 masked 场景的 maskLoad/maskStore 区分。分析与风险：改动局限于 AMD 的 TargetFeatures 与 AMD GPUToLLVM 的 async copy lowering，硬件能力判断由 {128,64,32,8} 组成，16bit 被排除，符合硬件约束；测试中 mask 用例的修正提升覆盖度。纯 AMD 专用路径，与共享 TritonGPU 逻辑无关。",
+      "tags": [
+        "feature",
+        "low-risk",
+        "amd-backend",
+        "gfx1250"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD][GFX1250] Enable 8bit wide `AsyncCopyGlobalToLocal` (#13286)\n\nGFX1250 does support 8 bit wide `global_load_async_to_lds`. Note that 16\nbit are still unsupported but we can enable the same workaround as for\nstores from LDS to decompose into 2 8bit loads if required."
+    },
+    {
+      "sha": "a848602c9d1a22794e8523565330aad0621d0f6d",
+      "comment": "AMD OptimizeBufferOpPtr 的 bugfix：AdvanceBasePointer 模式在重建 scf.for 时未复制循环属性，导致 disable_licm=True 设置的 llvm.loop_annotation 在模式匹配成功后丢失，进而使 LICM 可能非法提升循环内操作。修复为 newForOp->setAttrs(forOp->getAttrs())，与 CanonicalizePointers 的做法对齐（仅 1 行加入）。并新增 test/TritonGPU/amd/amd-optimize-buffer-ops-base-ptr-increment.mlir 的 preserve_loop_annotation 用例回归验证。风险低：setAttrs 整体复制属性，语义上应与原循环保持一致；需注意该 pass 仅在 AMD 后端的 OptimizeBufferOpPtr 中使用，不涉及共享层。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "amd-backend",
+        "loop-optimization"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Preserve loop attributes in OptimizeBufferOpPtr (#13372)\n\nAdvanceBasePointer rebuilds the scf.for to carry the base pointers but\ndoes not copy the loop's attributes, so the llvm.loop_annotation set by\ndisable_licm=True is dropped when the pattern applies. Copy them, as\nCanonicalizePointers does."
+    },
+    {
+      "sha": "29521bd136bfd8b2a95b54deef6944253532b011",
+      "comment": "共享层 TritonGPU→LLVM 的 warp specialization 正确性修复（影响 NVIDIA/AMD 两个后端，但均通过共享 WarpSpecializeUtility）。修复两个问题：(1) 默认分区所有线程写同一共享内存地址导致数据竞争，改为使用 CTA scope 的 relaxed atomic store（storeDispatch，通过 targetInfo.getAtomicSyncScope(MemSyncScope::CTA) 获得平台相关同步域，NVIDIA 为 block、AMD 为 workgroup）；(2) 捕获参数打包原先依赖 LLVM packed struct，但 LLVM 可能插入 padding 使捕获描述符字段溢出覆盖 worker 命令字节，改为手工按自然对齐计算 offset/width、将宽字段拆分为自然对齐的 atomic store，并统一读写端使用相同偏移。为此新增 transferCaptures 函数替代 forEachCapture，重写 rewritePartitionRegion/rewriteDefaultRegion，remove state 存储的逐字节 i8 store 改为将 4/8 字节状态字合并为一条对齐的 monotonic atomic store（8-byte 对齐时用 i64）；此外在 lib/Dialect/TritonGPU/IR/Ops.cpp 的 getSharedMemorySize 中为 PartitionedSharedEncodingAttr 增加 4*(numPartitions+rank) 的尺寸计算以预留每个 base pointer。分析：该改动修正了真实 kernel 中的数据竞争与缓冲区越界 bug，风险中高——它改变了 warp specialization 共享内存布局契约与同步原语，并使原有 lit 测试（test/Conversion/warp_specialize_to_llvm.mlir、test/Conversion/amd/allocate_shared_memory.mlir）大量重写，同时新增约束：需 worker warps 数为 4 的倍数且 state buffer 4 字节对齐（否则 emitError）。对 NVIDIA/AMD 均有行为变更，需回归验证各平台 warp_specialize 场景。",
+      "tags": [
+        "bugfix",
+        "high-risk",
+        "tritongpu-to-llvm",
+        "warp-specialization",
+        "shared-memory"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[TritonGPU] Use CTA-scoped relaxed stores for warp specialization (#13397)\n\nThis fixes two bugs in how `ttg.warp_specialize` passes commands and\ncaptured arguments to worker warps through shared memory.\n\n**Concurrent writes.** Every thread in the default partition can write\nthe same value to the same address. The CTA barriers keep workers from\nreading too early, but the writers still race with each other. Use\nCTA-scoped relaxed atomic stores for commands, captures and exit signals\n(`st.relaxed.cta.shared` on NVIDIA). The existing barriers stay in\nplace.\n\n**Captures could overwrite worker commands.** The allocator assumed\ntightly packed fields, but LLVM could insert padding inside a captured\nshared-memory descriptor. In one kernel, that pushed the upper 32 bits\nof an output pointer into all four command bytes.\n\n| Shared-memory bytes | Before | After |\n|---|---|---|\n| Captured output pointer | 1044–1051 | 1036–1043 |\n| Worker commands | 1048–1051 | 1048–1051 |\n\nUse the same packed field offsets for readers and writers, and reserve\nspace for every base pointer in a partitioned descriptor. Atomic stores\nalone would still leave the two values sharing the same bytes."
+    },
+    {
+      "sha": "6ccdc6566ed24339dffb99ce279bca8cb266d237",
+      "comment": "AMD UpdateAsyncWaitCount 的 bugfix：getNumberOfAsyncCopyInstructions 原先只对 PaddedSharedEncodingAttr 直接用 dyn_cast 判断 padded encoding，但分区布局（PartitionedSharedEncodingAttr）的内层可含 padded layout，导致 padding 间隔限制被忽略、async copy 指令数被低估，进而 async_wait 等待过多拷贝。修复为使用 ttg::getPaddedEncoding(sharedType.getEncoding()) 统一从任意 hybrid 布局中取出 padding 编码并取其 min interval，并相应缩短 ptrContig，使计数与 lowering 阶段一致（新增用例断言 num_inst = 4）。风险低：逻辑与 lowering 端保持一致，且新增 test/TritonGPU/amd/amd-update-async-wait-count.mlir 覆盖分区+padded 内层布局场景。纯 AMD 后端 pass。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "amd-backend",
+        "async-copy"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Account for partition padding in UpdateAsyncWaitCount (#13400)\n\nThe padding interval of each partition can limit the copy width. Use the\nsame limit as lowering so we count all outstanding instructions and\navoid waiting for more copies than necessary."
+    },
+    {
+      "sha": "88ab5cc5707b140f2aba10717b1db9bab1ebe0e3",
+      "comment": "ConSan（并发 sanitizer）新增对跨 cluster mbarrier 的 directed async fence（fence_sync_restrict async_release/async_acquire）建模，修复 producer 经 cluster mbarrier 发布 shared tile、consumer 以 TMA/MMA 异步读取时的误报（outstanding writes）。实现：（1）在 FunctionBuilder/Utility 中新增 directedVisibility 与 directedTracking 两张 scratch 表（shape 分别为 [numCTAs, numBufs, numCTAs] 64bit 与 [numCTAs, numBufs, numCTAs, numBarriers, 2] 8bit），仅在同时存在两种 directed fence、shared async 访问与 mbarrier 时分配，并更新 estimateConSanCaptureCount 的容量估算；（2）新增 getDirectedFence/hasDirectedHandoff 与 createDirectedFenceCall，release fence 记录哪些 partition 发布了 write，acquire fence 授予 async 代理访问权限并更新 proxyAccessVisibility；（3）createTrackVisibleAccessesCall/createTransferVisibleAccessesCall 新增 directed 参数以在 relaxed cluster arrive 时快照、cluster wait 时转移；（4）publish_write_visibility 增加 genericWriter 参数，重写时清理 peer CTA 的旧权限（clearPeerVisibility）；（5）ConSan 驱动化 pass 在 FenceSyncRestrictOp、ArriveBarrierOp/WaitBarrierOp(cluster) 处插入相应调用，并修正 addWriteChecks 传 effect.sharedKind 以识别 async issuer；（6）新增 test_directed_fence_handoff 与 test_directed_fence_two_cta_mma 等正/负例测试（Hopper 与 Blackwell）。分析与风险：改动局限于 TritonInstrument 方言（ConSan 检查器）及其工具函数，属于开发/调试设施；行为影响限于开启 TRITON_INSTRUMENTATION_MODE=consan 的内核，且作者明确列出未覆盖范围（跨 partition 的 release 代发、transitive fence chains、polling waits、read-only restricted fence 仍可能误报）。对编译器正常代码生成路径无影响。",
+      "tags": [
+        "feature",
+        "medium-risk",
+        "triton-instrument",
+        "consan",
+        "nvidia-specific-testing"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[ConSan] Model directed async fences across cluster mbarriers (#13396)\n\nConSan reports outstanding writes when a producer publishes a shared\ntile through a cluster mbarrier and the consumer reads it with TMA or\nMMA. The relaxed arrival advances the phase, but the checker has no\nrecord of the writes covered by `fence_sync_restrict(\"async_release\")`.\n\nThis patch snapshots those writes at the release fence and grants async\naccess at the acquire fence. Intervening instructions and control flow\nrequire no special handling. An overwrite retires the snapshot, so a\nstore between the release and the arrival stays unpublished.\n\n| Event | What ConSan records |\n| --- | --- |\n| Local generic store | Which partition wrote the current contents |\n| Directed release | Which of those writes the producer released |\n| Cluster arrival | Released writes carried by this barrier phase |\n| Successful cluster wait | Which partition observed the publication |\n| Directed acquire | Which observed writes that partition can access\nthrough the async proxy |\n\nDirected and ordinary arrivals accumulate independently in the same\nphase. They share the existing barrier routing, phase reset and\ninvalidation logic. Generic accesses, TMEM and async-load completion\nchecks keep their existing visibility rules.\n\nThe two additional scratch tables are allocated only for kernels with\nboth directed fence kinds, shared async accesses and mbarriers. One uses\neight bytes per buffer and storage/observer CTA pair. The other uses one\nbyte per buffer, storage/barrier CTA pair, barrier and phase.\n\n### Scope\n\nThis covers a local generic writer that executes the release and signals\nthrough a cluster arrival, paired with a blocking cluster wait and async\nacquire. It doesn't model releases by a different partition on the\nwriter's behalf, transitive fence chains, polling waits or the read-only\nrestricted fence. Those patterns can still report false positives.\n\n### Regression tests\n\nThe Gluon test sends two tiles through one barrier phase. The ordinary\narrival publishes one tile to a generic load. The directed arrival\npublishes the other to TMA. Runtime loops separate the fences from the\narrival and wait. The test compares both outputs over three phases.\n\nNegative cases move either fence too early, read the directed tile with\na generic load, or wait after phase parity wraps without a fresh\npublication. The parity test leaves the tile untouched so an overwrite\ncan't hide a missing phase reset.\n\n### Validation\n\nOn GB300, the full Gluon ConSan test file had 581 passes and 131 skips.\nAll five new cases passed. The ordered case reproduces the\noutstanding-write diagnostic on the parent. Disabling phase reset made\nthe stale-phase regression fail because ConSan missed the race.\n\nThe lit suite produced identical results on the parent and this patch in\na Release build. There were 318 passes, two unsupported tests and one\nfailure. The failing test, `pipeline-split-cluster-unscheduled-op.mlir`,\nexpects an assertion crash, and this build has assertions disabled."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}
