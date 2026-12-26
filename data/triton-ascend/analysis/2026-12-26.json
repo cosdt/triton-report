@@ -1,0 +1,186 @@
+{
+  "date": "2026-12-26",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-27T05:15:31.193750+08:00",
+  "daily_summary": "当日提交高度集中在 TLA（Tensor Layout API）能力的补全与 Ascend 950/A5 硬件特性暴露：新增基于 IO-Die CCU 的零 AIV 集合通信与一致性 L2 信箱（large feature，~4070 行，含零头文件依赖的 C++17 运行时扩展与自动 JIT 编译）、TLA 侧新增 SIMT VF 作用域与 UB Buffer 到指针桥接、原生 UB sort_pairs/vbs32/merge_sort、SSBUF 分配与 reinterpret、标量 GM 原子操作、DCCI、pbarrier 计数栅栏、独立 Load/Store L2 缓存策略、int8 MMAD 与 L1 bias、shape collapse/expand、copy_ub_to_ub、custom op 指针结果转换与 flatten_symbols 属性等；另有 DynamicCVPipeline 的 producer credit/join edge 规则修正、pow 对 fp16/bf16 的显式拒绝、compile_hint 与 hivm.multi_buffer 的校验修复等。整体是面向 Ascend 950 的编程模型能力扩张与若干正确性修复，并伴随大量新测试用例与 IR/lit 测试。",
+  "test_impact_summary": "当日变更显著扩大了需要看护的测试面：CCU 模块新增独立的单进程 DSL/布局/FakeTensor 测试与多卡 torchrun 上板测试；TLA 新增大量 IR、compile、run 三阶段用例（SIMT scope/to_ptr、sort_pairs/vbs32/mergesort、histv2、pbarrier、SSBUF、scalar atomic、shape collapse/expand、L2 policy、topk 等），多数用例区分 IR-only 与设备执行并依赖具体工具链版本；DynamicCVPipeline 新增 4 个 lit 测试文件并更新既有 CHECK 断言；另有若干新特性（copy_ub_to_ub、collapse/expand、SMIMT、L2 policy）在提交说明中明确仅做过 IR/离线上板验证或部分场景未执行设备测试，需在 CI 上补齐设备阶段覆盖。测试策略上需注意：CCU 的多卡硬件测试与 topk/TopK 矩阵测试均以环境变量开关且运行代价高，应保留为可选；新增的 IR 断言（如 flatten_ranks 排序、l2_cache_mode 数值、pbarrier threshold 折叠为属性）应避免与实现细节过度耦合而频繁失效。",
+  "commits": [
+    {
+      "sha": "a5dffc25a21ea2b83a2560811c68be5effa59ae1",
+      "comment": "新增 Ascend A5 IO-Die CCU 零 AIV 通信计算单元的原生算子层，规模很大的新增功能（~4070 行）。实现上：1) 新增 triton.language.extra.ccu 包，通过 PEP 562 延迟导入避免 import triton 时加载 torch/torch_npu；2) _ext.py 在运行时用 g++ 将零头文件依赖的 csrc/ccu_runtime_ext.cpp 编译为 _C_ascend_ccu.so（带 fcntl 文件锁与内容哈希缓存，兼容多 rank 并发），通过 dlopen libhcomm.so 动态解析 Hccl/Ccu 符号，从而在 CANN 9.1/9.2 间保持兼容；3) context.py 建立 CcuContext（每 ProcessGroup 单例）管理 UCC 通道、伪造 HCCL 子组（hccl_op_expansion_mode=6）、事件池、GM peer 参数环形缓冲与 workspace 缓存；4) collectives.py 实现 all_gather/reduce_scatter/all_reduce/all_to_all/all_to_all_v_gm/all_to_all_reduce 等，使用 WriteReduce 硬件原子合并；5) mailbox.py 提供 @triton.jit 侧一致性 L2 信箱原语（ccu_publish_slice_desc/ccu_publish_ready_value/ccu_wakeup_stage/putmem_nbi/commit）与 CcuPipelinedMailbox，支持多子阶段融合 launch 与分块模式；6) ops.py 提供面向用户的函数式算子并注册 torch.ops.triton_ccu.*（含 FakeTensor 形状推导）；7) setup_patch.py 增加 package_data 以打包 csrc 与 markdown。风险点：c_extension 在用户运行时首次 JIT 编译，失败模式与平台依赖较多；依赖 libhcomm.so 的内部符号与结构体偏移（kRawLinkBytes=464 等硬编码），对 CANN 版本敏感；CcuContext 大量状态（事件池、GM 参数环）需严格流序，异步路径与 host 队列 flush 逻辑复杂；FFI 层 Python/C 边界无 GIL 释放与异常安全保证，若有错误可能脏状态。整体不涉及上游 Triton 接口变更。",
+      "tags": [
+        "feature",
+        "high-risk",
+        "language-extension",
+        "runtime"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增约 564 行测试文件 test_ccu_ops.py，覆盖导出符号、延迟导入隔离、C++ 扩展构建、DSL 布局与 FakeTensor 形状推导，以及多卡硬件验证；但硬件验证需 torchrun 多卡且依赖 950 设备。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_ccu_ops.py",
+          "third_party/ascend/language/ccu"
+        ]
+      },
+      "message": "[CCU] Add native zero-AIV Ascend A5 IO-Die operators\n\nCombine the confirmed implementation and compatibility changes for one analysis position.\n\nStage3-PR: 4014\nStage3-Original: 5b2e1a02ed132e5101f4466abad75efb79b8b2a3\nStage3-Source-Replay: cc28a376c172e1c52358af316e0e44e1a35f8364\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: aaa730e7782e8348f216e3248933a2fa4c837fbb"
+    },
+    {
+      "sha": "82f79d9eb916444f4396fea17bbbd5ee9d74e5b1",
+      "message_ignored": true,
+      "comment": "一个大的合并提交（44 文件，~4932 行新增），聚焦 TLA 对 Ascend 950 原生特性的暴露与 VF 语义修正，同时升级 AscendNPU-IR submodule。主要内容：1) 新增 tla.scope.simt()（SIMT VF 标记），compiler.py 中 tc 校验改为允许 SIMT scope 内保留 TTIR、parallel_mode 改为 mix_simd_simt，并新增 _has_simt_scope；2) TLACodeGenerator 将 TLA builder 挂载移入 __init__，并给 call_JitFunction 打补丁使嵌套 helper 也走 TLA builder；3) TLAToLinalgPass 大幅扩展：lowerTlaSsbuf（SSBUF 分配按 32B 对齐、共享 3KiB 预算）、localizeSimtPointerBridges（把 memref→ptr 转换桥局部化到 SIMT scope 内）、支持 scf.if 的指针结果降级与 scalar pointer 收尾；4) tla_builder.cc 新增 pbarrier、simt_pointer、reinterpret、scalar atomic、dcci、vbs32/merge_sort/sort_pairs、simd vld2、dhistv2/chistv2、int8 L1→L0 拷贝与 mmadL0、mmadL1 per_channel_bias、LoadMXScale pre_alloc；5) 新增 scalar atomic（_check_not_in_vf 取代 _check_not_in_simd，支持 SSBUF 与 32/64bit 原子）、alloc 支持 SSBUF 与 reinterpret、cube.mmad 支持 FP32 L1 bias、mmad_l0 支持 int8；6) dma.py 新增 dcci、copy_l1_to_l0 支持 int8；7) vscatter 扩展到 16-bit，vld2 改为原生指令并支持动态/非对齐偏移（ave.unaligned_ub_access），histv2/vcvt 新约束；8) 新增 topk kernel 与大量测试（topk、vbs/mergesort、sort_pairs、histv2、pbarrier、atomic、ssbuf、dcci、vld2、simt、vcvt、memory_completion）。风险：跨 Python/C++/submodule 多层改动且部分路径（如 SIMT 目标编译）依赖特定 NPUIR affinity pipeline；SSBUF 预算 3KiB 与 32B 对齐检查在 pass 内静态推导，可能对复杂 helper 分配场景遗漏；pf16/bf16 vcvt 新限制与 vscatter 16-bit 变更影响既有前端契约。",
+      "tags": [
+        "feature",
+        "high-risk",
+        "language-extension",
+        "compiler-pass",
+        "submodule"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "本提交自身带入大量新测试（topk、sort、histv2、pbarrier、atomic、ssbuf、dcci、vld2、simt、vcvt、memory_completion 等），并更新多个既有测试文件（allocation、mmad_l0、scalar_load、simd_only、vld 等）与前端契约测试；测试数量大、分 IR/compile/run 三阶段，其中不少 run 阶段需真机且带环境变量开关。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/kernels/topk",
+          "third_party/ascend/unittest/tla_ut/simt",
+          "third_party/ascend/unittest/tla_ut/vector",
+          "third_party/ascend/unittest/tla_ut/simd",
+          "third_party/ascend/unittest/tla_ut/sync",
+          "third_party/ascend/unittest/tla_ut/scalar",
+          "third_party/ascend/unittest/tla_ut/cube"
+        ]
+      },
+      "message": "[TLA] Pair backend-dependent APIs with VF fixes and native support\n\nCombine the confirmed implementation and compatibility changes for one analysis position.\n\nStage3-PR: 3958\nStage3-PR: 3957\nStage3-PR: 3814\nStage3-PR: 4013\nStage3-PR: 3943\nStage3-PR: 3867\nStage3-PR: 3999\nStage3-Original: b8aed2571d176f97336025d8d38a3415df848a33\nStage3-Original: e0fbb0b1b28101cb1bd75377831196deb1c80152\nStage3-Original: e1a20b6d4dc024e4ebbece7582a4a97c886c840c\nStage3-Original: de3f8a0f27b90a5b7a8c46dd455724fe3b1bf1dc\nStage3-Original: baddf888cafc80143784368ab762e8c940fb65d7\nStage3-Original: e370aad27b331591fc01f7c46945f2860f947285\nStage3-Original: 8060b4e5780251d1380c3a262a69a2972c345058\nStage3-Source-Replay: c9f4afdd723c344f9df8a7724b6507bca2390c75\nStage3-Source-Replay: f1f95307b2b4c0fd539ed1ad174529cdf7ccee1c\nStage3-Source-Replay: a79038a4715f9aef58d25dca4e8d75fde174cf03\nStage3-Source-Replay: 837905866c173f0d94fc7a47d3e943ded99c622e\nStage3-Source-Replay: 6b746db0f52bfd905b14d034b3d9dc595f812585\nStage3-Source-Replay: 55e3b67b91dee4d32e18cf8a117bb7736f7fb047\nStage3-Source-Replay: 1cd0322b792fed1376b585ff9e56b7a37f32f7f1\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\nCo-authored-by: liupengcheng2012 <liupengcheng38@huawei.com>\nCo-authored-by: wuyiqian <wuyiqian4@huawei.com>\nCo-authored-by: lbqg1234 <504136046@qq.com>\nCo-authored-by: lbqg <songyaofei2@huawei.com>\nCo-authored-by: Roman Rusyaev <38460316+rusyaev-roman@users.noreply.github.com>\nCo-authored-by: cathychan007 <1353103563@qq.com>\nCo-authored-by: cathychan0027 <chenhan31@huawei.com>\nCo-authored-by: xiwei <xiwei4@huawei.com>\nCo-authored-by: Zijian Duan <1657348384@qq.com>\nCo-authored-by: qq_52736072 <qq_52736072@noreply.gitcode.com>\nCo-authored-by: liupengcheng <patchliu@outlook.com>\n\nStage3-Previous-Analysis: b8c61dc4ba5f606b47e8c8a6eb6ae936c25e152e"
+    },
+    {
+      "sha": "f9788bd6cfa00843c17604b6c2d40f7cd0523b78",
+      "comment": "为 CustomOp/CustomMacroOp 增加可选 flatten_symbols 映射的发射：在 _make_attrs 中调用 _add_optional_flatten_symbols_attr，校验为 dict、key 为正 int（排除 bool、非 0、<2^63）、value 为非空 str，按 key 排序后同时写入 flatten_ranks（i64 数组）与 flatten_symbols（字符串数组）属性，保证 HIVM 按位置配对。实现克制、校验完整，风险低。仅影响 custom_op 属性生成，未触及上游接口。",
+      "tags": [
+        "feature",
+        "low-risk",
+        "language-extension"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_custom_op_flatten_symbols 与参数化非法输入用例（10 组），并验证排序后的属性输出；现有 test_custom_op 增加无 flatten 属性时的负面断言。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_custom.py",
+          "third_party/ascend/language/cann/extension/custom_op.py"
+        ]
+      },
+      "message": "[CustomOp](feat) Emit rank-specific flatten symbols for Ascend (#3933)\n\nCustom operations keep their original ABI when the compiler cannot\nfind an implementation for a collapsed rank. Pass the optional\nflatten_symbols mapping through the shared CustomOp and CustomMacroOp\nbuilder so HIVM can select a declared implementation.\n\nValidate ranks and symbols before emitting either attribute. Sort the\nranks once to keep the arrays paired regardless of insertion order.\nExercise the public custom op compilation path for valid, missing and\ninvalid declarations.\n\nSigned-off-by: xchencehn <101308116+xchencehn@users.noreply.github.com>\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: 66ae83b4819eae89225c910d1be961580724fa9c\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: ace2470319a5843dde4011879e1fbdd3fc1c8cc9"
+    },
+    {
+      "sha": "86cea31dc5d2921915ad9bc50f2a7b21806b1534",
+      "comment": "新增 tla.collapse_shape / expand_shape（原生 memref.rank-change 指令，显式 reassociation 分组）与 tla.copy_ub_to_ub（hivm.hir.copy 下降）。shape.py 对静态/动态维度、strided 布局、offset 与身份布局做推导与矛盾校验，不做推断与回退；tla_builder.cc 扩展 create_tla_expand_shape 支持 output_shape（mixed OpFoldResult）。copy_ub_to_ub 检查空间/类型/秩/形状兼容并在 SIMD VF 中拒绝。风险：动态维度下连续性仅为运行时前提（不插检查）；转置等物化布局被明确排除；expand_shape 对非 identity 布局的 stride 推导在动态情况下设为 None，依赖后续 pass 补全。",
+      "tags": [
+        "feature",
+        "medium-risk",
+        "language-extension"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 shape.py 与 ub_copy.py 两个只做 IR/离线验证的测试文件，覆盖静态/动态 rank 变化、UB identity 布局、strided/动态 offset、多类非法输入；说明中注明未做设备执行验证，需要后续补上设备阶段看护。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/vector/shape.py",
+          "third_party/ascend/unittest/tla_ut/vector/ub_copy.py",
+          "third_party/ascend/language/tla/shape.py"
+        ]
+      },
+      "message": "[TLA](feat) Add explicit collapse/expand and UB-to-UB copy (#3777)\n\nAdd tla.collapse_shape(src, reassociation) and\ntla.expand_shape(src, shape, reassociation). Each API emits one native\nmemref rank-change operation with explicit consecutive axis groups.\nSupport dynamic extents and strided groups while preserving storage,\nelement type, memory space and offset. Reject static layout and shape\ncontradictions without inferring reassociation or inserting fallback ops.\n\nKeep the existing tla.reshape implementation, regression tests and API\ndocumentation unchanged. Exclude materialized transpose from this change.\n\nAdd experimental tla.copy_ub_to_ub with native HIVM copy lowering,\nmatching buffer validation and strided/runtime-offset coverage.\n\nValidation: 92 selected host tests passed on the build server using the\nrevised Python sources over the previously built native wheel. Python\nformatting, native formatting and basic hooks passed. The native library\nwas not rebuilt for this revision; no device workload was run.\n\nSigned-off-by: arab_ <abdurakhmanov.artem@huawei.com>\nCo-authored-by: arab_ <abdurakhmanov.artem@huawei.com>\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: b7eb678233e3cd2c5a1748dae47ca9b4df6b93be\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: 66e9704bda37297e8c214285c63fa5e9383b354d"
+    },
+    {
+      "sha": "8079386af4821f537b09c1e2916985f3a92f8507",
+      "comment": "修复 compile_hint 对 hivm.multi_buffer 的校验漏洞（issue 3840）：之前通用路径允许传入非法值（如 4），现委托给 multibuffer() 走统一校验并在非法时报 CompilationError。改动小且针对性强，风险低；注意该分支先于 simt 模式检查，意味着 simt 模式下 multi_buffer hint 也会被校验而非直接返回，行为变更需留意。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "language-extension"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_compile_hint_with_multibuffer.py 用真机用例验证非法值 4 触发 CompilationError 并匹配错误信息。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_compile_hint_with_multibuffer.py",
+          "third_party/ascend/language/cann/extension/aux_ops.py"
+        ]
+      },
+      "message": "[compiler](fix) Fix problem with compile_hint (issue: 3840) (#3880)\n\n* fix bug with compile_hint (issue: 3840)\n\n* Update aux_ops.py\n\n* Update aux_ops.py\n\n* add unittest\n\n* Update test_compile_hint_with_multibuffer.py\n\n* Update test_compile_hint_with_multibuffer.py\n\n* Update test_compile_hint_with_multibuffer.py\n\n* fix unittest\n\n* fix unittest\n\n* fix pre-commit\n\n* Update aux_ops.py\n\n* Update aux_ops.py\n\n* Update aux_ops.py\n\n* Update aux_ops.py\n\n* Update aux_ops.py\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: 730b43272ffd4200ed863aeae6212d62143efce6\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: 36fdace6b06da980ca608ed4655bafdc449511da"
+    },
+    {
+      "sha": "438166dcef15945a2347aa199460431e1400fc78",
+      "comment": "支持 TLA 中的 custom op：在 TLAToLinalgPass 中新增 TLACustomOpConversion（对 hivm.hir.custom / custom_macro），处理指针张量结果：要求结果必须有 ContinuousMemAccess 的 annotation.mark 且 SrcPtrIndex 指向匹配的指针张量输入、outs 与之 tie，否则报错；删除已映射的 out 并重写操作数/结果类型为 memref，同时处理普通指针类型参数/结果（含 IntToPtr 降低、scf.if 指针结果经 ptr_to_int/int_to_ptr 桥接）。compiler.py 在 lower_ttir 中可选接入 distributed 到 HIVM 的 pass，并识别 CUBE_AND_VECTOR 为 MIX。风险：custom 指针结果语义约束强且错误信息依赖具体位置，转换逻辑对 outs tie 顺序假设较严格（多张量结果情形有显式报错）。",
+      "tags": [
+        "feature",
+        "medium-risk",
+        "compiler-pass",
+        "language-extension"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 194 行 test_custom_op_ptr.py，覆盖指针张量结果（两种输入索引）、混合 tensor 结果、多结果需各自 mark、无效 SrcPtrIndex、非 distributed 标量指针等；均为 IR 级验证。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/test_custom_op_ptr.py",
+          "third_party/ascend/lib/TritonToLinalg/TLAToLinalgPass.cpp"
+        ]
+      },
+      "message": "[TLA](feat) support custom op in TLA (#3937)\n\nCo-authored-by: weilinquan <weilinquan1@huawei.com>\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: 6245fc7e5dced99e7649b8fde293606605837e73\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: 0cfb4ab785a9af521998c93b14e30db20c6473d5"
+    },
+    {
+      "sha": "6824e8f7eab4758b17368117f1181b06de107f02",
+      "comment": "将原有 L2CachePolicy（枚举字符串 attr，映射 eviction_policy）拆分为 LoadL2CachePolicy/StoreL2CachePolicy 两个独立枚举，改用 AscendC 的 l2_cache_mode 整数字段（load 0/1/2/4/5/6，store 0/1/2/4/12，CLEAN 值两者不同），并新增 StoreUB2GMParams 供 store_ub_to_gm 使用；tla_builder.cc 中 create_tla_load/store 改为写 l2_cache_mode i32 attr 而非 eviction_policy。此改动破坏了原有的公开枚举 API（L2CachePolicy 被移除、NORMAL_LV 的语义/取值变化），且从字符串属性切换到整型属性会影响下游 HIVM 对属性的消费，需确认 AscendNPU-IR 与 pass 侧已同步。",
+      "tags": [
+        "feature",
+        "medium-risk",
+        "language-extension"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "load_store.py 测试大规模重写：配置从 2 个扩展到 21 个正例（6 种 load 模式、5 种 store 模式、rank 1–4 strided、多 dtype、atomic ADD 组合）和 5 个方向/类型非法用例，断言从 eviction_policy 字符串改为 l2_cache_mode 整数。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/dma/load_store.py",
+          "third_party/ascend/language/tla/dma.py",
+          "third_party/ascend/language/tla/cpp/tla_builder.cc"
+        ]
+      },
+      "message": "[TLA]feat: configure independent TLA load/store L2 policies (#3926)\n\nExpose LoadL2CachePolicy and StoreL2CachePolicy.\nLoadGM2UBParams and StoreUB2GMParams reject policies for the opposite\ndirection and pass raw l2_cache_mode through the native DMA builders.\nThe policy controls MTE2/MTE3 DMA cache fields.\n\nCover all six load modes and five store modes, independent CLEAN values\n(load 5/store 4), invalid direction/type inputs, rank 1-4 strided DMA,\nmultiple store dtypes, and explicit atomic ADD with a store cache policy.\nThe test matrix contains 21 positive configurations and five negative cases.\n\nValidation: 26 IR tests passed using current TLA Python sources and the\nmatching L2 native build. The 42 target compilation/device tests were\nskipped in this IR-only run (TLA_TEST_STAGE=ir).\n\nAssisted-by: AI\n\nCo-authored-by: lbqg <songyaofei2@huawei.com>\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: dcade52301a5c2b2d96944f53569a623f41a019b\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: abbb7bfc17fc6e0617e289df98adbc9ee51bbfc4"
+    },
+    {
+      "sha": "9982e866c1b3489b85d07251937c77c5080fccfe",
+      "comment": "从 libdevice.pow 的外部函数映射中删除 fp16(__hmf_powDh) 与 bf16(__hmf_powDb)，因为 A5 不支持；fp32/workspace 路径保持不变。属于兼容性收紧，可能使依赖 fp16/bf16 pow 的用户代码在编译期报错，需在发布说明中提示；风险低但属行为破坏。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "language-extension"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "建议新增/更新用例断言 tl.pow 对 fp16/bf16 触发清晰错误、fp32 仍正常工作；当前提交未带测试。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut",
+          "third_party/ascend/language/cann/libdevice.py"
+        ]
+      },
+      "message": "Reject fp16/bf16 in pow (unsupported on A5) (#3736)\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: b7585fab98c6140ef4c70f7ce2a6edf719beae48\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: 40707d3bedbcd4b20904e0938557d58dfea49be9"
+    },
+    {
+      "sha": "e6a8cff70b7e9dc8903cd2efd973f93083dfa12d",
+      "comment": "DynamicCVPipeline 的 producer credit 与 join edge 规则修正（re-land #3632 并继续迭代）。要点：1) CrossCoreBlockEdge 新增 producerCredit（默认=bufferNum），并支持 ssbuffer.producer_credit 属性覆盖（模块级与函数级，函数优先），非法/越界覆盖会失败并回退；2) 移除“cube 消费两个 vector 块需等待两核轮次对齐”的条件；3) 新增 lowerJoinEdgeProducerCredit：对 cross-core 链末端 join block，若仅有一个深度最大的 producer 消费 cross-core 数据则将其 credit 降为 1；若两个 producer 深度并列则不做降级（避免依赖 block id 排序的不确定性）；若 join block 本身仍产生 cross-core 数据（链中段）也不降级；4) 将 nsa_dkv kernel 从 legacyKernel 黑名单移除，并相应把 iter_flow_opt_test 中 kernel 名改为 _swa_bwd_dq_kernel；5) RemoveAttributes 增加 kProducerCredit 清理。风险中等：涉及跨核同步条件语义与调度性能，行为对流水线形状敏感，且 legacy 黑名单变更会影响内核走哪条路径。",
+      "tags": [
+        "performance",
+        "bugfix",
+        "medium-risk",
+        "compiler-pass"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 producer-credit-join-edge.mlir（5 个场景）、producer-credit-override.mlir（4 个 OK 场景 + 4 个错误告警场景）、producer-credit-tied-depth.mlir（并列深度场景），并更新 intraDep_flow_opt_test.mlir、multi_flow_opt_test.mlir 的 CHECK 断言与 iter_flow_opt_test.mlir 的 kernel 名。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition",
+          "third_party/ascend/lib/DynamicCVPipeline"
+        ]
+      },
+      "message": "[ssbuffer](fix) lower the join edge credit of a cross core chain (#3749)\n\n* [ssbuffer](fix) fix compute block emit condition for nsa-type kernels\n\nRe-land of #3632 (e9bcd3980d), which was reverted by #3683 (5f98bc1939).\n\nCompute block emit conditions are now derived from per-edge producer credit\nfor cross core edges instead of requiring the two vector cores to have\nproduced the same number of rounds.\n\nThe only conflict against the current main-dev was RemoveAttributes.cpp,\nwhere \"Pack Load when plan compute block\" (#3723) had added\nkLegacyLoadPipeline into the same slot kProducerCredit needs; both\nattributes are kept.\n\n* [ssbuffer](feat) do not lower the join edge when the chain depth ties\n\nThe join edge of a cross-core chain is the edge of the producer that\nconsumes cross-core data itself and has the greatest depth in the chain.\nTwo producers of the same join block can have the same depth: the shape\ndoes not tell which one of them is the tail of the chain then.\n\nThe rule lowered one of the two edges and the block ids decided which one.\nThe edges are sorted by the block id before the rule runs, so the edge of\nthe block with the smaller id was the one that was lowered. The block ids\nare the order the frontend gave to the blocks, they carry no meaning for\nthe pipeline: the same pipeline got a different edge lowered when a block\nwas renumbered.\n\nThe join block has no join edge when the depth ties: every edge of it keeps\nthe credit of the depth of its buffer, which is what the module had before\nthe rule was added. The nsa_dkv kernel is not affected, the greatest depth\nof the join block of its chain is unique.\n\nThe depth of a producer is the length of the longest path of the cross-core\nedges that ends in it. The depth of the join block is not part of the\ncomparison, the producers of the join block are compared with each other.\n\nThe test of the join edge and the test of the override follow the branch\nfeat/producer-credit-join-edge of the delivery tree, the test of the tied\ndepth is a file of its own.\n\n* [ssbuffer](fix) do not lower the join edge in the middle of a chain\n\nThe producer credit rule of the join edge lowers the credit of the edge\nthat ends the cross core chain. It compares the chain depth of the\nproducers of the join block, but it never checks that the join block ends\nthe chain, so it lowers the credit of the join edge of a join block in\nthe middle of a chain too.\n\nThe join block of the nsa_dkv kernel ends the chain, its join edge keeps\nthe credit of 1. The join block of the paged decode split kernel and of\nthe sparse gqa chunk prefill kernel does not: the chain goes on after it.\nLowering the credit of their join edge takes the skew of the chain away\ninstead of rebalancing it and slows the two kernels down by 9.6% and\n4.1%.\n\nSkip the join blocks that produce the data of the other core: they do\nnot end the chain, their join edge is the edge of a block in the middle\nof the chain.\n\n* [ssbuffer](fix) lower the join edge credit of the nsa_dkv kernel only\n\nThe rule that lowers the producer credit of the join edge follows the shape\nof the pipeline, so it lowers the credit of the join edge of every kernel\nthat has a join block at the end of a chain. The pipeline of the kernels\nwhose join block is in the middle of the chain does not take the lowering\nwell: the paged decode split kernel and the sparse gqa chunk prefill\nkernel become slower.\n\nThe rule is enabled for the nsa compression backward kernel only. The\ncredit of the edges of the other kernels is the depth of their buffer, and\na kernel may still lower the credit of one of its edges with the\nssbuffer.producer_credit attribute.\n\n* [ssbuffer](style) condense the comments of the producer credit changes\n\nThe comments of the producer credit feature and of its tests describe the\nrules at length. Condense them to the few lines that carry the rule itself,\nso that the code and the tests stay readable next to the schedule they\ndescribe.\n\nThe behaviour does not change.\n\n* [ssbuffer](fix) lower the join edge credit by shape and not by kernel name\n\nThe rule that lowers the producer credit of the join edge was enabled for the\nnsa compression backward kernel only: the name of the kernel decided whether\nthe rule ran at all. The credit is a property of the shape of the pipeline, a\nname is not a property of a pipeline.\n\nThe rule already looks at the shape: the join block must end the chain. The\nkernels whose join block is in the middle of the chain do not take the\nlowering well, the paged decode split kernel and the sparse gqa chunk prefill\nkernel become slower by 9.6% and 4.1%, and the check keeps the credit of their\njoin edge at the depth of its buffer.\n\nDrop the list of the kernel names and let the shape decide: the join edge of\nevery cross core chain that ends in a merge gets its credit lowered.\n\nThe lit test of the join edge follows: a module of the same shape with\nanother name gets the credit of 1 as well.\n\n* [ssbuffer](fix) keep the legacy path of the iter flow opt test\n\nThe rebase on the new main-dev removed the fwd_kernel name of the\nlegacyKernel list of AddControlFlowCondition.cpp, so the kernel of the\niter flow opt test does not reach the legacy path of the pass any more\nand the extra iteration of the flowOpt is not computed: the test fails.\n\nThe kernel of the test is named after the _swa_bwd_dq_kernel name of the\nlist, it reaches the legacy path again.\n\nStage3-Profile: b8b8e96550e073ffb0ab017b9c98e7bf0131f9bc585b41a33ae047f334c61c7e\n\nStage3-Original: 0c375b3341276b193afb9df39fe3a4b9f41e59a6\nStage3-Main: 204e11ff77165bb1f96f07a28084e89e8651632c\n\nStage3-Previous-Analysis: abb3c0866fef033b76ef340d6aff219e7ec834a6"
+    }
+  ],
+  "architecture_based_on_sha": "403a9be60872bd33f6f2b42dac4c1a3bc79417d4",
+  "architecture_generated_at": "2026-12-16T09:49:12.703960+08:00"
+}

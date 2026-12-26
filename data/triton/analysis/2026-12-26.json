@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-26",
+  "repo": "triton-lang/triton",
+  "generated_at": "2026-12-27T05:15:09.797630+08:00",
+  "daily_summary": "当日两个 AMD 后端修复类提交：一是放宽 AMD TDM（Tensor Data Movement）拷贝 op 的 16 位 tile 维度校验，从“整个 block 维度 ≤ 65535”改为按 warp/分区分配后校验每个 warp 的 tile 维度，并把 distributeTDMWarpsAlignToPartition / getTDMEffectiveWarps 从 ToLLVM 层上移到 TritonAMDGPU 方言库以供 verifier 复用；二是修复 AMD 多 CTA（cluster）启动的两个问题——HIP launcher 的 global/profile scratch 分配按 num_ctas 缩放，以及 num_programs(0) 的 lowering 将 gridDim.x 除以 num_ctas 以返回 cluster 数。两者均为 third_party/amd 平台特定代码，并配套新增 lit 与 Gluon/ConSan Python 测试。",
+  "ascend_impact_summary": "当日两个提交的全部变更文件均位于 third_party/amd/**（AMD 方言 verifier、AMD ToLLVM/Transforms lowering、HIP launcher、AMD 专属测试）与 AMD 测试文件，属于架构上下文中明确列出的“绝不影哬”的纯 AMD 后端路径（third_party/amd/**、test/Conversion/amd/**、test/TritonGPU/amd/**、third_party/amd/python/test/**）。未触及 Ascend 依赖的任何上游接口面（BaseBackend/DriverBase、TTIR 方言、语言前端、compiler/runtime/jit、TritonGPU 共享路径）。因此 triton-ascend 无需任何功能或测试变更。",
+  "commits": [
+    {
+      "sha": "7b35e54aea340b84b74a02c2cbf010e385bea89e",
+      "comment": "AMD 专属修复：TDM async copy op 的 verifier 之前对整个 block shape 施加 16 位（≤65535）限制，导致 block_shape=[65536] 且 num_warps=4 的合法配置被拒。本提交改为按 warp 分配后的 per-warp tile 维度做校验：(1) 将 distributeTDMWarps / distributePartitionedTDMWarps / getTDMEffectiveWarps / distributeTDMWarpsAlignToPartition 从 third_party/amd/lib/TritonAMDGPUToLLVM/TDMUtility.cpp 迁到 TritonAMDGPU 方言库 Dialect.cpp 并新增声明到 Dialect.h，使 op verifier 可在不依赖 ToLLVM 的情况下复用与 lowering 完全相同的 warp 分配逻辑（保证校验与生成一致）；(2) 新增 verifyTDMCopyTile，按 encoding（含 PartitionedSharedEncodingAttr 的 numTDMInstructions 拆分）、warp_used_hint 的 popcount 有效 warp 数、以及 padded_shared 的 storePadding 逐维检查；保留旧 verifyTDMBlockSize 的正性/维度数检查作为 descriptor 级检查，gather/scatter/prefetch 用 verifyTDMTileSize 做简单维度检查；(3) 更新 AsyncTDMCopyGlobalToLocal、AsyncTDMFusedCopyGlobalToLocal（per-member hint）、AsyncTDMCopyLocalToGlobal（对 padded 的 store padding 计入）的 verify；(4) UpdateAsyncWaitCount 改用新位置函数，并对 global->local 用 getTDMEffectiveWarps 计入 hint，对 local->global 改用 getShapePerCTA。低风险：纯 AMD 方言/ToLLVM 内部重构与校验语义变更，无上游共享接口变化；潜在风险是 lowering 与 verifier 必须保持一致，若 warp 分配算法后续变更需同步。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "amd-backend",
+        "tdm",
+        "verifier"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Allow TDM copies with block dimensions above 65535 (#13295)\n\n## What is the problem?\nTriton rejects TDM copies with `block_shape=[65536]` and `num_warps=4`\nbecause the verifier applies the 16-bit tile dimension limit of 65535 to\nthe entire block.\n\n## Why check the per-warp tile?\nThe limit applies to each tile dimension encoded by a warp. The\ndescriptor alone does not specify how the copy is distributed across\nwarps. The existing lowering assigns 16384 elements to each of four\nwarps, which fits in 16 bits.\nWith only one active warp, the same block would require a tile dimension\nof 65536 and must still be rejected."
+    },
+    {
+      "sha": "36bc2d63356dde754f60c33d6352f98205726a22",
+      "comment": "AMD 多 CTA（cluster）启动修复，纯 AMD 后端改动：(1) third_party/amd/backend/driver.py 中 HIPLauncher 新增 self.num_ctas = getattr(metadata, \"num_ctas\", 1)，并在 allocate_scratch 与 allocate_default_profile_scratch 中把分配量从 grid_size * size 改为 grid_size * self.num_ctas * size，修复多 CTA 下 global scratch / ConSan profile scratch 越界；(2) third_party/amd/lib/TritonAMDGPUToLLVM/SPMDOpToLLVM.cpp 的 GetNumProgramsOpConversion 在 numCTAs > 1 且 axis == X 时对 gridDimX 做 udiv(numCTAs)，使 num_programs(0) 返回 cluster 数而非 workgroup 数（y/z 不变），同时修正多维 grid 下 scratch 的 stride 偏移；(3) 新增 lit 测试 test/Conversion/amd/tritongpu_to_llvm.mlir（@get_num_programs_multi_cta，GFX1250 断言）、Gluon CDNA5 测试 test_num_programs_multi_cta（num_ctas ∈ {1,2,4}）与 ConSan 测试 profile_scratch_multi_cluster（校验请求字节数恰为 num_programs*num_ctas*profile_scratch_size 且无越界写入）。中等风险：改动 HIP launcher 的启动与分配契约以及 AMD 的 num_programs 语义，但这些均属 AMD 专属代码路径，不影响其他后端；grind 侧语义变更仅对多 CTA 生效（num_ctas=1 时保持原行为）。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "amd-backend",
+        "launcher",
+        "multi-cta"
+      ],
+      "ascend_impact": {
+        "ascend_affected": false,
+        "functionality": "无影响",
+        "testing": "无影响",
+        "needs_test_update": false,
+        "suggested_test_areas": []
+      },
+      "message": "[AMD] Fix scratch allocation and program counts for multi-CTA launches (#13310)\n\nThis PR fixes two issues with multi-CTA launches on AMD:\n- The HIP launcher did not account for `num_ctas` when allocating\n  global and profile scratch, which could lead to out-of-bounds\n  accesses under ConSan.\n- `num_programs(0)` returned the number of workgroups instead of\n  clusters. This also resulted in incorrect scratch offsets for\n  multidimensional grids.\n\nThe fixes scale scratch allocations by `num_ctas` and divide the X grid\ndimension by `num_ctas` when lowering `num_programs(0)`."
+    }
+  ],
+  "architecture_based_on_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
+  "architecture_generated_at": "2026-12-16T09:49:12.702479+08:00"
+}
