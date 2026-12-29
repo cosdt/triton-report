@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-28",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-29T09:24:04.418886+08:00",
+  "daily_summary": "当日变更包含两项提交：第一项是对 TLA（Tensor Layout API）一次大型特性合入的回滚（Revert，-4932/+157 行，涉及 44 个文件），整体移除了 SIMT VF scope、SSBUF 显式分配与 reinterpret、标量 GM 原子操作、pbarrier 计数屏障、sort_pairs/vbs32/merge_sort 排序原语、dhistv2/chistv2 直方图、dcci、vld2 原生化、int8 L1/L0 拷贝与 mmad 支持、per-channel bias 等一批 TLA 前端/后端能力及其对应测试；同时 AscendNPU-IR 子模块指针回退。第二项为纯文档更新，在 README 与中英文 release note/doc_updates 中登记 3.6.0.post4 补丁版本（软件栈与 3.6.0.post3 一致）。整体属于能力回撤与版本发布公告，非新增功能。",
+  "test_impact_summary": "本次回滚直接删除了大量 TLA 用例（simt/、topk/、sort_pairs、vbs_mergesort、histv2、vld2、vld2_offsets、ssbuf、atomic、dcci、pbarrier、dhistv2 等），并同步删改了大量仍保留测试中的断言（vscatter 仅剩 32 位、vcvt half->bf16 约束、mmad_l0 int8、mmad bias、alloc SSBUF IR 断言、scalar_load 错误文案、mmad_l0_sync 的 @mmadl0_a5_half_to_float 符号名、simd_only 的 parallel_mode 断言等）。因此测试覆盖率会随能力撤回而下降，后续若复用这些能力需重新补回测试；同时需特别关注被保留测试中剩余断言与新 IR/符号命名（如 mmadl0_a5_half_to_float）的一致性，避免因回滚造成残留不匹配导致 CI 失败。文档提交无测试影响。",
+  "commits": [
+    {
+      "sha": "402465322d5facfa77ec470a5d3e20498e51ce27",
+      "comment": "对 commit 82f79d9 的整块回滚。意图：撤回一批 TLA 单点特性（SIMT VF scope、SSBUF 显式分配与 reinterpret、标量 GM 原子、pbarrier、sort_pairs/vbs32/merge_sort、dhistv2/chistv2、dcci、vld2 原生双寄存器加载、int8 copy_l1_to_l0/mmad_l0/unit_flag 2/3、mmad per-channel bias 等）以及为该特性引入的 C++ builder 绑定、TLAToLinalg 中 SIMT/SSBUF 专用 lowering 与相关测试。实现方式：以 revert 方式删除第三方子模块 AscendNPU-IR 指针（f99a9a2 -> 4dae2d0）、删除 language/tla 下的 atomic.py、simt.py、sort.py、sync 中的 pbarrier、dcci、部分 simd 原语，恢复 scope.simt 与 _check_not_in_vf 为 _check_not_in_simd，恢复 parallel_mode 固定为 \"simd\"，并在 TLAToLinalgPass.cpp 中移除 lowerTlaSsbuf、isTLASimtScope/localizeSimtPointerBridges、source materialization、ScopeDialect 依赖；同时删除/修正 tla_ut 下对应测试。潜在风险：(1) 若其他分支已依赖被删 API（如 tla.simt.to_ptr、tla.sort_pairs、tla.simd.dhistv2、tla.atomic_*、tla.dcci）会编译/运行失败；(2) 回滚使 AscendNPU-IR 子模块版本回退，若其中包含不相关的修复会一并丢失；(3) 保留了部分新行为依赖的断言修改（如 mmad_l0_sync.py 的 @mmadl0_a5_half_to_float 符号名）需确认新版 bishengir 与该符号一致；(4) vld2 改为 vlds+vdintlv 组合与 _check_not_in_simd 语义回退，TLA 前端契约有细微变化，文档与 README 需保持同步。",
+      "tags": [
+        "refactor",
+        "bugfix",
+        "test",
+        "high-risk",
+        "tla",
+        "compiler",
+        "language"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "该回滚同步删除了大量 TLA 测试文件与用例（simt/、topk/、sort_pairs、vbs_mergesort、histv2、vld2、vld2_offsets、ssbuf、atomic、dcci、pbarrier、mmad_l0 int8、mmad bias、vcvt half->bf16 等），并修改了多个保留测试的断言（memory_completion、vld.py、scalar_load.py、simd_only.py、mmad_l0_sync.py、simd_frontend_contract.py、tla_ut/README.md 等）。这些删除与断言调整必须与代码保持同步，否则残留测试会因 API 不复存在或 IR 断言过时而失败；同时撤回后测试覆盖率下降，需要确认被删用例是否应在新方案下重建。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/tla_ut/simt/",
+          "third_party/ascend/unittest/tla_ut/simd/vld2*.py",
+          "third_party/ascend/unittest/tla_ut/simd/histv2.py",
+          "third_party/ascend/unittest/tla_ut/simd/memory_completion.py",
+          "third_party/ascend/unittest/tla_ut/simd/vcvt.py",
+          "third_party/ascend/unittest/tla_ut/simd/vld.py",
+          "third_party/ascend/unittest/tla_ut/cube/mmad_l0.py",
+          "third_party/ascend/unittest/tla_ut/cube/mmad_l0_sync.py",
+          "third_party/ascend/unittest/tla_ut/cube/allocation.py",
+          "third_party/ascend/unittest/tla_ut/dma/scalar_load.py",
+          "third_party/ascend/unittest/tla_ut/scalar/atomic.py",
+          "third_party/ascend/unittest/tla_ut/vector/sort_pairs.py",
+          "third_party/ascend/unittest/tla_ut/vector/vbs_mergesort.py",
+          "third_party/ascend/unittest/tla_ut/sync/pbarrier.py",
+          "third_party/ascend/unittest/tla_ut/kernels/topk/",
+          "third_party/ascend/unittest/tla_ut/scope/simd_only.py",
+          "third_party/ascend/unittest/tla_ut/simd_frontend_contract.py"
+        ]
+      },
+      "message": "Revert \"[TLA] Pair backend-dependent APIs with VF fixes and native support\" (#4118)\n\nThis reverts commit 82f79d9eb916444f4396fea17bbbd5ee9d74e5b1.\n\nCo-authored-by: wangzhanpeng5 <wangzhanpeng5@huawei.com>"
+    },
+    {
+      "sha": "1307bfd1d070b69e43537617086afa4253db48a1",
+      "message": "[docs](fix) update release notes and README for 3.6.0.post4 (#4113)",
+      "comment": "纯文档提交：在 README.md/README_zh.md 的最新消息与快速安装示例、中英文 release_note.md（发布计划、分支维护状态、软件栈矩阵、兼容性矩阵）与 doc_updates.md 中新增 3.6.0.post4（2026-12-28）条目，软件栈与 3.6.0.post3 保持一致（PyTorch 2.10.0 / torch_npu 2.10.0.post8 / CANN 9.3.0 / SHMEM v1.9.0 / LLVM f6ded0b / Python 3.10-3.14）。无代码、无编译与运行时行为变更，风险极低；仅需注意中英文文档条目与矩阵表格保持一致即可。",
+      "tags": [
+        "docs",
+        "low-risk",
+        "release"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅修改 Markdown 文档（README、release note、doc updates），不涉及任何源码、构建脚本或测试逻辑，无需新增或更新测试用例。",
+        "suggested_test_areas": []
+      }
+    }
+  ],
+  "architecture_based_on_sha": "403a9be60872bd33f6f2b42dac4c1a3bc79417d4",
+  "architecture_generated_at": "2026-12-16T09:49:12.703960+08:00"
+}
