@@ -1,0 +1,211 @@
+{
+  "date": "2026-12-30",
+  "repo": "triton-lang/triton-ascend",
+  "generated_at": "2026-12-31T07:08:14.957701+08:00",
+  "daily_summary": "当日变更集中在 Ascend 后端的正确性与稳定性修复：编译选项层面修正了纯 SIMT 编译时 enable_fp_fusion=False 未传递 --disable-fma 的问题，以及 A6 (Ascend960/Ascend910_96) 运行时动态共享内存默认值不匹配 BiShengIR 344KiB 默认值（导致运行时错误 507035）的问题；DynamicCVPipeline 的 ssbuffer 数据流/同步分析有多处修补，包括多依赖 V2C 边冗余标记保守退回、CloneOps 跨核 L1(cbuf) 克隆缺少同步握手的 fallback、ProcessLoopInvariantRead 首个执行 wait 的锚点从 consumer 前移到 ssbuffer block 顶层（修复内层循环重复 wait 死锁与嵌套 if 导致 token 泄漏）、FlagId 压缩后 FlagIdManager 的 stale currentMaxId 重扫；同时通过内核名黑/白名单 backport 调整了 preload 方案与 legacy load pipeline 的适用内核。Libdevice 侧更新了 A3 的 bitcode 并给 FP32 tanh 加 6144 元素 workspace 上限以规避 UB 溢出，A5 bitcode 修复了一批 libdevice 算子（div_rd/rcp_rd/sqrt 舍入模式、fma 单次舍入、ll2float 尾 lane、nextafter 跨 2 的幂、remainder 大商、j0/j1/y0/y1 大相位），并新增了对应用例。另有一批中文文档与示例修正（注释补充、broadcast_to 签名补全、章节引用修正）。",
+  "test_impact_summary": "当日变更的测试看护面明显扩宽，但主要靠提交者自带用例覆盖，未见系统性回归缺口。编译选项类两处（enable_fp_fusion/disable_fma 的四组合、shared_mem_dynamic_size 的 arch×compile_mode 组合）都新增了精确单测，现有 tests 对 compile_mode 与目标 arch 的矩阵覆盖需要保持在 parse_options 层；DynamicCVPipeline 的四处修复各自新增了 lit 回归（same-pair V2C 边保留、clone 跨核 cbuffallback 与不 fallback 的对照、loop-invariant read 在内层 for/嵌套 if 下的 wait 位置、flag reuse 后 direct-store 拿到 2 号 flag）并删除了一批老 SDF 系列 Python MLIR 测试（被更精确的 lit 取代），此外 backport 删除了 sink_i1_producers_into_users.mlir，这属于行为语义回退，需要关注该 pass 是否仍被其他测试覆盖；Libdevice 的 A5 修复以 per-operator pytest 回归逐个钉死具体位模式（int32 bit-exact 断言），非常脆弱但对精度看护有效，且均限定 GEN5；A3 tanh workspace 回归既断言 TTIR 中 extra_buffers_sizes = [6144] 又做数值比对，覆盖到位。文档类变更不涉及测试。总体看测试策略在向精确 lit/pytest 断言收敛，但删除的 SDF 系列用例与 sink_i1 用例造成了一定覆盖缺口，需要确认它们的能力是否已被新 lit 用例完全继承。",
+  "commits": [
+    {
+      "sha": "606483f01fb4dc5c2be9f509c77613f7565ab693",
+      "comment": "修复 AscendBackend.ttir_to_npubin 在纯 SIMT 编译路径下忽略 enable_fp_fusion=False 的问题：原逻辑只在 opt.disable_fma 为真时传 --disable-fma，现在改为 opt.disable_fma or not opt.enable_fp_fusion，保证调用方要求独立 FP32 舍入时不会得到融合 multiply-add。改动仅一行条件判定，保持既有 --disable-fma 语法，风险低。注意 NPUOptions 中 enable_fp_fusion 默认 True，四种组合（fusion 开/关 × disable_fma 开/关）都在测试中做了 parametrize，只有 (False, False) 会从新增条件获益，逻辑自洽。此选项经由 compiler.add_stages 的 stage 参数落进 bishengir 命令行，属于编译期行为，不影响运行时 ABI。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "compiler",
+        "simt"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_ttir_to_npubin_disable_fma 以 parametrize 覆盖四种 enable_fp_fusion × disable_fma 组合，并扩展了 _make_opt/_run_ttir_to_npubin helper 使其透传 enable_fp_fusion，属于对既有编译选项契约的补测；无需改动其它既存用例。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_compiler_layout_memory_contract.py",
+          "third_party/ascend/backend/compiler.py (ttir_to_npubin)"
+        ]
+      },
+      "message": "[Ascend](fix) Honor enable_fp_fusion in pure SIMT compilation (#3932)\n\n* [Ascend](fix) Honor enable_fp_fusion in pure SIMT compilation\n\nPure SIMT compilation ignored enable_fp_fusion=False, so callers requesting separate FP32 rounding could still get a fused multiply-add. Pass --disable-fma when either option requests it and cover all four combinations.\n\nSigned-off-by: chnjz <1242418613@qq.com>\n\n* [Ascend](style) Keep the existing --disable-fma flag syntax\n\nLimit the backend diff to the condition that selects the flag.\n\nSigned-off-by: chnjz <1242418613@qq.com>\n\n---------\n\nSigned-off-by: chnjz <1242418613@qq.com>"
+    },
+    {
+      "sha": "700265676ef5513806ebeabd373d7c1b207c13ee",
+      "comment": "在 DynamicCVPipeline 的 SyncAnalysis 中引入 hasMultipleDependenciesToTarget，当某 producer block 到同一 target block 存在多条 VectorToCube 依赖边时，analyzeRedundantEdges 在改动任何边之前直接提前返回，不再把这些 V->C 边标记为冗余。理由是 block 级图上两次同源同汇的传输可乱序发出，前一条的 wait 无法为后一条定序，因此不能凭其他路径可达就裁掉其中一条。这是保守的语义安全取向，避免生成缺少同步的错误 IR。风险点在于该保守退回用粗粒度检测（只要任意一对 block 间有多条 V->C 依赖就全局放弃冗余标记），可能让其它本可合法消边的场景失去优化机会，属于性能而非正确性权衡。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "dynamic-cv-pipeline",
+        "sync-analysis"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_redundant_same_pair_v2c_edges_keep.mlir，用 FileCheck 校验同 producer/consumer 对的两条 V->C 传输都保留 transfer_id 与 sync_block_wait，覆盖了新分支的保守路径。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/",
+          "third_party/ascend/lib/DynamicCVPipeline/SplitDataflow/SyncAnalysis.cpp"
+        ]
+      },
+      "message": "fix(ascend): stop redundant-edge marking on multi-dep V2C graph (#4087)"
+    },
+    {
+      "sha": "f72885578c5537a643d3d3154a7b584405e20dfe",
+      "comment": "收窄 CloneOpsPass 的跨核 L1(cbuf) 回退条件：原先较宽地认为 clone 留下跨核 L1 访问即 fallback，现在通过 isL1CbufMemRef + hasL1CbufSourceMemSpaceCast 精确判定——只有带 kClone 与 kCrossCoreDeps 标记、且其内部存在 memref.memory_space_cast 源为 cbuf 地址空间的 op 时才置 ERRCODE_IGNORED 并要求 no-DCV fallback，理由是克隆体丢掉了原始 block 的同步握手，可能在无同步下执行。同时删除 4 个老 SDF04/07/15/21/27 的 Python MLIR 生成测试（合计 1325 行），这些是基于 ast_to_ttir 手动流水线产出的粗粒度断言（只检查 func 名和 scope 关键字），本次被更精确的 lit 回归取代。删除大量既有用例带来覆盖回退风险，需确认对应 SDF 场景（C2C 依赖、嵌套 CV/标量、多层嵌套 C2C）在新 lit 体系中仍有等价覆盖。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "ssbuffer",
+        "dynamic-cv-pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 clone-cross-core-fallback.mlir 与 clone-non-cross-core-no-fallback.mlir 两个对照 lit 用例分别验证回退与不回退；但删除 5 个 SDF 系列 Python 测试（sdf04/07/15/21/27），这些覆盖的场景需确认已在其他 lit 测试中承接，否则构成覆盖缺口。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition/",
+          "third_party/ascend/unittest/DynamicCVPipeline_ut/",
+          "third_party/ascend/lib/DynamicCVPipeline/AddControlFlowCondition/CloneOps.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) narrow CloneOps cross-core L1 fallback (#4088)\n\n* fix(ascend): narrow CloneOps cross-core L1 fallback\n\n* [ssbuffer](fix) remove erratic uts\n\nSigned-off-by: chenwuyang <chenwuyang1@huawei.com>\n\n---------\n\nSigned-off-by: chenwuyang <chenwuyang1@huawei.com>"
+    },
+    {
+      "sha": "eb1db9f391e5662f4bb62d757d08ac47130622ec",
+      "comment": "针对 issue 4024 修复 A3 上 FP32 tanh 的 UB workspace 溢出：在 libdevice.py 的 tanh 调用处为 A3 目标传 max_workspace_row_size=6144，限制操作规模 workspace 不再按整 tile 分配；同步刷新 libdevice.220.bc 使 Ascend/libdevice 侧的 chunk 化与 Python 侧一致。只改一个调用参数与一个二进制 bitcode，风险低。6144 是硬约束魔法数，若后续 tile 策略变化或 A3 的 UB 容量调整，需要同步复核该上限。注意 bitcode 无文本 diff，不可审阅，其行为只能通过回归测试验证。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "libdevice",
+        "codegen"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_tanh_fp32_large_block_a3，N=16384 触发大 tile，通过 warmup 取 ttir 断言包含 __hmf_tanh_fp32 与 extra_buffers_sizes = [6144]，再在设备上做数值比对；用 skipif 限定 Ascend910B/Ascend910_93 目标。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_tanh.py",
+          "third_party/ascend/language/cann/libdevice.py"
+        ]
+      },
+      "message": "[Libdevice](fix) Cap A3 tanh workspace for issue 4024 (#4050)\n\n* [Libdevice](fix) Cap A3 tanh workspace for issue 4024\n\nLimit the A3 FP32 tanh operation-sized workspace to 6144 elements so large tiles no longer allocate a full-tile scratch buffer and overflow UB. This pairs with the Ascend/libdevice A3 tanh chunking change.\n\n* [Libdevice](fix) Update A3 bitcode for issue 4024\n\nRefresh the bundled A3 libdevice bitcode from the merged Ascend/libdevice change that chunks FP32 tanh scratch for issue 4024.\n\n* [Libdevice](test) Add A3 tanh workspace regression for issue 4024"
+    },
+    {
+      "sha": "36f94eea749c761d12ba15407732231a93b76884",
+      "comment": "刷新 A5 的 libdevice.10.bc 以修复 #3881/#3919/#3925/#3944/#3953/#3962 系列算子问题，并补 12 个文件的 per-operator 回归：div_rd/rcp_rd/sqrt_rd/sqrt_rn 的 FP32 舍入模式位级核对、fma 五种舍入模式单次舍入、ll2float 的 int64 尾 lane、nextafter 跨 2 的幂邻值（含 default 与 simt_only 两种 compile_mode）、remainder 大商保持 floor-modulo 语义、j0/j1/y0/y1 大相位；a5 相关用例统一以 arch_generation() != AscendArchGen.GEN5 做 skipif 隔离。位级 int32 断言非常严格，对 A5 libdevice 行为形成了强锁定，但对 bitcode 后续更新会产生维护成本；新增测试大量依赖 triton.backends.ascend.utils 的 arch_generation，说明该工具被 pytest 使用。风险在于 bitcode 无文本 diff，只能靠这批用例兜底，且仅 GEN5 运行，A3/A2 路线未覆盖。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "libdevice",
+        "test"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_fma.py/test_j0.py/test_j1.py/test_ll2float.py/test_rcp.py/test_remainder.py/test_y0.py/test_y1.py 并在 test_div.py/test_nextafter.py/test_sqrt.py 追加用例，全部限制在 GEN5；这是对 A5 bitcode 行为的直接看护，必须保留。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_fma.py",
+          "third_party/ascend/unittest/pytest_ut/test_j0.py",
+          "third_party/ascend/unittest/pytest_ut/test_j1.py",
+          "third_party/ascend/unittest/pytest_ut/test_y0.py",
+          "third_party/ascend/unittest/pytest_ut/test_y1.py",
+          "third_party/ascend/unittest/pytest_ut/test_ll2float.py",
+          "third_party/ascend/unittest/pytest_ut/test_rcp.py",
+          "third_party/ascend/unittest/pytest_ut/test_remainder.py",
+          "third_party/ascend/unittest/pytest_ut/test_div.py",
+          "third_party/ascend/unittest/pytest_ut/test_nextafter.py",
+          "third_party/ascend/unittest/pytest_ut/test_sqrt.py"
+        ]
+      },
+      "message": "[Libdevice](fix) Fix libdevice A5 issue operators (#4071)\n\n* [libdevice](fix) Fix A5 operators\n\n* [libdevice](test) Add A5 operator regression tests\n\nCover #3881, #3919, #3925, #3944, #3953 and #3962 in per-operator tests. Restrict the new cases to A5 with pytest.mark.skipif.\n\n---------\n\nCo-authored-by: lijiarong <lijiarong17@huawei.com>"
+    },
+    {
+      "sha": "b4fdca9fe81f45bf101fabbffa0b4ecc4b31f934",
+      "comment": "为 A6 (Ascend960/Ascend910_96) 修正动态共享内存默认值：新增 _is_a6_target_arch 与 _default_shared_mem_dynamic_size(arch, is_pure_simt)，纯 SIMT 保持 122880，A6 返回 352256（344KiB）与 BiShengIR 侧默认值对齐，其余保持 221184；并把 NPUOptions 中原本不经判断直接覆盖 shared_mem_dynamic_size 的写法改为仅在用户未显式指定（None）时填默认，显式值被保留。涉及 NPUOptions 字段语义，属于 cache key 相关选项但只是取值修正，hash 不变，风险低。修正消除了 runtime error 507035，但也意味着 A6 下显式传 0 或非默认值的行为此前会被静默覆盖，这次一并修正了该缺陷。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "compiler",
+        "options"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "test_compiler.py 新增 test_shared_mem_dynamic_size_default_depends_on_arch_and_mode（覆盖 Ascend960/Ascend910_96/A5/A2/Ascend910B 与 simt_only 组合）与 test_shared_mem_dynamic_size_explicit_value_is_preserved（显式 4096 不被覆盖），在 parse_options 层给出了明确契约。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/pytest_ut/test_compiler.py",
+          "third_party/ascend/backend/compiler.py (NPUOptions)"
+        ]
+      },
+      "message": "[compiler](fix): default A6 shared_mem_dynamic_size to 352256 (#4034)\n\nA6 (Ascend960/Ascend910_96) uses the 344 KiB BiShengIR compiler default, so initialize the runtime launch config to 352256 instead of 221184 to avoid runtime error 507035. Pure-SIMT keeps 122880 and explicit user values are preserved."
+    },
+    {
+      "sha": "2981ee6d7f0b9ddc138e23bfb38b7a62650cce18",
+      "comment": "修复 issue 3914/3916：ProcessLoopInvariantReadPass 原先把 first-execution sync_block_wait 直接插在 consumer 前，当 consumer 嵌套在内层 scf.for 中时，wait 会按内层迭代次数重复执行、却只消费一次循环前 sync_block_set 的 token（死锁）；当 consumer 嵌套在首次执行不成立的 scf.if 中时（如 iv > 0），wait 被守卫条件变成 (iv>0)&&(iv==0) 永假（token 泄漏、读未同步）。改为沿父链向上找到 blockIf 的直接子 op 作为锚点，插入到 then-region 顶层，并在 consumer 不在 then-region 时直接跳过 sink。该根因修复思路清晰，避免改动 control flow 结构，风险低至中。锚点查找用 while 穿父 op 若层级很深会有代价，但仅 pass 内一次遍历。另外单元测试补充了 block_id 属性（提交中提及 unittest missing block_id），说明新增 lit 依赖 block_id 注解。",
+      "tags": [
+        "bugfix",
+        "medium-risk",
+        "ssbuffer",
+        "dynamic-cv-pipeline"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 process-loop-invariant-read-inner-loop.mlir 与 process-loop-invariant-read-nested-if.mlir 两个 lit 用例，分别验证 wait 落在 ssbuffer block 顶层、内层 scf.for/scf.if 内部无第二个 wait，并用 CHECK-NOT 钉死。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/AddControlFlowCondition/",
+          "third_party/ascend/lib/DynamicCVPipeline/AddControlFlowCondition/ProcessLoopInvariantRead.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) anchor loop-invariant wait at ssbuffer block top level (#3964)\n\n* [ssbuffer](fix) anchor loop-invariant read wait at ssbuffer block top level\n\nProcessLoopInvariantReadPass sank the first-execution sync_block_wait directly in front of the consumer. When the consumer is nested in an inner scf.for, the wait executed once per inner iteration against the single pre-loop sync_block_set token (deadlock); when it is nested in an scf.if that is false on the first iteration (e.g. iv > 0), the wait was guarded by (iv > 0) && (iv == 0) and never executed (token leak, unsynchronized read).\n\nAnchor the first-execution guard at the direct child of the ssbuffer block then-region instead. The block executes at most once per counter value, so the wait runs exactly once on the first execution and dominates every nested consumer. Bail out without sinking if the consumer is not in the then-region.\n\nAdd lit tests with the consumer in an inner scf.for and in a nested scf.if, checking the wait lands before the nested control flow with no second wait inside it.\n\nFixes #3914\nFixes #3916\n\nSigned-off-by: NingLee <ning.lee@outlook.com>\nSigned-off-by: kcanamgal <732270473@qq.com>\n\n* fix: unittest missing block_id\n\n* fix: simplify comments\n\n---------\n\nSigned-off-by: NingLee <ning.lee@outlook.com>\nSigned-off-by: kcanamgal <732270473@qq.com>\nCo-authored-by: NingLee <ning.lee@outlook.com>"
+    },
+    {
+      "sha": "e60652102e31611887dc0f66b46f27c2b21afc50",
+      "comment": "修复 FlagIdManager 在 FlagIdReuse 压缩 flag id 后的 stale currentMaxId：新增 resetAndRescan()（先把 currentMaxId 置为 INVALID_FLAG_ID 再 scanExistingFlags(module)），并在 InterCoreTransferAndSyncPass::processDependencies 中 remapInterCoreTransferFlagIds 之后调用，使后续 processCubeToVectorDirectStoreSync 的 acquireId 基于压缩后的 IR 分配。根因是同一 manager 实例跨阶段复用、缓存的最大 id 未随 IR 改写失效，继续分配会拿到压缩前的高 id（如 14/15），超出多缓冲 flag 预算甚至撞上保留的 PIPE_S flag 15 而触发 fallback。修复简洁且不改变接口，风险低。",
+      "tags": [
+        "bugfix",
+        "low-risk",
+        "ssbuffer",
+        "flag-management"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "新增 test_flag_reuse_direct_store_compact.mlir，用 17 条传输链超过 MULTI_MAX_FLAG_ID=6 触发 FlagIdReuse，校验压缩后 direct-store sync 拿到 flag 2 而非 14，并用 --implicit-check-not 禁止 flag 14/15/-1 出现。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/SplitDataflow/",
+          "third_party/ascend/include/DynamicCVPipeline/Common/FlagIdManager.h",
+          "third_party/ascend/lib/DynamicCVPipeline/Common/FlagIdManager.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) flagmanager reset and rescan (#3966)"
+    },
+    {
+      "sha": "86143b97e6fb8df086c815d9dfb8222315efb606",
+      "comment": "从 post3 分支 backport 三处 ssbuffer 相关调整：1) AddControlFlowConditionPass 的 legacyKernel 黑名单追加 4 个 chunk_oja/chunk_scaled_dot 系列内核（不值得走 normal preload 方案）；2) AnalyzeName 的 interceptrFunc 追加 10 个并行/分块内核并给 interceptrFuncPrefixes 加 chunk_kda 前缀；3) PackMemref 的 needsLegacyLoadPipeline 名单追加 6 个 gka/kda 内核；4) SinkI1ProducersIntoUsersPass 反向回滚——isPureAndRegionless 重新加入 HasRecursiveMemoryEffects 早退（此前提交 52b239ea 曾移除），删除 seenBlockIds.insert(consumerBlockId)，同时删除对应 lit 测试 sink_i1_producers_into_users.mlir，并把 bm 构造提前到 LOG_DEBUG 之前。前三项是内核名白/黑名单的运维性调整（按实测性能/正确性筛选），机制简单但名单是硬编码、随模型演进需持续维护。最后一项是对既有修复的回退，删除 pass 行为测试意味着该 pass 的正确性不再有 lit 覆盖，风险需关注。",
+      "tags": [
+        "bugfix",
+        "refactor",
+        "medium-risk",
+        "dynamic-cv-pipeline",
+        "ssbuffer"
+      ],
+      "test_impact": {
+        "needs_test_update": true,
+        "reason": "删除 sink_i1_producers_into_users.mlir（101 行），该用例专门看护 HasRecursiveMemoryEffects 早退移除与 seenBlockIds 修复；回滚后这两个行为不再有测试，存在覆盖缺口。内核名单扩充类变更通常无单测，属预期。",
+        "suggested_test_areas": [
+          "third_party/ascend/unittest/Conversion/General/DynamicCVPipeline/ComputeBlockOpt/",
+          "third_party/ascend/lib/DynamicCVPipeline/ComputeBlockOpt/SinkI1ProducersIntoUsersPass.cpp",
+          "third_party/ascend/lib/DynamicCVPipeline/AddControlFlowCondition.cpp",
+          "third_party/ascend/lib/DynamicCVPipeline/AnalyzeDataFlow/AnalyzeName.cpp",
+          "third_party/ascend/lib/DynamicCVPipeline/StandardizeOp/PackMemref.cpp"
+        ]
+      },
+      "message": "[ssbuffer](fix) backport from post3 (#4161)\n\nSigned-off-by: chenwuyang <chenwuyang1@huawei.com>"
+    },
+    {
+      "sha": "a88b8bb4e619697cd4b9cdf66736420135512d1c",
+      "comment": "纯文档修正：do_bench_npu_guide、warmup_guide、09_costmodel_example 三份中文指南为示例 kernel 补充逐行注释；precision.md 把 compare_precision 的章节引用从 section 2 改为 section 1；performance.md 把 tl.broadcast_to(bias[None, :]) 补全为带目标形状 (BLOCK_M, BLOCK_N) 的调用。性能文档的 broadcast_to 修正是有效的示例缺陷修复（该 API 需要 shape 参数），其余为文字质量改进。不改动任何代码或二进制，风险可忽略。",
+      "tags": [
+        "docs",
+        "low-risk"
+      ],
+      "test_impact": {
+        "needs_test_update": false,
+        "reason": "仅修改 Markdown 文档中的注释与示例片段，不涉及可执行代码、构建产物或测试逻辑，无需新增或调整测试。",
+        "suggested_test_areas": []
+      },
+      "message": "[Docs](fix) fix the AIDD issue in the document. (#4022)\n\n* fix issue\n\n* fix issue\n\n---------\n\nCo-authored-by: liujiaxin02 <liujiaxin108@h-partners.com>"
+    }
+  ],
+  "architecture_based_on_sha": "403a9be60872bd33f6f2b42dac4c1a3bc79417d4",
+  "architecture_generated_at": "2026-12-16T09:49:12.703960+08:00"
+}
