@@ -1,638 +1,676 @@
 {
-  "overview": "Triton 是一个开源 GPU 编程语言与编译器。它提供基于 Python 的 DSL（通过 @triton.jit 装饰器）来编写高性能 GPU kernel，并用一条多阶段编译流水线将 Python AST 逐步降级为 Triton IR(TTIR)、TritonGPU IR(TTGIR)、LLVM IR，最终生成设备特定的汇编/二进制（NVIDIA 的 PTX/cubin，AMD 的 AMDGCN/hsaco）。Triton 构建在 MLIR 之上作为 IR 层、LLVM 作为后端代码生成器，通过基类 + entry_points 插件机制支持多种硬件后端（in-tree 的 NVIDIA CUDA 与 AMD HIP 位于 third_party/ 下，另含 Proton profiler 与实验性的 Gluon 高级语言）。核心价值是让用户在保持接近手写 CUDA 性能的同时，用高层次的 block 级编程模型（tensor、block、自动 layout 与共享内存分配）编写可移植的 kernel。",
+  "overview": "Triton (triton-lang/triton, version 3.10.0) 是一个开源的编程语言与编译器，用于编写高性能 GPU/加速器内核。它提供基于 Python 的 DSL（@triton.jit 装饰器），将 Python 函数编译为高度优化的机器码（NVIDIA PTX/CUBIN、AMD GCN/HSACO）。核心设计理念是：用『逻辑 block（CTA）』而非独立硬件线程作为编程模型，程序员操作 tensor 而非逐个线程；编译器自动处理 tiling、memory coalescing、shared-memory 分配与同步（membar）。编译流水线为：Python AST → Triton IR (TTIR) → TritonGPU IR (TTGIR) → LLVM IR → 目标汇编/二进制。此外，仓库还包含：Gluon（显式布局的更低层语言前端）、warp specialization、Blackwell TMEM 支持、多个 sanitizer（FpSan/ConSan/GSan）、Proton 分析器，以及通过 entry_points 注册的第三方后端（AMD、NVIDIA；triton-ascend 作为下游仓库通过同样机制接入）。",
   "modules": [
     {
       "path": "python/triton/language/",
-      "name": "Language Frontend (DSL)",
-      "description": "Triton 的 Python 前端语言。core.py 定义核心类型（tensor、dtype、constexpr、pointer_type、block_type、tuple、tensor_descriptor）与所有算子 API（load/store/atomic/dot/reduce/arange 等）；semantic.py 用 overload 提供各算子的语义分派与类型签名；standard.py/math.py/random.py/extra/libdevice.py 提供标准库与 libdevice 映射。实现原理：kernel 中的每个操作都被替换为对 base_value/base_type 子类的调用，这些对象通过 python/src/ir.cc 绑定到 C++ 的 MLIR 值/类型，代码生成器（code_generator.py）遍历 AST 并调用这些语义函数把 Python 操作翻译为 MLIR 操作。",
+      "name": "Language frontend (Triton DSL)",
+      "description": "面向用户的 Python DSL。提供 tensor/dtype/constexpr 等前端类型、语义层（semantic.py 中 TritonSemantic 实现所有算子的类型检查与 IR 生成约定）、标准算子（standard.py）、数学函数（math.py）、随机数（random.py）以及 extra/libdevice（libm 设备函数）。实现原理：每个 DSL 调用最终经由 TritonSemantic（builder 驱动）调用 ir.builder 的 create_* 方法生成 TTIR op；core.py 定义 tensor 包装类与 __getitem__/__setitem__ 等切片语义。",
       "key_classes": [
         "tensor",
         "dtype",
         "constexpr",
-        "base_value",
-        "base_type",
+        "TritonSemantic",
+        "builder",
         "pointer_type",
         "block_type",
-        "tuple",
-        "tensor_descriptor",
-        "semantic (模块)"
+        "constexpr_function"
       ]
     },
     {
       "path": "python/triton/compiler/",
-      "name": "Compiler Pipeline Orchestrator",
-      "description": "编译流水线的 Python 入口。compiler.py 的 compile()/_compile() 负责：构造后端、解析 options、计算缓存 key、命中缓存或调用 backend.add_stages() 生成 stage 字典并顺序执行（每个 stage 是一个 (src, metadata)->IR 的函数），最终产出 CompiledKernel。code_generator.py（ast_to_ttir）把 Python AST 翻译为 TTIR。实现原理：所有 stage 以字符串/字节为载体、通过 metadata dict 通信，后端决定自己的 stage 集合与顺序，从而实现前端(TTIR)与后端(目标指令)解耦。",
+      "name": "Compilation pipeline driver",
+      "description": "编译流水线编排层。实现原理：compile() 接收 ASTSource（Python AST）或 IRSource（磁盘 IR 文件），计算 cache key → 命中缓存直接返回 CompiledKernel，否则构建 stages 字典（由 backend.add_stages 填充，形如 {ext: 编译函数}），按序执行 ttir→ttgir→llir→ptx/cubin 等阶段，每阶段把中间产物写入文件缓存并更新 metadata。code_generator.py 负责 AST→TTIR 的 codegen（ast_to_ttir）。",
       "key_classes": [
+        "compile",
+        "make_backend",
         "ASTSource",
         "IRSource",
         "CompiledKernel",
         "CompileTimer",
-        "ast_to_ttir (函数)"
+        "LazyDict",
+        "AsmDict"
       ]
     },
     {
       "path": "python/triton/backends/",
-      "name": "Backend Abstraction & Discovery",
-      "description": "定义后端抽象基类与发现机制。compiler.py 定义 BaseBackend（含 GPUTarget、Language 枚举）；driver.py 定义 DriverBase/GPUDriver；__init__.py 通过 importlib.metadata entry_points(group='triton.backends') 发现后端，并用 _find_concrete_subclasses 从各后端包中定位唯一的具体 compiler/driver 子类。实现原理：out-of-tree/下游后端（如 triton-ascend）通过注册 entry_points 并实现 BaseBackend/DriverBase 子类即可接入编译流水线，无需修改 triton 核心。",
+      "name": "Backend abstraction layer",
+      "description": "硬件后端的抽象接口与发现机制。实现原理：BaseBackend（抽象）与 DriverBase（抽象）定义编译器/驱动的可继承契约；__init__.py 的 _discover_backends() 通过 importlib.metadata 的 entry_points(group='triton.backends') 发现 out-of-tree 后端（或在 TRITON_BACKENDS_IN_TREE=1 时扫描 in-tree 命名空间），每个后端包必须含 compiler.py（暴露一个 BaseBackend 具体子类）与 driver.py（暴露一个 DriverBase 具体子类），_find_concrete_subclasses 强制每个包恰好一个具体子类。",
       "key_classes": [
         "BaseBackend",
         "DriverBase",
         "GPUDriver",
-        "Backend",
         "GPUTarget",
         "Language",
-        "_discover_backends",
-        "_find_concrete_subclasses"
+        "Backend",
+        "TensorDescABI",
+        "Benchmarker"
       ]
     },
     {
       "path": "python/triton/runtime/",
-      "name": "Runtime (JIT, Driver, Cache)",
-      "description": "运行时的 JIT 与启动层。jit.py 定义 @jit 装饰器、JITFunction/JITCallable（AST 依赖分析与缓存 key、参数特化/specialization）、KernelInterface；driver.py 定义 DriverConfig 与活跃 driver 选择；cache.py 提供 FileCacheManager 等磁盘缓存；autotuner.py 提供 @autotune。实现原理：JITFunction 用 DependenciesFinder(AST Visitor) 对源码与全局变量做 SHA256 哈希作为缓存 key，run() 时对参数做类型特化生成 signature，再委托 compiler.compile() 编译并缓存到 CompiledKernel。",
+      "name": "Runtime (JIT, cache, driver, autotuner)",
+      "description": "JIT 编译与内核启动运行时。实现原理：jit.py 的 JITFunction（继承 JITCallable 与 KernelInterface）在 __getitem__(grid) 后绑定参数并做 specialization（数值/对齐/constexpr），按 (specialization, options) 作为 key 在 device_caches 中查缓存；缓存未命中则调 compiler.compile 生成 CompiledKernel，命中则直接 launch。cache.py 提供 FileCacheManager/DiskCache 等文件缓存。driver.py 的 DriverConfig 选择唯一 active driver。autotuner.py 提供 @autotune 自动调优。build.py 负责 extern 库编译与二进制加载。",
       "key_classes": [
         "JITFunction",
         "JITCallable",
         "KernelInterface",
         "KernelParam",
+        "DependenciesFinder",
+        "driver",
         "DriverConfig",
-        "FileCacheManager",
-        "DependenciesFinder"
+        "Config",
+        "Autotuner",
+        "FileCacheManager"
       ]
     },
     {
-      "path": "python/triton/_C/ (libtriton) 与 python/src/",
-      "name": "Python/C++ Bindings",
-      "description": "pybind11 绑定层。python/src/ 下 ir.cc/llvm.cc/passes.cc/gluon_ir.cc/interpreter.cc/specialize.cc/linear_layout.cc 把 C++ 的 MLIR context、模块、pass manager、LLVM 目标、native_specialize_impl 等暴露为 triton._C.libtriton 模块（ir/passes/llvm/nvidia/amd/gluon_ir 等子模块）。实现原理：后端 compiler.py 通过 ir.pass_manager + passes.*.add_* 在 Python 侧编排 C++ pass 流水线。",
+      "path": "python/src/",
+      "name": "Python bindings (libtriton)",
+      "description": "C++ 到 Python 的 pybind11 绑定，暴露 libtriton 扩展模块。实现原理：ir.cc 暴露 MLIR 的 ir 上下文/类型/属性/值/builder 与 pass_manager；passes.cc 按 dialect 暴露 passes（ttir/ttgpuir/common/convert 等子命名空间）；main.cc 聚合 ir/passes/llvm/nvidia/amd 等子模块；llvm.cc 绑定 LLVM IR 与 translate/optimize/attach_datalayout；specialize.cc 提供 native_specialize_impl（native specialization）；linear_layout.cc 绑定 LinearLayout；interpreter.cc 绑定解释器模式。",
       "key_classes": [
         "ir",
         "passes",
         "llvm",
-        "gluon_ir",
-        "interpreter",
-        "native_specialize_impl"
+        "native_specialize_impl",
+        "ir.value",
+        "ir.builder",
+        "pass_manager",
+        "get_cache_invalidating_env_vars"
       ]
     },
     {
-      "path": "include/triton/Dialect/Triton/ 与 lib/Dialect/Triton/IR/",
-      "name": "Triton IR Dialect (TTIR)",
-      "description": "硬件无关的 Triton IR 方言，定义 .td 文件（TritonOps.td、TritonTypes.td 等）描述 op/类型/属性，lib 侧实现 builder、verifier、canonicalization（Combine.td、Canonicalize.td）与 Transforms（loop unroll、LICM、CSE 等）。",
+      "path": "include/triton/Dialect/Triton/IR/ 与 lib/Dialect/Triton/IR/",
+      "name": "Triton IR dialect (TTIR)",
+      "description": "硬件无关的中层 IR（MLIR dialect）。实现原理：用 TableGen（TritonOps.td 等）定义 op，include/ 放声明与 interfaces（TritonOpInterfaces.td），lib/Dialect/Triton/IR/ 放实现（Ops.cpp 的 builder/verifier、Types.cpp、Dialect.cpp）。表达 SPMD 逻辑块语义：tt.load/tt.store/tt.dot/tt.reduce 等 op 无布局信息，线程级细节留待 TTGIR。Transforms 下包含 combine/loop unroll/peeling/LICM/CSE 等优化。",
       "key_classes": [
-        "Dialect",
-        "TritonOps (td 生成)",
-        "TritonTypes (td 生成)"
+        "TritonDialect",
+        "LoadOp",
+        "StoreOp",
+        "DotOp",
+        "ReduceOp",
+        "PointerType",
+        "TensorType",
+        "MembarOp"
       ]
     },
     {
-      "path": "include/triton/Dialect/TritonGPU/ 与 lib/Dialect/TritonGPU/",
-      "name": "TritonGPU IR Dialect (TTGIR)",
-      "description": "带 layout 的 GPU 方言，核心是 LinearLayout/分布式编码（BlockedEncoding、MmaEncoding、DotOperandEncoding 等）、CTALayout、共享内存描述。lib 侧含 LinearLayoutConversions.cpp、Partitioning.cpp 与大量 Transforms（Coalesce、AccelerateMatmul、Pipeliner、WarpSpecialization、OptimizeDotOperands、RemoveLayoutConversions 等）以及 TargetInfo.cpp（注册 TargetInfoBase factory 的公共基础设施）。",
+      "path": "include/triton/Dialect/TritonGPU/IR/ 与 lib/Dialect/TritonGPU/IR/",
+      "name": "TritonGPU IR dialect (TTGIR)",
+      "description": "带布局信息（layout/encoding）的 GPU 中间表示。实现原理：在 TTIR 基础上为每个 tensor 附加分布式 layout attribute（LinearLayout / blocked / MMA / slice 等编码，LinearLayout 为核心统一表示，见 lib/Tools/LinearLayout.cpp 与 LinearLayoutConversions.cpp）；op 通过 TritonGPUOpInterfaces 定义布局传播规则（LayoutOpInterface/DotOpInterface/MBarrierOpInterface）。Transforms 下包含 coalesce/remove_layout_conversions/accelerate_matmul/pipeline/warp-specialization 等大量优化。",
       "key_classes": [
+        "TritonGPUDialect",
         "LinearLayout",
-        "DistributedEncoding (Attr)",
-        "BlockedEncoding",
-        "MmaEncoding",
-        "CTALayout",
-        "Dialect"
+        "BlockedEncodingAttr",
+        "LayoutOpInterface",
+        "DotOpInterface",
+        "MBarrierOpInterface",
+        "TritonGPUAttrBase"
       ]
     },
     {
-      "path": "include/triton/Dialect/TritonNvidiaGPU/ 与 lib/Dialect/TritonNvidiaGPU/",
-      "name": "TritonNvidiaGPU Dialect (NVIDIA 专用)",
-      "description": "NVIDIA 专属方言：TMA 描述符、tensor memory(tmem)、warp specialization 原语、MBarrier、cluster 相关 op。lib 侧实现 TMALowering、MMALowering、CLCLowering、TensorMemoryAllocation、HoistMBarrierLifecycle 等 Blackwell/Hopper 特性。",
+      "path": "lib/Conversion/TritonToTritonGPU/",
+      "name": "TTIR → TTGIR conversion",
+      "description": "将硬件无关 TTIR 转为带布局的 TTGIR。实现原理：TritonGPUConversion.cpp / TritonToTritonGPUPass.cpp 根据 target、num_warps、num_ctas 为每个 op 选择/推断布局（layout propagation），RelayoutTritonGPU.cpp 负责布局之间的转换（convert_layout）的 IR 变换。",
       "key_classes": [
-        "Dialect",
-        "TMA 相关 op (td 生成)",
-        "tmem/tensor-memory op",
-        "MBarrier op"
+        "TritonGPUConversion",
+        "TritonToTritonGPUPass",
+        "RelayoutTritonGPU"
       ]
     },
     {
-      "path": "include/triton/Conversion/TritonToTritonGPU/ 与 lib/Conversion/TritonToTritonGPU/",
-      "name": "TTIR -> TTGIR Conversion",
-      "description": "把硬件无关 TTIR 转换到带 layout 的 TTGIR：TritonToTritonGPUPass 负责设置 num_warps/num_ctas、选择 layout；TritonGPUConversion.cpp/RelayoutTritonGPU.cpp 负责类型转换与 relayout。",
-      "key_classes": [
-        "TritonToTritonGPUPass"
-      ]
-    },
-    {
-      "path": "include/triton/Conversion/TritonGPUToLLVM/ 与 lib/Conversion/TritonGPUToLLVM/",
-      "name": "TTGIR -> LLVM Conversion (共享底层)",
-      "description": "把带 layout 的 TTGIR 降级为 LLVM IR 的共享底层。核心是 TargetInfoBase（目标硬件能力抽象接口，通过 registerFactory 注册）与 TypeConverter、各 op 的 PatternTritonGPUOpToLLVM（Elementwise、Dot、Memory、Reduce、Scan、ConvertLayout 等）。平台相关差异通过 TargetInfoBase 的多态方法暴露（shuffle/barrier/atomic/printf 等）。",
+      "path": "lib/Conversion/TritonGPUToLLVM/ 与 lib/Target/LLVMIR/",
+      "name": "TTGIR → LLVM IR conversion",
+      "description": "将 TTGIR 降为 LLVM IR。实现原理：PatternTritonGPUOpToLLVM 等按 op 用 Rewriter 将分布式布局展开为线程级 LLVM 指令；TargetInfoBase 抽象屏蔽硬件差异（ballot/shuffle/barrier/atomic/printf 等）；目标相关代码在 Target/LLVMIR/LLVMIRNVPTXTargetInfo.cpp（NVPTX）与第三方后端（AMD 的 TargetInfo.cpp）实现，通过 TargetInfoBase::registerFactory/fromModuleOp 注册与实例化。",
       "key_classes": [
         "TargetInfoBase",
-        "TypeConverter",
+        "TritonGPUToLLVMTypeConverter",
+        "ElementwiseOpToLLVMBase",
         "PatternTritonGPUOpToLLVM",
-        "ElementwiseOpToLLVMBase"
+        "LLVMIRNVPTXTargetInfo"
       ]
     },
     {
-      "path": "lib/Analysis/ 与 include/triton/Analysis/",
-      "name": "Analysis (Membar, Alias, AxisInfo, Allocation)",
-      "description": "编译器分析基础设施：Alias（指针别名）、AxisInfo（contiguity/divisibility 传播）、Allocation/BufferRegion/BufferIndexAnalysis（共享内存分配）、Membar（异步屏障/同步模型：AsyncFenceModel、MBarrierArrivals、SmemModel、TmemModel、Solver，用于插入正确 membar）。",
+      "path": "lib/Analysis/（含 Membar/）",
+      "name": "Analysis framework",
+      "description": "编译器分析。实现原理：Allocation.cpp（shared/local memory 分配与复用，ModuleAllocation）、Alias.cpp（指针别名分析）、AxisInfo.cpp（整除/连续/常量性信息，用于地址分析）、BufferRegion 等；Membar/ 子目录实现数据依赖与同步分析（Dependencies/Solver/MBarrierArrivals/SmemModel/TmemModel/AsyncFenceModel），为插入正确 membar/barrier 提供依据，遵守 block 编程模型。",
       "key_classes": [
+        "ModuleAllocation",
+        "AliasInfo",
         "AxisInfo",
-        "Membar::Solver",
+        "Dependencies",
+        "MBarrierArrivals",
         "AsyncFenceModel",
-        "SmemModel",
-        "TmemModel",
-        "Alias"
-      ]
-    },
-    {
-      "path": "lib/Tools/ 与 include/triton/Tools/",
-      "name": "Tools (LinearLayout, Swizzling, LayoutUtils)",
-      "description": "布局与 swizzling 数学工具：LinearLayout（基于仿射映射的线程/寄存器布局模型）、GenericSwizzling、LayoutUtils、LLVMOptions。LinearLayout 是 Triton 布局系统的数学基础。",
-      "key_classes": [
-        "LinearLayout",
-        "GenericSwizzling"
+        "CFGBuilder"
       ]
     },
     {
       "path": "third_party/nvidia/",
-      "name": "NVIDIA Backend (in-tree)",
-      "description": "NVIDIA CUDA 后端：backend/compiler.py（CUDABackend，实现 add_stages: ttir->ttgir->llir->ptx->cubin）、backend/driver.py（CudaDriver/CudaLauncher/CudaUtils）、lib/TritonNVIDIAGPUToLLVM/（TargetInfo 注册 'cuda'、PTXAsmFormat、TMAToLLVM、TensorMemoryToLLVM、WarpSpecializeToLLVM 等）、lib/Dialect/NVGPU 与 NVWS、language/cuda/（libdevice、gdc）。",
+      "name": "NVIDIA backend",
+      "description": "NVIDIA 后端。实现原理：backend/compiler.py 的 CUDABackend(BaseBackend) 定义 add_stages（ttir/ttgir/llir/ptx/cubin）与各阶段 pass 序列（含 Blackwell TMEM、warp-spec、TMA lowering）；backend/driver.py 的 CudaDriver(GPUDriver) + CudaLauncher 通过 driver.c 的 CUDA Driver API 加载/启动内核；include/ 与 lib/Dialect/ 下含 NVGPU、NVWS（NVIDIA warp spec）、TritonNVIDIAGPU dialect 及 NVGPUToLLVM、TritonNVIDIAGPUToLLVM lowering。",
       "key_classes": [
         "CUDABackend",
         "CudaDriver",
         "CudaLauncher",
         "CudaUtils",
-        "TargetInfo (nvidia)",
-        "CUDAOptions"
+        "CUDAOptions",
+        "TritonNVIDIAGPUDialect",
+        "NVGPUDialect"
       ]
     },
     {
       "path": "third_party/amd/",
-      "name": "AMD Backend (in-tree)",
-      "description": "AMD HIP 后端：backend/compiler.py（HIPBackend，stages: ttir->ttgir->llir->amdgcn->hsaco）、backend/driver.py（HIPDriver/HIPLauncher/HIPUtils）、lib/TritonAMDGPUToLLVM/（TargetInfo 注册 'hip'、AtomicRMWOpsEmitter、TDMUtility、MembarUtility、WarpPipeliner）、lib/Dialect/TritonAMDGPU、language/hip/。",
+      "name": "AMD backend",
+      "description": "AMD/ROCm 后端。实现原理：backend/compiler.py 的 HIPBackend(BaseBackend) 定义 stages（ttir/ttgir/llir/amdgcn/hsaco），并通过 libtriton_amd_codegen 库做 MIR 生成与汇编；backend/driver.py 的 HIPDriver(GPUDriver) + HIPLauncher 通过 hip runtime 启动内核；include/ 与 lib/ 下含 TritonAMDGPU dialect、TritonAMDGPUToLLVM、TritonAMDGPUTransforms（MFMA/WMMA、TDM、warp pipeline）等。",
       "key_classes": [
         "HIPBackend",
         "HIPDriver",
         "HIPLauncher",
-        "HIPUtils",
-        "TargetInfo (amd)",
-        "HIPOptions"
+        "TritonAMDGPUDialect",
+        "MfmaGroup",
+        "WmmaGroup"
       ]
     },
     {
       "path": "third_party/proton/",
-      "name": "Proton Profiler",
-      "description": "Triton 的性能剖析器（profiler），提供 Python API（proton.py、profile.py、metric.py、scope.py、viewer.py）、C++ 侧 Dialect/ProtonGPU/ProtonToProtonGPU 与 TraceDataIO、以及 hooks/instrumentation 覆盖机制（hook.py、instrumentation.py）。",
+      "name": "Proton profiler",
+      "description": "Triton 的 GPU 性能分析器。实现原理：通过注入 pass（ProtonToProtonGPU、ProtonGPUToLLVM）在 IR 中插入 scope/marker；Python 端 proton/ 提供 profile/scope/viewer 等 API，后端通过 cupti/rocprofiler 采集硬件指标。",
       "key_classes": [
-        "proton",
+        "ProtonDialect",
+        "ScopeOp",
         "profile",
-        "Scope",
-        "Metric"
+        "viewer",
+        "metric"
       ]
     },
     {
-      "path": "python/triton/experimental/gluon/ 与 lib/Dialect/Gluon/",
-      "name": "Gluon Language (experimental)",
-      "description": "新一代高级 GPU 语言（实验性），更面向 tensor layout 自动推断与性能表达。含语言层（language/）、编译/运行层（_compiler.py、_runtime.py）、平台子包（nvidia/、amd/）以及 C++ 方言（lib/Dialect/Gluon/IR、Transforms: InferCoalescedEncodings、ResolveAutoEncodings、SimplifyControlFlow）。",
+      "path": "python/triton/experimental/gluon/",
+      "name": "Gluon language (experimental)",
+      "description": "更底层的显式语言前端（与 Triton 的隐式布局相对）。实现原理：用户显式指定 block/layout/编码，编译器保留更多显式信息；gluon/language/ 提供 DSL（_core/_layouts/_semantic/_standard），nvidia/ 与 amd/ 子目录提供厂商特有操作；glir（Gluon IR）经 gluon_to_ttgir 直接进入 TTGIR，绕开 TTIR 隐式布局推断。",
       "key_classes": [
-        "gluon language (模块)",
-        "Gluon dialect",
-        "_compiler"
+        "gluon.language",
+        "Block",
+        "Layout",
+        "GluonCompiler"
       ]
     },
     {
-      "path": "bin/ 与 lib/Target/LLVMIR/",
-      "name": "CLI Tools & LLVM Utilities",
-      "description": "bin/ 提供 triton-opt、triton-lsp、triton-llvm-opt、triton-reduce、triton-tensor-layout、RegisterTritonDialects 等命令行工具。lib/Target/LLVMIR/ 提供 LLVMIR 相关 pass（debug info DI scope/local variable、NVPTX vectorizer、NVPTX target info、assert block merge）。",
+      "path": "python/triton/experimental/gsan/",
+      "name": "GSan (GPU sanitizer)",
+      "description": "GPU 全局内存 sanitizer。实现原理：通过 instrumentation 在内存访问处插入影子内存检查，配合 _allocator/_stream_sync 在 host 侧管理影子内存与跨 kernel 同步。",
+      "key_classes": [
+        "gsan",
+        "_allocator",
+        "symmetric_memory"
+      ]
+    },
+    {
+      "path": "bin/",
+      "name": "Standalone tools",
+      "description": "命令行工具：triton-opt（MLIR 优化驱动）、triton-llvm-opt、triton-lsp（语言服务器）、triton-reduce（测试最小化）、triton-tensor-layout（布局工具）、RegisterTritonDialects（dialect 注册）。",
       "key_classes": [
         "triton-opt",
         "triton-lsp",
-        "RegisterTritonDialects"
+        "triton-reduce",
+        "triton-tensor-layout"
       ]
     },
     {
       "path": "python/triton_kernels/",
-      "name": "Triton Kernels Library",
-      "description": "官方维护的高性能 kernel 库（matmul、reduce、swiglu、compaction、distributed、tensor/layout、topk、numerics/mxfp），附 bench 与 tests。",
+      "name": "Kernel library",
+      "description": "面向用户的高级 kernel 库（matmul/reduce/topk/swiglu/roofline 等），封装常用高性能 kernel，供用户直接调用。",
       "key_classes": [
         "matmul",
         "reduce",
-        "swiglu",
-        "tensor/layout",
-        "distributed"
+        "topk",
+        "roofline",
+        "tensor",
+        "swiglu"
+      ]
+    },
+    {
+      "path": "test/ 与 unittest/",
+      "name": "Tests",
+      "description": "lit 测试（test/，含 Triton/TritonGPU/TritonNvidiaGPU/LLVMIR/NVWS 等 IR 测试）、C++ 单元测试（unittest/，含 LinearLayout/Dialect/LayoutUtils 等）。",
+      "key_classes": [
+        "lit.cfg.py",
+        "LinearLayoutTest",
+        "DialectTest"
       ]
     }
   ],
   "key_abstractions": [
     {
       "name": "BaseBackend",
-      "description": "编译后端的抽象基类，定义了一个后端如何声明支持的目标、如何把 options 转为后端对象、如何构造编译 stage 流水线、加载方言与提供代码生成辅助。所有平台后端（NVIDIA/AMD/Ascend）必须实现它。",
+      "description": "后端编译器抽象基类。每个硬件后端必须提供一个具体子类，供 make_backend() 依据 target 实例化，并负责填充编译流水线 stages。",
       "location": "python/triton/backends/compiler.py",
-      "inherits_from": "abc.ABCMeta",
+      "inherits_from": "ABCMeta（抽象基类）",
       "key_methods": [
-        "supports_target(target: GPUTarget) -> bool (staticmethod, abstract)",
-        "__init__(self, target: GPUTarget)",
-        "hash(self) -> str (abstract)",
-        "parse_options(self, options: dict) -> object (abstract)",
-        "add_stages(self, stages: dict, options: object, language: Language) -> None (abstract)",
-        "load_dialects(self, context) -> None (abstract)",
-        "get_module_map(self) -> Dict[str, ModuleType] (abstract)",
-        "get_codegen_implementation(self, options) -> dict (非抽象，子类实现，供 code_generator 使用)",
-        "pack_metadata(self, metadata) -> tuple (非抽象，供 CompiledKernel 打包启动参数)",
-        "parse_attr(desc) -> list (staticmethod)",
-        "get_int_specialization(arg, **kwargs) -> str (staticmethod)",
-        "get_tensor_specialization(arg, **kwargs) -> str (staticmethod)"
+        "supports_target(target: GPUTarget) -> bool (static)",
+        "hash() -> str",
+        "parse_options(options: dict) -> object",
+        "add_stages(stages: dict, options, language) -> None",
+        "load_dialects(context) -> None",
+        "get_module_map() -> Dict[str, ModuleType]",
+        "get_codegen_implementation(options) -> dict (de-facto，被 compiler.py 调用)",
+        "pack_metadata(metadata) -> tuple (de-facto)",
+        "binary_ext: str (de-facto 属性，如 'cubin'/'hsaco')"
       ],
       "ascend_implementations": [
-        "AscendBackend (third_party/ascend/backend/compiler.py)"
+        "AscendBackend（third_party/ascend/backend/compiler.py）"
       ],
       "relationships": [
-        "被 compiler.make_backend() 按 supports_target 匹配后实例化",
-        "add_stages 生成的 stage 由 compiler._compile() 顺序执行",
-        "get_module_map/get_codegen_implementation 的输出注入 code_generator.ast_to_ttir",
-        "子类实例属性 binary_ext (如 'cubin'/'hsaco') 被 CompiledKernel 用于识别二进制产物"
+        "被 make_backend() 实例化",
+        "被 JITFunction.create_binder 与 compile() 调用",
+        "GPUTarget 作为构造参数",
+        "具体子类：CUDABackend、HIPBackend"
       ]
     },
     {
       "name": "DriverBase",
-      "description": "设备驱动的抽象基类，负责设备探测、类型映射、当前目标获取与 benchmarker。运行时通过 entry_points 发现的每个后端包需提供唯一 DriverBase 子类。",
+      "description": "后端驱动抽象基类。负责设备探测、类型映射、benchmark 与设备接口。每个后端提供具体子类，DriverConfig 选择唯一 active driver。",
       "location": "python/triton/backends/driver.py",
-      "inherits_from": "abc.ABCMeta",
+      "inherits_from": "ABCMeta（抽象基类）",
       "key_methods": [
-        "is_active() -> bool (classmethod, abstract)",
-        "map_python_to_cpp_type(self, ty: str) -> str (abstract)",
-        "get_current_target(self) -> GPUTarget (abstract)",
-        "get_active_torch_device(self) (abstract)",
-        "get_benchmarker(self) -> Benchmarker (abstract)",
-        "allocate_default_profile_scratch(self, size: int, alignment: int, stream) (abstract)"
+        "is_active() -> bool (classmethod)",
+        "map_python_to_cpp_type(ty: str) -> str",
+        "get_current_target() -> GPUTarget",
+        "get_active_torch_device() -> torch.device",
+        "get_benchmarker() -> Benchmarker",
+        "allocate_default_profile_scratch(size, alignment, stream)"
       ],
       "ascend_implementations": [
-        "AscendDriver (third_party/ascend/backend/driver.py)"
+        "AscendDriver（third_party/ascend/backend/driver.py）"
       ],
       "relationships": [
-        "被 runtime/driver.py 的 DriverConfig 依据 is_active() 选择唯一活跃实例",
-        "driver.active.get_current_target() 是 compiler.compile() 无 target 时的默认目标来源",
-        "get_benchmarker 被 autotuner/benchmark 使用"
+        "被 triton.runtime.driver.DriverConfig 实例化",
+        "被 CompiledKernel 与 JITFunction 调用（get_current_device/get_current_stream）",
+        "GPUDriver 继承自它，提供 torch/CUDA 相关默认实现"
       ]
     },
     {
       "name": "GPUDriver",
-      "description": "DriverBase 的 GPU 通用实现（基于 torch 的 CUDA/NPU 设备接口）。封装 get_device_capability、get_current_stream、get_current_device 等，并预留 assemble_tensormap_to_arg 钩子。GPU 后端 driver（CudaDriver/HIPDriver/AscendDriver）通常继承它并设置 launcher_cls。",
+      "description": "面向 torch + GPU 的 DriverBase 具体扩展，封装 torch.cuda/torch 设备接口，作为 CUDA/HIP/Ascend 驱动的通用基类。",
       "location": "python/triton/backends/driver.py",
       "inherits_from": "DriverBase",
       "key_methods": [
-        "__init__(self) -> None (导入 torch 并绑定设备相关函数)",
-        "assemble_tensormap_to_arg(self, tensormaps_info, args) -> args",
-        "allocate_default_profile_scratch(self, size, alignment, stream)",
-        "launcher_cls (实例属性，指向后端 Launcher 类)"
+        "__init__(self)（绑定 torch 设备/流接口）",
+        "get_device_interface() -> torch 设备接口模块",
+        "assemble_tensormap_to_arg(tensormaps_info, args)",
+        "allocate_default_profile_scratch(size, alignment, stream)"
       ],
       "ascend_implementations": [
-        "AscendDriver 继承 GPUDriver (third_party/ascend/backend/driver.py)"
+        "AscendDriver（通常继承 GPUDriver 或 DriverBase）"
       ],
       "relationships": [
-        "CudaDriver/HIPDriver 继承 GPUDriver 并各自实现 map_python_to_cpp_type/get_current_target/get_benchmarker"
+        "CudaDriver 与 HIPDriver 继承自它",
+        "提供 launcher_cls 属性指向具体 Launcher 类"
       ]
     },
     {
-      "name": "TargetInfoBase (C++)",
-      "description": "TTGIR->LLVM 降级中的目标硬件能力抽象接口。通过静态 registerFactory(StringRef target, Factory) 注册各平台的工厂函数，fromModuleOp 按模块目标属性创建具体 TargetInfo。所有 shuffle/barrier/atomic/printf/programId 等平台相关 LLVM 代码生成都经由这里多态分派。",
+      "name": "TargetInfoBase",
+      "description": "C++ 硬件 lowering 目标接口。将 TTGIR→LLVM 过程中依赖硬件特性的操作（shuffle、ballot、barrier、atomic、printf、断言、共享内存地址空间等）抽象为纯虚方法，具体目标（NVPTX/AMD/未来 NPU）实现并注册。",
       "location": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",
       "inherits_from": null,
       "key_methods": [
-        "static registerFactory(StringRef target, Factory factory)",
-        "static fromModuleOp(ModuleOp) -> unique_ptr<TargetInfoBase>",
-        "supportMaximumMinimum() const -> bool",
-        "getClusterCTAId(RewriterBase&, Location) const -> Value",
-        "ballot(RewriterBase&, Location, Type, Value) const -> Value",
-        "getGlobalTimer(RewriterBase&, Location) const -> Value",
-        "getAtomicSyncScope(MemSyncScope) const -> StringRef",
-        "loadRelaxed/storeRelaxed(RewriterBase&, Location, Value ptr, Type/Value, Value pred, MemSyncScope) const",
-        "barrier/clusterBarrier/warpSync(Location, RewriterBase&, ...) const",
-        "storeDShared/loadDShared(RewriterBase&, Location, Value ptr, Value ctaId, ...) const",
-        "shuffleXor/shuffleUp/shuffleDown/shuffleIdx(RewriterBase&, Location, Value, int/Value) const",
-        "permute(RewriterBase&, Location, Value a, Value b, Value selector) const -> Value",
-        "programId(RewriterBase&, Location, ModuleOp, ProgramIDDim) const -> Value",
-        "warpReduce(RewriterBase&, Location, SmallVector<Value>&, ReduceOp, unsigned reduceLaneIdMask, unsigned broadcastLaneIdMask) const -> bool",
-        "printf(RewriterBase&, ...) const (两个重载)",
-        "assertFail/assertTrap/requiresAssertTrap(...) const",
-        "getSharedMemoryBanks()/getSharedAddressSpace()/getAddressSpace(Attribute) const",
-        "supportVectorizedAtomics()/supportNativeBF16AtomicAdd()/supportLdMatrix()/supportsTcgen05() 等能力查询",
-        "getReductionTreeArity(Operation*) const -> unsigned",
-        "getSharedLdStTiles(int32_t vecBitwidth) const"
+        "registerFactory(target, factory) (static)",
+        "fromModuleOp(moduleOp) -> unique_ptr<TargetInfoBase> (static)",
+        "supportMaximumMinimum() const",
+        "getClusterCTAId(rewriter, loc) const",
+        "ballot(rewriter, loc, type, cmp) const",
+        "getGlobalTimer(rewriter, loc) const",
+        "getAtomicSyncScope(scope) const",
+        "loadRelaxed/storeRelaxed(rewriter, loc, ptr, valueTy, pred, scope) const",
+        "barrier/clusterBarrier/warpSync(loc, rewriter, ...) const",
+        "storeDShared/loadDShared(rewriter, loc, ptr, ctaId, val, pred) const",
+        "shuffleXor/shuffleUp/shuffleDown/shuffleIdx(...) const",
+        "permute(rewriter, loc, a, b, selector) const",
+        "programId(rewriter, loc, moduleOp, axis) const",
+        "warpReduce(rewriter, loc, acc, op, reduceLaneIdMask, broadcastLaneIdMask) const",
+        "printf/assertFail/assertTrap(...) const",
+        "getSharedAddressSpace()/getAddressSpace(addressSpace) const",
+        "supportVectorizedAtomics()/supportLdMatrix()/supportsTcgen05() ..."
       ],
       "ascend_implementations": [
-        "TargetInfo (third_party/ascend/lib/TritonAscendGPUToLLVM/, 通过 TargetInfoBase::registerFactory(\"ascend\", ...) 注册)"
+        "NPUTargetInfo（third_party/ascend/lib/ 中实现，注册 'npu' 目标）"
       ],
       "relationships": [
-        "由 lib/Dialect/TritonGPU/Transforms/TargetInfo.cpp 提供 registerFactory/fromModuleOp 静态实现",
-        "nvidia/amd 的 lib/*/TargetInfo.cpp 在库初始化时调用 registerFactory(\"cuda\"/\"hip\", ...)",
-        "被 PatternTritonGPUOpToLLVM 与各 op lowering 用于生成平台相关 LLVM"
+        "由 TritonGPUToLLVM 各 Pattern 调用",
+        "NVPTX 实现为 LLVMIRNVPTXTargetInfo，AMD 实现在 third_party/amd 的 TargetInfo.cpp",
+        "通过 registerFactory/fromModuleOp 按 target 字符串分发"
+      ]
+    },
+    {
+      "name": "GPUTarget",
+      "description": "目标三元组（后端名 + 架构 + warp size），是后端选择、缓存 key 与编译的输入。",
+      "location": "python/triton/backends/compiler.py",
+      "inherits_from": "dataclass(frozen=True)",
+      "key_methods": [
+        "backend: str",
+        "arch: Union[int, str]",
+        "warp_size: int"
+      ],
+      "ascend_implementations": [
+        "（Ascend 构造 GPUTarget('npu', arch, warp_size)）"
+      ],
+      "relationships": [
+        "BaseBackend.__init__ 校验 supports_target",
+        "驱动 get_current_target() 返回"
       ]
     },
     {
       "name": "JITFunction",
-      "description": "@triton.jit 装饰后的 kernel 对象。持有源码/AST、参数列表(KernelParam)、按设备缓存的 kernel_cache，负责参数类型特化、缓存 key 计算与编译/启动。是运行时 JIT 的核心。",
+      "description": "@triton.jit 装饰的 kernel 对象，负责参数语义分析、specialization、缓存与启动。",
       "location": "python/triton/runtime/jit.py",
       "inherits_from": "JITCallable, KernelInterface[T]",
       "key_methods": [
-        "__init__(self, fn, version=None, do_not_specialize=None, do_not_specialize_on_alignment=None, debug=None, noinline=None, repr=None, launch_metadata=None)",
         "run(self, *args, grid, warmup, **kwargs)",
-        "_do_compile(self, key, signature, device, constexprs, options, attrs, warmup)",
-        "_pack_args(self, backend, kwargs, bound_args, specialization)",
-        "preload(self, specialization_data)",
-        "create_binder(self)",
-        "__getitem__(self, grid) -> callable (launcher)"
+        "__getitem__(grid) -> callable",
+        "create_binder() -> (kernel_cache, kernel_key_cache, target, backend, binder)",
+        "_pack_args(backend, kwargs, bound_args, specialization)",
+        "_do_compile(key, signature, device, constexprs, options, attrs, warmup)",
+        "preload(specialization_data)"
       ],
-      "ascend_implementations": [],
+      "ascend_implementations": [
+        "（复用上游 JITFunction，无需替换）"
+      ],
       "relationships": [
-        "create_binder 使用 make_backend 得到后端并绑定参数特化函数",
-        "run() 调用 self.compile(=compiler.compile) 与 CompiledKernel",
-        "cache_key 由 DependenciesFinder 的 AST 分析生成"
+        "持有 device_caches 字典（按 device 分缓存）",
+        "调用 compiler.compile 与 backend.parse_options"
       ]
     },
     {
-      "name": "JITCallable",
-      "description": "JIT 可调用对象的公共基类，封装源码提取、依赖分析（DependenciesFinder）、cache_key（SHA256 哈希）与全局变量追踪（used_global_vals）。JITFunction 与 ConstexprFunction 都继承它。",
+      "name": "KernelInterface",
+      "description": "kernel 启动接口（泛型），定义 run/warmup/__getitem__ 约定，解释器与 JIT 都实现它。",
       "location": "python/triton/runtime/jit.py",
-      "inherits_from": "object",
+      "inherits_from": "Generic[T]",
       "key_methods": [
-        "__init__(self, fn)",
-        "cache_key (property) -> str",
-        "parse(self) -> ast.Module",
-        "get_capture_scope(self)",
-        "_unsafe_update_src(self, new_src)"
+        "warmup(*args, grid, **kwargs)",
+        "run(*args, grid, warmup, **kwargs)",
+        "__getitem__(grid) -> T"
       ],
-      "ascend_implementations": [],
+      "ascend_implementations": [
+        "（复用）"
+      ],
       "relationships": [
-        "DependenciesFinder 遍历 AST 计算依赖与哈希",
-        "被 JITFunction、ConstexprFunction、BoundConstexprFunction 继承"
+        "JITFunction 与 InterpretedFunction 实现之"
       ]
     },
     {
-      "name": "ASTSource",
-      "description": "编译输入的一种来源，包装一个 JITFunction（Python AST），提供 hash() 与 make_ir()（调用 ast_to_ttir 生成 TTIR），并记录 constexpr 与 attrs。",
+      "name": "ASTSource / IRSource",
+      "description": "编译输入源抽象。ASTSource 表示 Python AST（由 ast_to_ttir 生成 TTIR），IRSource 表示磁盘上的 IR/PTX 文件（跳过前置 stage）。",
       "location": "python/triton/compiler/compiler.py",
-      "inherits_from": "object",
+      "inherits_from": null,
       "key_methods": [
-        "__init__(self, fn, signature, constexprs=None, attrs=None)",
-        "hash(self) -> str",
-        "make_ir(self, target, options, codegen_fns, module_map, context)"
+        "hash() -> str",
+        "make_ir(target, options, codegen_fns, module_map, context)",
+        "parse_options() -> dict"
       ],
-      "ascend_implementations": [],
-      "relationships": [
-        "被 JITFunction._do_compile 创建并传给 compile()",
-        "make_ir 调用 code_generator.ast_to_ttir"
-      ]
-    },
-    {
-      "name": "IRSource",
-      "description": "编译输入的另一种来源：直接以 TTIR/TTGIR/LLIR/PTX 等 IR 文件作为输入（用于 IR 级测试与 kernel override）。根据扩展名区分 language(TRITON/GLUON)。",
-      "location": "python/triton/compiler/compiler.py",
-      "inherits_from": "object",
-      "key_methods": [
-        "__init__(self, path, context, backend)",
-        "hash(self) -> str",
-        "make_ir(self, target, options, codegen_fns, module_map, context)",
-        "parse_options(self) -> dict"
+      "ascend_implementations": [
+        "（复用）"
       ],
-      "ascend_implementations": [],
       "relationships": [
-        "在 compile() 中 ir_source 分支被构造，直接调用 ir.parse_mlir_module 解析文件"
+        "compile() 的输入",
+        "决定 stages 中 first_stage 位置"
       ]
     },
     {
       "name": "CompiledKernel",
-      "description": "编译产物句柄，保存各 stage 的 IR 文本/二进制（asm dict）、metadata（namedtuple）与惰性加载的 module/function handle。__getitem__(grid) 返回一个 runner 用于实际 launch。",
+      "description": "编译产物的句柄，封装 metadata、各层 IR 文本、二进制、惰性加载的 module/function 与启动逻辑。",
       "location": "python/triton/compiler/compiler.py",
-      "inherits_from": "object",
+      "inherits_from": null,
       "key_methods": [
-        "__init__(self, src, metadata_group, hash)",
-        "_init_handles(self) / _load_handles(self)",
-        "run (property) -> launcher",
-        "launch_metadata(self, grid, stream, *args)",
-        "__getitem__(self, grid) -> runner"
+        "__init__(src, metadata_group, hash)",
+        "_init_handles()/_load_handles()",
+        "run (property)",
+        "launch_metadata(grid, stream, *args)",
+        "__getitem__(grid)"
       ],
-      "ascend_implementations": [],
+      "ascend_implementations": [
+        "（复用）"
+      ],
       "relationships": [
-        "由 compiler._compile() 在编译完成后返回",
-        "使用 make_backend 恢复后端并调用 pack_metadata",
-        "_load_handles 调用 driver.active.utils.load_binary 加载模块"
+        "由 compile() 返回",
+        "调用 driver.active.utils.load_binary 与 launcher_cls"
       ]
     },
     {
-      "name": "tensor / dtype / constexpr / base_value / base_type (language core)",
-      "description": "前端语言的核心类型系统。base_value/base_type 是 Triton 值的抽象；tensor 表示 block 级张量（携带 type 如 block_type）；dtype 表示标量类型；constexpr 表示编译期常量。代码生成器通过语义函数把这些对象翻译成 MLIR。",
-      "location": "python/triton/language/core.py",
-      "inherits_from": "tensor -> base_value; constexpr -> base_value; dtype/pointer_type/block_type/tuple_type -> base_type; constexpr_type/tuple_type/block_type -> base_type",
+      "name": "TritonSemantic",
+      "description": "语言语义层，实现 Triton DSL 所有算子的语义（类型提升、隐式转换、IR 生成），是 code_generator 调用 DSL 时执行的具体逻辑。",
+      "location": "python/triton/language/semantic.py",
+      "inherits_from": "Generic[TensorTy]",
       "key_methods": [
-        "tensor: __init__(self, handle, type), shape/numel/dtype (property)",
-        "dtype: is_dtype/is_fp*/is_int*/bitwidth (property)",
-        "constexpr: __init__(self, value), value (property)",
-        "pointer_type/block_type/tuple_type/slice_type/tensor_descriptor_type"
+        "program_id(axis)/num_programs(axis)",
+        "integer_promote_impl/computation_type_impl",
+        "load/store/dot/atomic 等算子语义方法"
       ],
-      "ascend_implementations": [],
+      "ascend_implementations": [
+        "NpuSemantic / AscendSemantic（third_party/ascend/language/ 中可复写语义）"
+      ],
       "relationships": [
-        "绑定到 python/src/ir.cc 的 MLIR value/type",
-        "被 code_generator.py 与 semantic.py 消费"
+        "由 code_generator 的语义分发调用",
+        "持有 ir.builder"
       ]
     },
     {
       "name": "LinearLayout",
-      "description": "Triton 布局系统的数学抽象，用仿射映射把逻辑坐标映射到 (寄存器, 通道, 迭代) 物理坐标。是 TTGIR layout、convert_layout、swizzling 的基础。",
-      "location": "lib/Tools/LinearLayout.cpp 与 include/triton/Tools/LinearLayout.h",
+      "description": "统一的分布式布局数学表示（register/shared-memory 映射），是 TTGIR 布局传播与 swizzle 的核心。",
+      "location": "lib/Tools/LinearLayout.cpp（声明 include/triton/Tools/LinearLayout.h）",
       "inherits_from": null,
       "key_methods": [
-        "compose/invert/quotient (布局运算)",
-        "getNumRegisters/getNumLanes (维度查询)"
+        "（C++）基变换/组合/逆等，python 绑定 linear_layout.cc"
       ],
-      "ascend_implementations": [],
+      "ascend_implementations": [
+        "（复用，Ascend 布局基于它表达）"
+      ],
       "relationships": [
-        "被 TritonGPU IR 的 DistributedEncoding 与 LinearLayoutConversions.cpp 使用"
+        "LinearLayoutConversions.cpp 将其与 BlockedEncodingAttr 等互转"
       ]
     }
   ],
   "implementation_principles": [
     {
-      "module": "编译流水线 (python/triton/compiler/)",
-      "problem": "如何把高层的 Python kernel 一步步降级为目标设备二进制，同时支持多硬件后端和增量缓存。",
-      "workflow": "JITFunction.run() 对参数做类型特化得到 signature -> 创建 ASTSource -> compiler.compile() 内部: make_backend(target) 选择后端 -> backend.parse_options -> 计算缓存 key -> (miss 时) backend.add_stages() 填充有序 stage 字典 -> src.make_ir() 生成首级 IR(TTIR) -> 顺序执行每个 stage 把上一级 IR 字符串/模块转成下一级（ttir->ttgir->llir->ptx->cubin 或 ->amdgcn->hsaco），期间用 metadata dict 传递 shared/tmem/name 等信息 -> 写回磁盘缓存并返回 CompiledKernel。",
-      "interactions": "code_generator.ast_to_ttir 用 backend.get_codegen_implementation/get_module_map 生成 TTIR；各 stage 通过 ir.pass_manager + passes.* 调用 C++ pass；后端决定自己的 pass 集合与顺序。",
-      "platform_differences": "NVIDIA 末级为 ptx->cubin(ptxas)，AMD 为 amdgcn->hsaco；Pass 流水线差异极大（NVIDIA 有 tma/tmem/warp-specialize/clc，AMD 有 wmma/mfma/tdm/buffer ops）；Gluon 语言走 glir 起点、不同的 gluon pass 集合。"
+      "module": "编译流水线 (Compiler pipeline)",
+      "problem": "将高层的 Python DSL 自动映射为高效 GPU 机器码，隐藏 tiling/布局/同步等底层细节。",
+      "workflow": "前端 AST（ast_to_ttir）→ TTIR（硬件无关 SPMD op）→ TTGIR（添加布局/编码，layout propagation）→ LLVM IR（按布局展开为线程级指令，TargetInfoBase 抽象硬件）→ 目标汇编/二进制（NVPTX→PTX→CUBIN；AMD→GCN→HSACO）。stages 由 backend.add_stages 填充，compile() 按序执行并逐层落缓存。",
+      "interactions": "compiler.compile 调用 backend.parse_options/add_stages/load_dialects/get_module_map；code_generator 调 semantic 与 ir.builder；每阶段调用 python/src/passes.cc 暴露的 C++ pass。",
+      "platform_differences": "TTIR 阶段平台无关；TTGIR 阶段引入目标相关 pass（NVIDIA 有 TMA/TMEM/warp-spec，AMD 有 TDM/MFMA）；LLVM 阶段由 TargetInfoBase 子类（NVPTX vs AMD）与各自 dialect lowering 区分；最终产物二进制扩展名不同（cubin/hsaco）。"
     },
     {
-      "module": "后端注册机制 (python/triton/backends/__init__.py)",
-      "problem": "如何让下游/out-of-tree 后端（如 triton-ascend）无需改动 triton 核心即可接入。",
-      "workflow": "通过 importlib.metadata.entry_points().select(group='triton.backends') 发现每个后端的包路径；对每个包 import <pkg>.compiler 与 <pkg>.driver，用 _find_concrete_subclasses 在其中找唯一非抽象 BaseBackend/DriverBase 子类；存为 Backend(compiler, driver) 字典。环境变量 TRITON_BACKENDS_IN_TREE=1 时可跳过 entry_points 只扫描 in-tree 后端。",
-      "interactions": "compiler.make_backend 依据 supports_target 唯一匹配；runtime.driver 依据 is_active() 唯一匹配。",
-      "platform_differences": "后端包只需提供 compiler.py（BaseBackend 子类）与 driver.py（DriverBase 子类）两个模块，其余全由基类契约约束。"
+      "module": "后端注册机制 (Backend registration)",
+      "problem": "支持多个硬件后端并存且可动态发现，让第三方（如 ascend）无需修改核心代码即可接入。",
+      "workflow": "backends/__init__.py 的 _discover_backends() 读取 entry_points(group='triton.backends')，对每个 entry 导入其 compiler.py 与 driver.py，用 _find_concrete_subclasses 强制每个模块恰好一个具体子类，返回 {backend_name: Backend(compiler, driver)}；make_backend() 用 supports_target 选出唯一匹配后端。",
+      "interactions": "setup.py/pyproject 声明 entry_points；runtime.driver 用 driver.is_active() 选唯一 active driver；TRITON_BACKENDS_IN_TREE=1 时跳过 entry_points 直接扫描 in-tree 命名空间。",
+      "platform_differences": "NVIDIA 通过 entry point 'nvidia' 注册，AMD 通过 'amd'；ascend 通过 'ascend' 注册（third_party/ascend 的 backend_register）。"
     },
     {
-      "module": "Language frontend (@jit, code_generator)",
-      "problem": "把带 Triton 语义的 Python 函数翻译成 TTIR，并正确处理 constexpr、全局变量依赖与类型特化。",
-      "workflow": "@jit 把函数包装为 JITFunction；首次访问 cache_key 时 DependenciesFinder 遍历 AST 收集依赖与全局变量并做 SHA256 哈希；run() 时对每个参数做 specialize_impl 生成 (type, specialization) 签名，constexpr 参数以编译期值处理；code_generator.ast_to_ttir 递归遍历 AST，把对 tl.* 函数的调用映射到 semantic.py 的语义实现，生成 MLIR 操作（使用 ir.builder）。",
-      "interactions": "语义层调用 python/src/ir.cc 暴露的 MLIR builder；module_map 允许把 tl.extra.libdevice 等模块替换为后端专用实现。",
-      "platform_differences": "get_codegen_implementation 提供后端特有代码生成函数（如 NVIDIA 的 convert_custom_float8、min_dot_size）；libdevice 映射因平台而异。"
+      "module": "Language frontend",
+      "problem": "提供表达力强的 Python DSL，同时支持类型推断、constexpr 求值与 JIT 缓存。",
+      "workflow": "@jit 装饰器捕获函数 AST 与 globals；DependenciesFinder 遍历 AST 计算依赖 hash（cache_key）；运行期 run() 绑定参数、做 specialization（数值/对齐/constexpr），以 (specialization, options) 为 key 查缓存；未命中则 code_generator 执行 AST 逐语句调用 TritonSemantic 生成 TTIR。",
+      "interactions": "semantic.py 调用 ir.builder 生成 IR；core.py 的 tensor 实现切片/算符重载；JITFunction 调 backend.parse_options 与 compiler.compile。",
+      "platform_differences": "前端语义平台无关；libdevice/libm 设备函数与 fp8/mxfp 等 dtype 支持由 backend.get_module_map 与 target 能力决定。"
     },
     {
-      "module": "Runtime 启动流程 (runtime/driver.py, jit.py, compiler.CompiledKernel)",
-      "problem": "把编译产物在目标设备上加载并启动，同时最大化缓存命中。",
-      "workflow": "driver.active 惰性选择唯一活跃 DriverBase；JITFunction.__getitem__(grid) 返回 runner；runner 调 kernel._init_handles -> _load_handles（driver.active.utils.load_binary 加载模块，检查 shared/tmem/threads 资源限制）-> kernel.run(...) 调 launcher_cls 执行 launch。缓存命中时直接复用 metadata_group 构造 CompiledKernel 而不重新编译。",
-      "interactions": "launcher（CudaLauncher/HIPLauncher/Ascend Launcher）封装实际的设备 API 调用；knobs 提供 launch_enter/exit hook 扩展点。",
-      "platform_differences": "各平台 Launcher 封装不同的驱动 API（CUDA driver API vs HIP/hsa vs CANN）；pack_metadata 返回的启动参数元组由后端定义。"
+      "module": "Runtime 启动流程 (Kernel launch)",
+      "problem": "将编译产物高效加载到设备并启动，兼顾缓存命中与资源检查。",
+      "workflow": "JITFunction.__getitem__(grid) → run() 解析 options/stream → 查缓存 → 未命中走 compile → 得到 CompiledKernel → _init_handles 懒加载 module/function（driver.utils.load_binary，检查 shared/tmem/线程上限）→ launcher_cls(src, metadata) 生成启动器 → 调用 driver.utils.launch 传入打包后的 kernel 参数与 scratch。",
+      "interactions": "CompiledKernel 调 driver.active（get_current_device/get_current_stream/load_binary/launch）；launcher 处理 tensordesc 展开与 scratch 分配。",
+      "platform_differences": "launcher_cls 与 utils 由各 driver 提供（CudaLauncher/HIPLauncher/AscendLauncher）；tensordesc ABI 不同（CUDA_TMA/HIP_TDM/DECOMPOSED）。"
     },
     {
-      "module": "IR 结构与 Dialect (include/ + lib/Dialect/)",
-      "problem": "如何组织可复用、可扩展的多级 IR，并让 op 的 builder/verifier/canonicalization 职责清晰。",
-      "workflow": "每个方言用 TableGen .td 文件声明 op/type/attr 与接口，CMake 生成 C++ 声明；lib/Dialect/*/IR/ 手写 Dialect.cpp（注册）、Ops.cpp/Types.cpp（builder/verifier）、Traits.cpp/OpInterfaces.cpp（接口与 trait）、Canonicalize.td/Combine.td（折叠规则）；Transforms/ 下实现 pass（在 Passes.td 注册）。",
-      "interactions": "上层 Conversion pass 消费方言；triton-opt 工具加载全部方言用于测试。",
-      "platform_differences": "TritonGPU 为共享平台无关方言；TritonNvidiaGPU/TritonAMDGPU（以及第三方 TritonAscendGPU）为平台专属方言。"
+      "module": "IR 结构 (IR dialect structure)",
+      "problem": "分层 IR 表达，兼顾可移植性与硬件优化空间。",
+      "workflow": "include/ 用 TableGen 声明 op 与 interface，lib/Dialect/*/IR/ 实现 builder/verifier/canonicalization；TTIR 表达逻辑块语义，TTGIR 附加布局并携带 layout 传播接口，TritonNvidiaGPU/TritonAMDGPU 表达厂商特有 op。",
+      "interactions": "转换 pass（TritonToTritonGPU、TritonGPUToLLVM）在 dialect 间转换；python/src/passes.cc 暴露 pass 给 Python 流水线。",
+      "platform_differences": "TTIR 平台无关；TTGIR 核心平台无关但含布局；厂商 dialect（TritonNvidiaGPU/TritonAMDGPU）平台特定。"
     },
     {
-      "module": "TargetInfoBase 目标降级扩展点 (C++)",
-      "problem": "TTGIR->LLVM 中大量底层操作（shuffle/barrier/atomic/shared 存取）是硬件相关的，如何在不改动共享 lowering 的前提下适配新硬件。",
-      "workflow": "共享的 PatternTritonGPUOpToLLVM 通过 TargetInfoBase 的纯虚/虚方法生成平台相关 LLVM；各平台在库初始化时 registerFactory(\"<target>\", ...) 注册自己的 TargetInfo 子类；fromModuleOp 依据模块的 tt.target 属性实例化。",
-      "interactions": "nvidia/amd 的 lib/*/TargetInfo.cpp 是典型实现；TritonGPUToLLVM 的 TypeConverter 与各 op lowering 共同构成共享框架。",
-      "platform_differences": "shuffle（NVIDIA shfl.sync vs AMD ds_bpermute/ds_swizzle）、barrier（bar.sync vs s_barrier）、atomic scope、printf、warp reduce 三元树（AMD v_maximum3）等均不同。"
-    },
-    {
-      "module": "布局系统 (LinearLayout / DistributedEncoding)",
-      "problem": "如何精确描述数据在寄存器/通道/线程间的分布，使 convert_layout、coalesce、swizzle 等优化可证明正确。",
-      "workflow": "LinearLayout 用仿射映射表达 (logical dims -> registers/lanes/iterations)；DistributedEncoding 属性携带 LinearLayout；LinearLayoutConversions.cpp 在布局之间转换；Coalesce/RemoveLayoutConversions/OptimizeThreadLocality 等 pass 基于布局代数优化。",
-      "interactions": "被 TritonGPU IR、Partitioning.cpp、以及 ConvertLayoutOpToLLVM 消费。",
-      "platform_differences": "不同硬件的 MMA 指令（NVIDIA mma/wgmma/tcgen05 vs AMD mfma/wmma vs Ascend cube）需要不同的 MmaEncoding 与 convert 策略。"
+      "module": "第三方后端扩展点 (Third-party backend extension)",
+      "problem": "让新硬件厂商以独立包接入编译与运行时，同时复用核心 IR 与优化。",
+      "workflow": "在 third_party/<vendor>/backend/ 实现 BaseBackend/DriverBase 子类并注册 entry_point；在 third_party/<vendor>/lib/ 与 include/ 实现 TargetInfoBase 子类与厂商 dialect/lowering；通过 backend.add_stages 注入自有 pass 序列。",
+      "interactions": "compiler.compile 与 runtime.driver 通过抽象接口调用；C++ 侧通过 TargetInfoBase::registerFactory 与 PassRegistry 注册。",
+      "platform_differences": "各厂商的 stage 数量与产物不同（NVIDIA: ptx/cubin；AMD: amdgcn/hsaco；ascend: 自有 NPU IR 与二进制）。"
     }
   ],
-  "module_dependencies": "python/triton/language（前端语义） -> python/triton/compiler（流水线编排，调用 code_generator 生成 TTIR） -> python/triton/backends（BaseBackend/DriverBase 抽象 + entry_points 发现） -> python/triton/_C/libtriton 与 python/src（pybind11 绑定，暴露 ir/passes/llvm/nvidia/amd/gluon_ir） -> C++ include/ + lib/Dialect（Triton/TritonGPU/TritonNvidiaGPU/Gluon 方言与 Transforms） -> include/ + lib/Conversion（TritonToTritonGPU、TritonGPUToLLVM 共享底层 + TargetInfoBase） -> lib/Analysis 与 lib/Tools（布局/别名/同步分析） -> lib/Target/LLVMIR（LLVM 工具） -> third_party/nvidia、third_party/amd（in-tree 后端，实现 BaseBackend/DriverBase 与 TargetInfoBase） -> python/triton/runtime（JIT/缓存/启动，消费 compiled kernel）。下游后端（triton-ascend）通过 entry_points 注册 + 实现 BaseBackend/DriverBase/TargetInfoBase 接入同一流水线。",
+  "module_dependencies": "python/triton/language（前端 DSL）与 python/triton/runtime/jit（JIT/specialization）依赖 python/triton/backends（BaseBackend/DriverBase）与 python/triton/compiler（compile/ASTSource）；python/triton/compiler 依赖 python/triton/backends（后端选择与 stages）与 python/src（libtriton 的 ir/passes/llvm）；python/triton/runtime/driver 依赖 python/triton/backends（驱动发现）；三者共同依赖 python/src（pybind11 绑定）→ C++ lib/ 与 include/（dialect 与 conversion pass）→ LLVM。third_party/nvidia 与 third_party/amd 依赖 python/triton/backends 的抽象接口、python/triton/language 的 libdevice/module_map，并各自编译自己的 C++ 扩展（triton_nvidia.cc / triton_amd.cc）注册到 libtriton（RegisterTritonDialects 中按后端注册 dialect 与 pass）。test/（lit）验证 C++ pass，unittest/ 验证 C++ 工具类，python/test/ 验证端到端与各层。",
   "hardware_abstraction": {
-    "description": "Triton 通过三层实现硬件抽象：Python 层 BaseBackend/DriverBase（编译流水线编排与设备驱动）、C++ 层 TargetInfoBase（TTGIR->LLVM 的平台相关代码生成）、以及平台无关的 Triton IR/TritonGPU IR 方言 + LinearLayout 布局系统。平台特定能力通过方言（TritonNvidiaGPU/TritonAMDGPU 等）与 target 注册（registerFactory）隔离。",
+    "description": "Triton 通过『前端/中层 IR 平台无关 + 后端接口抽象 + 厂商后端平台特定』三层隔离硬件差异。平台无关层包括 Triton 语言前端（semantic.py）、TTIR、TTGIR 核心、编译流水线驱动（compiler.py）、JIT/缓存（runtime）；抽象接口层包括 BaseBackend/DriverBase/GPUDriver（Python）与 TargetInfoBase（C++），供各厂商实现；平台特定层为 third_party/ 下各后端及其 C++ 目标代码。",
     "platform_independent": [
-      "python/triton/language/（前端 DSL 与语义）",
-      "python/triton/compiler/（编译流水线编排）",
-      "python/triton/backends/compiler.py 与 driver.py（BaseBackend/DriverBase 基类）",
-      "python/triton/runtime/（JIT/缓存/autotune）",
-      "include/triton/Dialect/Triton/（TTIR 方言）",
-      "include/triton/Dialect/TritonGPU/（TTGIR 方言 + 布局）",
-      "include/triton/Conversion/TritonToTritonGPU/",
-      "include/triton/Conversion/TritonGPUToLLVM/（共享 lowering 框架 + TargetInfoBase）",
-      "lib/Analysis/、lib/Tools/LinearLayout.cpp、GenericSwizzling.cpp",
-      "python/triton/experimental/gluon/（Gluon 语言层，平台子包作为扩展）"
+      "python/triton/language/（DSL 语义层）",
+      "python/triton/compiler/（流水线驱动、ASTSource/IRSource/CompiledKernel）",
+      "python/triton/backends/compiler.py 与 driver.py（BaseBackend/DriverBase/GPUDriver/GPUTarget）",
+      "python/triton/runtime/（JIT、cache、autotuner、DriverConfig）",
+      "include/triton/Dialect/Triton/ 与 lib/Dialect/Triton/（TTIR）",
+      "include/triton/Dialect/TritonGPU/IR/ 与 lib/Dialect/TritonGPU/IR/ 核心（TTGIR + LinearLayout）",
+      "lib/Conversion/TritonToTritonGPU/ 与 lib/Conversion/TritonGPUToLLVM/ 通用部分",
+      "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h（抽象接口）",
+      "lib/Analysis/ 与 lib/Tools/（Allocation/Alias/AxisInfo/LinearLayout/LayoutUtils）"
     ],
     "platform_specific": [
-      "third_party/nvidia/（CUDABackend、CudaDriver、TritonNVIDIAGPUToLLVM、NVGPU/NVWS 方言、language/cuda）",
-      "third_party/amd/（HIPBackend、HIPDriver、TritonAMDGPUToLLVM、TritonAMDGPU 方言、language/hip）",
+      "third_party/nvidia/（CUDABackend/CudaDriver、NVGPU、TritonNVIDIAGPU、PTX/cubin 代码生成）",
+      "third_party/amd/（HIPBackend/HIPDriver、TritonAMDGPU、ROCm/HSACO 代码生成）",
+      "third_party/proton/（CUPTI/ROCProfiler 后端）",
+      "lib/Target/LLVMIR/LLVMIRNVPTXTargetInfo.cpp（NVPTX TargetInfo 实现）",
       "include/triton/Dialect/TritonNvidiaGPU/ 与 lib/Dialect/TritonNvidiaGPU/",
-      "lib/Target/LLVMIR/LLVMIRNVPTXTargetInfo.cpp 与 LLVMIRNVPTXVectorizer.cpp",
-      "third_party/proton/ 中的 rocm/cupti 平台适配",
-      "third_party/f2reduce/（float2 reduce 辅助）"
+      "python/triton/language/extra/cuda/ 与 third_party/amd/language/hip/"
     ]
   },
   "interface_surface": {
-    "description": "以下列出所有外部平台后端（如 triton-ascend）必须继承/复写的核心接口。每个接口给出基类位置、预期的 ascend 实现类名、关键方法签名与影响规则。影响规则用于后续 commit 分析判断：当这些基类或方法签名/行为变更时，triton-ascend 是否受影响。",
+    "description": "triton-ascend（下游仓库）接入上游 Triton 必须继承或复写的核心接口，以及绝对不会影响 triton-ascend 的路径。",
     "inheritable_interfaces": [
       {
         "interface": "BaseBackend",
         "location": "python/triton/backends/compiler.py",
-        "ascend_impl": "AscendBackend (third_party/ascend/backend/compiler.py)",
+        "ascend_impl": "AscendBackend（third_party/ascend/backend/compiler.py）",
         "key_methods": [
           "supports_target(target: GPUTarget) -> bool",
-          "__init__(self, target: GPUTarget)",
-          "hash(self) -> str",
-          "parse_options(self, options: dict) -> object",
-          "add_stages(self, stages: dict, options: object, language: Language) -> None",
-          "load_dialects(self, context) -> None",
-          "get_module_map(self) -> Dict[str, ModuleType]",
-          "get_codegen_implementation(self, options) -> dict",
-          "pack_metadata(self, metadata) -> tuple"
+          "hash() -> str",
+          "parse_options(options: dict) -> object",
+          "add_stages(stages: dict, options, language: Language) -> None",
+          "load_dialects(context) -> None",
+          "get_module_map() -> Dict[str, ModuleType]",
+          "get_codegen_implementation(options) -> dict",
+          "pack_metadata(metadata) -> tuple",
+          "binary_ext: str"
         ],
-        "impact_rule": "任一抽象方法的签名或语义变更都会破坏所有后端（含 Ascend）。特别是 add_stages 约定 stage key 名（ttir/ttgir/llir 及末级二进制扩展名），若新增必填 stage 或改 stage key 命名，AscendBackend.add_stages 必须同步更新；get_module_map/get_codegen_implementation 返回值的消费方式变更会影响 Ascend 前端代码生成。"
+        "impact_rule": "add_stages 定义 Ascend 的完整 stage 序列（ttir→ttgir→llir→ascend 特有产物），签名变更会破坏所有后端；parse_options 返回 Ascend 目标相关 options 对象，字段增删会影响缓存 key 与行为；get_codegen_implementation/pack_metadata/binary_ext 虽未声明为 abstract，但被 compiler.py 直接调用，缺失或签名变化会导致 AscendBackend 运行失败。"
       },
       {
         "interface": "DriverBase",
         "location": "python/triton/backends/driver.py",
-        "ascend_impl": "AscendDriver (third_party/ascend/backend/driver.py)",
+        "ascend_impl": "AscendDriver（third_party/ascend/backend/driver.py）",
         "key_methods": [
           "is_active() -> bool",
-          "map_python_to_cpp_type(self, ty: str) -> str",
-          "get_current_target(self) -> GPUTarget",
-          "get_active_torch_device(self)",
-          "get_benchmarker(self) -> Benchmarker",
-          "allocate_default_profile_scratch(self, size, alignment, stream)"
+          "map_python_to_cpp_type(ty: str) -> str",
+          "get_current_target() -> GPUTarget",
+          "get_active_torch_device()",
+          "get_benchmarker()",
+          "allocate_default_profile_scratch(size, alignment, stream)"
         ],
-        "impact_rule": "抽象方法新增/改名/签名变更会破坏 AscendDriver；is_active() 是 runtime.driver 选择活跃驱动的依据，其语义（例如探测 NPU 是否存在）变化会影响多后端共存时的选择逻辑。"
+        "impact_rule": "is_active 决定 Ascend 是否为唯一 active driver；get_current_target 返回 GPUTarget('npu', ...)；map_python_to_cpp_type 影响内核参数类型映射；任何 abstract 方法签名变更都会迫使 AscendDriver 同步修改。"
       },
       {
         "interface": "GPUDriver",
         "location": "python/triton/backends/driver.py",
-        "ascend_impl": "AscendDriver 继承 GPUDriver",
+        "ascend_impl": "AscendDriver（通常继承 GPUDriver 复用 torch 设备接口）",
         "key_methods": [
-          "__init__(self) -> None",
-          "assemble_tensormap_to_arg(self, tensormaps_info, args)",
-          "allocate_default_profile_scratch(self, size, alignment, stream)",
-          "launcher_cls (实例属性)"
+          "__init__(self)（绑定 torch 设备/流接口）",
+          "get_device_interface()",
+          "assemble_tensormap_to_arg(tensormaps_info, args)",
+          "allocate_default_profile_scratch(size, alignment, stream)"
         ],
-        "impact_rule": "GPUDriver.__init__ 中依赖 torch 设备接口；若其设备获取方式改为非 torch 或新增 torch 版本约束，会影响基于 torch_npu 的 AscendDriver。launcher_cls 的契约（构造参数、run 签名）变更会破坏 Ascend 的 launcher。"
+        "impact_rule": "若 AscendDriver 继承 GPUDriver，则其 __init__ 依赖 torch.cuda 接口；若 GPUDriver 的 torch 绑定方式变更（如 get_current_stream 的获取路径）可能影响 Ascend 驱动的初始化。"
       },
       {
-        "interface": "TargetInfoBase (C++)",
+        "interface": "TargetInfoBase",
         "location": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h",
-        "ascend_impl": "TargetInfo (third_party/ascend/lib/TritonAscendGPUToLLVM/, registerFactory(\"ascend\", ...))",
+        "ascend_impl": "NPUTargetInfo（third_party/ascend/lib/ 中实现并注册 'npu' 目标）",
         "key_methods": [
-          "static registerFactory(StringRef target, Factory factory)",
-          "static fromModuleOp(ModuleOp) -> unique_ptr<TargetInfoBase>",
-          "supportMaximumMinimum() const -> bool",
-          "ballot(RewriterBase&, Location, Type, Value) const -> Value",
-          "getGlobalTimer(RewriterBase&, Location) const -> Value",
-          "getAtomicSyncScope(MemSyncScope) const -> StringRef",
-          "loadRelaxed/storeRelaxed(...) const",
-          "barrier/clusterBarrier/warpSync(...) const",
-          "storeDShared/loadDShared(...) const",
-          "shuffleXor/shuffleUp/shuffleDown/shuffleIdx/permute(...) const",
-          "programId(RewriterBase&, Location, ModuleOp, ProgramIDDim) const -> Value",
-          "warpReduce(...) const -> bool",
-          "printf(...) const / assertFail(...) const / assertTrap(...) const",
-          "getSharedMemoryBanks()/getSharedAddressSpace()/getAddressSpace(Attribute) const",
-          "supportVectorizedAtomics()/supportsTcgen05() 等能力查询"
+          "registerFactory(target, factory) (static)",
+          "fromModuleOp(moduleOp) (static)",
+          "supportMaximumMinimum() const",
+          "ballot(rewriter, loc, type, cmp) const",
+          "shuffleXor/shuffleUp/shuffleDown/shuffleIdx(...) const",
+          "permute(rewriter, loc, a, b, selector) const",
+          "programId(rewriter, loc, moduleOp, axis) const",
+          "barrier/clusterBarrier/warpSync(loc, rewriter, ...) const",
+          "storeDShared/loadDShared(rewriter, loc, ptr, ctaId, val, pred) const",
+          "getSharedAddressSpace()/getAddressSpace(addressSpace) const",
+          "printf/assertFail/assertTrap(...) const",
+          "warpReduce(...) const",
+          "supportVectorizedAtomics()/supportLdMatrix()/supportsTcgen05() ..."
         ],
-        "impact_rule": "新增纯虚方法会使所有 TargetInfo 子类（含 Ascend）编译失败；修改纯虚方法签名同样破坏所有后端。带默认实现的虚方法（如 supportLdMatrix、getReductionTreeArity）变更仅影响使用默认值的后端。registerFactory 的 target 字符串约定（如 'cuda'/'hip'）是模块匹配键，Ascend 需注册自己的 target 名并保证与 tt.target 属性一致。"
+        "impact_rule": "TargetInfoBase 定义了大量纯虚方法，是 TTGIR→LLVM 降级中硬件相关操作的抽象边界；上游新增/修改/删除任何纯虚方法都会导致 NPUTargetInfo 编译失败或行为变化，是最关键、影响面最大的 C++ 接口之一。"
       },
       {
-        "interface": "后端 entry_points 注册机制",
-        "location": "python/triton/backends/__init__.py (_discover_backends / _find_concrete_subclasses)",
-        "ascend_impl": "third_party/ascend 通过 pyproject entry_points group 'triton.backends' 注册",
+        "interface": "TritonSemantic",
+        "location": "python/triton/language/semantic.py",
+        "ascend_impl": "NpuSemantic / AscendSemantic（third_party/ascend/language/ 中可复写）",
         "key_methods": [
-          "_find_concrete_subclasses(module, base_class) -> Type",
-          "_discover_backends() -> dict[str, Backend]",
-          "entry_points().select(group=\"triton.backends\")"
+          "program_id(axis)/num_programs(axis)",
+          "integer_promote_impl(a_ty, b_ty)",
+          "computation_type_impl(a_ty, a_is_scalar, b_ty, b_is_scalar, div_or_mod)",
+          "load/store/dot/atomic 等算子语义方法"
         ],
-        "impact_rule": "entry_points group 名或发现逻辑（_find_concrete_subclasses 对子类数量的唯一性校验）变更会影响 Ascend 后端能否被发现；若 Ascend 的包导出多个 BaseBackend 子类会触发 'Found >1 concrete subclasses' 错误。"
+        "impact_rule": "若 Ascend 需要定制算子语义/类型规则，会继承并复写 TritonSemantic；上游修改语义方法的签名或类型提升规则会影响 Ascend 复写点的兼容性。"
       },
       {
-        "interface": "get_codegen_implementation / get_module_map 扩展点",
-        "location": "python/triton/backends/compiler.py (BaseBackend 非抽象方法) + python/triton/compiler/code_generator.py",
-        "ascend_impl": "AscendBackend.get_codegen_implementation / get_module_map 覆盖",
+        "interface": "KernelInterface",
+        "location": "python/triton/runtime/jit.py",
+        "ascend_impl": "（复用，无需替换）",
         "key_methods": [
-          "get_codegen_implementation(self, options) -> dict",
-          "get_module_map(self) -> Dict[str, ModuleType]",
-          "ast_to_ttir(fn, src, context, options, codegen_fns, module_map)"
+          "run(*args, grid, warmup, **kwargs)",
+          "warmup(*args, grid, **kwargs)",
+          "__getitem__(grid)"
         ],
-        "impact_rule": "codegen_fns 的 key（如 'convert_custom_types'、'min_dot_size'）与 module_map 的模块替换语义是前端代码生成的后端钩子；若 ast_to_ttir 消费 codegen_fns/module_map 的方式变化，Ascend 需调整其返回内容以适配 NPU 类型/算子。"
+        "impact_rule": "JITFunction 的启动协议；若 run 的参数或 grid 语义变更会影响所有后端（含 Ascend）的 kernel 启动。"
+      },
+      {
+        "interface": "Backend entry_point 注册",
+        "location": "python/triton/backends/__init__.py（_discover_backends / _find_concrete_subclasses）",
+        "ascend_impl": "entry_point group 'triton.backends'，name='ascend'，指向 third_party/ascend/backend（通过 backend_register.py）",
+        "key_methods": [
+          "_find_concrete_subclasses(module, base_class)",
+          "_discover_backends() -> dict[str, Backend]"
+        ],
+        "impact_rule": "entry_points 发现机制与『每个包恰好一个具体子类』的约束是 Ascend 注册的硬性前提；若上游改为 TRITON_BACKENDS_IN_TREE 仅扫描 in-tree 或修改发现逻辑，Ascend 可能无法被发现。"
+      },
+      {
+        "interface": "libtriton 子模块（ir / passes / llvm）",
+        "location": "python/src/（ir.cc、passes.cc、llvm.cc、main.cc、specialize.cc）",
+        "ascend_impl": "Ascend 通过 RegisterTritonDialects 注册 'ascend' 子模块与 NPU dialect/pass（对应 third_party/ascend/lib 与 triton_ascend.cc）",
+        "key_methods": [
+          "ir.context/ir.builder/ir.pass_manager",
+          "passes.ttir/ttgpuir/common/convert 各 add_*",
+          "llvm.to_module/optimize_module/translate_to_asm",
+          "native_specialize_impl"
+        ],
+        "impact_rule": "passes 子模块的 add_* 函数签名/命名变更会影响 Ascend 在 add_stages 中编排的 pass 序列；ir/llvm 绑定的接口变更会影响 Ascend 代码生成。"
       }
     ],
     "not_used_by_ascend": [
-      "third_party/nvidia/**（纯 NVIDIA 后端：CUDABackend、CudaDriver、lib/TritonNVIDIAGPUToLLVM、lib/Dialect/NVGPU、lib/Dialect/NVWS、lib/NVGPUToLLVM、language/cuda）",
-      "third_party/amd/**（纯 AMD 后端：HIPBackend、HIPDriver、lib/TritonAMDGPUToLLVM、lib/Dialect/TritonAMDGPU、language/hip）",
+      "third_party/nvidia/**（CUDABackend/CudaDriver/NVGPU/TritonNVIDIAGPU/PTX/CUDA 相关全部代码）",
+      "third_party/amd/**（HIPBackend/HIPDriver/TritonAMDGPU/ROCm/HSACO 相关全部代码）",
+      "third_party/proton/**（CUPTI/ROCProfiler 分析器后端）",
       "include/triton/Dialect/TritonNvidiaGPU/** 与 lib/Dialect/TritonNvidiaGPU/**",
-      "python/triton/language/extra/cuda/** 与 python/triton/language/extra/hip 相关",
-      "bin/triton-llvm-opt.cpp",
-      "lib/Target/LLVMIR/LLVMIRNVPTXTargetInfo.cpp、LLVMIRNVPTXVectorizer.cpp、LLVMIRMergeNVPTXAssertBlocks.cpp",
-      "test/TritonNvidiaGPU/**、test/NVWS/**、test/Hopper/**、test/LLVMIR/**、test/Conversion/amd/**、test/TritonGPU/amd/**",
-      "python/test/unit/backend/cuda/**、python/test/unit/cuda/**",
-      "third_party/nvidia/unittest/**、third_party/amd/python/test/**、third_party/amd/test/**",
-      "docs/meetups/**（文档，无代码影响）"
+      "lib/Target/LLVMIR/LLVMIRNVPTXTargetInfo.cpp 及 NVPTX 专属 LLVM pass（LLVMIRNVPTXVectorizer/MergeNVPTXAssertBlocks）",
+      "python/triton/language/extra/cuda/** 与 python/triton/language/extra/libdevice.py（CUDA libdevice）",
+      "third_party/amd/language/hip/**",
+      "python/triton/tools/disasm.py（SASS/CUDA 反汇编）",
+      "test/NVWS/**、test/Hopper/**、test/LLVMIR/**（NVPTX 专属 lit 测试）",
+      "test/TritonNvidiaGPU/** 与 test/Conversion/amd/**、test/TritonGPU/amd/**、test/Analysis/amd/**",
+      "python/triton/experimental/gluon/language/nvidia/** 与 .../amd/**（厂商 Gluon 操作）",
+      "third_party/f2reduce/**（浮点归约工具，与 ascend 无关）",
+      "docs/meetups/**、examples/plugins/**（文档与示例插件，不影响 ascend 编译行为）"
     ]
   },
   "test_structure": {
-    "path": "python/test/ 与 test/（lit）与 unittest/（C++）",
-    "description": "python/test/ 为 pytest 测试（unit/language 语言前端、unit/runtime、unit/tools、backend/gluon/gsan/kernel_comparison/microbenchmark/regression 等，GPU-only 测试放 unit/ 与 gluon/）；test/ 为 lit 测试（Analysis/Conversion/Gluon/Hopper/LLVMIR/Triton/TritonGPU/TritonNvidiaGPU 等，无需 GPU）；unittest/ 为 C++ googletest（Analysis/MembarCutTest、Dialect/TritonGPU/LinearLayoutConversionsTest、Tools/LinearLayoutTest 等）。后端专属测试位于 third_party/nvidia 与 third_party/amd 下。"
+    "path": "test/（lit）与 unittest/（C++ 单元测试）与 python/test/（pytest）",
+    "description": "三层测试：test/ 目录为 lit 测试（含 Triton/TritonGPU/TritonNvidiaGPU/LLVMIR/NVWS/Proton 等 IR 级变换测试，按 dialect 组织，可用 triton-opt 本地运行）；unittest/ 为 C++ 单元测试（LinearLayoutTest/DialectTest/LayoutUtilsTest 等，用 gtest）；python/test/ 为 pytest 端到端测试（language/runtime/instrumentation/gsan 等，GPU 测试放 unit/ 与 gluon/）。"
   },
   "knowledge_base": {
     "patch_catalog": {
       "patch_files": [],
-      "note": "上游 triton-lang/triton 仓库（commit 957fe92a）不存在 third_party/ascend/ 目录，因此没有 triton-ascend 的 release patch 可提取。patch_files 为空数组。triton-ascend 的 patch（triton-ascend-<version>.patch 等）位于 triton-ascend 下游仓库的 third_party/ascend/patch/ 目录中，需在 triton-ascend 仓库分析时提取。"
+      "note": "上游 triton-lang/triton 仓库不包含 third_party/ascend/patch/ 目录（本仓库 third_party/ 下仅有 amd/f2reduce/nvidia/proton）。因此该基线快照没有可提取的 triton-ascend release patch（triton-ascend-<version>.patch）。"
     },
     "development_workflows": {
       "triton": [
@@ -725,8 +763,8 @@
     }
   },
   "repo": "triton-lang/triton",
-  "commit_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
-  "generated_at": "2026-12-16T09:49:12.702479+08:00",
+  "commit_sha": "8a02dd2bb279e456e8e9e451ce34f8ec9ea0cef0",
+  "generated_at": "2027-01-01T22:09:31.564656+08:00",
   "architecture_history": [
     {
       "commit_sha": "0c91a25bf19d2a5d07d33e556956f30850d5a966",
@@ -747,6 +785,10 @@
     {
       "commit_sha": "957fe92afcfb25412ac09ffb2a7aed7ae1911f33",
       "generated_at": "2026-12-16T09:40:14.585033+08:00"
+    },
+    {
+      "commit_sha": "8a02dd2bb279e456e8e9e451ce34f8ec9ea0cef0",
+      "generated_at": "2027-01-01T22:03:40.220862+08:00"
     }
   ],
   "cross_project_relationship": {
@@ -754,245 +796,219 @@
       "python/triton/backends/compiler.py::BaseBackend": "third_party/ascend/backend/compiler.py::AscendBackend",
       "python/triton/backends/driver.py::DriverBase": "third_party/ascend/backend/driver.py::NPUDriver",
       "python/triton/backends/driver.py::GPUDriver": null,
-      "python/triton/backends/driver.py::Benchmarker": "NPUDriver.get_benchmarker 返回 triton.testing.do_bench",
-      "python/triton/backends/compiler.py::GPUTarget": "NPUDriver.get_current_target 构造 GPUTarget('npu', arch, 0)",
-      "python/triton/backends/__init__.py::Backend": "_discover_backends 组装 (compiler=AscendBackend, driver=NPUDriver)",
-      "python/triton/backends/__init__.py::_find_concrete_subclasses": null,
-      "python/triton/backends/__init__.py::_discover_backends": null,
-      "python/triton/backends/compiler.py::BaseBackend.get_codegen_implementation": "third_party/ascend/backend/compiler.py::AscendBackend.get_codegen_implementation",
-      "python/triton/backends/compiler.py::BaseBackend.get_module_map": "third_party/ascend/backend/compiler.py::AscendBackend.get_module_map",
-      "python/triton/backends/compiler.py::BaseBackend.add_stages": "third_party/ascend/backend/compiler.py::AscendBackend.add_stages (stage keys: ttir/ttadapter/npubin)",
-      "python/triton/backends/compiler.py::BaseBackend.parse_options": "third_party/ascend/backend/compiler.py::AscendBackend.parse_options (返回 NPUOptions)",
-      "python/triton/backends/compiler.py::BaseBackend.load_dialects": "third_party/ascend/backend/compiler.py::AscendBackend.load_dialects",
-      "python/triton/backends/compiler.py::BaseBackend.hash": "third_party/ascend/backend/compiler.py::AscendBackend.hash (lru_cache)",
-      "python/triton/backends/compiler.py::BaseBackend.pack_metadata": "third_party/ascend/backend/compiler.py::AscendBackend.pack_metadata",
-      "python/triton/language/semantic.py::TritonSemantic": "third_party/ascend/backend/__init__.py::_patched_dot (monkey-patch)",
-      "python/triton/language/core.py::tensor": null,
-      "python/triton/language/core.py::dtype": null,
-      "python/triton/language/core.py::constexpr": null,
-      "python/triton/language/core.py::base_value": null,
-      "python/triton/language/core.py::base_type": null,
-      "python/triton/runtime/jit.py::JITFunction": null,
-      "python/triton/runtime/jit.py::JITCallable": null,
-      "python/triton/runtime/driver.py::DriverConfig": null,
-      "python/triton/compiler/compiler.py::ASTSource": null,
-      "python/triton/compiler/compiler.py::IRSource": null,
-      "python/triton/compiler/compiler.py::CompiledKernel": null,
-      "python/triton/compiler/code_generator.py::ast_to_ttir": "third_party/ascend/backend/__init__.py (CodeGenerator monkey-patch)",
-      "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h::TargetInfoBase": null,
-      "lib/Tools/LinearLayout.cpp::LinearLayout": null,
-      "python/src/ir.cc::ir": "third_party/ascend python 侧 ascend_ir.cc / triton_ascend.cc (ascendnpu_ir_builder)",
-      "python/src/passes.cc::passes": "third_party/ascend/lib 下 Ascend pass (经 pybind11 暴露)"
+      "python/triton/backends/driver.py::Benchmarker": "triton.testing.do_bench（由 NPUDriver.get_benchmarker 返回）",
+      "python/triton/backends/compiler.py::GPUTarget": "（复用，Ascend 以 GPUTarget('npu', arch, warp_size) 构造）",
+      "python/triton/backends/__init__.py（entry_points 后端注册协议）": "third_party/ascend/backend/backend_register.py::BackendStrategyRegistry + setup.py get_entry_points（注册 triton.backends.ascend）",
+      "python/triton/compiler/compiler.py::ASTSource": "（复用，无替换）",
+      "python/triton/compiler/compiler.py::IRSource": "（复用，无替换）",
+      "python/triton/compiler/compiler.py::CompiledKernel": "（复用，无替换）",
+      "python/triton/runtime/jit.py::JITFunction": "（复用，无替换）",
+      "python/triton/runtime/jit.py::KernelInterface": "（复用，无替换）",
+      "python/triton/language/semantic.py::TritonSemantic": "third_party/ascend/language/（NpuSemantic / AscendSemantic，可复写）",
+      "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h::TargetInfoBase": "third_party/ascend/lib/::NPUTargetInfo（注册 'npu' 目标）",
+      "lib/Tools/LinearLayout.cpp::LinearLayout": "（复用，Ascend 布局基于它表达）",
+      "python/src/ir.cc、passes.cc、llvm.cc（libtriton 子模块）": "triton._C.libtriton.ascend（通过 RegisterTritonDialects 注册 NPU dialect/pass）",
+      "launcher_cls 约定（CompiledKernel._init_handles 使用）": "third_party/ascend/backend/driver.py::NPULauncher",
+      "python/triton/language/extra/__init__.py（libdevice 模块映射）": "third_party/ascend/language/cann/libdevice.py（cann.libdevice）"
     },
     "ascend_only_components": [
-      "third_party/ascend/AscendNPU-IR/ (git submodule，产出 bishengir-compile / bishengir-opt，消费 ttadapter 生成 npubin)",
-      "third_party/ascend/backend/compiler.py::AscendBackend",
-      "third_party/ascend/backend/driver.py::NPUDriver",
-      "third_party/ascend/backend/driver.py::NPUUtils (单例，动态编译 npu_utils.cpp 访问 CANN 设备信息)",
-      "third_party/ascend/backend/driver.py::NPULauncher",
-      "third_party/ascend/backend/backend_register.py::BackendStrategyRegistry (torch_npu/mindspore 策略解耦)",
-      "third_party/ascend/backend/compiler.py::NPUOptions",
-      "third_party/ascend/backend/__init__.py 的 monkey-patch 注入 (CodeGenerator/TritonSemantic/_patched_dot)",
-      "third_party/ascend/lib/ C++ lowering pass：TritonToStructured、TritonToLinalg、TritonToHIVM、TritonToHFusion、TritonToLLVM、TritonToGraph、TritonToUnstructure、TritonControlFlowOpt、DynamicCVPipeline、AutoBlockify、BlockAuto、TritonMemoryAccess、TritonToAnnotation、DiscreteMaskAccessConversion、LibEntry、ProtonToHIVM",
-      "third_party/ascend/include/lib 的分析：PtrAnalysis、MaskAnalysis、ProgramGridTransform",
-      "third_party/ascend/costmodel/ (AscendModelDialect、HardwareConfig、PipelineAnalysis、HIVMAnalysis、configs/*.json)",
-      "third_party/ascend/language/ (cann/libdevice、cann/extension、kernels、tla.*，链接为 triton.language.extra.cann)",
-      "third_party/ascend/patch/ (triton-ascend-3.6.0.patch、setup_patch.py::_apply_triton_ascend_patch、get_triton_ascend_patch_file)",
-      "third_party/ascend python 绑定 ascend_ir.cc / triton_ascend.cc",
-      "third_party/ascend/unittest/ (PtrAnalysisTest、DynamicCVPipelineTest、HardwareConfigTest、autotune/costmodel/device/proton 测试)"
+      "third_party/ascend/AscendNPU-IR（git submodule，华为 NPU MLIR 方言仓库）",
+      "CANN BiSheng/HIVM 编译器对接层（bishengir/hivmc 生成 npubin）",
+      "third_party/ascend/backend/NPUUtils（动态编译并缓存 npu_utils.cpp .so）",
+      "third_party/ascend/backend/NPULauncher",
+      "third_party/ascend/backend/NPUOptions",
+      "third_party/ascend/backend/BackendStrategyRegistry（backend_register.py）",
+      "third_party/ascend/backend/block_batching（BatchRequest）",
+      "third_party/ascend/lib 的 NPU 专用 pass：TritonToLinalg/TritonToStructured/TritonToUnstructure/TritonToHIVM/TritonToHFusion/TritonToLLVM/TritonToGraph/TritonControlFlowOpt/TritonMemoryAccess(PtrAnalysis)/DynamicCVPipeline/AutoBlockify/BlockAuto/DiscreteMaskAccessConversion/LibEntry",
+      "third_party/ascend/lib/Dialect/TritonAscend、Dialect/TritonStructured（NPU 方言）",
+      "third_party/ascend/language/cann（extension + libdevice）",
+      "third_party/ascend/language/ccu（collective ops）",
+      "third_party/ascend/language/tla（Triton Accelerator Language：SIMD/DMA/Cube/Scope）",
+      "third_party/ascend/costmodel（HardwareConfig、AscendModel）",
+      "third_party/ascend/runtime（ubtuner、costmodel_runtime、tile_generator、dsl_analysis）",
+      "torch_npu / torch.npu 设备与流管理对接"
     ],
     "impact_judgment_rules": {
       "definitely_affected_paths": [
         {
-          "path": "python/triton/backends/compiler.py",
-          "reason": "BaseBackend/GPUTarget 抽象方法（add_stages/parse_options/load_dialects/hash/get_module_map/supports_target）的签名或语义变更会直接破坏 AscendBackend 及所有后端；stage key 与 metadata 键约定是后端间隐式契约。"
+          "path": "python/triton/backends/compiler.py::BaseBackend",
+          "reason": "AscendBackend 继承 BaseBackend，supports_target/hash/parse_options/add_stages/load_dialects/get_module_map 等抽象方法签名或新增 abstract 方法变更会直接破坏 AscendBackend 编译/实例化，hash() 变化会使所有 Ascend kernel 缓存失效"
         },
         {
-          "path": "python/triton/backends/driver.py",
-          "reason": "DriverBase 抽象方法（is_active/get_current_target/map_python_to_cpp_type/get_active_torch_device/get_benchmarker）变更会破坏 NPUDriver；is_active 决定 active driver 选择。"
+          "path": "python/triton/backends/driver.py::DriverBase",
+          "reason": "NPUDriver 继承 DriverBase，is_active/map_python_to_cpp_type/get_current_target/get_active_torch_device/get_benchmarker 等抽象方法变更或新增会迫使 NPUDriver 同步修改，否则实例化失败"
         },
         {
           "path": "python/triton/backends/__init__.py",
-          "reason": "entry_points(group='triton.backends') 发现逻辑与 _find_concrete_subclasses 唯一性校验变更会影响 Ascend 后端能否被发现。"
+          "reason": "_discover_backends/_find_concrete_subclasses 的 entry_points 发现机制及『每个包恰好一个具体子类』约束是 Ascend 注册的硬性前提，发现逻辑变更会使 Ascend 无法被加载"
         },
         {
-          "path": "include/triton/Dialect/Triton/",
-          "reason": "TTIR op/类型定义（tt.func/load/store/reduce/dot）是 Ascend 所有 C++ lowering（TritonToLinalg/HIVM 等）的输入，op 定义或 verifier 变更必然影响 Ascend 变换。"
+          "path": "python/triton/backends/compiler.py::GPUTarget",
+          "reason": "GPUTarget 的 backend/arch/warp_size 字段被 NPUDriver.get_current_target 消费以构造 GPUTarget('npu', ...)，字段增删或语义变更会影响 Ascend 目标匹配与缓存 key"
         },
         {
-          "path": "lib/Dialect/Triton/IR/",
-          "reason": "TTIR 实现/verifier/canonicalization 变更直接影响 Ascend 后端消费 TTIR 的行为。"
+          "path": "include/triton/Conversion/TritonGPUToLLVM/TargetInfoBase.h::TargetInfoBase",
+          "reason": "NPUTargetInfo 继承 TargetInfoBase 并实现大量纯虚方法，上游新增/删除/修改任何纯虚方法都会导致 NPUTargetInfo 编译失败或行为变化"
         },
         {
-          "path": "python/triton/compiler/compiler.py",
-          "reason": "ASTSource/IRSource、add_stages 阶段执行契约及 compiler.parse 被 Ascend monkey-patch；签名/阶段顺序变更必然破坏 Ascend 编译流水线。"
+          "path": "python/src/passes.cc",
+          "reason": "Ascend 在 add_stages 中通过 libtriton.passes 的 add_* 函数编排 pass 序列，add_* 命名/签名变更会破坏 Ascend 流水线编排"
         },
         {
-          "path": "python/triton/compiler/code_generator.py",
-          "reason": "CodeGenerator.__init__ 被 Ascend monkey-patch 注入 NPU 语义，AST→TTIR 生成逻辑变更必然影响 Ascend。"
+          "path": "python/src/ir.cc",
+          "reason": "Ascend 代码生成依赖 libtriton.ir 的 context/builder/type/value 绑定，接口变更会影响 Ascend IR 构建"
         },
         {
-          "path": "python/triton/language/semantic.py",
-          "reason": "TritonSemantic 被 _patched_dot monkey-patch，算子语义分派/类型签名变更必然影响 Ascend dot 等算子。"
+          "path": "python/src/llvm.cc",
+          "reason": "Ascend 编译末端依赖 libtriton.llvm 的 to_module/optimize_module/translate 等绑定，接口变更会影响 Ascend 代码生成与汇编"
         },
         {
-          "path": "python/triton/language/core.py",
-          "reason": "tensor/dtype/constexpr/base_value/base_type 等前端核心类型是 Ascend 语言扩展（extra.cann）的基础，类型系统变更必然影响。"
+          "path": "python/triton/runtime/jit.py::KernelInterface",
+          "reason": "JITFunction 的启动协议（run/__getitem__/grid 语义）被所有后端含 Ascend 复用，参数或 grid 语义变更会影响 Ascend kernel 启动"
         },
         {
-          "path": "python/triton/runtime/jit.py",
-          "reason": "JITFunction/JITCallable 的签名特化、缓存 key、参数打包逻辑是 Ascend 复用的一级接口，行为变更必然影响 Ascend kernel 启动。"
-        },
-        {
-          "path": "python/triton/runtime/driver.py",
-          "reason": "DriverConfig 的 default/active driver 选择逻辑变更必然影响 NPUDriver 的激活与多后端共存。"
+          "path": "python/triton/language/semantic.py::TritonSemantic",
+          "reason": "若 Ascend 通过 NpuSemantic/AscendSemantic 继承复写算子语义/类型提升规则，上游修改语义方法签名或类型规则会影响 Ascend 复写点兼容性"
         }
       ],
       "potentially_affected_paths": [
         {
-          "path": "python/triton/language/standard.py",
-          "reason": "标准算子（arange/reduce/atomic 等）语义变更可能改变 Ascend 前端生成 ttir 的结果，从而影响后续 Ascend lowering。"
+          "path": "python/triton/compiler/compiler.py",
+          "reason": "compile()/make_backend/CompiledKernel._init_handles 依赖 driver.active 的 launcher_cls 与 utils.load_binary 约定，若该约定或编译阶段调度方式变更会影响 Ascend"
         },
         {
-          "path": "python/triton/language/math.py",
-          "reason": "数学算子语义/精度变更可能影响 Ascend 端数值行为。"
+          "path": "python/triton/compiler/code_generator.py",
+          "reason": "Ascend 通过 _apply_ascend_patch 猴补丁 CodeGenerator.__init__ 注入 hacc.target，若 CodeGenerator 初始化签名/属性变更会破坏该注入点"
         },
         {
-          "path": "python/triton/language/random.py",
-          "reason": "随机算子语义变更在 Ascend 使用对应算子时才会影响。"
+          "path": "python/triton/language/__init__.py",
+          "reason": "Ascend 扩展算子/类型经 language 前端暴露，前端类型体系或算子派发行为变更可能影响 Ascend DSL 算子"
         },
         {
-          "path": "python/triton/language/extra/",
-          "reason": "pkgutil 自动装载机制是 extra.cann 注册的基础；若装载逻辑变更会影响 Ascend 语言扩展的注册。"
+          "path": "python/triton/language/extra/__init__.py",
+          "reason": "Ascend 通过 BaseBackend.get_module_map 将 triton.language.extra.libdevice 映射到 cann.libdevice，模块发现路径变更可能破坏 Ascend 算子编译"
         },
         {
-          "path": "python/triton/runtime/cache.py",
-          "reason": "缓存 key/dump 机制变更会影响 Ascend 的编译缓存命中与复用。"
+          "path": "python/triton/runtime/",
+          "reason": "缓存(FileCacheManager)、参数特化、launcher 生成、autotuner 等运行时行为变更可能影响 Ascend 的 kernel 缓存与调优流程"
         },
         {
-          "path": "python/triton/runtime/autotuner.py",
-          "reason": "@autotune 机制若变更会影响 Ascend 的 costmodel 自动调优入口。"
+          "path": "include/triton/Dialect/Triton/IR/",
+          "reason": "TTIR op 定义/builder/verifier 变更会影响 Ascend 自研 TritonToLinalg/TritonToHIVM 等 lowering 的输入语义"
         },
         {
-          "path": "python/src/",
-          "reason": "pybind11 绑定（ir.cc/passes.cc/llvm.cc）若接口签名变更，Ascend 的 ascend_ir.cc/triton_ascend.cc 依赖的 MLIR C++ API 可能受影响。"
+          "path": "lib/Dialect/Triton/IR/",
+          "reason": "同上，TTIR 方言实现变更会传导到 Ascend 的 NPU lowering 与内存访问/指针分析"
         },
         {
-          "path": "include/triton/Analysis/",
-          "reason": "AxisInfo/Alias/Allocation 等分析若被 Ascend lowering 复用，其语义变更会影响 Ascend；仅当 Ascend 实际调用这些分析时。"
-        },
-        {
-          "path": "lib/Analysis/",
-          "reason": "同上，Ascend 若复用上游分析（如 PtrAnalysis 相关基础）则受影响。"
-        },
-        {
-          "path": "include/triton/Tools/",
-          "reason": "LinearLayout 等工具若被 Ascend 间接使用（如 layout 数学）则受影响。"
-        },
-        {
-          "path": "python/triton/testing.py",
-          "reason": "do_bench 是 NPUDriver.get_benchmarker 的返回实现，其签名/行为变更会影响 Ascend benchmark。"
-        },
-        {
-          "path": "third_party/proton/",
-          "reason": "Ascend 通过 proton CANN/MSPTI 后端采集指标，proton 框架变更可能影响 Ascend profiler 集成。"
+          "path": "python/triton/backends/driver.py::GPUDriver",
+          "reason": "Ascend 不继承 GPUDriver，但若 Ascend 间接复用其 torch 设备/流接口实现细节，GPUDriver 变更可能间接影响（通常不影响）"
         }
       ],
       "never_affected_paths": [
         {
           "path": "third_party/nvidia/",
-          "reason": "纯 NVIDIA CUDA 后端（CUDABackend/CudaDriver/NVGPU/TritonNVIDIAGPUToLLVM/PTX），Ascend 不使用。"
+          "reason": "纯 CUDA/NVIDIA 后端（CUDABackend/CudaDriver/NVGPU/TritonNVIDIAGPU/PTX/cubin），Ascend 不使用"
         },
         {
           "path": "third_party/amd/",
-          "reason": "纯 AMD HIP 后端（HIPBackend/HIPDriver/TritonAMDGPU），Ascend 不使用。"
-        },
-        {
-          "path": "include/triton/Dialect/TritonGPU/",
-          "reason": "GPU 布局方言（BlockedEncoding/MmaEncoding 等），Ascend 不走 TritonGPU 路径。"
-        },
-        {
-          "path": "lib/Dialect/TritonGPU/",
-          "reason": "GPU 布局方言实现，Ascend 不使用。"
-        },
-        {
-          "path": "include/triton/Conversion/TritonToTritonGPU/",
-          "reason": "TTIR→TTGIR 转换，Ascend 直接从 TTIR 走自有 lowering，不使用。"
-        },
-        {
-          "path": "lib/Conversion/TritonToTritonGPU/",
-          "reason": "同上。"
-        },
-        {
-          "path": "include/triton/Conversion/TritonGPUToLLVM/",
-          "reason": "GPU→LLVM 共享底层（含 TargetInfoBase），Ascend 由 bishengir 完成 codegen，不使用。"
-        },
-        {
-          "path": "lib/Conversion/TritonGPUToLLVM/",
-          "reason": "同上。"
-        },
-        {
-          "path": "include/triton/Dialect/TritonNvidiaGPU/",
-          "reason": "NVIDIA 专属方言（TMA/TMEM/MBarrier/warp specialization），Ascend 不使用。"
+          "reason": "纯 HIP/AMD 后端（HIPBackend/HIPDriver/TritonAMDGPU/ROCm/hsaco），Ascend 不使用"
         },
         {
           "path": "lib/Dialect/TritonNvidiaGPU/",
-          "reason": "同上。"
+          "reason": "NVIDIA 特有 dialect（TensorMemory/TMA/TCGen05），与 Ascend 无关"
+        },
+        {
+          "path": "lib/Dialect/Gluon/",
+          "reason": "上游 Gluon 前端，Ascend 使用独立的 tla 而非 Gluon"
+        },
+        {
+          "path": "lib/Conversion/TritonToTritonGPU/",
+          "reason": "Ascend 走 TTIR→Linalg/HIVM 路线，不生成 TTGIR，不依赖 TTIR→TTGIR 转换"
+        },
+        {
+          "path": "lib/Conversion/TritonGPUToLLVM/",
+          "reason": "Ascend 不使用 TTGIR→LLVM 路线（注：其头文件 TargetInfoBase.h 为唯一例外，已在 definitely 中单独列出）"
+        },
+        {
+          "path": "lib/Target/LLVMIR/LLVMIRNVPTXTargetInfo.cpp",
+          "reason": "NVPTX 专属 TargetInfo 与 pass（LLVMIRNVPTXVectorizer/MergeNVPTXAssertBlocks），Ascend 使用自研 NPU lowering"
+        },
+        {
+          "path": "third_party/proton/",
+          "reason": "proton 的 CUPTI/ROCProfiler 分析器后端，Ascend 通过 proton_patch 使用 CANN/MSPTI 后端，不依赖 CUPTI/ROCtracer"
         },
         {
           "path": "python/triton/language/extra/cuda/",
-          "reason": "CUDA 专属 libdevice 映射，Ascend 使用 extra.cann。"
+          "reason": "CUDA libdevice，Ascend 使用 cann.libdevice"
         },
         {
           "path": "python/triton/language/extra/hip/",
-          "reason": "HIP 专属 libdevice 映射，Ascend 不使用。"
+          "reason": "HIP libdevice，与 Ascend 无关"
         },
         {
-          "path": "python/triton/experimental/gluon/amd/",
-          "reason": "Gluon 的 AMD 前端，Ascend 不使用。"
+          "path": "python/triton/experimental/gluon/language/nvidia/",
+          "reason": "厂商 Gluon 操作（NVIDIA），Ascend 有独立 tla"
         },
         {
-          "path": "python/triton/experimental/gluon/nvidia/",
-          "reason": "Gluon 的 NVIDIA 前端，Ascend 不使用。"
+          "path": "python/triton/experimental/gluon/language/amd/",
+          "reason": "厂商 Gluon 操作（AMD），Ascend 有独立 tla"
         },
         {
-          "path": "lib/Target/LLVMIR/",
-          "reason": "NVPTX 相关 LLVM 目标（vectorizer/assert 合并等），Ascend 由 bishengir 完成最终 codegen。"
+          "path": "python/triton/tools/disasm.py",
+          "reason": "SASS/CUDA 反汇编工具，与 Ascend 无关"
         },
         {
-          "path": "bin/triton-llvm-opt.cpp",
-          "reason": "NVPTX LLVM 工具，与 Ascend 无关。"
+          "path": "third_party/f2reduce/",
+          "reason": "浮点归约工具，与 Ascend 无关"
         },
         {
-          "path": "test/TritonNvidiaGPU/",
-          "reason": "NVIDIA 专属 lit 测试，与 Ascend 无关。"
+          "path": "docs/meetups/",
+          "reason": "会议文档，不影响编译行为"
         },
         {
-          "path": "test/TritonGPU/",
-          "reason": "GPU 布局路径 lit 测试，与 Ascend 无关。"
+          "path": "examples/plugins/",
+          "reason": "示例插件，不影响编译行为"
+        },
+        {
+          "path": "test/NVWS/",
+          "reason": "NVIDIA 专属 lit 测试"
         },
         {
           "path": "test/Hopper/",
-          "reason": "NVIDIA Hopper 特性测试，与 Ascend 无关。"
+          "reason": "NVIDIA Hopper 专属 lit 测试"
         },
         {
           "path": "test/LLVMIR/",
-          "reason": "NVPTX LLVMIR 测试，与 Ascend 无关。"
+          "reason": "NVPTX 专属 LLVMIR lit 测试"
+        },
+        {
+          "path": "test/TritonNvidiaGPU/",
+          "reason": "NVIDIA dialect lit 测试"
+        },
+        {
+          "path": "test/Conversion/amd/",
+          "reason": "AMD 专属 lit 测试"
+        },
+        {
+          "path": "test/TritonGPU/amd/",
+          "reason": "AMD 专属 lit 测试"
+        },
+        {
+          "path": "test/Analysis/amd/",
+          "reason": "AMD 专属 lit 测试"
         },
         {
           "path": "python/test/unit/cuda/",
-          "reason": "CUDA 专属单元测试，与 Ascend 无关。"
-        },
-        {
-          "path": "python/test/unit/backend/cuda/",
-          "reason": "CUDA 后端单测，与 Ascend 无关。"
+          "reason": "纯 CUDA 单测"
         }
       ]
     },
     "patch_impact_map": {
-      "python/triton/compiler/compiler.py": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+      "python/triton/runtime/jit.py": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
       "python/triton/compiler/code_generator.py": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
-      "python/triton/language/semantic.py": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+      "python/triton/backends/__init__.py": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
+      "setup.py": "third_party/ascend/patch/triton-ascend-3.6.0.patch",
       "python/triton/language/extra/__init__.py": "third_party/ascend/patch/triton-ascend-3.6.0.patch"
     }
   }
